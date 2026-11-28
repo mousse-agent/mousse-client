@@ -400,6 +400,54 @@ export interface BotMemoryItem {
 /** An image file of a chat message, read from the computer: PNG, JPEG, GIF or WebP. */
 export interface BotAttachmentImage { mimeType: string; bytes: Uint8Array }
 
+/**
+ * Files the phone sends a bot, as the computer takes them (mousse/src/shared/bots/personal/remoteFiles.ts and
+ * `MAX_BOT_CHAT_ATTACHMENTS`): each goes up ahead of the message in parts (`bots.stage`), and the message names them.
+ */
+export const MAX_BOT_FILES = 10
+/** The largest file the computer takes from a phone. */
+export const MAX_BOT_FILE_BYTES = 25 * 1024 * 1024
+/** One part of `bots.stage`: under 44 KiB as base64, so a part and its keys fit one bot call. */
+export const BOT_STAGE_PART_BYTES = 32 * 1024
+const STAGE_ID = /^bst_[0-9a-f]{32}$/
+
+/** A file the owner picked for a bot message: its name, size and bytes. A `File` is one. */
+export interface BotOutgoingFile {
+  readonly name: string
+  readonly size: number
+  slice(start: number, end: number): Blob
+}
+
+/** A part's bytes; `FileReader` where a WebView's `Blob` has no `arrayBuffer` (older Android and iOS). */
+async function partBytes(part: Blob): Promise<Uint8Array> {
+  if (typeof part.arrayBuffer === 'function') return new Uint8Array(await part.arrayBuffer())
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+    reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'))
+    reader.readAsArrayBuffer(part)
+  })
+}
+
+/** Whether a file's name says SVG: a computer on an older Mousse refuses those from another device. */
+export function isSvgName(name: string): boolean {
+  return /\.svgz?$/.test(name.trim().replace(/[\s.]+$/, '').toLowerCase())
+}
+
+/** Why the computer would refuse this file from a phone, in plain words, or undefined when it takes it. */
+export function botFileRefusal(file: { name: string; size: number }): string | undefined {
+  const name = file.name || 'This file'
+  if (file.size <= 0) return `${name} is empty.`
+  if (file.size > MAX_BOT_FILE_BYTES) return `${name} is larger than ${MAX_BOT_FILE_BYTES / 1024 / 1024} MB.`
+  return undefined
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  return btoa(binary)
+}
+
 /** A method this computer does not offer phones: the phone leaves that feature out. */
 export class BotsUnsupportedError extends Error {
   constructor(message = 'Update Mousse on this computer to use its bots from your phone.') {
@@ -421,8 +469,11 @@ export class BotsNotSharedError extends Error {
 /** The bot methods of one computer. Every call fails with a plain message when the computer is older and has none. */
 export interface ComputerBots {
   chat(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotChatPage>
-  /** `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds no second message. */
-  send(botId: string, text: string, replyTo?: string, clientRequestId?: string): Promise<BotChatMessage>
+  /**
+   * `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds
+   * no second message. `files` go up first (`bots.stage`); with files the text may be empty.
+   */
+  send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files?: readonly BotOutgoingFile[]): Promise<BotChatMessage>
   stop(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
@@ -962,6 +1013,9 @@ export function plainBotError(method: string, error: unknown): unknown {
     return new Error('This phone may not do this on the computer.')
   }
   if (code === 'stream_unknown') return new Error(GONE[method] ?? 'This bot is gone.')
+  // A file on its way: the computer holds too many from this phone, or takes none from other devices.
+  if (method === 'bots.stage' && code === 'conflict') return new Error('The computer couldn’t take this file now. Send it again in a moment.')
+  if (method === 'bots.stage' && code === 'too_large') return new Error(`A file is larger than ${MAX_BOT_FILE_BYTES / 1024 / 1024} MB.`)
   if (code === 'conflict') return new Error(method === 'bots.chat.attachment' ? 'This file can’t be shown here.' : 'The computer couldn’t do this now. It may have changed meanwhile.')
   if (code === 'bad_request') return new Error('The computer didn’t accept this request.')
   return error
@@ -987,13 +1041,61 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID()): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const content = text.trim()
-    if (!content) throw new Error('Write a message first.')
-    const value = await this.call('bots.chat.send', { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}) }, true)
+    if (!content && !files.length) throw new Error('Write a message first.')
+    if (files.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
+    for (const file of files) {
+      const refusal = botFileRefusal(file)
+      if (refusal) throw new Error(refusal)
+    }
+    // Each file goes up first, one at a time; the message names what the computer holds. A staged file is used once,
+    // so a send that fails sends its files again.
+    const staged: string[] = []
+    for (const file of files) staged.push(await this.stage(botId, file))
+    const value = await this.call('bots.chat.send', { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(staged.length ? { staged } : {}) }, true)
     const message = isObject(value) ? parseBotMessage(value.message) : undefined
     if (!message) throw new Error('The computer sent an unexpected answer to bots.chat.send.')
     return message
+  }
+
+  /**
+   * One file, a part at a time (`bots.stage`, as the desktop's BotRouter sends a bot of another computer its files):
+   * the first part names the file and its size, each later one the staged file it adds to. Answers the staged id.
+   * Each part carries its own request id, so a part the connection sends again is written once.
+   */
+  private async stage(botId: string, file: BotOutgoingFile): Promise<string> {
+    const name = file.name || 'file'
+    let stage: string | undefined
+    for (let offset = 0; offset < file.size;) {
+      const bytes = await partBytes(file.slice(offset, Math.min(offset + BOT_STAGE_PART_BYTES, file.size)))
+      if (!bytes.length) throw new Error(`${name} changed while it was sent. Send it again.`)
+      const id = crypto.randomUUID()
+      let reply: unknown
+      try {
+        reply = await this.rpc('bots.stage', {
+          botId,
+          clientRequestId: id,
+          offset,
+          dataB64: bytesToBase64(bytes),
+          ...(stage === undefined ? { name, size: file.size } : { stage }),
+        }, { idem: id })
+        refusalOf(reply)
+      } catch (error) {
+        // A computer on an older Mousse refuses an SVG's first part (only the code reaches the phone): name the cause
+        // rather than asking for a retry that would be refused again.
+        if (stage === undefined && isSvgName(name) && (error as { code?: unknown } | undefined)?.code === 'conflict')
+          throw new Error('Update Mousse on the computer to send SVG files from this phone.')
+        throw plainBotError('bots.stage', error)
+      }
+      const answer = isObject(reply) ? reply : {}
+      if (typeof answer.stage !== 'string' || !STAGE_ID.test(answer.stage) || answer.received !== offset + bytes.length)
+        throw new Error('The computer sent an unexpected answer to bots.stage.')
+      stage = answer.stage
+      offset += bytes.length
+    }
+    if (stage === undefined) throw new Error(`${name} is empty.`)
+    return stage
   }
 
   async stop(botId: string): Promise<void> {

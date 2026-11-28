@@ -75,6 +75,52 @@ describe('the bot methods', () => {
     expect(calls.every((call) => call.idem)).toBe(true)
   })
 
+  it('sends files ahead of the message in parts, then names them in bots.chat.send', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown>; idem?: string }> = []
+    let received = 0
+    const bots = new SessionBots(async (method, params, options) => {
+      calls.push({ method, params, idem: options?.idem })
+      if (method === 'bots.stage') {
+        received = (params.offset as number) + atob(params.dataB64 as string).length
+        return { stage: 'bst_' + 'a'.repeat(32), received, size: 32 * 1024 + 5 }
+      }
+      if (method === 'bots.chat.send') return { message: { seq: 5, id: 'm5', at: 'now', author: 'owner', kind: 'text', text: '', chips: [], attachments: [{ name: 'notes.pdf' }] } }
+      return {}
+    })
+    // One part of 32 KiB, then the last 5 bytes.
+    const pdf = new File([new Uint8Array(32 * 1024 + 5).fill(7)], 'notes.pdf', { type: 'application/pdf' })
+    const sent = await bots.send('b1', '  ', undefined, 'req-9', [pdf])
+    expect(sent.attachments).toEqual([{ name: 'notes.pdf' }])
+    expect(calls.map((call) => call.method)).toEqual(['bots.stage', 'bots.stage', 'bots.chat.send'])
+    expect(calls[0].params).toMatchObject({ botId: 'b1', offset: 0, name: 'notes.pdf', size: 32 * 1024 + 5 })
+    expect(calls[0].params).not.toHaveProperty('stage')
+    expect(calls[1].params).toMatchObject({ botId: 'b1', offset: 32 * 1024, stage: 'bst_' + 'a'.repeat(32) })
+    expect(calls[1].params).not.toHaveProperty('name')
+    expect(atob(calls[1].params.dataB64 as string)).toHaveLength(5)
+    // Each part's request id is its idempotency key, so a part sent again is written once.
+    expect(calls[0].idem).toBe(calls[0].params.clientRequestId)
+    expect(calls[0].params.clientRequestId).not.toBe(calls[1].params.clientRequestId)
+    // Files alone are a message: the text goes empty.
+    expect(calls[2].params).toMatchObject({ botId: 'b1', text: '', clientRequestId: 'req-9', staged: ['bst_' + 'a'.repeat(32)] })
+  })
+
+  it('refuses files the computer would refuse before sending anything, and says a refused part plainly', async () => {
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'bots.stage') throw Object.assign(new Error('Not permitted.'), { code: 'conflict' })
+      return {}
+    })
+    const bots = new SessionBots(rpc)
+    const file = (name: string, size: number) => new File([new Uint8Array(size)], name)
+    await expect(bots.send('b1', 'hi', undefined, 'r', [file('empty.txt', 0)])).rejects.toThrow('empty.txt is empty.')
+    await expect(bots.send('b1', 'hi', undefined, 'r', Array.from({ length: 11 }, (_, n) => file(`${n}.txt`, 1)))).rejects.toThrow('Attach at most 10 files.')
+    await expect(bots.send('b1', '', undefined, 'r')).rejects.toThrow('Write a message first.')
+    expect(rpc).not.toHaveBeenCalled()
+    await expect(bots.send('b1', 'hi', undefined, 'r', [file('a.txt', 3)])).rejects.toThrow('The computer couldn’t take this file now.')
+    // An SVG goes to the computer like any file; one on an older Mousse refuses it, and the phone names why.
+    await expect(bots.send('b1', 'hi', undefined, 'r', [file('logo.svg', 3)])).rejects.toThrow('Update Mousse on the computer to send SVG files from this phone.')
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(['bots.stage', 'bots.stage'])
+  })
+
   it('says to update Mousse when the computer does not offer bots to phones', async () => {
     const bots = new SessionBots(async () => { throw Object.assign(new Error('forbidden'), { code: 'forbidden' }) })
     await expect(bots.chat('b1')).rejects.toThrow('Update Mousse on this computer')
@@ -241,6 +287,42 @@ describe('bots on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect([...document.querySelectorAll('.bot-you-bubble')].map((bubble) => bubble.textContent)).toContain('Is Windows slow again?'))
     await waitFor(() => expect(screen.getByText(/I noted/)).toBeInTheDocument(), { timeout: 4000 })
+  })
+
+  it('attaches files and dictates in the bot composer, as in a thread', async () => {
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:thumb'), revokeObjectURL: vi.fn() })
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    const input = await screen.findByPlaceholderText('Message Juno')
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
+    const picker = screen.getByTestId('composer-file-input')
+    // Any type of file, not only images.
+    expect(picker).not.toHaveAttribute('accept')
+
+    const png = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
+    const pdf = new File([new Uint8Array([37, 80, 68, 70])], 'notes.pdf', { type: 'application/pdf' })
+    const svg = new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' })
+    fireEvent.change(picker, { target: { files: [png, pdf, svg] } })
+    expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove notes.pdf' })).toBeInTheDocument()
+    // The image shows a thumbnail; any other type, SVG too, is a file chip.
+    expect(document.querySelector('.m-attachment img')).toHaveAttribute('src', 'blob:thumb')
+    expect(screen.getByRole('button', { name: 'Remove logo.svg' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // Removing one gives its thumbnail back; the other files go with the message.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }))
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb')
+    fireEvent.change(input, { target: { value: 'Summarize this' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const session = await waitFor(() => {
+      const value = (connection as unknown as { lastSession?: { bots: { sent: Array<{ text: string; files?: string[] }> } } }).lastSession
+      expect(value?.bots.sent.at(-1)).toMatchObject({ text: 'Summarize this', files: ['notes.pdf', 'logo.svg'] })
+      return value!
+    })
+    expect(session.bots.sent).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Remove notes.pdf' })).not.toBeInTheDocument()
+    await waitFor(() => expect([...document.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(expect.arrayContaining(['notes.pdf', 'logo.svg'])))
   })
 
   it('answers an ask from the chat', async () => {
