@@ -5,7 +5,9 @@
 // pinned open ask/error, work summary above composer, and pill composer.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
+  botFileRefusal,
   isBotsUnsupported,
+  MAX_BOT_FILES,
   type BotActionRefusal,
   type BotChatMessage,
   type BotChatQuote,
@@ -19,6 +21,7 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import type { ComposerCommand } from '../../connection/types'
+import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
   ArrowDown,
@@ -42,7 +45,7 @@ import {
   X,
   type IconComponent,
 } from '../components/icons'
-import { Composer } from '../components/Composer'
+import { Composer, type ComposerFiles, type SendExtras } from '../components/Composer'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
@@ -557,7 +560,15 @@ export interface BotChatProps {
   onOpenMemory?(focus?: string): void
   onOpenAbout?(): void
   onOpenThread?(threadId: string): void
+  /** The computer's speech models: the composer's microphone types a transcript, as in a thread. */
+  speech?: ComputerSpeech
 }
+
+/** What the composer attaches to a bot message: any file the computer takes from a phone. */
+const BOT_COMPOSER_FILES: ComposerFiles = { max: MAX_BOT_FILES, refusal: botFileRefusal }
+
+/** Whether two sends carry the same files, so a send again after a failure is the same message. */
+const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.length && a.every((file, index) => file === b[index])
 
 /** The chat of one bot on its computer. `bot` follows the computer's lists. */
 export function BotChat({
@@ -569,6 +580,7 @@ export function BotChat({
   onOpenMemory,
   onOpenAbout,
   onOpenThread,
+  speech,
 }: BotChatProps) {
   const [chat, setChat] = useState<ChatCache>()
   const [detail, setDetail] = useState<BotDetail>()
@@ -582,7 +594,7 @@ export function BotChat({
   const chatRef = useRef(chat)
   chatRef.current = chat
   const older = useRef<Promise<boolean>>()
-  const failedSend = useRef<{ text: string; clientRequestId: string }>()
+  const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true) => {
     setNotes((current) => [...current, { id: `note:${crypto.randomUUID()}`, at: new Date().toISOString(), text, ...(isError ? { error: true as const } : {}) }])
@@ -777,9 +789,9 @@ export function BotChat({
   useLayoutEffect(() => { measure() }, [measure, messages.length, pending.length])
   const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
 
-  const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote) => {
+  const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = []) => {
     const previous = failedSend.current
-    const admission = previous?.text === content ? previous : { text: content, clientRequestId: crypto.randomUUID() }
+    const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
     const local: BotChatMessage = {
       seq: Number.MAX_SAFE_INTEGER,
@@ -789,6 +801,8 @@ export function BotChat({
       kind: 'text',
       text: content,
       chips: [],
+      // Shown by name while they go up; the sent message's copy shows its pictures.
+      ...(files.length ? { attachments: files.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
       ...(replyTarget ? { replyTo: replyTarget } : {}),
     }
     setPending((current) => [...current, local])
@@ -796,7 +810,9 @@ export function BotChat({
     setError(undefined)
     anchor.current.atEnd = true
     try {
-      const sent = await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+      const sent = files.length
+        ? await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
+        : await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
       setPending((current) => current.filter((message) => message.id !== local.id))
       put([sent])
       return true
@@ -804,7 +820,7 @@ export function BotChat({
       failedSend.current = admission
       setPending((current) => current.filter((message) => message.id !== local.id))
       setReplying((current) => current ?? replyTarget)
-      setError(errorText(failure))
+      setError(files.length && isBotsUnsupported(failure) ? 'Update Mousse on the computer to send files to bots from this phone.' : errorText(failure))
       return false
     }
   }, [bot.id, bots, put])
@@ -858,14 +874,15 @@ export function BotChat({
     }
   }, [addNote, bot, bots, onOpenMemory])
 
-  const send = useCallback(async (text: string) => {
+  const send = useCallback(async (text: string, extras: SendExtras = {}) => {
     const content = text.trim()
-    if (!content) return false
-    if (!replying && parseBotCommand(content)) {
+    const files = extras.files ?? []
+    if (!content && !files.length) return false
+    if (!replying && !files.length && parseBotCommand(content)) {
       await runCommand(content)
       return true
     }
-    return sendDirect(content, replying)
+    return sendDirect(content, replying, files)
   }, [replying, runCommand, sendDirect])
 
   const retryFailed = useCallback(() => {
@@ -1140,7 +1157,9 @@ export function BotChat({
               draftKey={`bot:${bot.id}`}
               prefill={prefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
-              onSend={(text) => send(text)}
+              speech={speech}
+              files={BOT_COMPOSER_FILES}
+              onSend={send}
               onStop={stop}
             />
           </div>

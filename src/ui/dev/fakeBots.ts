@@ -7,6 +7,7 @@ import type {
   BotChatPage,
   BotDetail,
   BotLook,
+  BotOutgoingFile,
   BotMemoryItem,
   BotPermissionItem,
   BotReminderItem,
@@ -99,7 +100,7 @@ export class FakeBots implements ComputerBots {
   private readonly bots = initialBots()
   private seq = 100
   /** Every message sent, for tests. */
-  readonly sent: Array<{ botId: string; text: string; replyTo?: string }> = []
+  readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
 
   constructor(private readonly changed: () => void, private readonly replyMs = 1200) {}
 
@@ -126,13 +127,14 @@ export class FakeBots implements ComputerBots {
     return { messages: before.slice(-(page.limit ?? 50)), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity } } : {}) }
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId?: string): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const entry = this.find(botId)
     const again = clientRequestId ? entry.messages.find((message) => message.clientRequestId === clientRequestId) : undefined
     if (again) return again
-    this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}) })
+    const names = files.map((file) => file.name || 'file')
+    this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}), ...(names.length ? { files: names } : {}) })
     const quoted = replyTo ? entry.messages.find((message) => message.id === replyTo) : undefined
-    const message = this.push(entry, { author: 'owner', kind: 'text', text, chips: [], ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text.split('\n')[0] } } : {}), ...(clientRequestId ? { clientRequestId } : {}) })
+    const message = this.push(entry, { author: 'owner', kind: 'text', text, chips: [], ...(names.length ? { attachments: names.map((name) => ({ name })) } : {}), ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text.split('\n')[0] } } : {}), ...(clientRequestId ? { clientRequestId } : {}) })
     entry.bot = { ...entry.bot, state: 'working', stateText: 'Working…', chat: { activationId: `chat-${this.seq}` }, activity: { icon: 'think', text: 'Thinking' } }
     this.changed()
     setTimeout(() => {

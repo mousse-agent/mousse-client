@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, FileText, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { formatDuration, useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -10,6 +10,7 @@ import { useFinePointer } from '../hooks/useMediaQuery'
 import { extractFamilyLabel, parseModelVariant, parseThinkingSuffixFromModelId, shortModelName } from '../lib/modelVariants'
 import { loadDraft, saveDraft, type SendMode } from '../lib/composerPrefs'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
+import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
 import { ProviderIcon } from './providerIcons'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
@@ -34,6 +35,16 @@ export interface ComposerControls {
 export interface SendExtras {
   mode?: ChatMode
   images?: ImageAttachment[]
+  /** Files sent as they are, in the composer's `files` mode. */
+  files?: File[]
+}
+
+/** A composer that sends files of any type as they are (a bot chat), rather than images read for an agent. */
+export interface ComposerFiles {
+  /** Files per message. */
+  max: number
+  /** Why a file can't be sent (too large, a type the computer refuses), or undefined when it can. */
+  refusal?(file: File): string | undefined
 }
 
 export interface ComposerProps {
@@ -63,6 +74,11 @@ export interface ComposerProps {
   slashCommands?: ComposerCommand[]
   /** The reader scrolled up: an empty, unfocused composer folds to its one input line. */
   folded?: boolean
+  /**
+   * Files of any type, sent as they are: attach sits left of the microphone, and each file shows as a chip (a thumbnail
+   * for an image) until it is sent or removed. Without it, the controls' footer attaches images only.
+   */
+  files?: ComposerFiles
 }
 
 /** How long a scroll-driven fold animates; the CSS transition takes 200ms. */
@@ -100,9 +116,14 @@ function modelLabel(controls: ComposerControls): { title: string; context?: stri
  * the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
  * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false }: ComposerProps) {
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false, files: fileOptions }: ComposerProps) {
   const [text, setText] = useState(() => (draftKey ? loadDraft(draftKey) : ''))
   const [images, setImages] = useState<PendingImage[]>([])
+  const [files, setFiles] = useState<PendingFile[]>([])
+  // Thumbnails are object URLs: the files still here when the composer goes give theirs back.
+  const filesRef = useRef(files)
+  filesRef.current = files
+  useEffect(() => () => filesRef.current.forEach(releaseFile), [])
   const [skill, setSkill] = useState<ComposerSkill>()
   const [error, setError] = useState<string>()
   const [sheet, setSheet] = useState<'model' | 'skills' | 'context'>()
@@ -197,7 +218,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }, [text, commands, dismissedFor])
   useEffect(() => setHighlight(0), [suggestions.length])
 
-  const hasContent = text.trim().length > 0 || images.length > 0 || quotes.length > 0
+  const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0
   const canSend = !disabled && hasContent
   // Steer mode applies while a reply runs, to text alone: images and skills still queue.
   const steers = active && sendMode?.mode === 'steer' && !!onSteer
@@ -235,7 +256,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const mode: ChatMode | undefined = skill ? { type: 'skill', skillId: skill.id } : undefined
     return {
       ...(mode !== undefined ? { mode } : {}),
-      ...(images.length ? { images: images.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {})
+      ...(images.length ? { images: images.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
+      ...(files.length ? { files: files.map((entry) => entry.file) } : {}),
     }
   }
 
@@ -249,13 +271,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const draft = expandQuotes(sentQuotes, typed)
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     sentQuotes.forEach(registerQuote)
-    const command = !slashCommands && !images.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
+    const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
     if (command) {
       setText('')
       const handled = await runCommand(command)
       if (handled) return
     }
-    if (active && onSteer && !images.length && !skill && steers !== invert) {
+    if (active && onSteer && !images.length && !files.length && !skill && steers !== invert) {
       setText('')
       setQuotes([])
       setError(undefined)
@@ -263,20 +285,26 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       return
     }
     const sentImages = images
+    const sentFiles = files
     const sentSkill = skill
     const payload = extras()
     setText('')
     setQuotes([])
     setImages([])
+    setFiles([])
     setSkill(undefined)
     setError(undefined)
-    // Like the desktop, an image-only message still needs words for the agent.
-    const sent = await onSend(draft.trim() || '[Image attachment]', payload)
+    // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
+    const sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
     if (!sent) {
       setText((current) => current || typed)
       restoreQuotes()
       setImages((current) => current.length ? current : sentImages)
+      // Files picked while the message was on its way stay too.
+      setFiles((current) => [...sentFiles, ...current])
       setSkill((current) => current ?? sentSkill)
+    } else {
+      sentFiles.forEach(releaseFile)
     }
   }
 
@@ -291,7 +319,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     void (async () => {
       setText('')
       if (slashCommands || !(await runCommand({ name: command.name, args: '' }))) {
-        const sent = await onSend(`/${command.name}`, extras())
+        // A bot's command goes alone: the files and images stay in the composer for the next message.
+        const sent = await onSend(`/${command.name}`, slashCommands ? {} : extras())
         if (!sent) setText(`/${command.name}`)
       }
     })()
@@ -310,9 +339,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         if (!exact) { event.preventDefault(); applySuggestion(suggestions[highlight]); return }
       }
     }
-    if (event.key === 'Backspace' && !text && (images.length || skill || quotes.length)) {
+    if (event.key === 'Backspace' && !text && (images.length || files.length || skill || quotes.length)) {
       if (skill) setSkill(undefined)
       else if (quotes.length) setQuotes((current) => current.slice(0, -1))
+      else if (files.length) removeFile(files[files.length - 1].id)
       else setImages((current) => current.slice(0, -1))
       return
     }
@@ -335,18 +365,42 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setError(failed ? (failed.reason instanceof Error ? failed.reason.message : 'An image could not be read.') : files.length > room ? `Up to ${MAX_IMAGES} images per message.` : undefined)
   }
 
+  /** Files mode: each file as it is, refused with a reason when the computer would not take it. */
+  function addAnyFiles(picked: File[]) {
+    if (!fileOptions || !picked.length) return
+    const room = fileOptions.max - files.length
+    const tooMany = `Up to ${fileOptions.max} files per message.`
+    if (room <= 0) { setError(tooMany); return }
+    const refusals: string[] = []
+    const ok: PendingFile[] = []
+    for (const file of picked.slice(0, room)) {
+      const refusal = fileOptions.refusal?.(file)
+      if (refusal) refusals.push(refusal)
+      else ok.push(pendingFile(file))
+    }
+    if (ok.length) setFiles((current) => [...current, ...ok])
+    setError(refusals[0] ?? (picked.length > room ? tooMany : undefined))
+  }
+
+  function removeFile(id: string) {
+    const gone = files.find((entry) => entry.id === id)
+    if (gone) releaseFile(gone)
+    setFiles((current) => current.filter((entry) => entry.id !== id))
+  }
+
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (!controls) return
-    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/'))
-    if (!files.length) return
+    if (!controls && !fileOptions) return
+    const pasted = [...event.clipboardData.files].filter((file) => fileOptions || file.type.startsWith('image/'))
+    if (!pasted.length) return
     event.preventDefault()
-    void addFiles(files)
+    if (fileOptions) addAnyFiles(pasted)
+    else void addFiles(pasted)
   }
 
   const label = controls ? modelLabel(controls) : undefined
   const run = controls ? runSettingsOf(controls.providers, controls.providerId, controls.modelId) : undefined
   const modelText = [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run?.fast ? 'Fast' : '', run?.level].filter(Boolean).join(' ')
-  const steersText = steers && !images.length && !skill
+  const steersText = steers && !images.length && !files.length && !skill
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Running… send steers the reply' : 'Running… send queues next') : 'Message')
   const modeShown = !!sendMode && !!onSteer && active && !dictation.isRecording
@@ -396,7 +450,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           </div>
         )}
         {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
-        {(images.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
+        {(images.length > 0 || files.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
           <div className="m-composer__attachments">
             {dictation.isRecording && (
               <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
@@ -427,6 +481,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={13} /></button>
               </span>
             ))}
+            {files.map((file) => (
+              <span key={file.id} className={file.preview ? 'm-attachment' : 'm-attachment m-attachment--file'}>
+                {file.preview ? <img src={file.preview} alt="" /> : <FileText size={14} aria-hidden="true" />}
+                <span>{file.name}</span>
+                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={13} /></button>
+              </span>
+            ))}
           </div>
         )}
         <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
@@ -446,6 +507,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           />
           {!controls && (
             <>
+              {fileOptions && (
+                <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} onClick={() => picker.current?.click()}>
+                  <Paperclip size={18} />
+                </button>
+              )}
               {dictateShown && <DictateButton voice={voice} />}
               <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} />
             </>
@@ -497,16 +563,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         <input
           ref={picker}
           type="file"
-          accept="image/*"
+          accept={fileOptions ? undefined : 'image/*'}
           multiple
           hidden
           aria-hidden
           tabIndex={-1}
           data-testid="composer-file-input"
           onChange={(event) => {
-            const files = [...(event.target.files ?? [])]
+            const picked = [...(event.target.files ?? [])]
             event.target.value = ''
-            void addFiles(files)
+            if (fileOptions) addAnyFiles(picked)
+            else void addFiles(picked)
           }}
         />
       </form>

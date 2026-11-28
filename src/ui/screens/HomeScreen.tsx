@@ -532,6 +532,7 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
             bot={bot}
             allBots={lists?.bots ?? []}
             bots={botsApi}
+            speech={session.speech}
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}
