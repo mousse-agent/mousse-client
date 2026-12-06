@@ -49,7 +49,8 @@ function useFloatingHeaderHeight() {
     update()
     if (typeof ResizeObserver === 'undefined') return () => screen.style.removeProperty('--bot-header-h')
     const observer = new ResizeObserver(update)
-    observer.observe(header)
+    // Border box: the safe-area inset is padding, and a padding-only change must still re-measure.
+    observer.observe(header, { box: 'border-box' })
     return () => {
       observer.disconnect()
       screen.style.removeProperty('--bot-header-h')

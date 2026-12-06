@@ -822,15 +822,20 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   background: none;
   pointer-events: none;
 }
-.bot-header > * > * { pointer-events: auto; }
+/* Only the controls take touches; drags on the labels scroll the transcript underneath. */
+.bot-header button { pointer-events: auto; }
 .bot-screen > .m-scroll,
 .bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
-.bot-screen .bot-find-bar { margin-top: var(--bot-header-h); }
+.bot-screen .bot-find-bar,
+.bot-screen > .bot-screen__notice { margin-top: var(--bot-header-h); }
+/* A bot error notice above the chat already clears the header. */
+.bot-screen__notice ~ .bot-chat .bot-find-bar { margin-top: 0; }
 .bot-screen .m-thread__scroll {
   -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
   mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
 }
-/* With the find bar open the transcript starts below it, clear of the header and the status bar. */
+/* Below the find bar or an error notice the transcript is clear of the header and the status bar. */
+.bot-screen__notice ~ .bot-chat .m-thread__scroll,
 .bot-screen .bot-find-bar ~ .m-thread__scroll {
   padding-top: 0;
   scroll-padding-top: 0;

@@ -776,10 +776,12 @@ export function BotChat({
     let visible = ''
     if (element && pinnedKey) {
       const view = element.getBoundingClientRect()
+      // A floating header covers the top of the scroller; scroll-padding-top says by how much.
+      const top = view.top + (parseFloat(getComputedStyle(element).scrollPaddingTop) || 0)
       visible = pinnedKey.split(' ').filter((entry) => {
         const id = entry.slice(entry.indexOf(':') + 1)
         const box = id ? element.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.getBoundingClientRect() : undefined
-        return box && box.bottom > view.top + 24 && box.top < view.bottom - 24
+        return box && box.bottom > top + 24 && box.top < view.bottom - 24
       }).map((entry) => entry.slice(0, entry.indexOf(':'))).join(' ')
     }
     if (visible === onScreenRef.current) return

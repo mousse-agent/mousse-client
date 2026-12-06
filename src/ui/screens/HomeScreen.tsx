@@ -523,7 +523,7 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
   } else if (session && bot && session.bots) {
     const botsApi = session.bots
     body = <>
-      {error && <div className="m-content"><Notice>{error}</Notice></div>}
+      {error && <div className="m-content bot-screen__notice"><Notice>{error}</Notice></div>}
       <BotBoundary resetKey={botId} fallback={(retry) => (
         <div className="m-scroll"><div className="m-content"><Notice>{`Couldn't show ${bot.name}'s chat.`}</Notice><Button onClick={retry}>Try again</Button></div></div>
       )}>
