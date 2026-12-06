@@ -125,3 +125,12 @@ function isModelSelection(value: unknown): value is ModelSelection {
   const entry = value as Record<string, unknown>
   return typeof entry.llmProvider === 'string' && typeof entry.model === 'string' && (entry.instanceId === undefined || typeof entry.instanceId === 'string')
 }
+
+/** Voice chat: speaking over a spoken reply cuts it short (off by default, as on the desktop). */
+export function loadVoiceInterrupt(): boolean {
+  return read('mousse.voice.interruptByVoice') === '1'
+}
+
+export function saveVoiceInterrupt(on: boolean): void {
+  write('mousse.voice.interruptByVoice', on ? '1' : null)
+}

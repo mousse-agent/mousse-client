@@ -1,0 +1,197 @@
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { ComputerSpeech } from '../../connection/speech'
+import { loadVoiceInterrupt, saveVoiceInterrupt } from '../lib/composerPrefs'
+import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
+import { ClipPlayer, readAloud } from './readAloud'
+import { SpeechModelSheet } from './SpeechModelSheet'
+import { SpeechWave } from './SpeechWave'
+import { openVoiceMic } from './voiceMic'
+import { VoiceModeController, type VoiceConversation, type VoiceState } from './voiceMode'
+import './speech.css'
+
+const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, interruptByVoice: false }
+const noSubscribe = () => () => undefined
+const offState = () => OFF_STATE
+
+export interface VoiceChat {
+  /** Voice chat can start: the computer offers speech. */
+  available: boolean
+  /** True while voice chat runs (or shows why it stopped): it takes the composer's place. */
+  open: boolean
+  state: VoiceState
+  controller: VoiceModeController | null
+  start(): void
+}
+
+/**
+ * Voice chat for one conversation (a thread or a bot chat). `conversation` is read on every render;
+ * changing `conversationKey` (another thread or bot) ends voice chat, as on the desktop.
+ */
+export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: VoiceConversation, conversationKey: string): VoiceChat {
+  const controller = useMemo(
+    () => speech
+      ? new VoiceModeController({
+          speech,
+          openMic: () => openVoiceMic(speech),
+          createPlayer: (events) => new ClipPlayer(events),
+          interruptByVoice: loadVoiceInterrupt(),
+        })
+      : null,
+    [speech],
+  )
+  const state = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.get ?? offState)
+
+  useEffect(() => { controller?.update(conversation) })
+  useEffect(() => () => controller?.exit(), [controller, conversationKey])
+  // The microphone is let go when the app goes to the background.
+  useEffect(() => {
+    if (!controller) return undefined
+    const onHide = () => { if (document.visibilityState === 'hidden') controller.exit() }
+    document.addEventListener('visibilitychange', onHide)
+    return () => document.removeEventListener('visibilitychange', onHide)
+  }, [controller])
+
+  return {
+    available: !!controller,
+    open: state.phase !== 'off',
+    state,
+    controller,
+    start: () => {
+      if (!controller) return
+      readAloud.stop()
+      void controller.start()
+    },
+  }
+}
+
+const PHASE_TEXT: Record<VoiceState['phase'], string> = {
+  off: '',
+  starting: 'Starting…',
+  listening: 'Listening',
+  transcribing: 'Transcribing…',
+  thinking: 'Thinking…',
+  speaking: 'Speaking',
+  error: 'Voice chat stopped',
+}
+
+function statusText(state: VoiceState): string {
+  if (state.muted && state.phase === 'listening') return 'Muted'
+  return PHASE_TEXT[state.phase]
+}
+
+/** The line under the status: what was heard, what was said, or a hint. */
+function caption(state: VoiceState): string {
+  if (state.phase === 'transcribing') return state.partial
+  if (state.phase === 'listening') return state.muted ? 'Unmute to talk' : state.heard ? 'Pause to send' : 'Say something'
+  if (state.phase === 'thinking' || state.phase === 'speaking') return state.said
+  return ''
+}
+
+/**
+ * The voice bar in the composer's place (the desktop's ComposerVoiceBar): status and wave, Mute,
+ * End and Send now. A tap on the status while the reply speaks stops the voice, never the reply;
+ * Stop reply stops the reply itself.
+ */
+export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: ComputerSpeech }) {
+  const { state, controller } = voice
+  if (!controller) return null
+  const status = statusText(state)
+  const line = caption(state)
+  const working = state.phase === 'thinking' || state.phase === 'speaking'
+  const wave = state.phase === 'listening' && !state.muted ? controller.levels : null
+  const statusBody = (
+    <>
+      <span className="m-voice__indicator" aria-hidden>
+        {state.phase === 'starting' || state.phase === 'transcribing' || state.phase === 'thinking'
+          ? <Loader2 size={16} className="m-speech-spin" />
+          : <SpeechWave levels={wave} />}
+      </span>
+      <span className="m-voice__text">
+        <span className="m-voice__label">{status}</span>
+        {line && <span className="m-voice__caption">{line}</span>}
+      </span>
+    </>
+  )
+
+  return (
+    <div className="m-voice" data-voice-state={state.muted && state.phase === 'listening' ? 'muted' : state.phase} data-heard={state.heard || undefined}>
+      {state.notice && <p className="m-voice__notice" role="status">{state.notice}</p>}
+      {state.phase === 'error' ? (
+        <div className="m-voice__error" role="alert">
+          <p>{state.error}</p>
+          <div className="m-voice__error-actions">
+            <button type="button" onClick={() => void controller.start()}>Retry</button>
+            <button type="button" onClick={controller.exit}>Close</button>
+          </div>
+        </div>
+      ) : (
+        <div className="m-voice__bar">
+          {state.phase === 'speaking' ? (
+            <button type="button" className="m-voice__status" aria-label="Stop the voice" title="Stop the voice" onClick={controller.interrupt}>
+              {statusBody}
+            </button>
+          ) : (
+            <div className="m-voice__status" role="status" aria-label={`Voice chat: ${status}`}>
+              {statusBody}
+            </div>
+          )}
+          <div className="m-voice__actions">
+            {working && (
+              <button type="button" className="m-composer__icon m-voice__stop" aria-label="Stop reply" title="Stop reply" onClick={controller.stopReply}>
+                <Stop size={18} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="m-composer__icon m-voice__mute"
+              aria-label="Mute"
+              aria-pressed={state.muted}
+              title={state.muted ? 'Unmute' : 'Mute'}
+              disabled={state.phase === 'starting'}
+              onClick={controller.toggleMute}
+            >
+              {state.muted ? <MicOff size={18} /> : <Mic size={18} />}
+            </button>
+            <button type="button" className="m-composer__icon m-voice__end" aria-label="End voice chat" title="End voice chat" onClick={controller.exit}>
+              <X size={18} />
+            </button>
+            <button
+              type="button"
+              className="m-composer__action m-voice__send"
+              aria-label="Send now"
+              title="Send now"
+              data-ready={state.heard && state.phase === 'listening' ? '' : undefined}
+              disabled={!(state.phase === 'listening' && state.heard)}
+              onClick={controller.sendNow}
+            >
+              <ArrowUp size={19} />
+            </button>
+          </div>
+        </div>
+      )}
+      {state.phase !== 'error' && (
+        <label className="m-voice__option">
+          <input
+            type="checkbox"
+            checked={state.interruptByVoice}
+            onChange={(event) => {
+              controller.setInterruptByVoice(event.target.checked)
+              saveVoiceInterrupt(event.target.checked)
+            }}
+          />
+          <span>Interrupt by voice</span>
+        </label>
+      )}
+      {speech && state.chooser && (
+        <SpeechModelSheet
+          open
+          kind={state.chooser}
+          speech={speech}
+          continues
+          onClose={controller.closeChooser}
+          onChosen={controller.chosen}
+        />
+      )}
+    </div>
+  )
+}

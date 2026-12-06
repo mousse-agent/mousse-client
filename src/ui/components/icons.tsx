@@ -71,6 +71,8 @@ import GitBranchIcon from '@hugeicons/core-free-icons/GitBranchIcon'
 import MessageMultiple01Icon from '@hugeicons/core-free-icons/MessageMultiple01Icon'
 import Structure01Icon from '@hugeicons/core-free-icons/Structure01Icon'
 import Mic01Icon from '@hugeicons/core-free-icons/Mic01Icon'
+import MicOff01Icon from '@hugeicons/core-free-icons/MicOff01Icon'
+import AudioWave01Icon from '@hugeicons/core-free-icons/AudioWave01Icon'
 import VolumeHighIcon from '@hugeicons/core-free-icons/VolumeHighIcon'
 import Download04Icon from '@hugeicons/core-free-icons/Download04Icon'
 import SquareIcon from '@hugeicons/core-free-icons/SquareIcon'
@@ -184,6 +186,8 @@ export const MessageSquarePlus = /* @__PURE__ */ createIcon('MessageSquarePlus',
 export const MessagesSquare = /* @__PURE__ */ createIcon('MessagesSquare', MessageMultiple01Icon)
 // Voice (dictation and read aloud).
 export const Mic = /* @__PURE__ */ createIcon('Mic', Mic01Icon)
+export const MicOff = /* @__PURE__ */ createIcon('MicOff', MicOff01Icon)
+export const AudioWave = /* @__PURE__ */ createIcon('AudioWave', AudioWave01Icon)
 export const VolumeHigh = /* @__PURE__ */ createIcon('VolumeHigh', VolumeHighIcon)
 export const Download = /* @__PURE__ */ createIcon('Download', Download04Icon)
 export const Square = /* @__PURE__ */ createIcon('Square', SquareIcon)
