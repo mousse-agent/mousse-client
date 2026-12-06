@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, AudioWave, FileText, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Camera, FileText, Image, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { formatDuration, useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -12,6 +12,8 @@ import { loadDraft, saveDraft, type SendMode } from '../lib/composerPrefs'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
 import { ProviderIcon } from './providerIcons'
+import { Sheet } from './Sheet'
+import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { expandQuotes, quotesOfMessage, registerQuote } from '../lib/composerQuotes'
@@ -135,6 +137,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const [dismissedFor, setDismissedFor] = useState<string>()
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  const camera = useRef<HTMLInputElement>(null)
+  const photos = useRef<HTMLInputElement>(null)
+  const [attaching, setAttaching] = useState(false)
   const finePointer = useFinePointer()
   const [focused, setFocused] = useState(false)
   const [foldMotion, setFoldMotion] = useState(false)
@@ -384,6 +389,19 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setError(refusals[0] ?? (picked.length > room ? tooMany : undefined))
   }
 
+  /** Opens a picker from the attach sheet, inside the tap so the system lets it open. */
+  function choose(input: { current: HTMLInputElement | null }) {
+    setAttaching(false)
+    input.current?.click()
+  }
+
+  function onPicked(input: HTMLInputElement) {
+    const picked = [...(input.files ?? [])]
+    input.value = ''
+    if (fileOptions) addAnyFiles(picked)
+    else void addFiles(picked)
+  }
+
   function removeFile(id: string) {
     const gone = files.find((entry) => entry.id === id)
     if (gone) releaseFile(gone)
@@ -510,7 +528,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           {!controls && (
             <>
               {fileOptions && (
-                <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} onClick={() => picker.current?.click()}>
+                <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                   <Paperclip size={18} />
                 </button>
               )}
@@ -538,7 +556,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             </div>
             <div className="m-composer__tools">
               {controls.usage && !isPlanless(controls.providerId) && <ContextRing usage={controls.usage} onClick={() => setSheet('context')} />}
-              <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} onClick={() => picker.current?.click()}>
+              <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                 <Paperclip size={18} />
               </button>
               {modeShown && (
@@ -562,23 +580,49 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           </div>
           </div>
         )}
+        {/* Camera opens the camera at once; Photos the picture library; Files any document (a bot chat only). */}
         <input
-          ref={picker}
+          ref={camera}
           type="file"
-          accept={fileOptions ? undefined : 'image/*'}
+          accept="image/*"
+          capture="environment"
+          hidden
+          aria-hidden
+          tabIndex={-1}
+          data-testid="composer-camera-input"
+          onChange={(event) => onPicked(event.target)}
+        />
+        <input
+          ref={photos}
+          type="file"
+          accept="image/*"
           multiple
           hidden
           aria-hidden
           tabIndex={-1}
-          data-testid="composer-file-input"
-          onChange={(event) => {
-            const picked = [...(event.target.files ?? [])]
-            event.target.value = ''
-            if (fileOptions) addAnyFiles(picked)
-            else void addFiles(picked)
-          }}
+          data-testid={fileOptions ? 'composer-photo-input' : 'composer-file-input'}
+          onChange={(event) => onPicked(event.target)}
         />
+        {fileOptions && (
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            aria-hidden
+            tabIndex={-1}
+            data-testid="composer-file-input"
+            onChange={(event) => onPicked(event.target)}
+          />
+        )}
       </form>
+      <Sheet open={attaching} title="Attach" onClose={() => setAttaching(false)}>
+        <div className="m-list">
+          {!finePointer && <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Camera" detail="Take a photo" onClick={() => choose(camera)} />}
+          <ListRow leading={<span className="m-row__icon"><Image /></span>} title="Photos" detail="Choose from your library" onClick={() => choose(photos)} />
+          {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
+        </div>
+      </Sheet>
       {speech && (
         <SpeechModelSheet
           open={dictation.chooser.open}

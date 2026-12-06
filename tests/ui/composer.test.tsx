@@ -90,6 +90,26 @@ describe('composer controls', () => {
     expect(screen.queryByRole('button', { name: 'Remove shot.png' })).not.toBeInTheDocument()
   })
 
+  it('attaches from a Camera or Photos sheet, and the camera takes a picture at once', async () => {
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Attach images' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Attach' })
+    // A thread takes pictures only: no Files row.
+    expect(within(sheet).getAllByRole('button').map((row) => row.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Camera'), expect.stringContaining('Photos')]))
+    expect(within(sheet).queryByRole('button', { name: /Files/ })).not.toBeInTheDocument()
+    const camera = screen.getByTestId('composer-camera-input') as HTMLInputElement
+    expect(camera.getAttribute('capture')).toBe('environment')
+    expect(camera.accept).toBe('image/*')
+    let opened = false
+    camera.addEventListener('click', () => { opened = true })
+    fireEvent.click(within(sheet).getByRole('button', { name: /Camera/ }))
+    expect(opened).toBe(true)
+    expect(screen.queryByRole('dialog', { name: 'Attach' })).not.toBeInTheDocument()
+    const jpg = new File([new Uint8Array([255, 216, 255, 1])], 'photo.jpg', { type: 'image/jpeg' })
+    fireEvent.change(camera, { target: { files: [jpg] } })
+    expect(await screen.findByRole('button', { name: 'Remove photo.jpg' })).toBeInTheDocument()
+  })
+
   it('lists slash commands and picks a skill for one message', async () => {
     const { session } = await open()
     type('/')
