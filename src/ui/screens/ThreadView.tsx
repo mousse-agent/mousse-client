@@ -8,7 +8,7 @@ import { ThreadComposer } from '../components/ThreadComposer'
 import { QueuedMessages } from '../components/QueuedMessages'
 import { MousseLogoOutline } from '../components/MousseLogoOutline'
 import { Button, Notice, Spinner } from '../components/primitives'
-import { SpeechProvider } from '../speech/readAloud'
+import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
 
@@ -188,6 +188,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
       </div>
       <div className="m-thread__composer">
         {thread.items.length > 0 && <JumpToLatest live={thread.active} shown={away} onClick={jump} />}
+        <ReadAloudBar />
         {thread.error && <Notice>{thread.error}</Notice>}
         {queue.error && <Notice>{queue.error}</Notice>}
         <ThreadComposer session={session} threadId={threadId} thread={thread} queue={queue} addition={addition} computerName={computerName} folded={folded} />

@@ -1,17 +1,19 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { SpeechError, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
-import { Loader2, Stop, VolumeHigh } from '../components/icons'
+import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import './speech.css'
 
 /**
  * Read aloud on the phone, as on the desktop (readAloudStore, ReadAloudButton): one message speaks
  * at a time; the computer voices it with its read aloud model and voice and streams the audio,
- * which plays here clip by clip while the rest is still being made.
+ * which plays here clip by clip while the rest is still being made. Without a computer that offers
+ * speech, the phone's own voice reads it paragraph by paragraph. As in the mobile app, a bar shows
+ * the message being read with pause, resume and stop, and leaving the app pauses it.
  */
 
-export type ReadAloudStatus = 'idle' | 'loading' | 'playing'
+export type ReadAloudStatus = 'idle' | 'loading' | 'playing' | 'paused'
 
 interface PendingRead {
   speech: ComputerSpeech
@@ -22,32 +24,66 @@ interface PendingRead {
 interface ReadAloudState {
   activeKey: string | null
   status: ReadAloudStatus
+  /** The start of the message being read, for the bar. */
+  excerpt: string
   error: { key: string; message: string } | null
   /** The message to read once a model is chosen in the chooser. */
   chooser: PendingRead | null
 }
 
 const ERROR_VISIBLE_MS = 6000
+const EXCERPT_LENGTH = 80
+
+interface PlayerEvents {
+  playing(): void
+  done(): void
+  failed(error: Error): void
+}
+
+interface Playback {
+  pause(): void
+  resume(): void
+  stop(): void
+}
+
+const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
 
 /** Plays clips in order through audio elements, which keep the pitch when the rate changes. */
-export class ClipPlayer {
+export class ClipPlayer implements Playback {
   private readonly queue: SpeechClip[] = []
   private current: { audio: HTMLAudioElement; url: string } | null = null
   private finished = false
   private stopped = false
+  private paused = false
 
-  constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
+  constructor(private readonly events: PlayerEvents) {}
 
   push(clip: SpeechClip): void {
     if (this.stopped) return
     this.queue.push(clip)
-    if (!this.current) this.next()
+    if (!this.current && !this.paused) this.next()
   }
 
   /** No more clips will come; ends once the last one has played. */
   end(): void {
     this.finished = true
-    if (!this.current && this.queue.length === 0 && !this.stopped) this.events.done()
+    if (!this.current && this.queue.length === 0 && !this.stopped && !this.paused) this.events.done()
+  }
+
+  /** Holds the clip playing where it is; clips still coming wait. */
+  pause(): void {
+    if (this.stopped || this.paused) return
+    this.paused = true
+    this.current?.audio.pause()
+  }
+
+  resume(): void {
+    if (this.stopped || !this.paused) return
+    this.paused = false
+    const current = this.current
+    if (!current) return this.next()
+    const audio = current.audio
+    audio.play().catch((error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) })
   }
 
   stop(): void {
@@ -86,7 +122,7 @@ export class ClipPlayer {
       .then(() => audio.play())
       .then(
         () => { if (this.current?.audio === audio) this.events.playing() },
-        (error: unknown) => { if (this.current?.audio === audio) this.fail(error instanceof Error ? error : new Error(String(error))) },
+        (error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) },
       )
   }
 
@@ -96,10 +132,86 @@ export class ClipPlayer {
   }
 }
 
+/** Markdown as words to speak, without code, link addresses or formatting marks. */
+export function plainText(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_>~|-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** The message's paragraphs as plain text: what the phone's voice speaks, and resumes from. */
+export function paragraphs(markdown: string): string[] {
+  return markdown.replace(/```[\s\S]*?```/g, '\n\n').split(/\n\s*\n/).map(plainText).filter(Boolean)
+}
+
+export const canSpeakOnDevice = (): boolean =>
+  typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
+
+/**
+ * Speaks paragraphs with the phone's voice. Pausing cancels the paragraph being spoken and resuming
+ * starts it again, as the mobile app does on Android, where speechSynthesis.pause is unreliable.
+ */
+export class DevicePlayer implements Playback {
+  private index = 0
+  private generation = 0
+  private stopped = false
+
+  constructor(private readonly parts: string[], private readonly events: PlayerEvents) {}
+
+  play(): void {
+    if (this.stopped) return
+    const generation = ++this.generation
+    const synth = window.speechSynthesis
+    synth.cancel()
+    const text = this.parts[this.index]
+    if (text === undefined) {
+      this.stopped = true
+      this.events.done()
+      return
+    }
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.onstart = () => { if (generation === this.generation) this.events.playing() }
+    utterance.onend = () => {
+      if (generation !== this.generation || this.stopped) return
+      this.index += 1
+      this.play()
+    }
+    utterance.onerror = (event) => {
+      if (generation !== this.generation || this.stopped) return
+      if (event.error === 'interrupted' || event.error === 'canceled') return
+      this.stop()
+      this.events.failed(new Error('The phone could not read this message aloud.'))
+    }
+    synth.speak(utterance)
+  }
+
+  pause(): void {
+    if (this.stopped) return
+    this.generation += 1
+    window.speechSynthesis.cancel()
+  }
+
+  resume(): void {
+    this.play()
+  }
+
+  stop(): void {
+    if (this.stopped) return
+    this.stopped = true
+    this.generation += 1
+    window.speechSynthesis.cancel()
+  }
+}
+
 class ReadAloudStore {
-  private state: ReadAloudState = { activeKey: null, status: 'idle', error: null, chooser: null }
+  private state: ReadAloudState = { activeKey: null, status: 'idle', excerpt: '', error: null, chooser: null }
   private readonly listeners = new Set<() => void>()
-  private session: { id: number; controller: AbortController; player: ClipPlayer } | null = null
+  private session: { id: number; controller: AbortController; player: Playback } | null = null
   private lastId = 0
   private errorTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -124,13 +236,29 @@ class ReadAloudStore {
     }, ERROR_VISIBLE_MS)
   }
 
-  /** Starts reading the message, or stops it when it is the one speaking. */
-  toggle(speech: ComputerSpeech, key: string, text: string): void {
+  /**
+   * Starts reading the message, or stops it when it is the one speaking. Without `speech` the
+   * phone's own voice reads it.
+   */
+  toggle(speech: ComputerSpeech | undefined, key: string, text: string): void {
     if (this.state.activeKey === key && this.state.status !== 'idle') {
       this.stop()
       return
     }
-    this.start({ speech, key, text })
+    if (speech) this.start({ speech, key, text })
+    else this.startOnDevice(key, text)
+  }
+
+  pause = (): void => {
+    if (!this.session || (this.state.status !== 'playing' && this.state.status !== 'loading')) return
+    this.session.player.pause()
+    this.set({ status: 'paused' })
+  }
+
+  resume = (): void => {
+    if (!this.session || this.state.status !== 'paused') return
+    this.set({ status: 'playing' })
+    this.session.player.resume()
   }
 
   stop = (): void => {
@@ -138,7 +266,7 @@ class ReadAloudStore {
     this.session = null
     current?.controller.abort()
     current?.player.stop()
-    if (this.state.activeKey !== null || this.state.status !== 'idle') this.set({ activeKey: null, status: 'idle' })
+    if (this.state.activeKey !== null || this.state.status !== 'idle') this.set({ activeKey: null, status: 'idle', excerpt: '' })
   }
 
   closeChooser = (): void => this.set({ chooser: null })
@@ -150,7 +278,8 @@ class ReadAloudStore {
     if (pending) this.start(pending)
   }
 
-  private start(read: PendingRead): void {
+  /** Begins a read; its player's events reach the store only while it is the current read. */
+  private begin(key: string, text: string) {
     this.stop()
     const id = ++this.lastId
     const controller = new AbortController()
@@ -158,20 +287,37 @@ class ReadAloudStore {
     const finish = (): void => {
       if (!mine()) return
       this.session = null
-      this.set({ activeKey: null, status: 'idle' })
+      this.set({ activeKey: null, status: 'idle', excerpt: '' })
     }
-    const player = new ClipPlayer({
-      playing: () => { if (mine() && this.state.status !== 'playing') this.set({ status: 'playing' }) },
+    const excerpt = plainText(text)
+    this.set({ activeKey: key, status: 'loading', excerpt: excerpt.length > EXCERPT_LENGTH ? `${excerpt.slice(0, EXCERPT_LENGTH).trimEnd()}…` : excerpt, error: null })
+    const events: PlayerEvents = {
+      playing: () => { if (mine() && this.state.status === 'loading') this.set({ status: 'playing' }) },
       done: finish,
       failed: (error) => {
         if (!mine()) return
         controller.abort()
         finish()
-        this.showError(read.key, errorMessage(error))
+        this.showError(key, errorMessage(error))
       },
-    })
+    }
+    return { id, controller, mine, finish, events }
+  }
+
+  private startOnDevice(key: string, text: string): void {
+    if (!canSpeakOnDevice()) return
+    const parts = paragraphs(text)
+    if (parts.length === 0) return
+    const { id, controller, events } = this.begin(key, text)
+    const player = new DevicePlayer(parts, events)
     this.session = { id, controller, player }
-    this.set({ activeKey: read.key, status: 'loading', error: null })
+    player.play()
+  }
+
+  private start(read: PendingRead): void {
+    const { id, controller, mine, finish, events } = this.begin(read.key, read.text)
+    const player = new ClipPlayer(events)
+    this.session = { id, controller, player }
     read.speech.speak(read.text, { onClip: (clip) => { if (mine()) player.push(clip) }, signal: controller.signal }).then(
       () => { if (mine()) player.end() },
       (error: unknown) => {
@@ -204,11 +350,16 @@ export function useComputerSpeech(): ComputerSpeech | undefined {
 
 /**
  * Gives a thread's messages the computer's read aloud, and hosts its first-use chooser. Leaving
- * the thread stops reading.
+ * the thread stops reading; leaving the app pauses it.
  */
 export function SpeechProvider({ speech, children }: { speech?: ComputerSpeech; children: ReactNode }) {
   const state = useReadAloud()
   useEffect(() => () => readAloud.stop(), [speech])
+  useEffect(() => {
+    const onVisibility = () => { if (document.visibilityState === 'hidden') readAloud.pause() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
   return (
     <SpeechContext.Provider value={speech}>
       {children}
@@ -227,52 +378,63 @@ export function SpeechProvider({ speech, children }: { speech?: ComputerSpeech; 
 }
 
 /**
- * The desktop's message read aloud button: speaker to start, spinner while loading, stop while
- * playing. `toolbar` styles it as one of the timeline's message actions.
+ * The message read aloud button: speaker to start, spinner while loading, stop while playing or
+ * paused. Uses the computer's voice when it offers one, else the phone's. `toolbar` styles it as
+ * one of the timeline's message actions.
  */
 export function ReadAloudButton({ speechKey, text, toolbar = false }: { speechKey: string; text: string; toolbar?: boolean }) {
   const speech = useContext(SpeechContext)
   const state = useReadAloud()
-  if (!speech) return null
+  if (!speech && !canSpeakOnDevice()) return null
   const status = state.activeKey === speechKey ? state.status : 'idle'
   const error = state.error?.key === speechKey ? state.error.message : null
   const active = status !== 'idle'
   const label = active ? 'Stop reading' : 'Read aloud'
-  const icon = status === 'loading' ? <Loader2 size={toolbar ? 14 : 15} className="m-speech-spin" /> : status === 'playing' ? <Stop size={toolbar ? 14 : 15} /> : <VolumeHigh size={toolbar ? 14 : 15} />
-  if (toolbar) {
-    return (
-      <>
-        <button
-          type="button"
-          className="m-tl-action"
-          aria-label={label}
-          title={status === 'loading' ? 'Loading voice, tap to stop' : label}
-          aria-busy={status === 'loading' || undefined}
-          data-read-aloud={status}
-          data-pinned={active || undefined}
-          onClick={() => readAloud.toggle(speech, speechKey, text)}
-        >
-          {icon}
-        </button>
-        {error && <span className="m-read-aloud__error" role="alert">{error}</span>}
-      </>
-    )
-  }
+  const size = toolbar ? 14 : 15
+  const icon = status === 'loading' ? <Loader2 size={size} className="m-speech-spin" /> : active ? <Stop size={size} /> : <VolumeHigh size={size} />
+  const button = (
+    <button
+      type="button"
+      className={toolbar ? 'm-tl-action' : 'm-read-aloud__button'}
+      aria-label={label}
+      title={status === 'loading' ? 'Loading voice, tap to stop' : label}
+      aria-busy={status === 'loading' || undefined}
+      data-read-aloud={status}
+      {...(toolbar ? { 'data-pinned': active || undefined } : { 'data-active': active || error ? '' : undefined })}
+      onClick={() => readAloud.toggle(speech, speechKey, text)}
+    >
+      {icon}
+    </button>
+  )
+  const alert = error && <span className="m-read-aloud__error" role="alert">{error}</span>
+  if (toolbar) return <>{button}{alert}</>
+  return <div className="m-read-aloud">{button}{alert}</div>
+}
+
+/**
+ * The mobile app's read aloud bar (ReadAloudBar): while a message is read, shows which one with
+ * pause or resume and stop, above the composer.
+ */
+export function ReadAloudBar() {
+  const state = useReadAloud()
+  if (state.activeKey === null || state.status === 'idle') return null
+  const paused = state.status === 'paused'
+  const loading = state.status === 'loading'
   return (
-    <div className="m-read-aloud">
-      <button
-        type="button"
-        className="m-read-aloud__button"
-        aria-label={label}
-        title={status === 'loading' ? 'Loading voice, tap to stop' : label}
-        aria-busy={status === 'loading' || undefined}
-        data-read-aloud={status}
-        data-active={active || error ? '' : undefined}
-        onClick={() => readAloud.toggle(speech, speechKey, text)}
-      >
-        {icon}
+    <div className="m-read-aloud-bar" role="region" aria-label="Read aloud">
+      <span className="m-read-aloud-bar__icon" aria-hidden>
+        {loading ? <Loader2 size={15} className="m-speech-spin" /> : <VolumeHigh size={15} />}
+      </span>
+      <span className="m-read-aloud-bar__text">
+        <span className="m-read-aloud-bar__status" role="status">{loading ? 'Loading voice' : paused ? 'Paused' : 'Reading aloud'}</span>
+        <span className="m-read-aloud-bar__excerpt">{state.excerpt}</span>
+      </span>
+      <button type="button" className="m-read-aloud-bar__button" aria-label={paused ? 'Resume reading' : 'Pause reading'} onClick={paused ? readAloud.resume : readAloud.pause}>
+        {paused ? <Play size={16} /> : <Pause size={16} />}
       </button>
-      {error && <span className="m-read-aloud__error" role="alert">{error}</span>}
+      <button type="button" className="m-read-aloud-bar__button" aria-label="Stop reading" onClick={readAloud.stop}>
+        <Stop size={16} />
+      </button>
     </div>
   )
 }
