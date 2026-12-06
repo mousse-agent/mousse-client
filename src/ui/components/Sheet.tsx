@@ -16,9 +16,15 @@ export interface SheetProps {
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** Reached by Tab: not taken out of the order, and not hidden or inert itself or through a parent. */
+function tabbable(item: HTMLElement): boolean {
+  if (item.tabIndex < 0 || item.closest('[hidden], [inert]')) return false
+  return typeof item.checkVisibility === 'function' ? item.checkVisibility() : true
+}
+
 /** Keeps Tab and Shift+Tab inside the open sheet, wrapping at either end. */
 function containTab(panel: HTMLElement, event: KeyboardEvent): void {
-  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((item) => !item.closest('[inert]') && !item.hidden)
+  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(tabbable)
   if (!items.length) { event.preventDefault(); panel.focus(); return }
   const first = items[0]
   const last = items[items.length - 1]

@@ -407,13 +407,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (fileOptions) addAnyFiles(picked)
     else void addFiles(picked)
   }
+  // A native pick ends after later renders: it adds through the latest counts, not the ones it started with.
+  const takeLatest = useRef(take)
+  takeLatest.current = take
 
   /** In the app: the camera, or the iOS photo library, through the camera plugin rather than the system's chooser. */
   function fromNative(source: 'camera' | 'library') {
     setAttaching(false)
     const room = fileOptions ? fileOptions.max - files.length : MAX_IMAGES - images.length
     const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(Math.max(1, room))
-    picking.then(take, (error: unknown) => {
+    picking.then((picked) => takeLatest.current(picked), (error: unknown) => {
       if (!photoCancelled(error)) setError(error instanceof Error ? error.message : 'The photo could not be read.')
     })
   }

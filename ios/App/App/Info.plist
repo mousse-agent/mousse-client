@@ -40,6 +40,8 @@
 	<string>Scan a Mousse Desktop connection QR code, and take photos to send in a message.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose photos to send in a message.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Mousse does not save photos to your library; the camera asks for this reason all the same.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dictate messages; your computer turns the recording into text.</string>
 	<key>UIMainStoryboardFile</key>

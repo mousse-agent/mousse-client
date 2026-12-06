@@ -51,7 +51,7 @@ describe('attach sheet in the app', () => {
 
 describe('sheet focus', () => {
   it('wraps Tab and Shift+Tab inside the open sheet', () => {
-    render(<><button>Outside</button><Sheet open title="Attach" onClose={() => undefined}><button>First row</button><button>Last row</button></Sheet></>)
+    render(<><button>Outside</button><Sheet open title="Attach" onClose={() => undefined}><button>First row</button><button>Last row</button><input type="file" hidden tabIndex={-1} /><div hidden><button>Folded</button></div><button tabIndex={-1}>Skipped</button></Sheet></>)
     const close = screen.getByRole('button', { name: 'Close' })
     const last = screen.getByRole('button', { name: 'Last row' })
     last.focus()
