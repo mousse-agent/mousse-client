@@ -179,9 +179,10 @@ export function useMessageRow(id: string): MessageRowProps {
       timer = setTimeout(() => {
         timer = undefined
         start = undefined
+        // Held on a control (Copy, Read aloud, a link): its own tap still works, and nothing is selected.
+        if ((target as Element | null)?.closest?.('button, a, input, textarea, select')) return
         swallowClick = true
         window.getSelection()?.removeAllRanges()
-        if ((target as Element | null)?.closest?.('button, a, input, textarea, select')) return
         navigator.vibrate?.(10)
         latest.current.context?.selection.toggle(latest.current.id)
       }, LONG_PRESS_MS)

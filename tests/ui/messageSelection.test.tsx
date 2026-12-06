@@ -269,3 +269,33 @@ describe('selectable timeline items', () => {
     expect(selectableItem({ ...base, id: 'h', role: 'user', text: '  ' })).toBe(false)
   })
 })
+
+describe('message selection: CodeRabbit fixes', () => {
+  it('a long press on a control keeps the control’s tap and selects nothing', async () => {
+    vi.useFakeTimers()
+    renderThread()
+    const copy = within(row('u1')).getByRole('button', { name: 'Copy' })
+    fireEvent.touchStart(copy, { touches: [{ identifier: 0, clientX: 300, clientY: 50 }] })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    fireEvent.touchEnd(copy, { touches: [], changedTouches: [{ identifier: 0 }] })
+    fireEvent.click(copy)
+    vi.useRealTimers()
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+    await waitFor(() => expect(written).toEqual(['Fix the relay']))
+  })
+
+  it('replies to a selected message whose row is folded away', () => {
+    const quotes: ComposerQuoteDetail[] = []
+    const listen = (event: Event) => quotes.push((event as CustomEvent<ComposerQuoteDetail>).detail)
+    window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
+    try {
+      renderThread()
+      fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
+      row('a1').remove()
+      fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Reply' }))
+      expect(quotes).toEqual([{ target: screen.getByRole('textbox', { name: 'Message' }), quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1' } }])
+    } finally {
+      window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
+    }
+  })
+})

@@ -613,9 +613,10 @@ export function selectableItem(item: ChatItem): boolean {
 }
 
 /** Puts a whole message in its conversation's composer as a reply quote (the swipe and the selection bar's Reply). */
-function quoteWholeMessage(id: string, text: string): void {
-  const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
-  const target = row && composerFor(row)
+function quoteWholeMessage(id: string, text: string, timeline: Element | null): void {
+  // A message folded behind its turn's "Worked for" line has no row: the timeline finds the same composer.
+  const from = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`) ?? timeline
+  const target = from && composerFor(from)
   const quote = quoteTextOf(text)
   if (!target || !quote) return
   const detail: ComposerQuoteDetail = { target, quote: { text: quote, sourceId: id } }
@@ -644,7 +645,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   const eligible = useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items])
   const selection = useMessageSelection(selectionKey, eligible)
   const textOf = useCallback((id: string) => items.find((item) => item.id === id)?.text ?? '', [items])
-  const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id)), [textOf])
+  const timelineRef = useRef<HTMLDivElement>(null)
+  const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
   const picked = useMemo<SelectedMessage[]>(
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
@@ -660,7 +662,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     <TimelineActionsContext.Provider value={actions}>
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
-      <div className="m-tl" data-testid="timeline">
+      <div ref={timelineRef} className="m-tl" data-testid="timeline">
         {turns.map((turn, index) => {
           const last = index === turns.length - 1
           return (
@@ -697,7 +699,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} />
         ))}
       </div>
-      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text)} />
+      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)} />
       </ImageGalleryContext.Provider>
       </MessageSelectionContext.Provider>
     </TimelineActionsContext.Provider>
