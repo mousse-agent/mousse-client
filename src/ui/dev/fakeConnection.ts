@@ -211,8 +211,8 @@ export class FakeSession implements ComputerSession {
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean }> = []
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true }) {
-    this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists())
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: true }) {
+    this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId))
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -740,7 +740,7 @@ export class FakeThreadMenu implements ThreadActions {
   private readonly expiry = new Map<string, { expiresAt: string; stopsRun: boolean }>()
   private titles = 0
 
-  constructor(private readonly threads: ThreadSummary[], private readonly supported: ThreadActionSupport, private readonly latencyMs: number, private readonly changed: () => void) {}
+  constructor(private readonly threads: ThreadSummary[], private readonly supported: ThreadActionSupport, private readonly latencyMs: number, private readonly changed: () => void, private readonly seen: (threadId: string) => void = () => undefined) {}
 
   support(): Promise<ThreadActionSupport> {
     return Promise.resolve({ ...this.supported })
@@ -791,5 +791,10 @@ export class FakeThreadMenu implements ThreadActions {
       if (expiresAt) this.expiry.set(threadId, { expiresAt, stopsRun })
       else this.expiry.delete(threadId)
     })
+  }
+
+  markSeen(threadId: string): Promise<void> {
+    if (!this.supported.markSeen) return Promise.reject(new Error('unknown_method'))
+    return this.change('threads.markSeen', threadId, undefined, () => this.seen(threadId))
   }
 }

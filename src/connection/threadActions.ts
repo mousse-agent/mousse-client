@@ -7,6 +7,8 @@
 export interface ThreadActionSupport {
   regenerateTitle: boolean
   expiry: boolean
+  /** `threads.markSeen`: clears a thread's Done, as opening it on the desktop does. */
+  markSeen: boolean
 }
 
 export interface ThreadActions {
@@ -20,6 +22,8 @@ export interface ThreadActions {
   regenerateTitle(threadId: string): Promise<void>
   /** When the thread deletes itself (an ISO time), or null to keep it. `stopsRun` stops a running turn at that time. */
   setExpiry(threadId: string, expiresAt: string | null, stopsRun: boolean): Promise<void>
+  /** Marks the thread seen, which clears its Done (unread) on every device. Only where `support().markSeen`. */
+  markSeen(threadId: string): Promise<void>
 }
 
 /** The longest name the computer accepts. */
@@ -30,7 +34,7 @@ type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const NONE: ThreadActionSupport = { regenerateTitle: false, expiry: false }
+const NONE: ThreadActionSupport = { regenerateTitle: false, expiry: false, markSeen: false }
 
 /** A failed menu action in plain words. The computer's own words stay there: only a code crosses the wire. */
 export function plainThreadError(error: unknown): Error {
@@ -65,7 +69,7 @@ export class SessionThreadActions implements ThreadActions {
     this.supported ??= this.rpc('net.info', {}).then(
       (value) => {
         const methods = isObject(value) && Array.isArray(value.remote) ? new Set(value.remote.filter((entry) => typeof entry === 'string')) : undefined
-        return methods ? { regenerateTitle: methods.has('threads.regenerateTitle'), expiry: methods.has('threads.setExpiry') } : NONE
+        return methods ? { regenerateTitle: methods.has('threads.regenerateTitle'), expiry: methods.has('threads.setExpiry'), markSeen: methods.has('threads.markSeen') } : NONE
       },
       // A computer from before net.info refuses it: it has neither.
       () => NONE,
@@ -104,5 +108,9 @@ export class SessionThreadActions implements ThreadActions {
 
   setExpiry(threadId: string, expiresAt: string | null, stopsRun: boolean): Promise<void> {
     return this.call('threads.setExpiry', { threadId, expiresAt, ...(expiresAt && stopsRun ? { stopsRun: true } : {}) })
+  }
+
+  markSeen(threadId: string): Promise<void> {
+    return this.call('threads.markSeen', { threadId })
   }
 }

@@ -59,6 +59,15 @@ export function saveLastProject(nodeId: string, projectId: string): void {
   write(`mousse.newThread.project.${nodeId}`, projectId)
 }
 
+/** The computer a new thread in a project of this name last started on, for projects found on several computers. */
+export function loadProjectComputer(groupKey: string): string | undefined {
+  return read(`mousse.newThread.projectComputer.${groupKey}`) ?? undefined
+}
+
+export function saveProjectComputer(groupKey: string, nodeId: string): void {
+  if (groupKey) write(`mousse.newThread.projectComputer.${groupKey}`, nodeId)
+}
+
 /** What the composer's send does while a reply runs: queue the message, or steer it into the reply. */
 export type SendMode = 'queue' | 'steer'
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Computer, ComposerOptions, ComputerSession, ModelSelection } from '../../connection/types'
-import { useComputer, useComputers } from '../hooks/connection'
+import { useComputer, useComputers, useComputerViews } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
@@ -10,14 +10,18 @@ import { EmptyState } from '../components/EmptyState'
 import { Check, ChevronDown, ChevronLeft, Folder, GitBranch, Monitor } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject } from '../lib/composerPrefs'
-import { defaultComputer, defaultProject, offersModel, sortedProjects, threadComputers } from '../lib/newThread'
+import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer } from '../lib/composerPrefs'
+import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, sortedProjects, threadComputers, type ProjectGroup } from '../lib/newThread'
 
 /**
  * A new thread, like the desktop's start page: the outline logo and "What should we build?" over the
  * composer, which carries the workspace strip (project, computer, worktree) as a tab on its top edge.
  * The computer starts as the one last used; sending creates the thread on it and opens it. Like the
  * desktop, a project's new thread starts with the model and checkout last picked for one there.
+ *
+ * The project comes first: the project list holds every computer's projects, those of the same name as one
+ * choice, and picking one moves to the computer last used for it (else this one, else one online). The
+ * computer list then says which computers have the project.
  */
 export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: { nodeId?: string; projectId?: string }) {
   const router = useRouter()
@@ -25,6 +29,42 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   const usable = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
   const [nodeId, setNodeId] = useState<string | undefined>(() => askedNode ?? defaultComputer(computers.data ?? [], loadLastComputer())?.nodeId)
   const [picking, setPicking] = useState(false)
+  const [pickingProject, setPickingProject] = useState(false)
+  // The project the body should start on, for the computer it names; `pick` remounts the body for a new choice.
+  const [asked, setAsked] = useState<{ nodeId?: string; projectId?: string; pick: number }>(() => ({ nodeId: askedNode, projectId: askedProject, pick: 0 }))
+  // The project the body shows now ('' for none), to carry it to another computer.
+  const [current, setCurrent] = useState<{ nodeId: string; projectId: string; name?: string }>()
+
+  const entries = useMemo(() => usable.map((entry) => ({ nodeId: entry.nodeId, connect: entry.online })), [usable])
+  const views = useComputerViews(entries)
+  const groups = useMemo(
+    () => projectGroups(usable.flatMap((entry) => {
+      const projects = views.get(entry.nodeId)?.lists?.projects
+      return projects ? [{ nodeId: entry.nodeId, projects }] : []
+    })),
+    [usable, views],
+  )
+  const online = useMemo(() => new Set(usable.filter((entry) => entry.online).map((entry) => entry.nodeId)), [usable])
+  const nameOf = (id: string) => usable.find((entry) => entry.nodeId === id)?.name ?? 'Computer'
+  const currentGroup = current?.name ? groups.find((group) => group.key === projectGroupKey(current.name!)) : undefined
+
+  const choose = (next: string, projectId?: string) => {
+    setNodeId(next)
+    setAsked((value) => ({ nodeId: next, ...(projectId !== undefined ? { projectId } : {}), pick: value.pick + 1 }))
+  }
+  const pickGroup = (group: ProjectGroup | undefined) => {
+    setPickingProject(false)
+    if (!group) { if (nodeId) choose(nodeId, ''); return }
+    const place = placeFor(group, { lastUsed: loadProjectComputer(group.key), current: nodeId, online })
+    if (place) choose(place.nodeId, place.projectId)
+  }
+  // Another computer keeps the project when it has one of the same name.
+  const pickComputer = (next: string) => {
+    setPicking(false)
+    if (next === nodeId) return
+    const place = currentGroup?.places.find((entry) => entry.nodeId === next)
+    choose(next, place ? place.projectId : current?.projectId === '' ? '' : undefined)
+  }
 
   // The list may arrive after the screen opened.
   useEffect(() => {
@@ -39,10 +79,12 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
       <TopBar leading={back} title="New thread" />
       {computer ? (
         <NewThreadBody
-          key={computer.nodeId}
+          key={`${computer.nodeId}#${asked.pick}`}
           computer={computer}
-          askedProject={computer.nodeId === askedNode ? askedProject : undefined}
+          askedProject={computer.nodeId === asked.nodeId ? asked.projectId : undefined}
           onPickComputer={() => setPicking(true)}
+          onPickProject={() => setPickingProject(true)}
+          onChosen={setCurrent}
         />
       ) : (
         <div className="m-scroll"><div className="m-content">
@@ -51,47 +93,81 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
       )}
       <Sheet open={picking} title="Run on" onClose={() => setPicking(false)}>
         <div className="m-list">
-          {usable.map((entry) => (
-            <ListRow
-              key={entry.nodeId}
-              leading={<span className="m-row__icon"><Monitor /><StatusDot state={entry.online ? 'online' : 'offline'} /></span>}
-              title={entry.name}
-              detail={entry.online ? 'Online' : 'Offline'}
-              trailing={entry.nodeId === nodeId ? <Check size={18} /> : undefined}
-              onClick={() => { setNodeId(entry.nodeId); setPicking(false) }}
-            />
-          ))}
+          {usable.map((entry) => {
+            const has = currentGroup ? currentGroup.places.some((place) => place.nodeId === entry.nodeId) : undefined
+            const state = entry.online ? 'Online' : 'Offline'
+            return (
+              <ListRow
+                key={entry.nodeId}
+                leading={<span className="m-row__icon"><Monitor /><StatusDot state={entry.online ? 'online' : 'offline'} /></span>}
+                title={entry.name}
+                detail={has === undefined ? state : has ? `${state} · Has ${currentGroup!.name}` : `${state} · No ${currentGroup!.name} here`}
+                trailing={entry.nodeId === nodeId ? <Check size={18} /> : undefined}
+                onClick={() => pickComputer(entry.nodeId)}
+              />
+            )
+          })}
+        </div>
+      </Sheet>
+      <Sheet open={pickingProject} title="Project" onClose={() => setPickingProject(false)}>
+        <div className="m-list">
+          <ListRow
+            leading={<Folder />}
+            title="No project"
+            detail={computer ? `On ${computer.name}` : undefined}
+            trailing={current?.projectId === '' ? <Check size={18} /> : undefined}
+            onClick={() => pickGroup(undefined)}
+          />
+          {groups.map((group) => {
+            const chosen = !!currentGroup && currentGroup.key === group.key
+            const where = group.places.map((place) => nameOf(place.nodeId)).join(', ')
+            const path = group.places.length === 1 && usable.length === 1
+              ? views.get(group.places[0]!.nodeId)?.lists?.projects.find((project) => project.id === group.places[0]!.projectId)?.path
+              : undefined
+            return (
+              <ListRow
+                key={group.key}
+                leading={<Folder />}
+                title={group.name}
+                detail={path ?? where}
+                trailing={chosen ? <Check size={18} /> : undefined}
+                onClick={() => pickGroup(group)}
+              />
+            )
+          })}
+          {!groups.length && <p className="m-sb-empty">Projects show here once your computers list them.</p>}
         </div>
       </Sheet>
     </main>
   )
 }
 
-function NewThreadBody({ computer, askedProject, onPickComputer }: { computer: Computer; askedProject?: string; onPickComputer(): void }) {
+function NewThreadBody({ computer, askedProject, onPickComputer, onPickProject, onChosen }: {
+  computer: Computer
+  askedProject?: string
+  onPickComputer(): void
+  onPickProject(): void
+  /** The project shown now, on this computer ('' for none). */
+  onChosen(choice: { nodeId: string; projectId: string; name?: string }): void
+}) {
   const router = useRouter()
   const { lists, session, link, error: linkError } = useComputer(computer.nodeId)
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
-  const [projectId, setProjectId] = useState<string>()
   const [worktreePick, setWorktreePick] = useState<boolean>()
-  const [picking, setPicking] = useState(false)
   const [error, setError] = useState<string>()
 
   // Until the user picks one: the project asked for, the last used, or the computer's first.
-  const chosen = projectId ?? (lists ? defaultProject(projects, askedProject, loadLastProject(computer.nodeId)) : askedProject ?? '')
+  const chosen = lists ? defaultProject(projects, askedProject, loadLastProject(computer.nodeId)) : askedProject ?? ''
   // What this project's last new thread started with. Picking another project drops the picks made for this one.
   const remembered = useMemo(() => loadProjectChoice(computer.nodeId, chosen), [computer.nodeId, chosen])
   const composer = useNewThreadControls(session, computer.name, remembered.model)
-  const pickProject = (id: string) => {
-    if (id !== chosen) {
-      setWorktreePick(undefined)
-      composer.clearPick()
-    }
-    setProjectId(id)
-    setPicking(false)
-  }
   const worktree = !!chosen && (worktreePick ?? remembered.worktree ?? false)
   const project = projects.find((entry) => entry.id === chosen)
   const projectLabel = project?.name ?? (chosen && !lists ? 'Project' : 'No project')
+  const projectName = project?.name
+  useEffect(() => {
+    if (lists) onChosen({ nodeId: computer.nodeId, projectId: chosen, ...(projectName ? { name: projectName } : {}) })
+  }, [lists, onChosen, computer.nodeId, chosen, projectName])
 
   const send = async (text: string, extras: SendExtras): Promise<boolean> => {
     if (!session) return false
@@ -100,6 +176,7 @@ function NewThreadBody({ computer, askedProject, onPickComputer }: { computer: C
       const created = await session.createThread({ projectId: chosen, ...(worktree ? { worktreeEnabled: true } : {}) })
       saveLastComputer(computer.nodeId)
       saveLastProject(computer.nodeId, chosen)
+      if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
       rememberProjectChoice(computer.nodeId, chosen, { worktree, ...(composer.userPick ? { model: composer.userPick } : {}) })
       if (composer.picked) await session.setThreadModel(created.id, composer.picked)
       await session.send(created.id, text, extras)
@@ -132,7 +209,7 @@ function NewThreadBody({ computer, askedProject, onPickComputer }: { computer: C
           )}
           <div className="m-new-thread__composer">
             <div className="m-workspace" role="group" aria-label="New thread workspace">
-              <button type="button" className="m-workspace__item m-workspace__item--project" aria-label={`Project: ${projectLabel}`} aria-haspopup="dialog" disabled={!lists} onClick={() => setPicking(true)}>
+              <button type="button" className="m-workspace__item m-workspace__item--project" aria-label={`Project: ${projectLabel}`} aria-haspopup="dialog" disabled={!lists} onClick={onPickProject}>
                 <Folder size={15} />
                 <span>{projectLabel}</span>
                 <ChevronDown size={12} />
@@ -166,26 +243,6 @@ function NewThreadBody({ computer, askedProject, onPickComputer }: { computer: C
           </div>
         </div>
       </div>
-      <Sheet open={picking} title={`Project on ${computer.name}`} onClose={() => setPicking(false)}>
-        <div className="m-list">
-          <ListRow
-            leading={<Folder />}
-            title="No project"
-            trailing={chosen === '' ? <Check size={18} /> : undefined}
-            onClick={() => pickProject('')}
-          />
-          {projects.map((entry) => (
-            <ListRow
-              key={entry.id}
-              leading={<Folder />}
-              title={entry.name}
-              detail={entry.path}
-              trailing={entry.id === chosen ? <Check size={18} /> : undefined}
-              onClick={() => pickProject(entry.id)}
-            />
-          ))}
-        </div>
-      </Sheet>
     </div>
   )
 }

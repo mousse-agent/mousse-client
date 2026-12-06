@@ -19,6 +19,7 @@ describe('thread menu calls', () => {
     await menu.regenerateTitle('t1')
     await menu.setExpiry('t1', '2026-11-21T10:00:00.000Z', true)
     await menu.setExpiry('t1', null, true)
+    await menu.markSeen('t1')
     expect(rpc.mock.calls.map(([method, params]) => [method, params])).toEqual([
       ['threads.rename', { threadId: 't1', name: 'New name' }],
       ['threads.pin', { threadId: 't1', pinned: true }],
@@ -26,6 +27,7 @@ describe('thread menu calls', () => {
       ['threads.regenerateTitle', { threadId: 't1' }],
       ['threads.setExpiry', { threadId: 't1', expiresAt: '2026-11-21T10:00:00.000Z', stopsRun: true }],
       ['threads.setExpiry', { threadId: 't1', expiresAt: null }],
+      ['threads.markSeen', { threadId: 't1' }],
     ])
     const idems = rpc.mock.calls.map(([, , options]) => options?.idem)
     expect(new Set(idems).size).toBe(idems.length)
@@ -38,16 +40,16 @@ describe('thread menu calls', () => {
   })
 
   it('reads what the computer offers from net.info, once, and an older computer offers no extras', async () => {
-    const current = actions((method) => (method === 'net.info' ? { v: 1, remote: ['threads.rename', 'threads.regenerateTitle', 'threads.setExpiry'] } : {}))
-    expect(await current.menu.support()).toEqual({ regenerateTitle: true, expiry: true })
+    const current = actions((method) => (method === 'net.info' ? { v: 1, remote: ['threads.rename', 'threads.regenerateTitle', 'threads.setExpiry', 'threads.markSeen'] } : {}))
+    expect(await current.menu.support()).toEqual({ regenerateTitle: true, expiry: true, markSeen: true })
     await current.menu.support()
     expect(current.rpc).toHaveBeenCalledTimes(1)
 
     const withoutList = actions(() => ({ v: 1, version: '0.1.2', routed: {} }))
-    expect(await withoutList.menu.support()).toEqual({ regenerateTitle: false, expiry: false })
+    expect(await withoutList.menu.support()).toEqual({ regenerateTitle: false, expiry: false, markSeen: false })
 
     const beforeNetInfo = actions(() => { throw new NetError('forbidden') })
-    expect(await beforeNetInfo.menu.support()).toEqual({ regenerateTitle: false, expiry: false })
+    expect(await beforeNetInfo.menu.support()).toEqual({ regenerateTitle: false, expiry: false, markSeen: false })
   })
 
   it('says why a change failed in plain words', async () => {

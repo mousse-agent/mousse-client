@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest'
+import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
+import { archivePlan, batchTargets, pinPlan, unreadTargets } from '../../src/ui/sidebar/batch'
+import { mergeLists, triageCounts, triageMatches } from '../../src/ui/sidebar/model'
+import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
+
+const thread = (id: string, extra: Partial<ListThread> = {}): ListThread => ({ id, title: id, createdAt: 1, updatedAt: 1, order: 0, pinned: false, settled: false, started: true, ...extra })
+const project = (id: string, name: string, order = 0): ListProject => ({ id, name, order, pinned: false })
+
+function lists(threads: ListThread[], status: ComputerLists['status'] = {}): ComputerLists {
+  return { projects: [], threads, chats: [], bots: [], status, receivedAt: 1 }
+}
+
+describe('triage filters', () => {
+  it('match unread (Done), needs input and working', () => {
+    expect(triageMatches('completed', 'unread')).toBe(true)
+    expect(triageMatches('failed', 'unread')).toBe(false)
+    expect(triageMatches('awaiting_input', 'input')).toBe(true)
+    expect(triageMatches('processing', 'working')).toBe(true)
+    expect(triageMatches(undefined, 'working')).toBe(false)
+    expect(triageMatches(undefined, 'all')).toBe(true)
+    const all = [thread('a'), thread('b'), thread('c')]
+    expect(triageCounts(all, { a: { state: 'completed' }, b: { state: 'processing' } })).toEqual({ all: 3, unread: 1, input: 0, working: 1 })
+  })
+})
+
+describe('batch plans across computers', () => {
+  const merged = mergeLists([
+    { nodeId: 'mac', lists: lists([thread('t1', { pinned: true }), thread('t2'), thread('t3', { settled: true })], { t2: { state: 'processing' } }) },
+    { nodeId: 'pc', lists: lists([thread('t1', { pinned: true })], { t1: { state: 'completed' } }) },
+  ])
+  const all = new Set(merged.threads.map((entry) => entry.id))
+  const targets = batchTargets(all, merged)
+
+  it('keeps each thread’s computer and own id, and drops keys that left the lists', () => {
+    expect(targets.map((target) => `${target.nodeId}/${target.threadId}`)).toEqual(['mac/t1', 'mac/t2', 'mac/t3', 'pc/t1'])
+    expect(batchTargets(new Set(['gone']), merged)).toEqual([])
+  })
+
+  it('pins the unpinned ones, or unpins when all are pinned, leaving archived threads out', () => {
+    expect(pinPlan(targets)).toMatchObject({ pinned: true, targets: [{ threadId: 't2' }] })
+    const pinnedOnly = targets.filter((target) => target.threadId === 't1')
+    expect(pinPlan(pinnedOnly).pinned).toBe(false)
+    expect(pinPlan(pinnedOnly).targets).toHaveLength(2)
+  })
+
+  it('holds working threads apart from the archive and skips archived ones', () => {
+    const plan = archivePlan(targets)
+    expect(plan.idle.map((target) => `${target.nodeId}/${target.threadId}`)).toEqual(['mac/t1', 'pc/t1'])
+    expect(plan.working.map((target) => target.threadId)).toEqual(['t2'])
+  })
+
+  it('marks read only Done threads on computers that offer it', () => {
+    expect(unreadTargets(targets, () => true).map((target) => target.nodeId)).toEqual(['pc'])
+    expect(unreadTargets(targets, (nodeId) => nodeId === 'mac')).toEqual([])
+  })
+})
+
+describe('project-first placement', () => {
+  const groups = projectGroups([
+    { nodeId: 'mac', projects: [project('m1', 'mousse', 1), project('m2', 'Website', 0)] },
+    { nodeId: 'pc', projects: [project('p1', 'Mousse '), project('p2', 'notes', 1)] },
+  ])
+
+  it('groups projects of the same name case-insensitively, in computer then project order', () => {
+    expect(groups.map((group) => [group.name, group.places.map((place) => `${place.nodeId}/${place.projectId}`)])).toEqual([
+      ['Website', ['mac/m2']],
+      ['mousse', ['mac/m1', 'pc/p1']],
+      ['notes', ['pc/p2']],
+    ])
+  })
+
+  it('prefers the computer last used for the project, then the current one, then one online', () => {
+    const mousse = groups[1]!
+    const online = new Set(['mac', 'pc'])
+    expect(placeFor(mousse, { lastUsed: 'pc', current: 'mac', online })).toEqual({ nodeId: 'pc', projectId: 'p1' })
+    expect(placeFor(mousse, { current: 'pc', online })).toEqual({ nodeId: 'pc', projectId: 'p1' })
+    expect(placeFor(mousse, { lastUsed: 'pc', current: 'pc', online: new Set(['mac']) })).toEqual({ nodeId: 'mac', projectId: 'm1' })
+    expect(placeFor(mousse, { lastUsed: 'pc', online: new Set() })).toEqual({ nodeId: 'pc', projectId: 'p1' })
+    expect(placeFor(mousse, { online: new Set() })).toEqual({ nodeId: 'mac', projectId: 'm1' })
+  })
+})

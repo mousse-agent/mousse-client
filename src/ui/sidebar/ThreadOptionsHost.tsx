@@ -10,13 +10,15 @@ import { ThreadOptionsSheet, type ThreadOptionsResult } from './ThreadOptionsShe
  * The options of a thread in the merged list (`threadKey` is its merged key): the sheet acts on the computer that
  * runs the thread, and shows its options off, with the reason, while that computer cannot be reached.
  */
-export function ThreadOptionsHost({ threadKey, views, computerOf, showComputer, onResult, onClose }: {
+export function ThreadOptionsHost({ threadKey, views, computerOf, showComputer, onResult, onClose, onSelect }: {
   threadKey?: string
   views: ReadonlyMap<string, ComputerView>
   computerOf(key: string): RowComputer | undefined
   showComputer: boolean
   onResult(result: ThreadOptionsResult | { error: string }): void
   onClose(): void
+  /** Starts selecting threads with this one picked (the row's options name it for screen readers). */
+  onSelect?(thread: ListThread): void
 }) {
   const { computer } = useConnectionContext()
   const key = threadKey ? splitKey(threadKey) : undefined
@@ -43,6 +45,7 @@ export function ThreadOptionsHost({ threadKey, views, computerOf, showComputer, 
       showLocally={showLocally}
       onResult={onResult}
       onClose={onClose}
+      {...(onSelect && thread && threadKey ? { onSelect: () => onSelect({ ...thread, id: threadKey }) } : {})}
     />
   )
 }
