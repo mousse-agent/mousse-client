@@ -1,4 +1,4 @@
-# Builds the web bundle and a signed Android APK and publishes them as a GitHub release.
+# Builds the web bundle, a signed Android APK and App Bundle (AAB) and publishes them as a GitHub release.
 #
 # Start a release by pushing a tag (`git tag v0.2.0 && git push origin v0.2.0`) or with
 # "Run workflow" in the Actions tab. The version must match package.json.
@@ -40,7 +40,7 @@ jobs:
       - run: npm test
 
   build:
-    name: Build web bundle and APK
+    name: Build web bundle, APK and AAB
     needs: check
     runs-on: ubuntu-latest
     environment: release
@@ -90,7 +90,7 @@ jobs:
       - name: Copy the web bundle into the Android project
         run: npx cap sync android
 
-      - name: Build signed APK
+      - name: Build signed APK and App Bundle
         working-directory: android
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -107,12 +107,15 @@ jobs:
           export MOUSSE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$MOUSSE_KEYSTORE_FILE"
           export MOUSSE_KEY_PASSWORD="${MOUSSE_KEY_PASSWORD:-$MOUSSE_KEYSTORE_PASSWORD}"
-          sh ./gradlew assembleRelease --no-daemon --stacktrace
+          sh ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
           rm -f "$MOUSSE_KEYSTORE_FILE"
           apk=app/build/outputs/apk/release/app-release.apk
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs "$apk"
           cp "$apk" "../out/mousse-client-$VERSION.apk"
+          aab=app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$aab" | tee /dev/stderr | grep -q 'jar verified'
+          cp "$aab" "../out/mousse-client-$VERSION.aab"
 
       - name: Checksums
         working-directory: out
