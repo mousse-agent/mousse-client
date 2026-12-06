@@ -98,3 +98,15 @@ describe('the terminal screen', () => {
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
   })
 })
+
+describe('opening a terminal', () => {
+  it('keeps a new terminal on screen when reading the list again fails', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'terminal', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    await screen.findByRole('tab', { name: 'Terminal 1' })
+    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    vi.spyOn(session.terminals, 'list').mockRejectedValueOnce(new Error('The computer didn’t answer.'))
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+    expect(screen.getByText('The computer didn’t answer.')).toBeInTheDocument()
+  })
+})

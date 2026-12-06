@@ -159,7 +159,7 @@ function TerminalView({ terminals, threadId, row }: { terminals: ThreadTerminals
 /** A thread's terminals on its computer: one open at a time, opened and closed from the tabs. */
 export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId: string }) {
   const router = useRouter()
-  const { session, lists } = useComputer(nodeId)
+  const { session, lists, link, error: linkError, store } = useComputer(nodeId)
   const terminals = session?.terminals
   const thread = lists?.threads.find((entry) => entry.id === threadId)
   const chat = lists?.chats.find((entry) => entry.threadId === threadId)
@@ -186,11 +186,21 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
     if (!terminals || busy) return
     setBusy(true)
     setError(undefined)
+    let id: string
     try {
-      const id = await terminals.create(threadId)
+      id = await terminals.create(threadId)
+    } catch (failure) {
+      setError(terminalMessage(failure))
+      setBusy(false)
+      return
+    }
+    // The shell exists now: it is shown and selected even if reading the list again fails, so New terminal is not
+    // pressed again for it.
+    setRows((current) => (current?.some((entry) => entry.id === id) ? current : [...(current ?? []), { id, label: `Terminal ${(current?.length ?? 0) + 1}` }]))
+    setSelected(id)
+    try {
       const listed = await terminals.list(threadId)
       setRows(listed.some((entry) => entry.id === id) ? listed : [...listed, { id, label: `Terminal ${listed.length + 1}` }])
-      setSelected(id)
     } catch (failure) {
       setError(terminalMessage(failure))
     } finally {
@@ -216,7 +226,15 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
   const add = terminals && <IconButton label="New terminal" onClick={() => void create()} disabled={busy}>{busy ? <Spinner size={18} /> : <Plus />}</IconButton>
 
   let body
-  if (!session) body = <div className="m-loading"><Spinner label="Connecting" /><span>Connecting…</span></div>
+  if (!session && link === 'removed') body = <Notice>This computer removed this phone.</Notice>
+  else if (!session && (link === 'error' || link === 'closed')) {
+    body = (
+      <div className="m-terminal__empty">
+        <Notice>{linkError ? `Lost the connection to the computer: ${linkError}` : 'Lost the connection to the computer.'}</Notice>
+        <Button onClick={() => store.retry()}>Try again</Button>
+      </div>
+    )
+  } else if (!session) body = <div className="m-loading"><Spinner label="Connecting" /><span>Connecting…</span></div>
   else if (!terminals) body = <Notice>This computer does not offer terminals to phones.</Notice>
   else if (!rows && !error) body = <div className="m-loading"><Spinner label="Loading terminals" /></div>
   else if (!rows?.length) {
