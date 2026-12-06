@@ -520,7 +520,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           )}
           {controls && isFolded && (
             <span className="m-composer__folded-action">
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} micInSlot />
+              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} micInSlot={!onVoiceChat} onVoiceChat={onVoiceChat} />
             </span>
           )}
         </div>

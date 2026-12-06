@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
 import { loadVoiceInterrupt, saveVoiceInterrupt } from '../lib/composerPrefs'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
@@ -32,7 +32,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     () => speech
       ? new VoiceModeController({
           speech,
-          openMic: () => openVoiceMic(speech),
+          openMic: (onError) => openVoiceMic(speech, { onError }),
           createPlayer: (events) => new ClipPlayer(events),
           interruptByVoice: loadVoiceInterrupt(),
         })
@@ -94,6 +94,9 @@ function caption(state: VoiceState): string {
  */
 export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: ComputerSpeech }) {
   const { state, controller } = voice
+  const end = useRef<HTMLButtonElement>(null)
+  // The Voice chat button that started it is gone: focus moves into the bar (End opens no keyboard).
+  useEffect(() => { end.current?.focus({ preventScroll: true }) }, [])
   if (!controller) return null
   const status = statusText(state)
   const line = caption(state)
@@ -115,6 +118,8 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
 
   return (
     <div className="m-voice" data-voice-state={state.muted && state.phase === 'listening' ? 'muted' : state.phase} data-heard={state.heard || undefined}>
+      {/* One live region for every phase, so a screen reader hears Speaking as it does Listening. */}
+      <span className="m-voice__live" role="status" aria-live="polite">{state.phase === 'error' ? '' : `Voice chat: ${status}`}</span>
       {state.notice && <p className="m-voice__notice" role="status">{state.notice}</p>}
       {state.phase === 'error' ? (
         <div className="m-voice__error" role="alert">
@@ -127,11 +132,11 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
       ) : (
         <div className="m-voice__bar">
           {state.phase === 'speaking' ? (
-            <button type="button" className="m-voice__status" aria-label="Stop the voice" title="Stop the voice" onClick={controller.interrupt}>
+            <button type="button" className="m-voice__status" aria-label="Speaking. Tap to stop the voice" title="Stop the voice" onClick={controller.interrupt}>
               {statusBody}
             </button>
           ) : (
-            <div className="m-voice__status" role="status" aria-label={`Voice chat: ${status}`}>
+            <div className="m-voice__status">
               {statusBody}
             </div>
           )}
@@ -152,7 +157,7 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
             >
               {state.muted ? <MicOff size={18} /> : <Mic size={18} />}
             </button>
-            <button type="button" className="m-composer__icon m-voice__end" aria-label="End voice chat" title="End voice chat" onClick={controller.exit}>
+            <button ref={end} type="button" className="m-composer__icon m-voice__end" aria-label="End voice chat" title="End voice chat" onClick={controller.exit}>
               <X size={18} />
             </button>
             <button

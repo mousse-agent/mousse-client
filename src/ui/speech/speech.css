@@ -106,6 +106,7 @@
 
 /* Voice chat (the desktop's composer voice bar): it takes the composer's place while it runs. */
 .m-voice {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -115,6 +116,7 @@
   background-color: var(--ui-raised);
   box-shadow: var(--ui-raised-shadow);
 }
+.m-voice__live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .m-voice__bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .m-voice__status {
   flex: 1;
