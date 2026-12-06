@@ -194,7 +194,7 @@ async function attached(overrides: Record<string, Handler> = {}, snapshot = () =
   return { ...fake, events, terminal }
 }
 
-const writes = (calls: Array<{ method: string; params: Record<string, unknown> }>) => calls.filter((call) => call.method === 'routed.pty.write')
+const writes = <T extends { method: string }>(calls: T[]): T[] => calls.filter((call) => call.method === 'routed.pty.write')
 
 describe('terminal review fixes', () => {
   it('never lets input reach the terminal after the screen let go, even if the connection sends it again', async () => {
