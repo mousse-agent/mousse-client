@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import type { SessionLink, StreamRecord, SubscriptionHandlers } from '../../src/net/session'
-import { AttachedTerminal, INPUT_LIMIT, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, StreamClaims, type TerminalEvent } from '../../src/connection/terminals'
+import { AttachedTerminal, INPUT_LIMIT, needsComputerGrant, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, StreamClaims, terminalMessage, type TerminalEvent } from '../../src/connection/terminals'
 import { snapshotBodies, until } from './helpers'
 
 const STREAM = 'str_00000000000000000000000002'
@@ -78,13 +78,39 @@ describe('a thread’s terminals', () => {
       'routed.pty.kill': () => ok({}),
     }, () => [])
     const terminals = new SessionTerminals(link)
-    expect(await terminals.supported()).toBe(true)
+    expect(await terminals.supported('t1')).toBe(true)
     expect(await terminals.list('t1')).toEqual([{ id: 'a', label: 'Terminal 1' }, { id: 'b', label: 'dev server' }])
     expect(await terminals.create('t1')).toBe('c')
     await terminals.kill('t1', 'c')
-    expect(calls.map((call) => call.method)).toEqual(['net.info', 'routed.pty.list', 'routed.pty.create', 'routed.pty.kill'])
-    expect(calls[2].params).toEqual({ threadId: 't1', agentId: PROJECT_SHELL_AGENT_ID })
-    expect(calls[3].params).toEqual({ threadId: 't1', ptyId: 'c' })
+    expect(calls.map((call) => call.method)).toEqual(['net.info', 'routed.pty.list', 'routed.pty.list', 'routed.pty.create', 'routed.pty.kill'])
+    expect(calls[3].params).toEqual({ threadId: 't1', agentId: PROJECT_SHELL_AGENT_ID })
+    expect(calls[4].params).toEqual({ threadId: 't1', ptyId: 'c' })
+  })
+
+  it('is not offered to a phone without the computer grant, which every routed row needs', async () => {
+    // The desktop advertises the rows in `net.info`, then refuses a phone's call: forbidden, reason `capability`.
+    const { link } = fakeLink({
+      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 } }),
+      'routed.pty.list': () => { throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) },
+    }, () => [])
+    const terminals = new SessionTerminals(link)
+    expect(await terminals.supported('t1')).toBe(false)
+    const refusal = await terminals.list('t1').catch((error: unknown) => error)
+    expect(needsComputerGrant(refusal)).toBe(true)
+    expect(terminalMessage(refusal)).toMatch(/Phones don’t have it/)
+    // Any other refusal is still reported, not taken as "no terminals".
+    const other = fakeLink({
+      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 } }),
+      'routed.pty.list': () => { throw new NetError('deadline_exceeded') },
+    }, () => [])
+    await expect(new SessionTerminals(other.link).supported('t1')).rejects.toMatchObject({ code: 'deadline_exceeded' })
+  })
+
+  it('stops attaching for good, with that reason, when the computer refuses for the grant', async () => {
+    const { link } = fakeLink(attachHandlers({ 'routed.pty.lookup': () => { throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) } }), () => [])
+    const events: TerminalEvent[] = []
+    new AttachedTerminal(link, 't1', PTY, (event) => events.push(event)).start()
+    await vi.waitFor(() => expect(events).toEqual([{ type: 'paused', final: true, message: expect.stringMatching(/Phones don’t have it/) }]))
   })
 
   it('is not offered by a computer without terminal rows, and reports refusals', async () => {
@@ -93,7 +119,7 @@ describe('a thread’s terminals', () => {
       'routed.pty.list': () => ({ ok: false, error: { code: 'forbidden', message: 'Terminal is off for this device.' } }),
     }, () => [])
     const terminals = new SessionTerminals(link)
-    expect(await terminals.supported()).toBe(false)
+    expect(await terminals.supported('t1')).toBe(false)
     await expect(terminals.list('t1')).rejects.toMatchObject({ code: 'forbidden', message: 'Terminal is off for this device.' })
   })
 
@@ -323,6 +349,20 @@ describe('terminal review fixes', () => {
     expect(terminal.write(1, 'x'.repeat(INPUT_LIMIT - 10))).toBe(true)
     expect(terminal.write(1, '€€€€')).toBe(false)
     expect(terminal.write(1, 'y'.repeat(9))).toBe(true)
+    terminal.stop()
+  })
+})
+
+describe('terminal output out of order', () => {
+  it('holds output that arrives ahead of its gap and shows it in order, without reattaching', async () => {
+    const { subs, events, calls, terminal } = await attached({}, () => terminalSnapshot('$ ', 7))
+    subs[0].caughtUp!()
+    subs[0].records([data(9, 'c'), data(8, 'a', { part: 0, parts: 2 })], false)
+    expect(events.filter((event) => event.type === 'output').map((event) => event.text)).toEqual(['$ ', 'a'])
+    subs[0].records([data(8, 'b', { part: 1, parts: 2 })], false)
+    expect(events.filter((event) => event.type === 'output').map((event) => event.text)).toEqual(['$ ', 'a', 'b', 'c'])
+    expect(events.some((event) => event.type === 'paused')).toBe(false)
+    expect(calls.filter((call) => call.method === 'routed.pty.lookup')).toHaveLength(1)
     terminal.stop()
   })
 })

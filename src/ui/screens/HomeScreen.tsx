@@ -437,9 +437,21 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
     setTerminalsOffered(false)
     if (!terminals) return undefined
     let live = true
-    terminals.supported().then((yes) => { if (live) setTerminalsOffered(yes) }, () => undefined)
-    return () => { live = false }
-  }, [terminals])
+    // A check that could not reach the computer is asked again once the connection is back.
+    let settled = false
+    const check = () => {
+      terminals.supported(threadId).then((yes) => {
+        settled = true
+        if (live) setTerminalsOffered(yes)
+      }, () => undefined)
+    }
+    check()
+    const off = session?.onStateChange((state) => { if (state === 'open' && !settled) check() })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [terminals, threadId, session])
   const terminalButton = terminalsOffered
     ? <IconButton label="Terminal" onClick={() => router.push({ name: 'terminal', nodeId, threadId })}><Terminal size={20} /></IconButton>
     : undefined

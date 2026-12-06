@@ -14,6 +14,8 @@ const INPUT_PART = 8 * 1024
 export const INPUT_LIMIT = 512 * 1024
 /** How long a new subscription may take to catch up, as on Mousse Mobile. */
 const CATCH_UP_MS = 20_000
+/** Output chunks held while waiting for a gap to fill. */
+const EARLY_LIMIT = 256
 const RETRY_MS = 1_000
 const CLOSE_DEADLINE_MS = 500
 
@@ -42,8 +44,11 @@ export interface TerminalAttachment {
 }
 
 export interface ThreadTerminals {
-  /** Whether this computer lets a phone use terminals at all (an older Mousse has no routed terminal rows). */
-  supported(): Promise<boolean>
+  /**
+   * Whether this phone can use the thread's terminals on this computer: the computer has the routed terminal rows,
+   * and lets this phone call them (they need the computer grant, which phones are not given by default).
+   */
+  supported(threadId: string): Promise<boolean>
   list(threadId: string): Promise<TerminalRow[]>
   /** Opens a shell in the thread's folder; resolves with its id. */
   create(threadId: string): Promise<string>
@@ -91,8 +96,17 @@ export function splitInput(text: string, size = INPUT_PART): string[] {
 /** Why attaching stopped for good: no access, or a Mousse there with no terminal rows for devices. */
 const FINAL_CODES = new Set(['forbidden', 'not_member', 'revoked', 'disabled', 'upgrade_required', 'unsupported_version'])
 
+/**
+ * The computer refused because terminals, like every routed thread call, need the grant it gives its other computers
+ * ("Works on threads"); a phone does not get it.
+ */
+export function needsComputerGrant(error: unknown): boolean {
+  return error instanceof NetError && error.code === 'forbidden' && error.reason === 'capability'
+}
+
 export function terminalMessage(error: unknown): string {
   if (error instanceof NetError) {
+    if (needsComputerGrant(error)) return 'Terminals need this phone to have the access this computer gives its other computers. Phones don’t have it, so use the terminal on the computer.'
     if (error.code === 'forbidden') return 'This computer does not let this phone use its terminals. Turn on Terminal for this phone in its Settings → Devices.'
     if (error.code === 'upgrade_required' || error.code === 'unsupported_version') return 'Update Mousse on this computer to use its terminals from the phone.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
@@ -117,9 +131,18 @@ export class SessionTerminals implements ThreadTerminals {
     return this.routes
   }
 
-  async supported(): Promise<boolean> {
+  async supported(threadId: string): Promise<boolean> {
     const routed = await this.routed()
-    return !!routed && ['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in routed)
+    if (!routed || !['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in routed)) return false
+    // `net.info` lists the rows whether or not this phone may call them: ask once, so a phone without the grant is
+    // not offered a screen that can only be refused.
+    try {
+      await this.list(threadId)
+      return true
+    } catch (error) {
+      if (needsComputerGrant(error)) return false
+      throw error
+    }
   }
 
   async list(threadId: string): Promise<TerminalRow[]> {
@@ -235,6 +258,8 @@ export class AttachedTerminal implements TerminalAttachment {
   /** The generation whose output is being followed, and where it is in the terminal's numbered output. */
   private sequence?: number
   private nextPart = 0
+  /** Numbered output that arrived ahead of a gap, by `<sequence>:<part>`. */
+  private early = new Map<string, { position: number; part: number; parts: number; text: string }>()
   private assembler?: SnapshotAssembler
   private authority?: string
   private readonly streams: StreamClaims
@@ -373,6 +398,7 @@ export class AttachedTerminal implements TerminalAttachment {
     if (this.stopped || generation !== this.generation) return
     if (!isHead(snapshot.target)) throw bad('snapshot.get')
     this.sequence = undefined
+    this.early.clear()
     this.nextPart = 0
     this.assembler = new SnapshotAssembler(this.subject)
     this.receive(snapshot.records)
@@ -431,6 +457,7 @@ export class AttachedTerminal implements TerminalAttachment {
           throw foreign()
         this.sequence = snapshot.sequence as number
         this.nextPart = 0
+        this.early.clear()
         this.emit({ type: 'output', text: typeof snapshot.scrollback === 'string' ? snapshot.scrollback : '', reset: true })
         if (snapshot.alive === false) throw new Exited()
         continue
@@ -448,13 +475,33 @@ export class AttachedTerminal implements TerminalAttachment {
       const parts = data.parts ?? 1
       if (!Number.isSafeInteger(position) || !Number.isSafeInteger(part) || !Number.isSafeInteger(parts) || typeof data.data !== 'string') throw bad('the terminal output')
       if ((position as number) <= this.sequence) continue
-      if (position !== this.sequence + 1 || part !== this.nextPart || (part as number) >= (parts as number)) throw bad('the terminal output')
-      this.emit({ type: 'output', text: data.data, reset: false })
-      this.nextPart += 1
-      if (this.nextPart === parts) {
-        this.sequence = position as number
-        this.nextPart = 0
+      if ((part as number) < 0 || (part as number) >= (parts as number)) throw bad('the terminal output')
+      const chunk = { position: position as number, part: part as number, parts: parts as number, text: data.data }
+      if (chunk.position === this.sequence + 1 && chunk.part === this.nextPart) {
+        this.show(chunk)
+        // Output that came ahead of the replay filling its gap follows on now.
+        for (let next = this.early.get(this.nextKey()); next; next = this.early.get(this.nextKey())) {
+          this.early.delete(this.nextKey())
+          this.show(next)
+        }
+      } else {
+        // Ahead of what is shown: held until the gap fills, within a bound; past it the attach reads everything again.
+        if (this.early.size >= EARLY_LIMIT) throw bad('the terminal output')
+        this.early.set(`${chunk.position}:${chunk.part}`, chunk)
       }
+    }
+  }
+
+  private nextKey(): string {
+    return `${this.sequence! + 1}:${this.nextPart}`
+  }
+
+  private show(chunk: { position: number; parts: number; text: string }): void {
+    this.emit({ type: 'output', text: chunk.text, reset: false })
+    this.nextPart += 1
+    if (this.nextPart === chunk.parts) {
+      this.sequence = chunk.position
+      this.nextPart = 0
     }
   }
 
