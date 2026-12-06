@@ -51,6 +51,7 @@ import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
 import { AppletCard } from '../timeline/AppletCard'
+import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
@@ -593,6 +594,8 @@ export interface BotChatProps {
 const BOT_COMPOSER_FILES: ComposerFiles = { max: MAX_BOT_FILES, refusal: botFileRefusal }
 
 /** Whether two sends carry the same files, so a send again after a failure is the same message. */
+const NO_PLANS: ReadonlySet<string> = new Set()
+
 const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.length && a.every((file, index) => file === b[index])
 
 /** The chat of one bot on its computer. `bot` follows the computer's lists. */
@@ -607,6 +610,13 @@ export function BotChat({
   onOpenThread,
   speech,
 }: BotChatProps) {
+  // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
+  const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
+  const appletActions = useMemo<TimelineActions>(
+    () => ({ busy: false, approvedPlans: NO_PLANS, addToDraft: (text) => setAddition((last) => ({ text, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true })) }),
+    [],
+  )
+  const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
   const [chat, setChat] = useState<ChatCache>()
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
@@ -1004,6 +1014,7 @@ export function BotChat({
   return (
     <MarkdownImageRenderer.Provider value={renderBotImage}>
       <ShowQuotedContext.Provider value={show}>
+      <TimelineActionsContext.Provider value={appletActions}>
         <div className="m-thread bot-chat" style={style}>
           {find.open && (
             <div className="bot-find-bar" role="search" aria-label="Find in chat">
@@ -1189,7 +1200,7 @@ export function BotChat({
               active={working}
               placeholder={`Message ${bot.name}`}
               draftKey={`bot:${bot.id}`}
-              prefill={prefill}
+              prefill={composerPrefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}
               files={BOT_COMPOSER_FILES}
@@ -1199,6 +1210,7 @@ export function BotChat({
             />}
           </div>
         </div>
+      </TimelineActionsContext.Provider>
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
   )

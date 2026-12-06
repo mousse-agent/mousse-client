@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { appletSourceHash } from '../../src/connection/applets'
+import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { isBotFileRef, parseAppletRef, parseBotMessage, SessionBots } from '../../src/connection/bots'
 import { DEMO_BOT_APPLET } from '../../src/ui/dev/fakeBots'
 import { formatFileSize } from '../../src/ui/bots/BotImages'
@@ -108,6 +109,19 @@ describe('bot applets and files in the chat', () => {
     expect(screen.queryByText(/It opens on the computer/)).not.toBeInTheDocument()
     fireEvent.click(within(applet).getByRole('button', { name: 'Run' }))
     await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
+  })
+
+  it('adds an applet’s request to the bot message being written', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
+    fireEvent.click(within(applet).getByRole('button', { name: 'Run' }))
+    await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
+    const frame = applet.querySelector('iframe.m-applet__frame') as HTMLIFrameElement
+    window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'conversation-input', payload: 'Why is Windows slow?' }) }, source: frame.contentWindow }))
+    fireEvent.click(await within(applet).findByRole('button', { name: 'Add to message' }))
+    const input = screen.getByPlaceholderText('Message Juno') as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toContain('From applet "Nightly test times":'))
+    expect(input.value).toContain('Why is Windows slow?')
   })
 
   it('saves a file from the bot’s files folder on a tap and says its size', async () => {
