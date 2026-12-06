@@ -61,11 +61,14 @@ export class BotReadAhead {
       const saved = await this.cache.read(bot.id)
       if (saved && saved.lastAt === bot.last?.at) continue
       if (!this.due(bot.id)) continue
+      // Taken before asking: hiding the bot or losing access meanwhile drops what comes back.
+      const valid = this.cache.mark(bot.id)
       try {
         const page = await this.bots.chat(bot.id, { limit: PREFETCH_BOT_PAGE })
+        if (!valid()) continue
         // An open chat may have saved a newer copy meanwhile; add to that one.
         const chat = withLatestPage(this.cache.peek(bot.id) ?? saved, page.messages)
-        if (chat.messages.length) this.cache.write(bot.id, savedChat(chat, bot.last?.at))
+        if (chat.messages.length) this.cache.write(bot.id, savedChat(chat, bot.last?.at), valid)
         else this.cache.remove(bot.id)
       } catch (error) {
         if (error instanceof BotsNotSharedError) {

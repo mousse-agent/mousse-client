@@ -211,3 +211,50 @@ describe('reading recent bot chats ahead', () => {
     expect(scope.peek('cleared')).toBeUndefined()
   })
 })
+
+describe('late work never lands after a removal or clear', () => {
+  const bot = (id: string, at: string): ListBot => ({ id, name: id, unread: 0, last: { text: 'hi', at, author: 'bot' } }) as unknown as ListBot
+  const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
+
+  for (const how of ['removed', 'cleared', 'dropped from the lists'] as const) {
+    it(`drops a read-ahead answer that arrives after the bot was ${how}`, async () => {
+      const backend = memoryThreadCacheBackend()
+      const cache = botChatCache(backend)
+      const scope = cache.scope('acct', 'studio')
+      let answer!: (value: { messages: BotChatMessage[] }) => void
+      const bots = { chat: () => new Promise((resolve) => (answer = resolve)) } as unknown as ComputerBots
+      const ahead = new BotReadAhead(bots, scope, () => true)
+      ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z')]))
+      await until(() => !!answer, 200)
+      if (how === 'removed') scope.remove('b1')
+      else if (how === 'cleared') void scope.clear()
+      else ahead.run(listsOf([]))
+      answer({ messages: [msg(1, 'late')] })
+      await until(() => !(ahead as unknown as { running: boolean }).running, 200)
+      await cache.settle()
+      expect(scope.peek('b1')).toBeUndefined()
+      expect(backend.data.size).toBe(0)
+    })
+  }
+
+  it('a removal made while a write waits for the index wins', async () => {
+    const inner = memoryThreadCacheBackend()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const stored: string[] = []
+    const backend = { ...inner, rows: async () => { await gate; return inner.rows() }, put: async (row: { key: string }, text: string) => { stored.push(row.key); await inner.put(row as never, text) } }
+    const cache = botChatCache(backend)
+    const scope = cache.scope('acct', 'studio')
+    scope.write('b1', entry([1]))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    scope.remove('b1')
+    const other = cache.scope('acct', 'laptop')
+    other.write('b2', entry([1]))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    void cache.clearComputer('acct', 'laptop')
+    release()
+    await cache.settle()
+    expect(stored).toEqual([])
+    expect(inner.data.size).toBe(0)
+  })
+})

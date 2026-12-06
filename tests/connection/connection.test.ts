@@ -752,8 +752,11 @@ describe('real connection', () => {
     chats.scope('acct_1', w.computer.node).write('bot1', chat)
     chats.scope('acct_other', w.computer.node).write('bot1', chat)
     await chats.settle()
+    const purge = vi.spyOn(chats, 'clearAccount')
     await connection.signOut()
     expect([...backend.index.values()].map((row) => row.accountId)).toEqual(['acct_other'])
+    // Purged once, by the account change: a later sign-in's saves are never purged by a slow sign-out.
+    expect(purge).toHaveBeenCalledTimes(1)
   })
 
   it('forgets saved bot chats of a computer the inventory lists as revoked, with no session open', async () => {

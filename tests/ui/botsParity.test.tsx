@@ -832,3 +832,51 @@ describe('BotChat saved copy follows the shown bot and the computer', () => {
     await waitFor(() => expect(saved.peek('bot-3')).toBeUndefined())
   })
 })
+
+describe('BotChat saves only under the access it read with', () => {
+  it('never saves an answer that arrives after the saved chats were cleared', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const saved = cache.scope('acct', 'studio')
+    let answer!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
+    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+    await waitFor(() => expect(chat).toHaveBeenCalled())
+    await saved.clear()
+    answer({ messages: [stubMessage({ text: 'Late hello' })] })
+    expect(await screen.findByText('Late hello')).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await cache.settle()
+    expect(saved.peek('bot-1')).toBeUndefined()
+    expect(backend.data.size).toBe(0)
+  })
+
+  it('never saves a shown chat once access was lost before its save timer ran', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const saved = cache.scope('acct', 'studio')
+    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat: vi.fn(async () => ({ messages: [stubMessage({ text: 'Shown hello' })] })) }), saved }} />)
+    expect(await screen.findByText('Shown hello')).toBeInTheDocument()
+    await saved.clear()
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await cache.settle()
+    expect(backend.data.size).toBe(0)
+  })
+
+  it('purges the copy of a chat cleared on the computer at once, even when the chat closes right away', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const saved = cache.scope('acct', 'studio')
+    saved.write('bot-1', { messages: [stubMessage({ text: 'Old hello' })], hasMore: false, savedAt: 1 })
+    await cache.settle()
+    let answer!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
+    const { unmount } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+    await waitFor(() => expect(chat).toHaveBeenCalled())
+    answer({ messages: [] })
+    await waitFor(() => expect(saved.peek('bot-1')).toBeUndefined())
+    unmount()
+    await cache.settle()
+    expect(backend.data.size).toBe(0)
+  })
+})

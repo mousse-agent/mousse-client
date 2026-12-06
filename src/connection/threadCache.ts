@@ -50,7 +50,10 @@ export interface ThreadCacheScope<T = CachedThread> {
   peek(threadId: string): T | undefined
   /** The thread from memory or from the phone's storage. */
   read(threadId: string): Promise<T | undefined>
-  write(threadId: string, entry: T): void
+  /** Saves the entry, unless `since` (from `mark`) says a removal or clear came after the work that made it. */
+  write(threadId: string, entry: T, since?: () => boolean): void
+  /** Whether no removal or clear of the entry (or the whole scope) has happened since this call: take it before asking the computer. */
+  mark(threadId: string): () => boolean
   remove(threadId: string): void
   /** Forgets every entry of this account and computer; the scope stays usable. */
   clear(): Promise<void>
@@ -134,8 +137,12 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     return {
       peek: (threadId) => (current() ? this.peek(keyOf(accountId, nodeId, threadId)) : undefined),
       read: async (threadId) => (current() ? this.read(keyOf(accountId, nodeId, threadId), current) : undefined),
-      write: (threadId, entry) => {
-        if (current()) this.write({ accountId, nodeId, threadId }, entry)
+      write: (threadId, entry, since) => {
+        if (current() && (!since || since())) this.write({ accountId, nodeId, threadId }, entry)
+      },
+      mark: (threadId) => {
+        const valid = this.mark(keyOf(accountId, nodeId, threadId))
+        return () => current() && valid()
       },
       remove: (threadId) => {
         if (current()) this.remove([keyOf(accountId, nodeId, threadId)])
@@ -203,12 +210,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   private async read(key: string, current: () => boolean): Promise<T | undefined> {
     const held = this.peek(key)
     if (held || !this.backend) return held
-    const removals = this.removals.get(key) ?? 0
-    const clears = this.clears
-    const stale = () =>
-      (this.removals.get(key) ?? 0) !== removals ||
-      this.clears - clears > this.clearLog.length ||
-      this.clearLog.slice(this.clearLog.length - (this.clears - clears)).some((match) => match(key))
+    const valid = this.mark(key)
+    const stale = () => !valid()
     try {
       const row = (await this.rows()).get(key)
       if (!row) return undefined
@@ -230,8 +233,19 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     }
   }
 
+  /** Whether no removal or clear has reached `key` since now: what started before one must not land after it. */
+  private mark(key: string): () => boolean {
+    const removals = this.removals.get(key) ?? 0
+    const clears = this.clears
+    return () =>
+      (this.removals.get(key) ?? 0) === removals &&
+      this.clears - clears <= this.clearLog.length &&
+      !this.clearLog.slice(this.clearLog.length - (this.clears - clears)).some((match) => match(key))
+  }
+
   private write(id: { accountId: string; nodeId: string; threadId: string }, entry: T): void {
     const key = keyOf(id.accountId, id.nodeId, id.threadId)
+    const valid = this.mark(key)
     this.remember(key, entry)
     if (!this.backend) return
     const backend = this.backend
@@ -241,6 +255,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       if (this.pending.get(key) !== entry) return
       this.pending.delete(key)
       const rows = await this.rows()
+      // A removal or clear made while the index loaded wins over this write.
+      if (!valid()) return
       const data = JSON.stringify({ ...entry, format: this.kind.format })
       const bytes = utf8(data).length
       if (bytes > this.maxThreadBytes) {

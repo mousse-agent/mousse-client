@@ -639,6 +639,8 @@ export function BotChat({
   viewRef.current = { bots, botId: bot.id }
   const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
+  /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
+  const access = useRef<() => boolean>()
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true) => {
@@ -658,6 +660,8 @@ export function BotChat({
   const loadLatest = useCallback(async () => {
     const run = ++reads.current
     if (!chatRef.current) setLoad('loading')
+    // Taken before asking: hiding the bot or losing access meanwhile means this answer is never saved.
+    const valid = bots.saved?.mark(bot.id)
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
       if (run !== reads.current || !isView(bots, bot.id)) return
@@ -668,7 +672,14 @@ export function BotChat({
       // No messages: the chat was cleared on the computer, so the phone's copy goes too.
       const replace = gap || !chatRef.current || page.messages.length === 0
       put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
-      setLiveFor(bot.id)
+      if (page.messages.length === 0) {
+        // At once, not on the save timer: closing the chat must not keep the old copy.
+        bots.saved?.remove(bot.id)
+        setLiveFor(undefined)
+      } else if (!valid || valid()) {
+        access.current = valid
+        setLiveFor(bot.id)
+      }
     } catch (failure) {
       if (run !== reads.current || !isView(bots, bot.id)) return
       // A computer that no longer shares its bots with this phone keeps none of them here; a bot that is gone keeps nothing.
@@ -760,9 +771,9 @@ export function BotChat({
     const saved = bots.saved
     if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
     const botId = bot.id
+    const since = access.current
     const timer = window.setTimeout(() => {
-      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt))
-      else saved.remove(botId)
+      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since)
     }, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [chat, liveFor, bot.id, bots, lastAt])

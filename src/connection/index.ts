@@ -179,6 +179,8 @@ class RealConnection implements MousseConnection {
   private readonly forgotten = new Set<string>()
   private readonly threads: ThreadCache
   private readonly botChats: ThreadCache<CachedBotChat>
+  /** The purge of the last account that signed out or changed. */
+  private accountCleanup: Promise<void> = Promise.resolve()
   /** The signed-in account, to clear its saved threads once it signs out. */
   private signedInAs?: string
   /** Computers on the phone's own network; absent where the app has no native sockets. */
@@ -218,8 +220,8 @@ class RealConnection implements MousseConnection {
     this.session.onChange((current) => {
       // Saved threads and bot chats belong to the account: a signed-out phone keeps none of them.
       if (this.signedInAs && this.signedInAs !== current?.account.id) {
-        void this.threads.clearAccount(this.signedInAs)
-        void this.botChats.clearAccount(this.signedInAs)
+        // Kept so sign-out can wait for it; never run twice, so a later sign-in's saves are never purged.
+        this.accountCleanup = Promise.all([this.threads.clearAccount(this.signedInAs), this.botChats.clearAccount(this.signedInAs)]).then(() => undefined)
       }
       this.signedInAs = current?.account.id
       if (!current) this.devices = undefined
@@ -285,11 +287,10 @@ class RealConnection implements MousseConnection {
 
   /** Signs out of Mousse ID and forgets this phone's relay credentials. Enrollments stay on the phone. */
   async signOut(): Promise<void> {
-    const accountId = this.session?.current()?.account.id
     await this.store.clearGrants()
     await this.session?.signOut()
-    // Saved threads and bot chats belong to the account: sign-out finishes once they are gone.
-    if (accountId) await Promise.all([this.threads.clearAccount(accountId), this.botChats.clearAccount(accountId)])
+    // Saved threads and bot chats belong to the account: sign-out finishes once the purge its sign-out started is done.
+    await this.accountCleanup
   }
 
   async openSignUp(): Promise<void> {
