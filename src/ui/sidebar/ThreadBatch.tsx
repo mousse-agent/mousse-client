@@ -4,7 +4,7 @@
 // something (`thread_busy`). Only a confirmed thread is sent with `force`.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
-import { ThreadBusyError, type ThreadActions } from '../../connection/threadActions'
+import { OLDER_ARCHIVE, ThreadBusyError, type ThreadActions } from '../../connection/threadActions'
 import type { ComputerLists, ListThread } from '../../connection/types'
 import { Archive, Check, Pin, PinOff, X } from '../components/icons'
 import { Button } from '../components/primitives'
@@ -42,6 +42,8 @@ function useMarkSeenSupport(views: ReadonlyMap<string, ComputerView>): ReadonlyS
 interface ArchiveAsk {
   idle: BatchTarget[]
   working: BatchTarget[]
+  /** The computer's reason to ask, when it gave one (an older computer, or a turn found running now). */
+  note?: string
 }
 
 interface Outcome {
@@ -50,6 +52,8 @@ interface Outcome {
   failures: string[]
   /** Refused as still running something: they may be archived with a Stop once confirmed. */
   busy: BatchTarget[]
+  /** Why the first busy one was refused. */
+  busyNote?: string
 }
 
 export function useThreadBatch({ lists, views, computerOf, onResult }: {
@@ -85,8 +89,10 @@ export function useThreadBatch({ lists, views, computerOf, onResult }: {
   const targets = useMemo(() => (selection && lists ? batchTargets(selection, lists) : []), [selection, lists])
 
   /**
-   * Runs one change on each target's computer: shown on the list at once (`show` returns how to put it back), then
-   * sent in turn after any earlier change to the same thread, a few at a time per computer.
+   * Runs one change on each target's computer, in turn after any earlier change to the same thread and a few at a
+   * time per computer. The change shows on the list when its turn comes (`show` returns how to put it back), so a
+   * refused change is undone before the next one on that thread is shown: two refused changes in a row end where
+   * the thread started.
    */
   const run = useCallback(async (
     list: readonly BatchTarget[],
@@ -94,24 +100,32 @@ export function useThreadBatch({ lists, views, computerOf, onResult }: {
     change: (menu: ThreadActions, target: BatchTarget) => Promise<void>,
   ): Promise<Outcome> => {
     const outcomes = await Promise.all(list.map(async (target) => {
-      const restore = show?.(target)
       try {
-        await inTurn(target.key, () => limitFor(target.nodeId)(async () => {
-          const view = latest.current.views.get(target.nodeId)
-          const menu = view?.link === 'open' ? view.session?.threadMenu : undefined
-          if (!menu) throw new Error(`${latest.current.computerOf(target.key)?.name ?? 'The computer'} can’t be reached right now.`)
-          await change(menu, target)
-        }))
+        await inTurn(target.key, async () => {
+          const restore = show?.(target)
+          try {
+            await limitFor(target.nodeId)(async () => {
+              const view = latest.current.views.get(target.nodeId)
+              const menu = view?.link === 'open' ? view.session?.threadMenu : undefined
+              if (!menu) throw new Error(`${latest.current.computerOf(target.key)?.name ?? 'The computer'} can’t be reached right now.`)
+              await change(menu, target)
+            })
+          } catch (failure) {
+            restore?.()
+            throw failure
+          }
+        })
         return { target }
       } catch (failure) {
-        restore?.()
         return { target, failure }
       }
     }))
+    const firstBusy = outcomes.find((entry) => 'failure' in entry && entry.failure instanceof ThreadBusyError)
     return {
       done: outcomes.filter((entry) => !('failure' in entry)).map((entry) => entry.target),
       failures: outcomes.flatMap((entry) => ('failure' in entry && !(entry.failure instanceof ThreadBusyError) ? [failureText(entry.failure)] : [])),
       busy: outcomes.flatMap((entry) => ('failure' in entry && entry.failure instanceof ThreadBusyError ? [entry.target] : [])),
+      ...(firstBusy && 'failure' in firstBusy ? { busyNote: (firstBusy.failure as Error).message } : {}),
     }
     // `limitFor` reads a ref-held map.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,7 +155,7 @@ export function useThreadBatch({ lists, views, computerOf, onResult }: {
     const outcome = await run(list, showPatch({ settled: true }), (menu, target) => menu.archive(target.threadId, true, force.has(target.key)))
     report('Archived', outcome, outcome.done.length ? () => void unarchive(outcome.done) : undefined)
     // The computer found these still running something: ask before stopping them.
-    if (outcome.busy.length) setAsk({ idle: [], working: outcome.busy })
+    if (outcome.busy.length) setAsk({ idle: [], working: outcome.busy, ...(outcome.busyNote ? { note: outcome.busyNote } : {}) })
   }, [run, report, showPatch, unarchive])
   archiveRef.current = archive
 
@@ -220,9 +234,9 @@ export function useThreadBatch({ lists, views, computerOf, onResult }: {
     else void archive([...next.idle, ...next.working], new Set(next.working.map((target) => target.key)))
   }
   const confirm = (
-    <Sheet open={!!ask} title={working === 1 ? 'This thread is still working' : `${working} threads are still working`} onClose={() => setAsk(undefined)}>
+    <Sheet open={!!ask} title={ask?.note === OLDER_ARCHIVE ? 'Stop and archive?' : working === 1 ? 'This thread is still working' : `${working} threads are still working`} onClose={() => setAsk(undefined)}>
       <p className="m-sheet__lead">
-        {working === 1 ? `Archiving “${ask?.working[0]?.thread.title}” stops what runs in it.` : 'Archiving them stops what runs in them.'}
+        {ask?.note ?? (working === 1 ? `Archiving “${ask?.working[0]?.thread.title}” stops what runs in it.` : 'Archiving them stops what runs in them.')}
       </p>
       <div className="m-sheet__actions">
         <Button variant="danger" onClick={() => answer('all')}>

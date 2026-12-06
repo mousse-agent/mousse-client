@@ -62,6 +62,9 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 /** A thread id no computer has, to ask whether mark seen is let through without touching a thread. */
 const MARK_SEEN_PROBE = 'mousse-phone-probe'
 
+/** Why an older computer's archive asks first. */
+export const OLDER_ARCHIVE = 'Mousse on this computer is older and archives without checking: anything still running in this thread stops.'
+
 const NONE: ThreadActionSupport = { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false }
 
 /** The version of a routed method the computer offers (net.info `routed`), 0 for none. */
@@ -96,28 +99,46 @@ export function plainThreadError(error: unknown): Error {
 /** `threads.*` menu actions over a computer session. */
 export class SessionThreadActions implements ThreadActions {
   private supported?: Promise<ThreadActionSupport>
-  /** net.info lists `threads.archive`; without it the legacy `threads.settle` goes. */
-  private archives = false
+  /**
+   * How this computer archives: `archive` (`threads.archive`, which refuses to stop work unasked), `settle` (an older
+   * computer: `threads.settle`, which stops it without asking), or `unknown` while net.info could not be read.
+   */
+  private route: 'archive' | 'settle' | 'unknown' = 'unknown'
 
   constructor(private readonly rpc: Rpc) {}
 
   support(): Promise<ThreadActionSupport> {
     this.supported ??= this.rpc('net.info', {}).then(
       async (value) => {
-        if (!isObject(value)) return NONE
+        if (!isObject(value)) {
+          this.forget()
+          return NONE
+        }
         const methods = Array.isArray(value.remote) ? new Set(value.remote.filter((entry) => typeof entry === 'string')) : new Set()
-        this.archives = methods.has('threads.archive')
+        // Decided from net.info alone: the mark-seen probe below never changes how archive goes.
+        this.route = methods.has('threads.archive') ? 'archive' : 'settle'
         return {
           regenerateTitle: methods.has('threads.regenerateTitle'),
           expiry: methods.has('threads.setExpiry'),
           markSeen: await this.mayMarkSeen(value),
-          archiveGuard: this.archives,
+          archiveGuard: this.route === 'archive',
         }
       },
-      // A computer from before net.info refuses it: it has neither.
-      () => NONE,
+      (error: unknown) => {
+        // A computer from before net.info refuses it (`forbidden`): an older one, with none of these. Any other failure
+        // says nothing about the computer; it is asked again next time.
+        if ((error as { code?: unknown } | undefined)?.code === 'forbidden') this.route = 'settle'
+        else this.forget()
+        return NONE
+      },
     )
     return this.supported
+  }
+
+  /** Reads net.info again on the next call. */
+  private forget(): void {
+    this.route = 'unknown'
+    this.supported = undefined
   }
 
   /**
@@ -128,7 +149,10 @@ export class SessionThreadActions implements ThreadActions {
     if ( routedVersion(info, 'threads.markSeen') < 1) return false
     try {
       const value = await this.rpc('routed.threads.markSeen', { threadId: MARK_SEEN_PROBE })
-      return isObject(value) && typeof value.ok === 'boolean'
+      if (!isObject(value)) return false
+      // Let through: the unknown thread is not found, or was not there to clear. Anything else is not a yes.
+      if (value.ok === true) return isObject(value.result) && value.result.seen === false
+      return value.ok === false && isObject(value.error) && value.error.code === 'thread_not_found'
     } catch {
       return false
     }
@@ -173,15 +197,39 @@ export class SessionThreadActions implements ThreadActions {
 
   async archive(threadId: string, archived: boolean, force = false): Promise<void> {
     await this.support()
-    if (!this.archives) return this.call('threads.settle', { threadId, settled: archived })
     const confirmed = force && archived
+    // Bringing a thread back stops nothing: any route will do.
+    if (!archived && this.route !== 'archive') return this.call('threads.settle', { threadId, settled: false })
+    if (this.route === 'unknown') throw new Error('Couldn’t check what Mousse on the computer can do. Try again.')
+    if (this.route === 'settle') {
+      // An older computer archives, and stops whatever runs, without checking: only with the person's say-so.
+      if (!confirmed) throw new ThreadBusyError(OLDER_ARCHIVE)
+      return this.call('threads.settle', { threadId, settled: true })
+    }
     try {
       await this.rpc('threads.archive', { threadId, archived, ...(confirmed ? { force: true } : {}) }, { idem: crypto.randomUUID() })
     } catch (error) {
-      // The computer refused to stop what the thread runs (its `thread_busy` reaches a phone as `outcome_uncertain`).
-      if (archived && !confirmed && (error as { code?: unknown } | undefined)?.code === 'outcome_uncertain')
-        throw new ThreadBusyError('The computer didn’t archive this thread: it may still be working.')
-      throw plainThreadError(error)
+      if ((error as { code?: unknown } | undefined)?.code !== 'outcome_uncertain') throw plainThreadError(error)
+      // The computer can't say whether it happened (a refusal to stop work reaches a phone this way too): ask it how
+      // the thread is now, and decide from that.
+      const now = await this.freshState(threadId)
+      if (now?.archived === archived) return
+      if (archived && !confirmed && now?.working) throw new ThreadBusyError('This thread is still working. Archiving it stops its turn.')
+      throw new Error('The computer couldn’t confirm this. Check the thread list, then try again.')
+    }
+  }
+
+  /** How the thread is on the computer now: archived, and whether a turn runs. Undefined when it can't be read. */
+  private async freshState(threadId: string): Promise<{ archived: boolean; working: boolean } | undefined> {
+    try {
+      const got = await this.rpc('threads.get', { threadId })
+      const thread = isObject(got) && isObject(got.thread) ? got.thread : undefined
+      if (!thread || thread.id !== threadId) return undefined
+      const turn = await this.rpc('orchestrator.isTurnActive', { threadId })
+      if (!isObject(turn) || typeof turn.active !== 'boolean') return undefined
+      return { archived: !!(thread.archivedAt ?? thread.settledAt), working: turn.active }
+    } catch {
+      return undefined
     }
   }
 

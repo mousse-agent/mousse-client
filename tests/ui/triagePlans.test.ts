@@ -108,6 +108,25 @@ describe('running a batch', () => {
     expect(most).toBe(2)
   })
 
+  it('hands a finished job’s slot to the next waiter, never to a newcomer as well', async () => {
+    const limit = limiter(1)
+    let active = 0
+    let most = 0
+    const job = () => limit(async () => {
+      active += 1
+      most = Math.max(most, active)
+      await tick()
+      active -= 1
+    })
+    const first = job()
+    const waiter = job()
+    await first
+    // Arrives just as the waiter is woken: it must wait too.
+    const newcomer = job()
+    await Promise.all([waiter, newcomer])
+    expect(most).toBe(1)
+  })
+
   it('runs one thread’s changes in the order asked, even after a failure', async () => {
     const inTurn = serializer()
     const order: string[] = []

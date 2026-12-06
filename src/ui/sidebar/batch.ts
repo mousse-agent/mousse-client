@@ -53,13 +53,15 @@ export function limiter(max: number): <T>(job: () => Promise<T>) => Promise<T> {
   let active = 0
   const waiting: Array<() => void> = []
   return async <T>(job: () => Promise<T>): Promise<T> => {
+    // A slot is taken now, or handed over by a finished job: it is never free between the two for a newcomer to take.
     if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve))
-    active += 1
+    else active += 1
     try {
       return await job()
     } finally {
-      active -= 1
-      waiting.shift()?.()
+      const next = waiting.shift()
+      if (next) next()
+      else active -= 1
     }
   }
 }

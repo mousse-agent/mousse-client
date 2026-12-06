@@ -208,18 +208,39 @@ describe('new thread, project first', () => {
 })
 
 describe('archive safeguards and results', () => {
-  it('asks when the computer refuses an archive as still running, and stops it only once confirmed', async () => {
+  it('does not take a lost archive answer as “still working”: it checks the thread and says it could not confirm', async () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
+    // The computer refuses to stop a background command; a phone only hears that the outcome is uncertain.
     session.threadMenu.busyAlso.add('t-landing')
     fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
-    const dialog = await screen.findByRole('dialog', { name: 'This thread is still working' })
+    expect(await screen.findByText('The computer couldn’t confirm this. Check the thread list, then try again.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(session.threadMenu.calls).toEqual([{ method: 'threads.archive', threadId: 't-landing', value: true }])
-    // Refused: the row is back in the list until the person decides.
     expect(within(document.querySelector('.m-sidebar__panel > .m-sb-feed')!).getByText('Landing page copy')).toBeInTheDocument()
+  })
+
+  it('counts an archive whose answer was lost as done when the thread is archived now', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    session.threadMenu.uncertainNext = true
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    expect(await screen.findByText('Archived “Landing page copy”.')).toBeInTheDocument()
+    expect(session.threadMenu.calls).toEqual([{ method: 'threads.archive', threadId: 't-landing', value: true }])
+  })
+
+  it('on an older computer asks before archiving even an idle thread, then archives with its say-so', async () => {
+    const connection = renderFake()
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: false })
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Stop and archive?' })
+    expect(session.threadMenu.calls).toEqual([])
     fireEvent.click(within(dialog).getByRole('button', { name: 'Archive and stop' }))
-    await waitFor(() => expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.archive', threadId: 't-landing', value: true, force: true }))
+    await waitFor(() => expect(session.threadMenu.calls).toEqual([{ method: 'threads.settle', threadId: 't-landing', value: true }]))
   })
 
   it('keeps Undo for the threads that changed when others were refused, and counts the refusals', async () => {
@@ -250,11 +271,13 @@ describe('archive safeguards and results', () => {
   it('clears Unread at once when marking read, before the computer answers', async () => {
     const connection = renderGranted()
     await screen.findByText('Relay reconnect backoff')
-    await studio(connection)
+    const session = await studio(connection)
     fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
     fireEvent.click(card('Relay reconnect backoff'))
     fireEvent.click(await screen.findByRole('button', { name: 'Mark 1 thread read' }))
-    expect(screen.getByRole('button', { name: /^Unread, / })).toHaveAccessibleName('Unread, 0 threads')
+    // Within a moment, well before the computer answers (the demo computer takes its time).
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Unread, / })).toHaveAccessibleName('Unread, 0 threads'), { timeout: 100, interval: 5 })
+    expect(session.threadMenu.calls).toEqual([{ method: 'routed.threads.markSeen', threadId: 't-relay' }])
   })
 
   it('hides Mark read when no picked thread’s computer offers it', async () => {

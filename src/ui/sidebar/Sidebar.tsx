@@ -1,7 +1,7 @@
 // The phone's version of the desktop sidebar: the three lists of the Projects / Threads / Chats tabs
 // (the tab pill itself is in the home dock, HomeDock.tsx), drawn from a computer's live lists. Rows, status icons and colours follow
 // mousse/src/renderer/components/ThreadsSidebar.tsx and chats/ChatsSidebar.tsx.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
@@ -112,12 +112,12 @@ function ComputerMark({ computer }: { computer: RowComputer }) {
 }
 
 /** A row's press-and-hold and swipe together: each pointer event goes to both. */
-function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): LongPressHandlers {
+function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongPressHandlers, 'onPointerUp'> & Pick<SwipeHandlers, 'onPointerUp'> {
   return {
     ...hold,
     onPointerDown: (event) => { hold.onPointerDown(event); swipe.onPointerDown(event) },
     onPointerMove: (event) => { hold.onPointerMove(event); swipe.onPointerMove(event) },
-    onPointerUp: () => { hold.onPointerUp(); swipe.onPointerUp() },
+    onPointerUp: (event?: PointerEvent<HTMLElement>) => { hold.onPointerUp(); swipe.onPointerUp(event) },
     onPointerCancel: () => { hold.onPointerCancel(); swipe.onPointerCancel() },
   }
 }

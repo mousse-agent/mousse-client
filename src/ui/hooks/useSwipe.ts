@@ -8,7 +8,7 @@ const SWIPE_START_PX = 12
 export interface SwipeHandlers {
   onPointerDown(event: PointerEvent<HTMLElement>): void
   onPointerMove(event: PointerEvent<HTMLElement>): void
-  onPointerUp(): void
+  onPointerUp(event?: PointerEvent<HTMLElement>): void
   onPointerCancel(): void
 }
 
@@ -46,8 +46,10 @@ export function useSwipe(onSwipe: (() => void) | undefined): { handlers: SwipeHa
       }
       setOffset(Math.max(0, -dx))
     },
-    onPointerUp() {
+    onPointerUp(event) {
       const from = start.current
+      // Another finger lifting neither ends nor commits this swipe.
+      if (from && event && event.pointerId !== from.pointerId) return
       if (!from?.swiping) { reset(); return }
       const commit = offset >= SWIPE_COMMIT_PX
       reset()

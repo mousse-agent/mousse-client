@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { listThread } from '../../src/connection/lists'
-import { SessionThreadActions, ThreadBusyError } from '../../src/connection/threadActions'
+import { OLDER_ARCHIVE, SessionThreadActions, ThreadBusyError } from '../../src/connection/threadActions'
 import { NetError } from '../../src/net/errors'
 
 // The thread menu's calls, as the computer's phone methods take them (mousse/src/mms/bridge/remote/dto.ts).
@@ -55,7 +55,7 @@ describe('thread menu calls', () => {
     const gone = actions(() => { throw new NetError('stream_unknown') })
     await expect(gone.menu.pin('t1', true)).rejects.toThrow('This thread is gone from the computer.')
     const unsure = actions(() => { throw new NetError('outcome_uncertain') })
-    await expect(unsure.menu.archive('t1', true)).rejects.toThrow('The computer couldn’t confirm this.')
+    await expect(unsure.menu.pin('t1', true)).rejects.toThrow('The computer couldn’t confirm this.')
   })
 })
 
@@ -77,32 +77,84 @@ describe('archive and mark seen as a desktop takes them from a phone', () => {
     expect(sent.every(([, , options]) => !!options?.idem)).toBe(true)
   })
 
-  it('takes an unforced archive the computer could not confirm as still working, and nothing else', async () => {
-    const busy = desktop((method) => { if (method === 'threads.archive') throw new NetError('outcome_uncertain'); return {} })
-    await expect(busy.menu.archive('t1', true)).rejects.toBeInstanceOf(ThreadBusyError)
-    await expect(busy.menu.archive('t1', true, true)).rejects.toThrow('The computer couldn’t confirm this.')
-    await expect(busy.menu.archive('t1', false)).rejects.toThrow('The computer couldn’t confirm this.')
-    const offline = desktop((method) => { if (method === 'threads.archive') throw new NetError('peer_offline'); return {} })
-    await expect(offline.menu.archive('t1', true)).rejects.toThrow('Couldn’t reach the computer.')
+  /** A desktop whose archive answer is lost, then reports the thread as `now` says. */
+  const uncertain = (now: { archived: boolean; working: boolean } | 'unreadable') => desktop((method) => {
+    if (method === 'threads.archive') throw new NetError('outcome_uncertain')
+    if (now === 'unreadable') throw new NetError('peer_offline')
+    if (method === 'threads.get') return { thread: { id: 't1', ...(now.archived ? { settledAt: '2026-12-07T00:00:00.000Z' } : {}) } }
+    if (method === 'orchestrator.isTurnActive') return { active: now.working }
+    return {}
   })
 
-  it('falls back to threads.settle on a computer without threads.archive', async () => {
+  it('reconciles an archive it could not confirm against the thread as it is now', async () => {
+    // It happened after all.
+    await expect(uncertain({ archived: true, working: false }).menu.archive('t1', true)).resolves.toBeUndefined()
+    // Still open with a turn running: the person decides, from that fresh state.
+    const busy = await uncertain({ archived: false, working: true }).menu.archive('t1', true).catch((caught: unknown) => caught)
+    expect(busy).toBeInstanceOf(ThreadBusyError)
+    // Open and idle, or unreadable: unknown, never a reason to stop anything.
+    await expect(uncertain({ archived: false, working: false }).menu.archive('t1', true)).rejects.toThrow('The computer couldn’t confirm this.')
+    await expect(uncertain('unreadable').menu.archive('t1', true)).rejects.toThrow('The computer couldn’t confirm this.')
+  })
+
+  it('never asks again after a confirmed Stop and archive it could not confirm', async () => {
+    const after = uncertain({ archived: false, working: true })
+    await expect(after.menu.archive('t1', true, true)).rejects.toThrow('The computer couldn’t confirm this.')
+    expect(after.rpc.mock.calls.filter(([method]) => method === 'threads.archive')).toHaveLength(1)
+  })
+
+  it('on an older computer archives only with the person’s say-so, and unarchives freely', async () => {
     const { rpc, menu } = desktop(() => ({ thread: {} }), ['threads.settle'])
+    const asked = await menu.archive('t1', true).catch((caught: unknown) => caught)
+    expect(asked).toBeInstanceOf(ThreadBusyError)
+    expect((asked as Error).message).toBe(OLDER_ARCHIVE)
+    expect(rpc.mock.calls.some(([method]) => method === 'threads.settle')).toBe(false)
     await menu.archive('t1', true, true)
-    expect(rpc.mock.calls.at(-1)?.slice(0, 2)).toEqual(['threads.settle', { threadId: 't1', settled: true }])
+    await menu.archive('t1', false)
+    expect(rpc.mock.calls.filter(([method]) => method === 'threads.settle').map(([, params]) => params)).toEqual([
+      { threadId: 't1', settled: true },
+      { threadId: 't1', settled: false },
+    ])
     expect(await menu.support()).toMatchObject({ archiveGuard: false })
+  })
+
+  it('treats a net.info it could not read as unknown: no archive, asked again next time', async () => {
+    let fail = true
+    const { rpc, menu } = actions((method) => {
+      if (method === 'net.info') {
+        if (fail) throw new NetError('peer_offline')
+        return { v: 1, remote: ['threads.archive'], routed: {} }
+      }
+      return { thread: {} }
+    })
+    await expect(menu.archive('t1', true)).rejects.toThrow('Couldn’t check what Mousse on the computer can do.')
+    expect(rpc.mock.calls.some(([method]) => method === 'threads.settle' || method === 'threads.archive')).toBe(false)
+    fail = false
+    await menu.archive('t1', true)
+    expect(rpc.mock.calls.at(-1)?.slice(0, 2)).toEqual(['threads.archive', { threadId: 't1', archived: true }])
+    // A computer from before net.info (it refuses the call) is an older one.
+    const older = actions((method) => { if (method === 'net.info') throw new NetError('forbidden'); return {} })
+    await expect(older.menu.archive('t1', true)).rejects.toBeInstanceOf(ThreadBusyError)
   })
 
   it('offers mark seen only when the computer lets the phone call it, without touching a thread', async () => {
     // A phone without the `settings` grant: every routed method is refused outright.
     const refused = desktop((method) => { if (method.startsWith('routed.')) throw new NetError('forbidden'); return {} })
-    expect(await refused.menu.support()).toMatchObject({ markSeen: false })
+    expect(await refused.menu.support()).toMatchObject({ markSeen: false, archiveGuard: true })
     expect(refused.rpc.mock.calls.find(([method]) => method === 'routed.threads.markSeen')?.[1]).toEqual({ threadId: 'mousse-phone-probe' })
 
     const granted = desktop(() => ({ ok: true, result: { seen: false } }))
     expect(await granted.menu.support()).toMatchObject({ markSeen: true })
     await granted.menu.markSeen('t1')
     expect(granted.rpc.mock.calls.at(-1)?.slice(0, 2)).toEqual(['routed.threads.markSeen', { threadId: 't1' }])
+
+    // Let through to the ownership check: the made-up thread is not found.
+    const notFound = desktop(() => ({ ok: false, error: { code: 'thread_not_found', message: 'Thread not found' } }))
+    expect(await notFound.menu.support()).toMatchObject({ markSeen: true })
+
+    // Any other answer is not a yes.
+    for (const reply of [{ ok: true, result: { seen: true } }, { ok: true, result: {} }, { ok: false, error: { code: 'forbidden' } }, { ok: false }, { seen: false }])
+      expect(await desktop(() => reply).menu.support()).toMatchObject({ markSeen: false, archiveGuard: true })
 
     const notListed = actions((method) => (method === 'net.info' ? { v: 1, remote: [], routed: {} } : {}))
     expect(await notListed.menu.support()).toMatchObject({ markSeen: false })

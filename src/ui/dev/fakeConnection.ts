@@ -744,6 +744,8 @@ export class FakeThreadMenu extends SessionThreadActions {
   failNext?: string
   /** Threads the computer finds still running something though the list shows them idle (a background command), for tests. */
   readonly busyAlso = new Set<string>()
+  /** The next change happens, but its answer is lost (`outcome_uncertain`), for tests. */
+  uncertainNext = false
   private readonly expiry = new Map<string, { expiresAt: string; stopsRun: boolean }>()
   private titles = 0
 
@@ -778,6 +780,13 @@ export class FakeThreadMenu extends SessionThreadActions {
   private async answer(method: string, params: Record<string, unknown>): Promise<unknown> {
     if (method === 'net.info') return this.info()
     const threadId = String(params.threadId)
+    // Reads, as the desktop answers a phone: not recorded as changes.
+    if (method === 'threads.get') {
+      const found = this.threads.find((entry) => entry.id === threadId)
+      if (!found) throw new NetError('stream_unknown')
+      return { thread: { id: threadId, title: found.title, ...(found.settled ? { settledAt: new Date().toISOString() } : {}) } }
+    }
+    if (method === 'orchestrator.isTurnActive') return { active: this.busy(threadId) }
     const routed = method.startsWith('routed.')
     // Every routed method needs the computer's `settings` grant; `markSeen` here stands for a phone given it.
     if (routed && !this.offered.markSeen) throw new NetError('forbidden')
@@ -793,7 +802,14 @@ export class FakeThreadMenu extends SessionThreadActions {
     const thread = this.threads.find((entry) => entry.id === threadId)
     const refuse = (code: string, message: string) => (routed ? { ok: false, error: { code, message } } : { ok: false, error: message })
     if (!thread) return refuse('thread_not_found', 'This thread is gone from the computer.')
-    const done = (result: unknown = { thread: { id: threadId } }) => { this.changed(); return routed ? { ok: true, result } : result }
+    const done = (result: unknown = { thread: { id: threadId } }) => {
+      this.changed()
+      if (this.uncertainNext) {
+        this.uncertainNext = false
+        throw new NetError('outcome_uncertain')
+      }
+      return routed ? { ok: true, result } : result
+    }
     switch (method) {
       case 'threads.rename': thread.title = String(params.name); return done()
       case 'threads.pin': thread.pinned = params.pinned === true; return done()
