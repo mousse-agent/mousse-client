@@ -9,6 +9,7 @@ import { Check, Copy, TextWrap } from './icons'
 import { MessageImage } from './ImageLightbox'
 import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink, WORD_CHAR } from '../lib/mousseLinks'
 import { MousseLinkChip } from '../links/MousseLinks'
+import { BoundedCache } from '../lib/boundedCache'
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
 
@@ -335,9 +336,60 @@ export interface MarkdownProps {
   className?: string
   /** The live reply: blocks that appear in it fade in (timeline.css). */
   streaming?: boolean
+  /**
+   * Draw a settled text over LONG_TEXT in part, with a button for the rest. Only where nothing
+   * searches the drawn text (a bot chat's Find in chat does), so a match is never hidden.
+   */
+  shorten?: boolean
 }
 
-export const Markdown = memo(function Markdown({ text, className = '', streaming }: MarkdownProps) {
-  const tokens = useMemo(() => md.lexer(prepare(text)), [text])
-  return <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>{blocks(tokens)}</div>
+/**
+ * Parsed texts kept across views, so reopening a thread or scrolling a reply back into view does not
+ * parse it again. Bounded by count and by text length (about 4 MB of UTF-16 text); a streaming reply
+ * changes every frame and is not kept.
+ */
+export const markdownTokens = new BoundedCache<string, Token[]>(300, 2_000_000, (text) => text.length)
+
+export function parseMarkdown(text: string, keep = true): Token[] {
+  const cached = markdownTokens.get(text)
+  if (cached) return cached
+  const tokens = md.lexer(prepare(text))
+  if (keep) markdownTokens.set(text, tokens)
+  return tokens
+}
+
+/** A settled text longer than this (characters) is drawn up to a paragraph break, with a button for the rest. */
+export const LONG_TEXT = 8_000
+
+/**
+ * The first part of a long text: the whole top-level blocks (paragraphs, lists, quotes, code) that
+ * fit in `limit`, as Markdown parses them, so no block (a code block inside a quote included) is cut
+ * and a Copy button always copies all of its code. A reply that is mostly one long block is drawn in
+ * full rather than as a stub (undefined). Only the first `limit` characters are parsed.
+ */
+export function shortenedText(input: string, limit = LONG_TEXT): string | undefined {
+  if (input.length <= limit) return undefined
+  // marked reads every line end as a newline; the same text is measured, so block lengths line up.
+  const text = input.replace(/\r\n?/g, '\n')
+  // The last block of the head may run on past it, so only the blocks before it are complete.
+  const tokens = md.lexer(text.slice(0, limit))
+  const whole = tokens.slice(0, -1).reduce((length, token) => length + token.raw.length, 0)
+  return whole > limit / 4 ? text.slice(0, whole).trimEnd() : undefined
+}
+
+export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten }: MarkdownProps) {
+  const [full, setFull] = useState(false)
+  const short = useMemo(() => (!shorten || streaming || full ? undefined : shortenedText(text)), [shorten, streaming, full, text])
+  const source = short ?? text
+  const tokens = useMemo(() => parseMarkdown(source, !streaming), [source, streaming])
+  return (
+    <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>
+      {blocks(tokens)}
+      {short !== undefined && (
+        <button type="button" className="m-md-more" onClick={() => setFull(true)}>
+          Show full message ({Math.ceil((text.length - short.length) / 1000)}k more characters)
+        </button>
+      )}
+    </div>
+  )
 })
