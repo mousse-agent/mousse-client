@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { TerminalText } from '../../src/ui/terminal/terminalText'
+import { MAX_LINE_CHARS, MAX_TEXT_CHARS, TerminalText } from '../../src/ui/terminal/terminalText'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => installMatchMedia())
@@ -24,7 +25,49 @@ describe('terminal text', () => {
   })
 })
 
+describe('terminal text bounds', () => {
+  it('survives a huge cursor column from a snapshot, and keeps the cursor and lines bounded', () => {
+    const text = new TerminalText()
+    expect(() => text.write('\x1b[999999999Gx\x1b[999999999Cy')).not.toThrow()
+    for (const line of text.toString().split('\n')) expect(line.length).toBeLessThanOrEqual(MAX_LINE_CHARS)
+  })
+
+  it('wraps a line longer than the width and keeps at most MAX_TEXT_CHARS characters in all', () => {
+    const text = new TerminalText()
+    text.write('a'.repeat(MAX_LINE_CHARS * 3 + 5))
+    const lines = text.toString().split('\n')
+    expect(lines.map((line) => line.length)).toEqual([MAX_LINE_CHARS, MAX_LINE_CHARS, MAX_LINE_CHARS, 5])
+    for (let i = 0; i < 40; i += 1) text.write(`${String(i).padStart(2, '0')}${'b'.repeat(MAX_TEXT_CHARS / 20)}\r\n`)
+    expect(text.toString().length).toBeLessThanOrEqual(MAX_TEXT_CHARS)
+    expect(text.toString()).toContain('39b')
+    expect(text.toString()).not.toContain('00b')
+  })
+
+  it('consumes a long title split across chunks, through its terminator, and a long control sequence', () => {
+    const text = new TerminalText()
+    text.write('a\x1b]0;')
+    text.write('t'.repeat(10_000))
+    text.write('more title\x1b')
+    text.write('\\b\x1b[')
+    text.write('1;'.repeat(5_000))
+    text.write('mc\x1bP device string \x1b\\d')
+    expect(text.toString()).toBe('abcd')
+  })
+})
+
 describe('the terminal screen', () => {
+  it('keeps the reason a close was refused on screen', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'terminal', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    await screen.findByRole('tab', { name: 'Terminal 1' })
+    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    vi.spyOn(session.terminals, 'kill').mockRejectedValue(new Error('The computer refused to close it.'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
+    expect(await screen.findByText('The computer refused to close it.')).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.getByText('The computer refused to close it.')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Terminal 1' })).toBeInTheDocument()
+  })
+
   it('opens from the thread, shows the terminal, types into it and opens and closes terminals', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
