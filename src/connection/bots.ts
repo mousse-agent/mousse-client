@@ -1021,7 +1021,8 @@ export function parseAttachmentPart(value: unknown): { mime: string; size: numbe
 /** The largest file the phone reads from a bot's files folder (the desktop's `REMOTE_BOT_FILE_BYTES`). */
 export const MAX_BOT_READ_BYTES = 25 * 1024 * 1024
 /** One page of `bots.chat.file` and `bots.applets.get` as base64: 40 KiB of bytes. */
-const PAGE_B64 = Math.ceil((40 * 1024) / 3) * 4
+const PAGE_BYTES = 40 * 1024
+const PAGE_B64 = Math.ceil(PAGE_BYTES / 3) * 4
 
 /** One page of a file or an applet's source: its total size, where it starts, its type and bytes; undefined when malformed. */
 export function parsePage(value: unknown, limit: number): { size: number; offset: number; mime?: string; bytes: Uint8Array } | undefined {
@@ -1045,7 +1046,10 @@ async function readPages(read: (offset: number) => Promise<unknown>, limit: numb
   const parts: Uint8Array[] = []
   let offset = 0
   let first: { size: number; mime?: string } | undefined
-  do {
+  // Every page but the last is full, as the computer sends them, so a file needs only so many requests.
+  const maxRequests = Math.ceil(limit / PAGE_BYTES) + 1
+  for (let requests = 0; ; requests += 1) {
+    if (requests >= maxRequests) throw new Error(broken)
     const raw = await read(offset)
     if (isObject(raw) && typeof raw.size === 'number' && raw.size > limit) throw new Error(tooLarge)
     const page = parsePage(raw, limit)
@@ -1053,7 +1057,9 @@ async function readPages(read: (offset: number) => Promise<unknown>, limit: numb
     first ??= { size: page.size, mime: page.mime }
     parts.push(page.bytes)
     offset += page.bytes.length
-  } while (offset < first.size)
+    if (offset >= first.size) break
+    if (page.bytes.length !== PAGE_BYTES) throw new Error(broken)
+  }
   const bytes = new Uint8Array(offset)
   let at = 0
   for (const part of parts) { bytes.set(part, at); at += part.length }

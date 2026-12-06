@@ -199,10 +199,15 @@ function AppletView({ applet, children, onRestart, onStop, onClose }: {
  * An applet in the transcript: its content at its own height under a quiet name, with no card. The
  * name opens it over the whole screen. On a phone an applet runs only after a tap.
  */
-export const AppletCard = memo(function AppletCard({ applet, loadSource, unreadable = UNREADABLE }: {
+export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceKey, unreadable = UNREADABLE }: {
   applet: ChatApplet
   /** Reads the source on the first Run when `applet` has none (a bot's applet is read from its computer). */
   loadSource?: () => Promise<NonNullable<ChatApplet['source']>>
+  /**
+   * Names the source `loadSource` reads, for the copy kept after the first read: it must change whenever the source
+   * could (a bot's applet: its computer, bot, applet, revision and source hash). Remount the card when it changes.
+   */
+  sourceKey?: string
   /** What the card says when the source can't be read here. */
   unreadable?: string
 }) {
@@ -213,7 +218,7 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, unreada
   const [error, setError] = useState<string>()
   const [request, setRequest] = useState<string>()
   const [generation, setGeneration] = useState(0)
-  const [loaded, setLoaded] = useState(() => loadedSources.get(key))
+  const [loaded, setLoaded] = useState(() => (sourceKey ? loadedSources.get(sourceKey) : undefined))
   const [loading, setLoading] = useState(false)
   const source = applet.source ?? loaded
   const runnable = !!source || !!loadSource
@@ -225,7 +230,7 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, unreada
       setError(undefined)
       loadSource().then(
         (read) => {
-          loadedSources.set(key, read)
+          if (sourceKey) loadedSources.set(sourceKey, read)
           while (loadedSources.size > SAVED_STATES_MAX) loadedSources.delete(loadedSources.keys().next().value!)
           setLoaded(read)
           setLoading(false)

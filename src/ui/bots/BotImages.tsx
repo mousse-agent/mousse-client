@@ -6,9 +6,10 @@
 // or WebP in a reply shows as it is. A web image is never loaded (it would tell its server who read
 // the chat and when): it shows as a link that opens in the browser. SVG never shows.
 import { useEffect, useState } from 'react'
-import { isBotsUnsupported, type BotChatFile, type BotFile, type ComputerBots } from '../../connection/bots'
+import { isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
 import { Download, Image as ImageIcon, Paperclip } from '../components/icons'
 import { openLink } from '../timeline/actions'
+import { saveBotFile } from './saveBotFile'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
@@ -156,43 +157,7 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-/** A file name safe to save under: no folders, no control characters. */
-// eslint-disable-next-line no-control-regex
-const savedName = (name: string) => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'file'
-
-/**
- * Hands a file read from the computer to the phone: the system share sheet where the WebView offers one for files
- * (save to Files, send to an app), otherwise a download. False when the owner closed the share sheet.
- */
-export async function saveBotFile(name: string, file: BotFile): Promise<boolean> {
-  const type = file.mime || 'application/octet-stream'
-  const blob = new Blob([file.bytes as BlobPart], { type })
-  const fileName = savedName(name)
-  if (typeof File === 'function' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
-    const shared = new File([blob], fileName, { type })
-    if (navigator.canShare({ files: [shared] })) {
-      try {
-        await navigator.share({ files: [shared], title: fileName })
-        return true
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return false
-        // Sharing failed for another reason: fall back to a download.
-      }
-    }
-  }
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = fileName
-  link.rel = 'noopener'
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 30_000)
-  return true
-}
-
-type SaveState = { kind: 'idle' } | { kind: 'reading' } | { kind: 'saved'; size: number } | { kind: 'failed'; reason: string }
+type SaveState = { kind: 'idle' } | { kind: 'reading' } | { kind: 'done'; result: 'shared' | 'download'; size: number } | { kind: 'failed'; reason: string }
 
 /** A file in the bot's files folder: a tap reads it from the computer and saves or shares it on the phone. */
 function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string }) {
@@ -202,13 +167,15 @@ function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: str
     setState({ kind: 'reading' })
     try {
       const read = await bots.file(botId, path)
-      const done = await saveBotFile(file.name, read)
-      setState(done ? { kind: 'saved', size: read.bytes.length } : { kind: 'idle' })
+      const result = await saveBotFile(file.name, read)
+      setState(result === 'cancelled' ? { kind: 'idle' } : { kind: 'done', result, size: read.bytes.length })
     } catch (error) {
       setState({ kind: 'failed', reason: error instanceof Error && error.message ? error.message : 'This file couldn’t be read. Try again.' })
     }
   }
-  const note = state.kind === 'reading' ? 'Reading…' : state.kind === 'saved' ? `Saved · ${formatFileSize(state.size)}` : undefined
+  const note = state.kind === 'reading' ? 'Reading…' : state.kind === 'done'
+    ? `${state.result === 'shared' ? 'Shared' : 'Download started'} · ${formatFileSize(state.size)}`
+    : undefined
   return (
     <span className="bot-file-save">
       <button

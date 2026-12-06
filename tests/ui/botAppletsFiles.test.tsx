@@ -59,6 +59,25 @@ describe('bot applets and files on the wire', () => {
     await expect(tampered.appletSource('bot-1', 'm1', REF)).rejects.toThrow(/couldn’t be read/)
   })
 
+  it('refuses short pages before the last and bounds the requests', async () => {
+    let calls = 0
+    const short = new SessionBots(async (_method, params) => {
+      calls += 1
+      const offset = (params.offset as number | undefined) ?? 0
+      return { size: 40 * 1024, offset, mime: 'text/plain', dataB64: btoa('a') }
+    })
+    await expect(short.file('bot-1', 'a.txt')).rejects.toThrow(/couldn’t be read/)
+    expect(calls).toBe(1)
+    // A computer that keeps answering with the same page is not asked forever.
+    calls = 0
+    const stuck = new SessionBots(async () => {
+      calls += 1
+      return { size: 100 * 1024, offset: 0, mime: 'text/plain', dataB64: b64(new Uint8Array(40 * 1024)) }
+    })
+    await expect(stuck.file('bot-1', 'a.txt')).rejects.toThrow(/couldn’t be read/)
+    expect(calls).toBe(2)
+  })
+
   it('says sizes in plain words', () => {
     expect(formatFileSize(820)).toBe('820 B')
     expect(formatFileSize(12 * 1024)).toBe('12 KB')
@@ -67,6 +86,21 @@ describe('bot applets and files on the wire', () => {
 })
 
 describe('bot applets and files in the chat', () => {
+  it('reads an applet again when its source hash changes, never using the copy kept for the old one', async () => {
+    const { AppletCard } = await import('../../src/ui/timeline/AppletCard')
+    const { render } = await import('@testing-library/react')
+    const applet = { appletId: 'chart', revisionId: 'rev-1', title: 'Chart', description: '' }
+    const load = vi.fn(async () => DEMO_BOT_APPLET)
+    const first = render(<AppletCard key="h1" applet={applet} sourceKey="c|b|chart|rev-1|h1" loadSource={load} />)
+    fireEvent.click(within(first.container).getByRole('button', { name: 'Run' }))
+    await waitFor(() => expect(first.container.querySelector('iframe')).not.toBeNull())
+    first.unmount()
+    const second = render(<AppletCard key="h2" applet={applet} sourceKey="c|b|chart|rev-1|h2" loadSource={load} />)
+    fireEvent.click(within(second.container).getByRole('button', { name: 'Run' }))
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+    second.unmount()
+  })
+
   it('runs an applet a bot published, read from its computer on Run', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
@@ -83,7 +117,7 @@ describe('bot applets and files in the chat', () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
     const save = await screen.findByRole('button', { name: 'Save statement.pdf' }, { timeout: 5000 })
     fireEvent.click(save)
-    await waitFor(() => expect(save).toHaveTextContent('Saved · 26 B'))
+    await waitFor(() => expect(save).toHaveTextContent('Download started · 26 B'))
     expect(click).toHaveBeenCalled()
     click.mockRestore()
   })

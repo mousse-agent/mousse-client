@@ -287,6 +287,15 @@ interface MessageProps {
   onOpenThread?(threadId: string): void
 }
 
+/** Tells computers apart for the applet sources kept after a read: one tag per computer's bot methods. */
+const computerTags = new WeakMap<ComputerBots, number>()
+let nextComputerTag = 0
+function computerTag(bots: ComputerBots): number {
+  let tag = computerTags.get(bots)
+  if (tag === undefined) computerTags.set(bots, (tag = ++nextComputerTag))
+  return tag
+}
+
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
@@ -458,14 +467,18 @@ const Message = memo(function Message({
             onOpenAbout={onOpenAbout}
           />
         )}
-        {applets?.map((applet) => (
+        {applets?.map((applet) => {
+          const sourceKey = [computerTag(bots), bot.id, applet.appletId, applet.revisionId, applet.sourceHash].join('|')
+          return (
           <AppletCard
-            key={`${applet.appletId}/${applet.revisionId}`}
+            key={sourceKey}
+            sourceKey={sourceKey}
             applet={{ appletId: applet.appletId, revisionId: applet.revisionId, title: applet.title.slice(0, 120) || 'Applet', description: applet.description.slice(0, 1000) }}
             loadSource={bots.appletSource ? () => bots.appletSource!(bot.id, message.id, applet) : undefined}
             unreadable="This applet could not be read on the phone. Open the chat on the computer to use it."
           />
-        ))}
+          )
+        })}
         {openAsk && (
           <p className="bot-bubble-ask">
             <Shield size={14} aria-hidden />
