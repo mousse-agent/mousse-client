@@ -218,14 +218,18 @@ export const PERMISSION_META: Record<PermissionMode, { label: string; icon: Reac
   full: { label: 'Full access', icon: <ShieldOff size={14} /> },
 }
 
-/** The thread's permission mode as the composer shows it; the computer that runs the thread sets it. */
+/** The thread's permission mode as the composer shows it, and how to change it from the phone when the computer lets it. */
 export interface PermissionView {
   mode: PermissionMode
   /** The computer's name, where the mode can be changed. */
   computer?: string
+  /** The most the computer lets this phone set; modes above it are shown but cannot be picked. */
+  limit?: PermissionMode
+  /** Sets the thread's mode from its next turn; absent when it can only be changed on the computer. */
+  onSelect?(mode: PermissionMode): void
 }
 
-const PERMISSION_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
+export const PERMISSION_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 
 /**
  * The mode a turn from this phone runs in: the thread's own, else the computer's default, never more
@@ -239,7 +243,12 @@ export function shownPermission(
   if (!options) return undefined
   const wanted = threadMode ?? options.defaultMode
   const mode = options.limit && PERMISSION_ORDER.indexOf(options.limit) < PERMISSION_ORDER.indexOf(wanted) ? options.limit : wanted
-  return { mode, ...(computer ? { computer } : {}) }
+  return { mode, ...(computer ? { computer } : {}), ...(options.limit ? { limit: options.limit } : {}) }
+}
+
+/** Whether the computer lets this phone set `mode` (it is at most the limit). */
+export function permissionAllowed(mode: PermissionMode, limit?: PermissionMode): boolean {
+  return !limit || PERMISSION_ORDER.indexOf(mode) <= PERMISSION_ORDER.indexOf(limit)
 }
 
 /** The model button's run settings: the reasoning level, and whether a faster speed is on (desktop runLevelText, runFasterSpeed). */
@@ -283,6 +292,7 @@ function RunSettings({ providers, providerId, modelId, permission, onSelect, onC
       : resolved?.id ?? applyEffortToModelId(modelId, value))
   }
   const permissionMeta = permission ? PERMISSION_META[permission.mode] : undefined
+  const selectPermission = permission?.onSelect
   return (
     <div className="m-run-settings">
       {efforts.length > 0 && (
@@ -300,7 +310,35 @@ function RunSettings({ providers, providerId, modelId, permission, onSelect, onC
           </div>
         </div>
       )}
-      {(fast || permissionMeta) && (
+      {permission && selectPermission && (
+        <div className="m-run-settings__access" role="radiogroup" aria-label="Permissions">
+          <div className="m-run-settings__head">
+            <span>Permissions</span>
+            <span className="m-run-settings__model">From the next turn</span>
+          </div>
+          <div className="m-run-levels">
+            {PERMISSION_ORDER.map((mode) => {
+              const allowed = permissionAllowed(mode, permission.limit)
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={permission.mode === mode}
+                  className="m-run-level"
+                  disabled={!allowed}
+                  title={allowed ? undefined : permission.computer ? `${permission.computer} does not let this phone choose this` : 'The computer does not let this phone choose this'}
+                  onClick={() => { onClose(); if (mode !== permission.mode) selectPermission(mode) }}
+                >
+                  {PERMISSION_META[mode].icon}
+                  {PERMISSION_META[mode].label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      {(fast || (permissionMeta && !selectPermission)) && (
         <div className="m-run-settings__foot">
           {fast ? (
             <div className="m-speed" role="radiogroup" aria-label="Speed">
@@ -322,7 +360,7 @@ function RunSettings({ providers, providerId, modelId, permission, onSelect, onC
               ))}
             </div>
           ) : <span />}
-          {permission && permissionMeta && (
+          {permission && permissionMeta && !selectPermission && (
             <span
               className="m-run-permission"
               role="note"

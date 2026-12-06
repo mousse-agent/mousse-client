@@ -68,6 +68,10 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   /** Number of items present when the last message was sent. */
   const baseline = useRef<number | null>(null)
   const alive = useRef(true)
+  /** Questions the computer is waiting on now, and those this phone already sent an answer to. */
+  const waiting = useRef<ThreadDisplayState['questions']>([])
+  waiting.current = display.questions
+  const answeredHere = useRef(new Set<string>())
 
   const askActive = useCallback((delay: number) => {
     if (!session) return
@@ -156,6 +160,16 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const answer = useCallback(async (requestId: string, answers: QuestionAnswers) => {
     if (!session?.answerQuestions) return
     setError(undefined)
+    // Like the phone apps: never answer a request the computer no longer waits on, nor one answered from here.
+    if (!waiting.current.some((entry) => entry.requestId === requestId)) {
+      setError('These questions were already answered or expired.')
+      return
+    }
+    if (answeredHere.current.has(requestId)) {
+      setError('Your answer was already sent.')
+      return
+    }
+    answeredHere.current.add(requestId)
     try {
       if (!(await session.answerQuestions(threadId, requestId, answers))) setError('These questions were already answered or expired.')
     } catch (cause) {

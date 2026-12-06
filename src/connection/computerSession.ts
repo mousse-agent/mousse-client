@@ -136,6 +136,20 @@ function queueOf(value: unknown, method: string): QueuedMessage[] {
 }
 
 /** Composer writes answer `{ ok: false, error }` for expected refusals; turn them into errors. */
+/** The composer's fields of a thread the computer sent, or undefined when it is not that thread. */
+function threadDetails(thread: unknown, threadId: string): ThreadDetails | undefined {
+  if (!isObject(thread) || thread.id !== threadId) return undefined
+  const model = selection(thread.modelOverride)
+  const revision = thread.settingsRevision
+  return {
+    id: threadId,
+    ...(typeof thread.projectId === 'string' && thread.projectId ? { projectId: thread.projectId } : {}),
+    ...(model ? { model } : {}),
+    ...(isPermissionMode(thread.permissionMode) ? { permissionMode: thread.permissionMode } : {}),
+    ...(typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? { settingsRevision: revision } : {}),
+  }
+}
+
 function refusal(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(typeof value.error === 'string' && value.error ? value.error : 'The computer refused the request.')
 }
@@ -821,23 +835,26 @@ export class RealComputerSession implements ComputerSession {
 
   async getThread(threadId: string): Promise<ThreadDetails> {
     const value = await this.leaf.rpc('threads.get', { threadId })
-    const thread = isObject(value) && isObject(value.thread) ? value.thread : undefined
-    if (!thread || thread.id !== threadId) return badAnswer('threads.get')
-    const model = selection(thread.modelOverride)
-    return {
-      id: threadId,
-      ...(typeof thread.projectId === 'string' && thread.projectId ? { projectId: thread.projectId } : {}),
-      ...(model ? { model } : {}),
-      ...(isPermissionMode(thread.permissionMode) ? { permissionMode: thread.permissionMode } : {}),
-    }
+    return (isObject(value) ? threadDetails(value.thread, threadId) : undefined) ?? badAnswer('threads.get')
   }
 
-  async setThreadModel(threadId: string, model: ModelSelection): Promise<void> {
+  async setThreadModel(threadId: string, model: ModelSelection, ifRevision?: number): Promise<ThreadDetails | undefined> {
     const params = {
       threadId,
       model: { ...(model.instanceId ? { instanceId: model.instanceId } : {}), ...(model.llmProvider ? { llmProvider: model.llmProvider } : {}), model: model.model },
+      ...(ifRevision !== undefined ? { ifRevision } : {}),
     }
-    refusal(await this.leaf.rpc('threads.setModel', params, { idem: crypto.randomUUID() }))
+    return this.settingsWrite('threads.setModel', threadId, params)
+  }
+
+  async setThreadPermissionMode(threadId: string, mode: PermissionMode, ifRevision?: number): Promise<ThreadDetails | undefined> {
+    return this.settingsWrite('threads.setPermissionMode', threadId, { threadId, mode, ...(ifRevision !== undefined ? { ifRevision } : {}) })
+  }
+
+  private async settingsWrite(method: string, threadId: string, params: Record<string, unknown>): Promise<ThreadDetails | undefined> {
+    const value = await this.leaf.rpc(method, params, { idem: crypto.randomUUID() })
+    refusal(value)
+    return isObject(value) ? threadDetails(value.thread, threadId) : undefined
   }
 
   async steer(threadId: string, text: string): Promise<void> {

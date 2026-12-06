@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComposerOptions, ComputerSession, ContextUsage, ModelSelection, PermissionMode, SendOptions } from '../../connection/types'
+import type { ComposerOptions, ComputerSession, ContextUsage, ModelSelection, PermissionMode, SendOptions, ThreadDetails } from '../../connection/types'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import { errorMessage } from '../hooks/useAsync'
@@ -16,8 +16,8 @@ const USAGE_POLL_MS = 5_000
 /** Options are per computer; reuse them across threads of one session. */
 const optionsCache = new WeakMap<ComputerSession, Promise<ComposerOptions>>()
 
-function composerOptions(session: ComputerSession, threadId: string): Promise<ComposerOptions> {
-  let pending = optionsCache.get(session)
+function composerOptions(session: ComputerSession, threadId: string, fresh = false): Promise<ComposerOptions> {
+  let pending = fresh ? undefined : optionsCache.get(session)
   if (!pending) {
     pending = session.composerOptions(threadId)
     optionsCache.set(session, pending)
@@ -25,6 +25,13 @@ function composerOptions(session: ComputerSession, threadId: string): Promise<Co
   }
   return pending
 }
+
+const code = (cause: unknown) => (cause as { code?: unknown } | undefined)?.code
+
+/** A computer without the permission route (an older Mousse) refuses it as unknown. */
+const unsupported = (cause: unknown) => code(cause) === 'unknown_method' || code(cause) === 'not_found'
+
+const SETTINGS_CHANGED = "This thread's model or permissions changed on another device. Check them and try again."
 
 /**
  * The thread's composer with the computer's controls: model and effort (stored on the thread, so
@@ -38,6 +45,10 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   const [model, setModel] = useState<ModelSelection>()
   const [projectId, setProjectId] = useState<string>()
   const [permissionMode, setPermissionMode] = useState<PermissionMode>()
+  /** The thread's settings revision, sent with a change so a newer one made elsewhere is not overwritten. */
+  const [revision, setRevision] = useState<number>()
+  /** False once the computer refused the permission route: the mode is then shown, not offered. */
+  const [canSetAccess, setCanSetAccess] = useState(true)
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
   const [usage, setUsage] = useState<ContextUsage>()
   const [error, setError] = useState<string>()
@@ -56,6 +67,7 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
     let cancelled = false
     setModel(undefined)
     setPermissionMode(undefined)
+    setRevision(undefined)
     setUsage(undefined)
     setError(undefined)
     composerOptions(session, threadId).then((value) => { if (!cancelled) setOptions(value) }, () => undefined)
@@ -64,9 +76,38 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
       setModel(details.model)
       setProjectId(details.projectId)
       setPermissionMode(details.permissionMode)
+      setRevision(details.settingsRevision)
     }, () => undefined)
     return () => { cancelled = true; alive.current = false }
   }, [session, threadId])
+
+  /** Takes the thread's settings as the computer answered them. */
+  const applyDetails = useCallback((details: ThreadDetails | undefined) => {
+    if (!details || !alive.current) return
+    setModel(details.model)
+    setPermissionMode(details.permissionMode)
+    setRevision(details.settingsRevision)
+  }, [])
+
+  const reloadSettings = useCallback(() => {
+    session.getThread(threadId).then(applyDetails, () => undefined)
+  }, [session, threadId, applyDetails])
+
+  // Opening the model sheet reads the models and the thread's settings again: another device may have changed them.
+  const refreshSettings = useCallback(() => {
+    composerOptions(session, threadId, true).then((value) => { if (alive.current) setOptions(value) }, () => undefined)
+    reloadSettings()
+  }, [session, threadId, reloadSettings])
+
+  /** A refused change: undo it on screen and say why, reading the thread again when it changed elsewhere. */
+  const refused = useCallback((cause: unknown, undo: () => void) => {
+    if (!alive.current) return
+    undo()
+    if (code(cause) === 'thread_settings_changed') {
+      setError(SETTINGS_CHANGED)
+      reloadSettings()
+    } else setError(errorMessage(cause))
+  }, [reloadSettings])
 
   const refreshUsage = useCallback(() => {
     session.contextUsage(threadId).then((value) => { if (alive.current && value) setUsage(value) }, () => undefined)
@@ -94,19 +135,37 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
     const next: ModelSelection = { ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId }
     const previous = model
     setModel(next)
-    session.setThreadModel(threadId, next).then(() => refreshUsage(), (cause) => {
+    setError(undefined)
+    session.setThreadModel(threadId, next, revision).then((details) => {
+      applyDetails(details)
+      refreshUsage()
+    }, (cause) => refused(cause, () => setModel(previous)))
+  }, [options, model, revision, session, threadId, refreshUsage, applyDetails, refused])
+
+  const selectPermission = useCallback((mode: PermissionMode) => {
+    if (!session.setThreadPermissionMode) return
+    const previous = permissionMode
+    setPermissionMode(mode)
+    setError(undefined)
+    session.setThreadPermissionMode(threadId, mode, revision).then(applyDetails, (cause) => {
+      if (!unsupported(cause)) return refused(cause, () => setPermissionMode(previous))
       if (!alive.current) return
-      setModel(previous)
-      setError(errorMessage(cause))
+      setPermissionMode(previous)
+      setCanSetAccess(false)
+      setError(`Change the permissions in Mousse on ${computerName ?? 'the computer'}.`)
     })
-  }, [options, model, session, threadId, refreshUsage])
+  }, [permissionMode, revision, session, threadId, computerName, applyDetails, refused])
+
+  const permission = options && shownPermission(options.permission, permissionMode, computerName)
+  const accessEditable = permission && canSetAccess && session.setThreadPermissionMode
 
   const controls: ComposerControls | undefined = options && {
     providers: options.providers,
     providerId,
     modelId: selection?.model,
     onSelectModel: selectModel,
-    permission: shownPermission(options.permission, permissionMode, computerName),
+    permission: permission && (accessEditable ? { ...permission, onSelect: selectPermission } : permission),
+    onOpenSettings: refreshSettings,
     skills: options.skills,
     commands: options.commands,
     usage,

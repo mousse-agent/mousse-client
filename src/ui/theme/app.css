@@ -1200,6 +1200,8 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
 .m-run-levels { display: flex; gap: 6px; padding: 6px 0 2px; overflow-x: auto; scrollbar-width: none; }
 .m-run-levels::-webkit-scrollbar { display: none; }
 .m-run-level { flex: none; }
+.m-run-level:disabled { opacity: 0.4; }
+.m-run-settings__access .m-run-levels { flex-wrap: wrap; overflow: visible; }
 .m-run-level,
 .m-speed__option {
   display: inline-flex;
