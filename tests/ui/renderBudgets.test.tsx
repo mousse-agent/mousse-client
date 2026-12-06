@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { BotImageFiles, BOT_IMAGE_LIMITS, resetBotFileImages, scaledThumbnail } from '../../src/ui/bots/BotImages'
+import { BotImageFiles, BOT_IMAGE_LIMITS, resetBotFileImages, scaledThumbnail, UNOBSERVED_NEAR } from '../../src/ui/bots/BotImages'
 import { BoundedCache } from '../../src/ui/lib/boundedCache'
 import { encodeBoundedLists } from '../../src/connection/computerStore'
 import type { ComputerLists, ListThread } from '../../src/connection/types'
@@ -75,10 +75,18 @@ describe('saved lists under byte pressure', () => {
   })
 })
 
+/** Every thumbnail reports itself near the screen. */
+const allNear = () => vi.stubGlobal('IntersectionObserver', class {
+  constructor(private readonly report: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+  observe() { this.report([{ isIntersecting: true }]) }
+  disconnect() {}
+})
+
 describe('bot images', () => {
   afterEach(() => { resetBotFileImages(); vi.unstubAllGlobals() })
 
   it('keep every shown thumbnail when the byte budget is passed', async () => {
+    allNear()
     let urls = 0
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: () => undefined }))
     const size = 1.5 * 1024 * 1024
@@ -90,6 +98,7 @@ describe('bot images', () => {
   })
 
   it('let over-budget pictures go when their thumbnails leave the screen', async () => {
+    allNear()
     const revoked: string[] = []
     let urls = 0
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: (url: string) => { revoked.push(url) } }))
@@ -143,6 +152,34 @@ describe('bot images', () => {
     expect(most).toBeLessThanOrEqual(3)
   })
 
+  it('never start queued reads after their chat is closed', async () => {
+    allNear()
+    let urls = 0
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: () => undefined }))
+    const attachment = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return { bytes: new Uint8Array(10), mimeType: 'image/png' }
+    })
+    const files = Array.from({ length: 70 }, (_, i) => ({ name: `p${i}.png`, image: true }))
+    const view = render(<BotImageFiles files={files as never} bots={{ attachment } as never} botId="b" messageId="m5" />)
+    view.unmount()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(attachment.mock.calls.length).toBeLessThanOrEqual(3)
+  })
+
+  it('read a bounded number where the webview cannot tell what is on screen, the rest on a tap', async () => {
+    let urls = 0
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: () => undefined }))
+    const attachment = vi.fn(async () => ({ bytes: new Uint8Array(1.5 * 1024 * 1024), mimeType: 'image/png' }))
+    const files = Array.from({ length: 30 }, (_, i) => ({ name: `p${i}.png`, image: true }))
+    render(<BotImageFiles files={files as never} bots={{ attachment } as never} botId="b" messageId="m6" />)
+    await waitFor(() => expect(document.querySelectorAll('.bot-images img')).toHaveLength(UNOBSERVED_NEAR))
+    expect(attachment).toHaveBeenCalledTimes(UNOBSERVED_NEAR)
+    expect(UNOBSERVED_NEAR * 1.5 * 1024 * 1024).toBeLessThanOrEqual(BOT_IMAGE_LIMITS.bytes)
+    fireEvent.click(screen.getByRole('button', { name: 'Load image: p29.png' }))
+    await waitFor(() => expect(document.querySelectorAll('.bot-images img')).toHaveLength(UNOBSERVED_NEAR + 1))
+  })
+
   it('close the decoded bitmap when drawing the thumbnail fails', async () => {
     const close = vi.fn()
     vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close }))
@@ -173,6 +210,12 @@ describe('long Markdown', () => {
     // A tilde block closed by backticks is still open: the cut still moves before it.
     const mixed = prose + '~~~\n' + 'a\n```\n'.repeat(2000) + '~~~\nafter'
     expect(shortenedText(mixed)).toBe(prose.trimEnd())
+  })
+
+  it('never cuts a code block inside a quote', () => {
+    const prose = 'Some words here.\n\n'.repeat(200)
+    const quoted = '> Quoted code:\n>\n> ```\n' + '> line\n'.repeat(3000) + '> ```\n'
+    expect(shortenedText(prose + quoted + '\nafter')).toBe(prose.trimEnd())
   })
 
   it('draws a reply that is mostly one long code block in full', () => {

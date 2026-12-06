@@ -140,10 +140,14 @@ const MAX_READS = 3
 let reading = 0
 const waiting: Array<() => void> = []
 
-async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+/** A queued read whose thumbnails all left the screen (or the chat) before its turn: it never starts. */
+const CANCELLED = new Error('cancelled')
+
+async function oneAtATime<T>(work: () => Promise<T>, wanted: () => boolean): Promise<T> {
   if (reading >= MAX_READS) await new Promise<void>((resolve) => waiting.push(resolve))
   reading++
   try {
+    if (!wanted()) throw CANCELLED
     return await work()
   } finally {
     reading--
@@ -162,9 +166,11 @@ function loadFileImage(bots: ComputerBots, botId: string, messageId: string, ind
         // Only the thumbnail is kept; the original goes once it is scaled.
         const thumb = await scaledThumbnail(blob)
         return { blob: thumb ?? blob, original: !thumb }
-      })
+      }, () => mounted.has(key))
       remember(key, { url: URL.createObjectURL(shown.blob), ...(shown.original ? { original: true as const } : {}), bytes: shown.blob.size })
     } catch (error) {
+      // Read again when a thumbnail of it comes near the screen.
+      if (error === CANCELLED) { loading.delete(key); return }
       if (isBotsUnsupported(error)) noAttachments.add(bots)
       remember(key, { failed: true })
     }
@@ -203,10 +209,23 @@ function useFileImage(bots: ComputerBots, botId: string, messageId: string, inde
   return image
 }
 
-/** Whether an element is on or near the screen. True where the webview can't tell (and in tests). */
+/**
+ * Where the webview can't tell what is near the screen, this many thumbnails at once count as near
+ * (the attachment limit keeps them within the budget); the rest wait for a tap.
+ */
+export const UNOBSERVED_NEAR = 12
+let unobservedLeft = UNOBSERVED_NEAR
+
+/** Whether an element is on or near the screen. */
 function useNearScreen(): [(element: Element | null) => void, boolean] {
   const [element, setElement] = useState<Element | null>(null)
-  const [near, setNear] = useState(typeof IntersectionObserver === 'undefined')
+  const [near, setNear] = useState(false)
+  useEffect(() => {
+    if (typeof IntersectionObserver !== 'undefined' || !unobservedLeft) return undefined
+    unobservedLeft--
+    setNear(true)
+    return () => { unobservedLeft++ }
+  }, [])
   useEffect(() => {
     if (!element || typeof IntersectionObserver === 'undefined') return undefined
     const observer = new IntersectionObserver((entries) => setNear(entries.some((entry) => entry.isIntersecting)), { rootMargin: '600px 0px' })
@@ -221,6 +240,7 @@ export function resetBotFileImages(): void {
   for (const key of [...fileImages.keys()]) forget(key)
   loading.clear()
   mounted.clear()
+  unobservedLeft = UNOBSERVED_NEAR
   reading = 0
   waiting.length = 0
   keptBytes = 0
@@ -273,13 +293,22 @@ function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: stri
 }
 
 function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string }) {
-  const [rootRef, near] = useNearScreen()
+  const [rootRef, onScreen] = useNearScreen()
+  const [tapped, setTapped] = useState(false)
+  const near = onScreen || tapped
   const image = useFileImage(bots, botId, messageId, index, near)
   const readFull = useCallback(async () => {
     const full = await bots.attachment(botId, messageId, index)
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
   }, [bots, botId, messageId, index])
   if (noAttachments.has(bots)) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
+  if (!near && !image?.url && typeof IntersectionObserver === 'undefined') {
+    return (
+      <button type="button" className="bot-image is-empty" aria-label={`Load image: ${name}`} onClick={() => setTapped(true)}>
+        <ImageIcon size={16} aria-hidden /><span>{name}</span>
+      </button>
+    )
+  }
   return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} />
 }
 

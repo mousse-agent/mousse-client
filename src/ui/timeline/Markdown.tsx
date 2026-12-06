@@ -361,33 +361,25 @@ export function parseMarkdown(text: string, keep = true): Token[] {
 /** A settled text longer than this (characters) is drawn up to a paragraph break, with a button for the rest. */
 export const LONG_TEXT = 8_000
 
-/** The first part of a long text, ending at a paragraph break (or a line break) so a block is not cut in two. */
-export function shortenedText(text: string, limit = LONG_TEXT): string | undefined {
-  if (text.length <= limit) return undefined
-  const head = text.slice(0, limit)
-  const paragraph = head.lastIndexOf('\n\n')
-  const line = head.lastIndexOf('\n')
-  const cut = paragraph > limit / 2 ? paragraph : line > limit / 2 ? line : limit
-  const shown = text.slice(0, cut)
-  // A code block is never cut, so its Copy button copies all of it: a cut inside one moves to before
-  // the block. A fence closes only with the marker that opened it (` or ~, at least as long).
-  let fence: string | undefined
-  let fenceAt = 0
-  let at = 0
-  for (const line of shown.split('\n')) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (marker && !fence) { fence = marker; fenceAt = at }
-    else if (marker && fence && marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length).trim()) fence = undefined
-    at += line.length + 1
-  }
-  if (!fence) return shown.trimEnd()
-  // A reply that is mostly one long block is drawn in full rather than as a stub.
-  return fenceAt > limit / 4 ? text.slice(0, fenceAt).trimEnd() : undefined
+/**
+ * The first part of a long text: the whole top-level blocks (paragraphs, lists, quotes, code) that
+ * fit in `limit`, as Markdown parses them, so no block (a code block inside a quote included) is cut
+ * and a Copy button always copies all of its code. A reply that is mostly one long block is drawn in
+ * full rather than as a stub (undefined). Only the first `limit` characters are parsed.
+ */
+export function shortenedText(input: string, limit = LONG_TEXT): string | undefined {
+  if (input.length <= limit) return undefined
+  // marked reads every line end as a newline; the same text is measured, so block lengths line up.
+  const text = input.replace(/\r\n?/g, '\n')
+  // The last block of the head may run on past it, so only the blocks before it are complete.
+  const tokens = md.lexer(text.slice(0, limit))
+  const whole = tokens.slice(0, -1).reduce((length, token) => length + token.raw.length, 0)
+  return whole > limit / 4 ? text.slice(0, whole).trimEnd() : undefined
 }
 
 export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten }: MarkdownProps) {
   const [full, setFull] = useState(false)
-  const short = !shorten || streaming || full ? undefined : shortenedText(text)
+  const short = useMemo(() => (!shorten || streaming || full ? undefined : shortenedText(text)), [shorten, streaming, full, text])
   const source = short ?? text
   const tokens = useMemo(() => parseMarkdown(source, !streaming), [source, streaming])
   return (
