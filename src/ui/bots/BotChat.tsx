@@ -650,7 +650,9 @@ export function BotChat({
   const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
   /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
-  const access = useRef<{ valid?: () => boolean; request?: number }>()
+  const access = useRef<{ valid?: () => boolean; request?: number; lastAt?: string }>()
+  const lastAtRef = useRef(bot.last?.at)
+  lastAtRef.current = bot.last?.at
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
   const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
@@ -676,6 +678,8 @@ export function BotChat({
     const valid = bots.saved?.mark(bot.id)
     // Numbered before asking: a refusal purges everything but copies saved from requests that started after it.
     const request = bots.saved?.begin()
+    // The bot's last-message time when asking: the saved copy carries the time of the page that made it.
+    const askedAt = lastAtRef.current
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
       // Asked before a refusal (or an empty answer) that came back since: it holds withdrawn messages.
@@ -694,7 +698,7 @@ export function BotChat({
       put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
       if (page.messages.length === 0) setLiveFor(undefined)
       else if (!valid || valid()) {
-        access.current = { valid, request }
+        access.current = { valid, request, lastAt: askedAt }
         setLiveFor(bot.id)
       }
     } catch (failure) {
@@ -755,6 +759,8 @@ export function BotChat({
         if (!isView(bots, botId)) return false
         if (refused && generation.current === asked) {
           generation.current += 1
+          // A latest page still on its way belongs to the refused transcript.
+          reads.current += 1
           setLiveFor(undefined)
           setChat(undefined)
           setLoad('failed')
@@ -805,25 +811,27 @@ export function BotChat({
   }, [bot.id, bots])
 
   // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
-  const lastAt = bot.last?.at
   useEffect(() => {
     const saved = bots.saved
     if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
     const botId = bot.id
     const since = access.current?.valid
     const under = access.current?.request
+    const lastAt = access.current?.lastAt
     const timer = window.setTimeout(() => {
       if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since, under)
     }, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [chat, liveFor, bot.id, bots, lastAt])
+  }, [chat, liveFor, bot.id, bots])
 
   const messages = chat?.messages ?? NO_MESSAGES
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
+  // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
+  const confirmed = liveFor === bot.id
   useEffect(() => {
-    if (lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
-  }, [bot.id, bot.unread, bots, lastSeq])
+    if (confirmed && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
+  }, [bot.id, bot.unread, bots, lastSeq, confirmed])
 
   const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
   const working = Boolean(bot.chat) || (legacy && bot.state === 'working')

@@ -33,17 +33,20 @@ describe('saved bot chats', () => {
     expect(await restarted.scope('other', 'studio').read('bot1')).toBeUndefined()
   })
 
-  it('drops saved chats of another format or shape', async () => {
+  it('drops saved chats of another format or shape, and reads a well-formed one', async () => {
     const backend = memoryThreadCacheBackend()
-    const cache = botChatCache(backend)
-    cache.scope('acct', 'studio').write('bot1', entry([1]))
-    await cache.settle()
-    const [key] = [...backend.data.keys()]
-    backend.data.set(key!, JSON.stringify({ format: BOT_CHAT_CACHE_FORMAT, messages: [{ id: 'x' }], hasMore: false, savedAt: 1 }))
-    expect(await botChatCache(backend).scope('acct', 'studio').read('bot1')).toBeUndefined()
-    // Thread entries are another kind: a bot chat cache never reads them.
-    const threads = new ThreadCache(backend)
-    expect(await threads.scope('acct', 'studio').read('bot1')).toBeUndefined()
+    const seed = botChatCache(backend)
+    for (const id of ['good', 'old-format', 'no-chips']) seed.scope('acct', 'studio').write(id, entry([1]))
+    await seed.settle()
+    const keyOf = (id: string) => [...backend.data.keys()].find((key) => JSON.parse(key)[2] === id)!
+    const good = { format: BOT_CHAT_CACHE_FORMAT, messages: [msg(1)], hasMore: false, savedAt: 1 }
+    backend.data.set(keyOf('old-format'), JSON.stringify({ ...good, format: BOT_CHAT_CACHE_FORMAT + 1 }))
+    const { chips: _chips, ...noChips } = msg(1) as unknown as Record<string, unknown>
+    backend.data.set(keyOf('no-chips'), JSON.stringify({ ...good, messages: [noChips] }))
+    const scope = botChatCache(backend).scope('acct', 'studio')
+    expect(await scope.read('good')).toEqual(entry([1]))
+    expect(await scope.read('old-format')).toBeUndefined()
+    expect(await scope.read('no-chips')).toBeUndefined()
   })
 
   it('keeps the newest chats within its bounds', async () => {
@@ -402,5 +405,72 @@ describe('answers to requests older than a refusal are withdrawn', () => {
     expect(scope.outdated(later, 'b1')).toBe(false)
     scope.write('b1', entry([1]), undefined, later)
     expect(scope.peek('b1')).toBeDefined()
+  })
+})
+
+describe('CodeRabbit follow-ups', () => {
+  const bot = (id: string, at: string): ListBot => ({ id, name: id, unread: 0, last: { text: 'hi', at, author: 'bot' } }) as unknown as ListBot
+  const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
+
+  it('reads lists that arrived during a batch once it is done', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    const answers: Array<(value: { messages: BotChatMessage[] }) => void> = []
+    const asked: string[] = []
+    const bots = { chat: (botId: string) => { asked.push(botId); return new Promise((resolve) => answers.push(resolve)) } } as unknown as ComputerBots
+    const ahead = new BotReadAhead(bots, scope, () => true)
+    ahead.run(listsOf([bot('a', '2026-01-01T00:00:00.000Z')]))
+    await until(() => answers.length === 1, 200)
+    ahead.run(listsOf([bot('a', '2026-01-01T00:00:00.000Z'), bot('b', '2026-01-02T00:00:00.000Z')]))
+    answers[0]!({ messages: [msg(1)] })
+    await until(() => asked.includes('b'), 200)
+    answers[1]!({ messages: [msg(1)] })
+    await until(() => !!scope.peek('b'), 200)
+  })
+
+  it('an earlier read-ahead answer never replaces a copy saved from a later request', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    let answer!: (value: { messages: BotChatMessage[] }) => void
+    const bots = { chat: () => new Promise((resolve) => (answer = resolve)) } as unknown as ComputerBots
+    const ahead = new BotReadAhead(bots, scope, () => true)
+    ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z')]))
+    await until(() => !!answer, 200)
+    scope.write('b1', entry([1], { messages: [msg(1, 'answered')] }), undefined, scope.begin())
+    answer({ messages: [msg(1, 'still open')] })
+    await until(() => !(ahead as unknown as { running: boolean }).running, 200)
+    expect(scope.peek('b1')?.messages[0]?.text).toBe('answered')
+  })
+
+  it('a computer-wide refusal fixes the copies it keeps when it arrives', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const scope = cache.scope('acct', 'studio')
+    scope.write('b1', entry([1]))
+    await cache.settle()
+    const refusedRequest = scope.begin()
+    void scope.refused(refusedRequest)
+    // Saved after the refusal, from a later request, before the queued deletion runs: the old row still goes.
+    scope.write('b1', entry([2]), undefined, scope.begin())
+    await cache.settle()
+    expect(scope.peek('b1')?.messages[0]?.seq).toBe(2)
+  })
+
+  it('a read started while a purge waits does not bring the old row back', async () => {
+    const inner = memoryThreadCacheBackend()
+    const seed = botChatCache(inner)
+    seed.scope('acct', 'studio').write('b1', entry([1]))
+    await seed.settle()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const backend = { ...inner, delete: async (keys: string[]) => { await gate; return inner.delete(keys) } }
+    const cache = botChatCache(backend)
+    const scope = cache.scope('acct', 'studio')
+    void scope.clear()
+    expect(await scope.read('b1')).toBeUndefined()
+    expect(scope.peek('b1')).toBeUndefined()
+    release()
+    await cache.settle()
+    expect(inner.data.size).toBe(0)
   })
 })

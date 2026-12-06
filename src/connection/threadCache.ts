@@ -126,6 +126,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   private readonly savedUnder = new Map<string, number>()
   /** The latest refused request per account and computer, and per entry. */
   private readonly refusedAt = new Map<string, number>()
+  /** Removals and clears whose deletion has not run yet: their old rows are not read back. */
+  private readonly purging: Array<(key: string) => boolean> = []
   /** The keys each recent clear matched, by clear number, so a read that started before one that matched it brings nothing back. */
   private readonly clearLog: Array<(key: string) => boolean> = []
   private clears = 0
@@ -165,6 +167,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       write: (threadId, entry, since, under) => {
         if (!current() || (since && !since())) return
         if (under !== undefined && outdated(under, threadId)) return
+        // A copy saved from a later request is fresher than this answer.
+        if (under !== undefined && (this.savedUnder.get(keyOf(accountId, nodeId, threadId)) ?? 0) > under) return
         this.write({ accountId, nodeId, threadId }, entry)
         this.savedUnder.set(keyOf(accountId, nodeId, threadId), under ?? 0)
       },
@@ -185,7 +189,17 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
         const at = threadId === undefined ? scopeOf(accountId, nodeId) : keyOf(accountId, nodeId, threadId)
         this.refusedAt.set(at, Math.max(this.refusedAt.get(at) ?? 0, request))
         const newer = (id: string) => (this.savedUnder.get(keyOf(accountId, nodeId, id)) ?? 0) > request
-        if (threadId === undefined) return this.clearScope(accountId, nodeId, newer)
+        if (threadId === undefined) {
+          // The copies kept are fixed now: a save made after the refusal changes nothing about what it drops.
+          const prefix = scopeOf(accountId, nodeId).slice(0, -1) + ','
+          const exempt = new Set<string>()
+          for (const key of this.savedUnder.keys()) {
+            if (!key.startsWith(prefix)) continue
+            const id = (JSON.parse(key) as string[])[2]!
+            if (newer(id)) exempt.add(id)
+          }
+          return this.clearScope(accountId, nodeId, (id) => exempt.has(id))
+        }
         if (!newer(threadId)) this.remove([keyOf(accountId, nodeId, threadId)])
         return Promise.resolve()
       },
@@ -255,6 +269,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   private async read(key: string, current: () => boolean): Promise<T | undefined> {
     const held = this.peek(key)
     if (held || !this.backend) return held
+    // Being deleted: its old row must not come back into memory before the deletion runs.
+    if (this.purging.some((match) => match(key))) return undefined
     const valid = this.mark(key)
     const stale = () => !valid()
     try {
@@ -327,27 +343,42 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     }
     if (!this.backend) return
     const backend = this.backend
+    const removing = new Set(keys)
+    const match = (key: string) => removing.has(key)
+    this.purging.push(match)
     this.enqueue(async () => {
-      const rows = await this.rows()
-      for (const key of keys) rows.delete(key)
-      await backend.delete(keys)
+      try {
+        const rows = await this.rows()
+        for (const key of keys) rows.delete(key)
+        await backend.delete(keys)
+      } finally {
+        this.settled(match)
+      }
     })
   }
 
   private clear(matchRow: (row: ThreadCacheRow) => boolean, matchKey: (key: string) => boolean): Promise<void> {
     this.clears += 1
+    this.purging.push(matchKey)
     this.clearLog.push(matchKey)
     if (this.clearLog.length > 64) this.clearLog.shift()
     for (const key of [...this.memory.keys()]) if (matchKey(key)) this.memory.delete(key)
     for (const key of [...this.pending.keys()]) if (matchKey(key)) this.pending.delete(key)
     for (const key of [...this.savedUnder.keys()]) if (matchKey(key)) this.savedUnder.delete(key)
-    if (!this.backend) return Promise.resolve()
+    if (!this.backend) {
+      this.settled(matchKey)
+      return Promise.resolve()
+    }
     const backend = this.backend
     return this.enqueue(async () => {
-      const rows = await this.rows()
-      const keys = [...rows.values()].filter(matchRow).map((row) => row.key)
-      for (const key of keys) rows.delete(key)
-      if (keys.length) await backend.delete(keys)
+      try {
+        const rows = await this.rows()
+        const keys = [...rows.values()].filter(matchRow).map((row) => row.key)
+        for (const key of keys) rows.delete(key)
+        if (keys.length) await backend.delete(keys)
+      } finally {
+        this.settled(matchKey)
+      }
     })
   }
 
@@ -416,6 +447,11 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     } catch {
       return undefined
     }
+  }
+
+  private settled(match: (key: string) => boolean): void {
+    const index = this.purging.indexOf(match)
+    if (index >= 0) this.purging.splice(index, 1)
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {

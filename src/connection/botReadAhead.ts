@@ -14,6 +14,7 @@ const PREFETCH_BOT_PAGE = 50
 
 export class BotReadAhead {
   private running = false
+  private queued?: ComputerLists
   /** When each bot chat was last read ahead, ms. */
   readonly last = new Map<string, number>()
 
@@ -41,10 +42,20 @@ export class BotReadAhead {
   run(lists: ComputerLists): void {
     const ids = new Set(lists.bots.map((bot) => bot.id))
     void this.cache.retain((id) => ids.has(id))
-    if (this.running || !this.open()) return
+    if (!this.open()) return
+    if (this.running) {
+      // Read the newest lists once this batch is done; `due` still spaces each bot out.
+      this.queued = lists
+      return
+    }
     const recent = lists.bots.filter((bot) => bot.last?.at).sort((a, b) => Date.parse(b.last!.at) - Date.parse(a.last!.at)).slice(0, PREFETCH_BOT_CHATS)
     this.running = true
-    void this.readAhead(recent).finally(() => (this.running = false))
+    void this.readAhead(recent).finally(() => {
+      this.running = false
+      const next = this.queued
+      this.queued = undefined
+      if (next) this.run(next)
+    })
   }
 
   private due(botId: string): boolean {

@@ -1029,3 +1029,61 @@ describe('BotChat withdraws answers to requests older than a refusal', () => {
     expect(screen.queryByText('Withdrawn older')).not.toBeInTheDocument()
   })
 })
+
+describe('BotChat CodeRabbit follow-ups', () => {
+  it('sends no read receipt for a saved copy before the computer answers', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    saved.write('bot-1', { messages: [stubMessage({ seq: 12, id: 'm12', text: 'Saved' })], hasMore: false, savedAt: 1 })
+    let answer!: (value: { messages: BotChatMessage[] }) => void
+    const markRead = vi.fn(async () => undefined)
+    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
+    render(<BotChat bot={stubBot({ unread: 2 })} bots={{ ...stubBots({ chat, markRead }), saved }} />)
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(markRead).not.toHaveBeenCalled()
+    answer({ messages: [stubMessage({ seq: 13, id: 'm13', text: 'Live' })] })
+    await waitFor(() => expect(markRead).toHaveBeenCalledWith('bot-1', 13))
+  })
+
+  it('a refusal while loading older messages drops a latest page still on its way', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    let refuse!: (error: Error) => void
+    let lateLatest!: (value: { messages: BotChatMessage[] }) => void
+    let latestCalls = 0
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => {
+      if (page?.beforeSeq !== undefined) return new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject))
+      return ++latestCalls === 1
+        ? Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] })
+        : new Promise<{ messages: BotChatMessage[] }>((resolve) => (lateLatest = resolve))
+    })
+    const bots = { ...stubBots({ chat }), saved }
+    const { container, rerender } = render(<BotChat bot={stubBot()} bots={bots} />)
+    expect(await screen.findByText('Shown')).toBeInTheDocument()
+    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    await waitFor(() => expect(refuse).toBeDefined())
+    rerender(<BotChat bot={stubBot({ unread: 1 })} bots={bots} />)
+    await waitFor(() => expect(lateLatest).toBeDefined())
+    refuse(new BotsNotSharedError())
+    await waitFor(() => expect(screen.queryByText('Shown')).not.toBeInTheDocument())
+    lateLatest({ messages: [stubMessage({ seq: 6, id: 'm6', text: 'Refused transcript' })] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText('Refused transcript')).not.toBeInTheDocument()
+  })
+
+  it('saves the last-message time of the page that made the copy', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const saved = cache.scope('acct', 'studio')
+    let calls = 0
+    const chat = vi.fn(() => (++calls === 1
+      ? Promise.resolve({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'First' })] })
+      : new Promise<{ messages: BotChatMessage[] }>(() => undefined)))
+    const bots = { ...stubBots({ chat }), saved }
+    const first = '2026-11-12T10:00:00.000Z'
+    const { rerender } = render(<BotChat bot={stubBot({ last: { text: 'a', at: first, author: 'bot' } })} bots={bots} />)
+    expect(await screen.findByText('First')).toBeInTheDocument()
+    // A newer message is listed; its page has not come back yet.
+    rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:05:00.000Z', author: 'bot' } })} bots={bots} />)
+    await waitFor(() => expect(saved.peek('bot-1')).toBeDefined(), { timeout: 3000 })
+    expect(saved.peek('bot-1')?.lastAt).toBe(first)
+  })
+})

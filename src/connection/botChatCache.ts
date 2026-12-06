@@ -37,7 +37,9 @@ const BOT_CHAT_KIND: CacheEntryKind<CachedBotChat> = {
     if (!Array.isArray(value.messages) || typeof value.hasMore !== 'boolean' || typeof value.savedAt !== 'number') return undefined
     if (value.lastAt !== undefined && typeof value.lastAt !== 'string') return undefined
     const messages = value.messages
-    if (!messages.every((message) => isObject(message) && typeof message.id === 'string' && Number.isSafeInteger(message.seq) && typeof message.at === 'string'))
+    // Every field the transcript reads without a guard; anything else drops the whole saved chat.
+    if (!messages.every((message) => isObject(message) && typeof message.id === 'string' && Number.isSafeInteger(message.seq) && typeof message.at === 'string'
+      && (message.author === 'owner' || message.author === 'bot') && typeof message.kind === 'string' && typeof message.text === 'string' && Array.isArray(message.chips)))
       return undefined
     return {
       messages: messages as unknown as BotChatMessage[],
