@@ -50,15 +50,20 @@ export interface ThreadCacheScope<T = CachedThread> {
   peek(threadId: string): T | undefined
   /** The thread from memory or from the phone's storage. */
   read(threadId: string): Promise<T | undefined>
-  /** Saves the entry, unless `since` (from `mark`) says a removal or clear came after the work that made it. */
-  write(threadId: string, entry: T, since?: () => boolean): void
+  /**
+   * Saves the entry, unless `since` (from `mark`) says a removal or clear came after the work that made it. `under` is the
+   * request (from `begin`) whose answer the entry holds, so a refusal to an older request leaves it.
+   */
+  write(threadId: string, entry: T, since?: () => boolean, under?: number): void
   /** Whether no removal or clear of the entry (or the whole scope) has happened since this call: take it before asking the computer. */
   mark(threadId: string): () => boolean
+  /** Numbers a request to the computer, in the order requests start: take it before asking. */
+  begin(): number
   /**
-   * Whether nothing at all (no write, removal or clear) has changed the entry, or with no id any entry of this scope,
-   * since this call. A purge decided from an answer the computer gave checks it: a newer copy saved meanwhile wins.
+   * The computer refused request `request` for lost access: drops every entry (or, with an id, that entry) except those
+   * saved from an answer to a request that started after it. Nothing else (removals, unrelated writes) keeps one.
    */
-  untouched(threadId?: string): () => boolean
+  refused(request: number, threadId?: string): Promise<void>
   remove(threadId: string): void
   /** Forgets every entry of this account and computer; the scope stays usable. */
   clear(): Promise<void>
@@ -110,8 +115,10 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   private readonly pending = new Map<string, T>()
   /** Raised for a key by every removal, so a read that started before it brings nothing back. */
   private readonly removals = new Map<string, number>()
-  /** Raised for an entry key and for its scope by every write and removal. */
-  private readonly touches = new Map<string, number>()
+  /** The last request number given out per account and computer (`begin`). */
+  private readonly requests = new Map<string, number>()
+  /** The request whose answer each entry written in this app run holds; saved copies from before hold 0. */
+  private readonly savedUnder = new Map<string, number>()
   /** The keys each recent clear matched, by clear number, so a read that started before one that matched it brings nothing back. */
   private readonly clearLog: Array<(key: string) => boolean> = []
   private clears = 0
@@ -145,17 +152,27 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     return {
       peek: (threadId) => (current() ? this.peek(keyOf(accountId, nodeId, threadId)) : undefined),
       read: async (threadId) => (current() ? this.read(keyOf(accountId, nodeId, threadId), current) : undefined),
-      write: (threadId, entry, since) => {
-        if (current() && (!since || since())) this.write({ accountId, nodeId, threadId }, entry)
+      write: (threadId, entry, since, under) => {
+        if (!current() || (since && !since())) return
+        this.write({ accountId, nodeId, threadId }, entry)
+        this.savedUnder.set(keyOf(accountId, nodeId, threadId), under ?? 0)
       },
       mark: (threadId) => {
         const valid = this.mark(keyOf(accountId, nodeId, threadId))
         return () => current() && valid()
       },
-      untouched: (threadId) => {
-        const target = threadId === undefined ? scopeOf(accountId, nodeId) : keyOf(accountId, nodeId, threadId)
-        const touches = this.touches.get(target) ?? 0
-        return () => current() && (this.touches.get(target) ?? 0) === touches
+      begin: () => {
+        const scopeKey = scopeOf(accountId, nodeId)
+        const next = (this.requests.get(scopeKey) ?? 0) + 1
+        this.requests.set(scopeKey, next)
+        return next
+      },
+      refused: (request, threadId) => {
+        if (!current()) return Promise.resolve()
+        const newer = (id: string) => (this.savedUnder.get(keyOf(accountId, nodeId, id)) ?? 0) > request
+        if (threadId === undefined) return this.clearScope(accountId, nodeId, newer)
+        if (!newer(threadId)) this.remove([keyOf(accountId, nodeId, threadId)])
+        return Promise.resolve()
       },
       remove: (threadId) => {
         if (current()) this.remove([keyOf(accountId, nodeId, threadId)])
@@ -256,15 +273,9 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       !this.clearLog.slice(this.clearLog.length - (this.clears - clears)).some((match) => match(key))
   }
 
-  private changed(key: string): void {
-    const [accountId, nodeId] = JSON.parse(key) as string[]
-    for (const target of [key, scopeOf(accountId!, nodeId!)]) this.touches.set(target, (this.touches.get(target) ?? 0) + 1)
-  }
-
   private write(id: { accountId: string; nodeId: string; threadId: string }, entry: T): void {
     const key = keyOf(id.accountId, id.nodeId, id.threadId)
     const valid = this.mark(key)
-    this.changed(key)
     this.remember(key, entry)
     if (!this.backend) return
     const backend = this.backend
@@ -297,7 +308,7 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       this.memory.delete(key)
       this.pending.delete(key)
       this.removals.set(key, (this.removals.get(key) ?? 0) + 1)
-      this.changed(key)
+      this.savedUnder.delete(key)
     }
     if (!this.backend) return
     const backend = this.backend
@@ -312,20 +323,15 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     this.clears += 1
     this.clearLog.push(matchKey)
     if (this.clearLog.length > 64) this.clearLog.shift()
-    // Only entries a clear really drops count as changed (`untouched`): a clear that matches nothing changes nothing.
-    const dropped = new Set<string>()
-    for (const key of [...this.memory.keys()]) if (matchKey(key)) { this.memory.delete(key); dropped.add(key) }
-    for (const key of [...this.pending.keys()]) if (matchKey(key)) { this.pending.delete(key); dropped.add(key) }
-    for (const key of dropped) this.changed(key)
+    for (const key of [...this.memory.keys()]) if (matchKey(key)) this.memory.delete(key)
+    for (const key of [...this.pending.keys()]) if (matchKey(key)) this.pending.delete(key)
+    for (const key of [...this.savedUnder.keys()]) if (matchKey(key)) this.savedUnder.delete(key)
     if (!this.backend) return Promise.resolve()
     const backend = this.backend
     return this.enqueue(async () => {
       const rows = await this.rows()
       const keys = [...rows.values()].filter(matchRow).map((row) => row.key)
-      for (const key of keys) {
-        rows.delete(key)
-        if (!dropped.has(key)) this.changed(key)
-      }
+      for (const key of keys) rows.delete(key)
       if (keys.length) await backend.delete(keys)
     })
   }

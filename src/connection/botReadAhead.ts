@@ -63,22 +63,21 @@ export class BotReadAhead {
       if (!this.due(bot.id)) continue
       // Taken before asking: hiding the bot or losing access meanwhile drops what comes back.
       const valid = this.cache.mark(bot.id)
-      // A purge this answer decides on must not undo a newer copy saved meanwhile (access came back, the chat changed).
-      const bot0 = this.cache.untouched(bot.id)
-      const scope0 = this.cache.untouched()
+      // Numbered before asking: a refusal purges everything but copies saved from requests that started after it.
+      const request = this.cache.begin()
       try {
         const page = await this.bots.chat(bot.id, { limit: PREFETCH_BOT_PAGE })
         if (!valid()) continue
         // An open chat may have saved a newer copy meanwhile; add to that one.
         const chat = withLatestPage(this.cache.peek(bot.id) ?? saved, page.messages)
-        if (chat.messages.length) this.cache.write(bot.id, savedChat(chat, bot.last?.at), valid)
-        else if (bot0()) this.cache.remove(bot.id)
+        if (chat.messages.length) this.cache.write(bot.id, savedChat(chat, bot.last?.at), valid, request)
+        else await this.cache.refused(request, bot.id)
       } catch (error) {
         if (error instanceof BotsNotSharedError) {
-          if (scope0()) await this.cache.clear()
+          await this.cache.refused(request)
           return
         }
-        if (error instanceof BotGoneError && bot0()) this.cache.remove(bot.id)
+        if (error instanceof BotGoneError) await this.cache.refused(request, bot.id)
         // Otherwise reading ahead is a convenience; opening the chat asks again.
       }
     }

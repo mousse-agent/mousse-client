@@ -272,8 +272,8 @@ describe('a late refusal from read-ahead never wipes a newer copy', () => {
       const ahead = new BotReadAhead(bots, scope, () => true)
       ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z')]))
       await until(() => !!refuse, 200)
-      // Access came back and the chat screen saved a fresh copy meanwhile.
-      scope.write('b1', entry([1, 2], { lastAt: 'fresh' }))
+      // Access came back: a request that started later saved a fresh copy meanwhile.
+      scope.write('b1', entry([1, 2], { lastAt: 'fresh' }), undefined, scope.begin())
       refuse(refusal === 'bots_off' ? new BotsNotSharedError() : new BotGoneError())
       await until(() => !(ahead as unknown as { running: boolean }).running, 200)
       await cache.settle()
@@ -318,5 +318,49 @@ describe('purges count only real changes to what they purge', () => {
     await until(() => !(ahead as unknown as { running: boolean }).running, 200)
     await cache.settle()
     expect(scope.peek('other')).toBeUndefined()
+  })
+})
+
+describe('access-loss purges win unless a later request saved a copy', () => {
+  const bot = (id: string, at: string): ListBot => ({ id, name: id, unread: 0, last: { text: 'hi', at, author: 'bot' } }) as unknown as ListBot
+  const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
+
+  async function heldRefusal(scope: ReturnType<ReturnType<typeof botChatCache>['scope']>) {
+    let refuse!: (error: Error) => void
+    const bots = { chat: () => new Promise((_resolve, reject) => (refuse = reject)) } as unknown as ComputerBots
+    const ahead = new BotReadAhead(bots, scope, () => true)
+    // Every bot is listed, so list pruning removes nothing here.
+    const listed = ['kept?', 'other', 'old', 'new'].map((id) => ({ id, name: id, unread: 0 }) as unknown as ListBot)
+    ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z'), ...listed]))
+    await until(() => !!refuse, 200)
+    return { refuse, idle: () => until(() => !(ahead as unknown as { running: boolean }).running, 200) }
+  }
+
+  it('removing another bot of the same computer does not stop a bots_off purge', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    scope.write('kept?', entry([1]))
+    scope.write('other', entry([1]))
+    const held = await heldRefusal(scope)
+    scope.remove('other')
+    held.refuse(new BotsNotSharedError())
+    await held.idle()
+    await cache.settle()
+    expect(scope.peek('kept?')).toBeUndefined()
+    expect((await cache.usage()).threads).toBe(0)
+  })
+
+  it('a write from an older request does not stop the purge; one from a later request survives it', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    const older = scope.begin()
+    const held = await heldRefusal(scope)
+    scope.write('old', entry([1]), undefined, older)
+    scope.write('new', entry([1]), undefined, scope.begin())
+    held.refuse(new BotsNotSharedError())
+    await held.idle()
+    await cache.settle()
+    expect(scope.peek('old')).toBeUndefined()
+    expect(scope.peek('new')).toBeDefined()
   })
 })

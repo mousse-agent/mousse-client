@@ -567,13 +567,13 @@ const WorkLine = memo(function WorkLine({ item, chip, onStop }: { item: BotWorkI
 })
 
 /**
- * A refusal that ends access: `bots_off`/`setting_off` drops every saved chat of the computer, a gone bot its own. Skipped
- * when a newer copy was saved after the request started (`untouched` taken before asking).
+ * The computer answered request `request` with an empty chat, or refused it for lost access (`bots_off`/`setting_off`
+ * drops every saved chat of the computer, a gone bot or an empty chat its own). Copies saved from requests that started
+ * later are kept; nothing else keeps one. Runs whether or not the chat is still open.
  */
-function purgeRefused(bots: ComputerBots, botId: string, failure: BotsNotSharedError | BotGoneError, scopeUntouched?: () => boolean, botUntouched?: () => boolean): void {
-  if (failure instanceof BotsNotSharedError) {
-    if (scopeUntouched?.()) void bots.saved?.clear()
-  } else if (botUntouched?.()) bots.saved?.remove(botId)
+function purgeFor(bots: ComputerBots, botId: string, request: number | undefined, wholeComputer: boolean): void {
+  if (request === undefined) return
+  void bots.saved?.refused(request, wholeComputer ? undefined : botId)
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
@@ -650,7 +650,7 @@ export function BotChat({
   const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
   /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
-  const access = useRef<() => boolean>()
+  const access = useRef<{ valid?: () => boolean; request?: number }>()
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
   const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
@@ -674,11 +674,12 @@ export function BotChat({
     if (!chatRef.current) setLoad('loading')
     // Taken before asking: hiding the bot or losing access meanwhile means this answer is never saved.
     const valid = bots.saved?.mark(bot.id)
-    // A purge this answer decides on must not undo a newer copy saved meanwhile (access came back).
-    const scopeUntouched = bots.saved?.untouched()
-    const botUntouched = bots.saved?.untouched(bot.id)
+    // Numbered before asking: a refusal purges everything but copies saved from requests that started after it.
+    const request = bots.saved?.begin()
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
+      // No messages: the chat was cleared on the computer, so the phone's copy goes too, at once and open or not.
+      if (page.messages.length === 0) purgeFor(bots, bot.id, request, false)
       if (run !== reads.current || !isView(bots, bot.id)) return
       setLoad(undefined)
       const held = chatRef.current?.messages ?? []
@@ -689,19 +690,17 @@ export function BotChat({
       // Older pages asked for before a replacement belong to what was replaced.
       if (replace) generation.current += 1
       put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
-      if (page.messages.length === 0) {
-        // At once, not on the save timer: closing the chat must not keep the old copy.
-        if (!valid || valid()) bots.saved?.remove(bot.id)
-        setLiveFor(undefined)
-      } else if (!valid || valid()) {
-        access.current = valid
+      if (page.messages.length === 0) setLiveFor(undefined)
+      else if (!valid || valid()) {
+        access.current = { valid, request }
         setLiveFor(bot.id)
       }
     } catch (failure) {
+      const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
+      // The purge never depends on the chat still being open; only the screen does.
+      if (refused) purgeFor(bots, bot.id, request, failure instanceof BotsNotSharedError)
       if (run !== reads.current || !isView(bots, bot.id)) return
-      // A computer that no longer shares its bots with this phone keeps none of them here; a bot that is gone keeps nothing.
-      if (failure instanceof BotsNotSharedError || failure instanceof BotGoneError) {
-        purgeRefused(bots, bot.id, failure, scopeUntouched, botUntouched)
+      if (refused) {
         generation.current += 1
         setLiveFor(undefined)
         setChat(undefined)
@@ -713,7 +712,7 @@ export function BotChat({
     }
   }, [bot.id, bots, put])
   useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
-  // A closed view's latest-page answers no longer count: an empty one must not erase the copy a reopened chat saved.
+  // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])
 
   // Load detail when any automation card is visible so it shows live status.
@@ -736,8 +735,7 @@ export function BotChat({
     const asked = generation.current
     const valid = bots.saved?.mark(botId)
     const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid())
-    const scopeUntouched = bots.saved?.untouched()
-    const botUntouched = bots.saved?.untouched(botId)
+    const request = bots.saved?.begin()
     const operation = (async () => {
       try {
         const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
@@ -751,7 +749,7 @@ export function BotChat({
       } catch (failure) {
         // Losing access while paging ends the saved copy too, unless a newer one was saved meanwhile.
         const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
-        if (refused) purgeRefused(bots, botId, failure, scopeUntouched, botUntouched)
+        if (refused) purgeFor(bots, botId, request, failure instanceof BotsNotSharedError)
         if (!isView(bots, botId)) return false
         if (refused && generation.current === asked) {
           generation.current += 1
@@ -810,9 +808,10 @@ export function BotChat({
     const saved = bots.saved
     if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
     const botId = bot.id
-    const since = access.current
+    const since = access.current?.valid
+    const under = access.current?.request
     const timer = window.setTimeout(() => {
-      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since)
+      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since, under)
     }, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [chat, liveFor, bot.id, bots, lastAt])
