@@ -118,7 +118,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
     return [
       { id: 'i1', role: 'user', text: 'Make the phone app look like the desktop: same tokens, Geist, Hugeicons.', createdAt: BASE_TIME - 9 * 60_000, status: 'done' },
       { id: 'i2', role: 'tool', toolName: 'read_file', text: 'src/renderer/styles/polish.css\n1196 lines', createdAt: BASE_TIME - 8 * 60_000, status: 'done' },
-      { id: 'i3', role: 'assistant', text: 'I read the desktop tokens. The phone app now uses the mousse dark surfaces, the raised composer with its specular rim, and the same accent ramp.', createdAt: BASE_TIME - 7 * 60_000, status: 'done' },
+      { id: 'i3', role: 'assistant', text: 'I read the desktop tokens. The phone app now uses the mousse dark surfaces, the raised composer with its specular rim, and the same accent ramp. It follows [the relay work](mousse://thread/t-relay) and <mousse://thread/t-voices>; [@Pip](mousse://bot/bot-inbox) sorts the follow-ups. mousse://thread/t-private and mousse://thread/nod_abcdefghjkmnpqrstvwxyz0123:t-far stay on the computer.', createdAt: BASE_TIME - 7 * 60_000, status: 'done' },
       { id: 'i4', role: 'user', text: 'Now add the split view for tablets.', createdAt: BASE_TIME - 6 * 60_000, status: 'done' },
       { id: 'i5', role: 'assistant', text: 'Working on the two-pane layout', createdAt: BASE_TIME - 5 * 60_000, status: 'streaming' }
     ]

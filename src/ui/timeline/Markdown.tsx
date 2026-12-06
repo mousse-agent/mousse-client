@@ -7,6 +7,8 @@ import { copyText, openLink, safeHref } from './actions'
 import { useHighlight } from './useHighlight'
 import { Check, Copy, TextWrap } from './icons'
 import { MessageImage } from './ImageLightbox'
+import { linkLabel, parseMousseLink, splitBareLinks } from '../lib/mousseLinks'
+import { MousseLinkChip } from '../links/MousseLinks'
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
 
@@ -144,6 +146,13 @@ function ImageToken({ href, alt, title }: { href: string; alt: string; title?: s
   return src && !src.startsWith('mailto:') ? <MessageImage src={src} alt={alt} title={title} /> : <>{alt}</>
 }
 
+/** Prose with its bare thread and bot addresses as chips. */
+function bareLinks(text: string, key: string): ReactNode {
+  const pieces = splitBareLinks(text)
+  if (pieces.length === 1 && typeof pieces[0] === 'string') return text
+  return <span key={key}>{pieces.map((piece, index) => typeof piece === 'string' ? piece : <MousseLinkChip key={index} link={piece.link} fallback={piece.text} />)}</span>
+}
+
 function inline(tokens: Token[] | undefined, key = ''): ReactNode[] {
   return (tokens ?? []).map((token, index) => inlineToken(token, `${key}${index}`))
 }
@@ -152,7 +161,7 @@ function inlineToken(token: Token, key: string): ReactNode {
   switch (token.type) {
     case 'text': {
       const text = token as Tokens.Text
-      return text.tokens?.length ? <span key={key}>{inline(text.tokens, key)}</span> : decode(text.text)
+      return text.tokens?.length ? <span key={key}>{inline(text.tokens, key)}</span> : bareLinks(decode(text.text), key)
     }
     case 'escape':
       return (token as Tokens.Escape).text
@@ -176,6 +185,10 @@ function inlineToken(token: Token, key: string): ReactNode {
           // Keep the link text.
         }
         return <code key={key} className="m-md-code m-md-file" title={path}>{inline(link.tokens, key)}</code>
+      }
+      const mousse = parseMousseLink(link.href)
+      if (mousse) {
+        return <MousseLinkChip key={key} link={mousse} label={linkLabel(link.text, mousse)} fallback={<span>{inline(link.tokens, key)}</span>} />
       }
       const href = safeHref(link.href)
       if (!href) return <span key={key}>{inline(link.tokens, key)}</span>

@@ -1,0 +1,117 @@
+// Where a thread or bot link leads on this phone, from the lists its computers last sent. Nothing here asks a
+// computer: a link to a thread or bot the lists don't hold says it can't open here instead of guessing.
+import type { ComputerLists, ThreadStatus } from '../../connection/types'
+import type { MousseLink } from './mousseLinks'
+
+/** One of the account's computers this phone can open, with the lists it last sent. */
+export interface LinkSource {
+  nodeId: string
+  name: string
+  offline: boolean
+  lists?: ComputerLists
+}
+
+export type LinkTone = 'neutral' | 'working' | 'waiting' | 'done' | 'failed'
+
+export interface LinkNotice {
+  title: string
+  text: string
+}
+
+export interface LinkTarget {
+  /** What the chip says: the link's words, else the thread's title or the bot's name. */
+  label: string
+  /** A short word after the label: Working, Offline, Can't open here… */
+  status?: string
+  tone: LinkTone
+  /** Shown dimmed: the link doesn't open a screen here. */
+  quiet?: boolean
+  icon: 'thread' | 'bot' | 'lock' | 'computer'
+  /** The screen it opens, else why it can't. */
+  open: { route: { name: 'thread'; nodeId: string; threadId: string } | { name: 'bot'; nodeId: string; botId: string } } | { notice: LinkNotice }
+}
+
+function statusWords(status: ThreadStatus | undefined): { status?: string; tone: LinkTone } {
+  switch (status?.state) {
+    case 'processing': return { status: 'Working', tone: 'working' }
+    case 'awaiting_input': return { status: 'Waiting', tone: 'waiting' }
+    case 'completed': return { status: 'Done', tone: 'done' }
+    case 'failed': return { status: 'Failed', tone: 'failed' }
+    default: return { tone: 'neutral' }
+  }
+}
+
+/** The computers a link may be on: the one it names, else the one whose text holds it, else any. */
+function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[]): LinkSource[] | 'elsewhere' {
+  const node = link.node ?? from
+  if (!node) return [...sources]
+  const source = sources.find((entry) => entry.nodeId === node)
+  if (source) return [source]
+  return link.node ? 'elsewhere' : [...sources]
+}
+
+const ELSEWHERE_THREAD: LinkNotice = {
+  title: 'A thread on another computer',
+  text: "It's on one of your computers this phone isn't paired with. Open it in Mousse on that computer, or pair this phone with it.",
+}
+
+export function linkTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
+  return link.kind === 'thread' ? threadTarget(link, label, from, sources) : botTarget(link, label, from, sources)
+}
+
+function threadTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
+  const fallback = label ?? (link.node ? 'A thread on another computer' : 'A thread')
+  const where = candidates(link, from, sources)
+  if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: ELSEWHERE_THREAD } }
+  for (const source of where) {
+    const listed = source.lists?.threads.find((thread) => thread.id === link.id)
+    // A thread a bot started may be missing from the sidebar's list; the bot's own list names it.
+    const launched = listed ? undefined : source.lists?.bots.flatMap((bot) => bot.threads ?? []).find((thread) => thread.threadId === link.id)
+    if (!listed && !launched) continue
+    const route = { name: 'thread' as const, nodeId: source.nodeId, threadId: link.id }
+    const title = label ?? (listed?.title || launched?.title || 'Thread')
+    if (source.offline) return { label: title, status: 'Offline', tone: 'neutral', icon: 'thread', open: { route } }
+    return { label: title, ...statusWords(source.lists?.status[link.id]), icon: 'thread', open: { route } }
+  }
+  // Lists not read yet from the one computer it can be on: open it and let the thread screen connect.
+  const single = where.length === 1 ? where[0] : undefined
+  if (single && !single.lists) return { label: fallback, tone: 'neutral', icon: 'thread', open: { route: { name: 'thread', nodeId: single.nodeId, threadId: link.id } } }
+  if (!where.length) return { label: fallback, status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: { title: "Can't open this thread here", text: 'No computer paired with this phone has it. Open it in Mousse on your computer.' } } }
+  const name = single?.name
+  return {
+    label: fallback,
+    status: "Can't open here",
+    tone: 'neutral',
+    quiet: true,
+    icon: 'lock',
+    open: {
+      notice: {
+        title: "Can't open this thread here",
+        text: `${name ?? 'None of your computers'} ${name ? "doesn't" : "don't"} share it with this phone. It may be archived, private, part of a bot's own work, or deleted. Open it in Mousse on your computer.`,
+      },
+    },
+  }
+}
+
+function botTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
+  const fallback = label ?? 'A bot'
+  const notShared: LinkNotice = {
+    title: label ? `@${label}` : 'A bot',
+    text: "This bot isn't shared with this phone. Open it in Mousse on your computer, or share it with this phone there.",
+  }
+  const where = candidates(link, from, sources)
+  if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: notShared } }
+  for (const source of where) {
+    const bot = source.lists?.bots.find((entry) => entry.id === link.id)
+    if (!bot) continue
+    const name = label ?? bot.name
+    if (source.offline) {
+      return { label: name, status: 'Offline', tone: 'neutral', quiet: true, icon: 'bot', open: { notice: { title: bot.name, text: `${source.name} is offline, so ${bot.name}'s chat can't open now.` } } }
+    }
+    const busy = bot.chat ? { status: 'Working', tone: 'working' as const } : { tone: 'neutral' as const }
+    return { label: name, ...busy, icon: 'bot', open: { route: { name: 'bot', nodeId: source.nodeId, botId: bot.id } } }
+  }
+  const single = where.length === 1 ? where[0] : undefined
+  if (single && !single.lists) return { label: fallback, tone: 'neutral', icon: 'bot', open: { route: { name: 'bot', nodeId: single.nodeId, botId: link.id } } }
+  return { label: fallback, status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: notShared } }
+}

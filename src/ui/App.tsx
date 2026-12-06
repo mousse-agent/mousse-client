@@ -9,6 +9,7 @@ import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { SelectionReplyButton } from './components/SelectionReplyButton'
+import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import './theme/fonts.css'
 import './theme/tokens.css'
 import './theme/app.css'
@@ -16,6 +17,11 @@ import './theme/timeline.css'
 
 function Screen() {
   const { route } = useRouter()
+  // Links in a thread or bot chat name threads on that chat's computer unless they say otherwise.
+  return <LinkOrigin.Provider value={'nodeId' in route ? route.nodeId : undefined}><RouteScreen route={route} /></LinkOrigin.Provider>
+}
+
+function RouteScreen({ route }: { route: Route }) {
   switch (route.name) {
     case 'home': return <HomeScreen />
     case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId }} />
@@ -29,7 +35,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const account = useAccount()
   useVisualViewport()
   if (account.status !== 'signed-in') return <SignInScreen />
-  return <RouterProvider initial={initialRoutes}><Screen /></RouterProvider>
+  return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /></MousseLinksProvider></RouterProvider>
 }
 
 export interface AppProps {

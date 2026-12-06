@@ -28,7 +28,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <!-- The registered redirect is com.ryspa.mousse:/oauth/callback.
-                     The appUrlOpen handler validates the exact callback path. -->
+                     The appUrlOpen handler validates the exact callback path.
+                     mousse://thread/... and mousse://bot/... open that thread or bot chat
+                     (src/ui/links/MousseLinks.tsx). -->
                 <data android:scheme="com.ryspa.mousse" />
                 <data android:scheme="mousse" />
             </intent-filter>
