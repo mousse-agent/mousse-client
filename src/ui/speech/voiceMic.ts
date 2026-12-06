@@ -13,10 +13,15 @@ export interface Utterance {
 export interface VoiceMic {
   /** Loudness of the microphone right now, 0..1; 0 while muted. */
   loudness(): number
-  /** Band levels for the wave, when the phone can meter audio. */
+  /** Band levels for the wave. */
   readonly levels: AudioLevels | null
-  /** Starts recording an utterance; audio goes to the computer as it comes. */
+  /**
+   * Starts recording an utterance. The audio stays on the phone until `commit`, so silence that
+   * is thrown away never takes one of the computer's few upload slots.
+   */
   record(): void
+  /** Speech was heard: sends what was recorded so far, and the rest as it comes. */
+  commit(): void
   /** True while an utterance is being recorded. */
   readonly recording: boolean
   /** Stops recording and hands over the utterance, once all of it is queued for upload. */
@@ -31,20 +36,37 @@ export interface VoiceMic {
 
 interface Take {
   recorder: MediaRecorder
-  upload: SpeechRecordingUpload
+  /** Recorded audio kept on the phone until the take is committed. */
+  held: Uint8Array[]
+  upload: SpeechRecordingUpload | null
   chain: Promise<void>
   discard: boolean
   mimeType: string
   stopped: Promise<void>
 }
 
-/** Opens the microphone (on Android this asks for permission the first time). Throws the browser's error. */
-export async function openVoiceMic(speech: ComputerSpeech): Promise<VoiceMic> {
+/** How long the audio meter may take to start before voice chat gives up. */
+const METER_START_MS = 1500
+
+/**
+ * Opens the microphone (on Android this asks for permission the first time). Throws the browser's
+ * error. `onError` hears of a recorder that fails later.
+ */
+export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(error: unknown): void } = {}): Promise<VoiceMic> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  const release = () => { for (const track of stream.getTracks()) track.stop() }
+  // Voice chat hears the end of a turn through the meter: without a running one it would listen for ever.
   const meter = meterStream(stream)
+  if (!meter || !(await meter.ready(METER_START_MS))) {
+    meter?.stop()
+    release()
+    throw new DOMException('The audio meter did not start', 'NotSupportedError')
+  }
   const mimeType = pickMimeType()
   let take: Take | null = null
+  /** Takes still stopping or draining: closing throws them away too. */
+  const live = new Set<Take>()
   let muted = false
   let closed = false
 
@@ -60,9 +82,17 @@ export async function openVoiceMic(speech: ComputerSpeech): Promise<VoiceMic> {
     stopTake(current)
   }
 
+  const commit = (current: Take) => {
+    if (current.upload || current.discard) return
+    const upload = speech.startRecording()
+    current.upload = upload
+    for (const bytes of current.held) upload.add(bytes)
+    current.held = []
+  }
+
   return {
-    loudness: () => (muted || closed || !meter ? 0 : meter.loudness()),
-    levels: meter?.levels ?? null,
+    loudness: () => (muted || closed ? 0 : meter.loudness()),
+    levels: meter.levels,
     get recording() {
       return take !== null
     },
@@ -72,31 +102,43 @@ export async function openVoiceMic(speech: ComputerSpeech): Promise<VoiceMic> {
       let stopped!: () => void
       const current: Take = {
         recorder,
-        upload: speech.startRecording(),
+        held: [],
+        upload: null,
         chain: Promise.resolve(),
         discard: false,
         mimeType: mimeType ?? 'audio/webm',
         stopped: new Promise<void>((resolve) => { stopped = resolve }),
       }
-      take = current
       recorder.ondataavailable = (event) => {
         if (!event.data || event.data.size === 0 || current.discard) return
         const data = event.data
         current.chain = current.chain.then(async () => {
           if (current.discard) return
-          current.upload.add(await blobBytes(data))
-          if (current.upload.bytes >= MAX_RECORDING_BYTES * 0.95) stopTake(current)
+          const bytes = await blobBytes(data)
+          if (current.discard) return
+          if (current.upload) current.upload.add(bytes)
+          else current.held.push(bytes)
+          const total = current.upload ? current.upload.bytes : current.held.reduce((sum, part) => sum + part.length, 0)
+          if (total >= MAX_RECORDING_BYTES * 0.95) stopTake(current)
         })
       }
-      recorder.onerror = () => {
+      recorder.onerror = (event) => {
         current.discard = true
         stopped()
+        if (take === current) take = null
+        if (!closed) options.onError?.((event as { error?: unknown }).error ?? event)
       }
       recorder.onstop = () => {
         current.mimeType = recorder.mimeType || current.mimeType
         stopped()
       }
       recorder.start(TIMESLICE_MS)
+      take = current
+      live.add(current)
+      void current.stopped.then(() => current.chain).finally(() => live.delete(current))
+    },
+    commit() {
+      if (take) commit(take)
     },
     async finish() {
       const current = take
@@ -105,7 +147,9 @@ export async function openVoiceMic(speech: ComputerSpeech): Promise<VoiceMic> {
       stopTake(current)
       await current.stopped
       await current.chain
-      if (current.discard || current.upload.bytes === 0) return null
+      if (current.discard) return null
+      commit(current)
+      if (!current.upload || current.upload.bytes === 0) return null
       return { upload: current.upload, mimeType: current.mimeType }
     },
     discard,
@@ -117,8 +161,12 @@ export async function openVoiceMic(speech: ComputerSpeech): Promise<VoiceMic> {
       if (closed) return
       closed = true
       discard()
-      meter?.stop()
-      for (const track of stream.getTracks()) track.stop()
+      for (const current of live) {
+        current.discard = true
+        stopTake(current)
+      }
+      meter.stop()
+      release()
     },
   }
 }

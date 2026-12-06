@@ -43,6 +43,8 @@ export function bandLevels(spectrum: ArrayLike<number>, edges: readonly number[]
 export interface StreamMeter {
   levels: AudioLevels
   loudness(): number
+  /** Resolves true once the meter's audio context runs, false if it stays suspended for `timeoutMs`. */
+  ready(timeoutMs: number): Promise<boolean>
   stop(): void
 }
 
@@ -67,6 +69,12 @@ export function meterStream(stream: MediaStream): StreamMeter | undefined {
       levels: () => {
         analyser.getFloatFrequencyData(spectrum)
         return bandLevels(spectrum, edges)
+      },
+      ready: async (timeoutMs) => {
+        const running = () => context.state === undefined || context.state === 'running'
+        if (running()) return true
+        await Promise.race([context.resume().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, timeoutMs))])
+        return running()
       },
       loudness: () => {
         analyser.getFloatTimeDomainData(frame)
