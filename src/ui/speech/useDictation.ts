@@ -8,9 +8,9 @@ const NOTICE_VISIBLE_MS = 4000
 /** Recordings stop on their own after this long, well inside the computer's size limit. */
 export const MAX_RECORDING_SECONDS = 5 * 60
 /** Opus at this rate keeps five minutes near 1.2 MB. */
-const AUDIO_BITS_PER_SECOND = 32_000
+export const AUDIO_BITS_PER_SECOND = 32_000
 /** MediaRecorder hands over audio this often, so the upload runs while recording. */
-const TIMESLICE_MS = 1000
+export const TIMESLICE_MS = 1000
 /** Formats the computer decodes, in order of preference (Android WebView records WebM/Opus). */
 const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/mp4']
 
@@ -18,7 +18,7 @@ const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/we
 const modelKnown = new WeakMap<ComputerSpeech, boolean>()
 
 /** A recorded chunk's bytes; FileReader covers web views whose Blob lacks arrayBuffer. */
-function blobBytes(blob: Blob): Promise<Uint8Array> {
+export function blobBytes(blob: Blob): Promise<Uint8Array> {
   if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer().then((buffer) => new Uint8Array(buffer))
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -28,7 +28,7 @@ function blobBytes(blob: Blob): Promise<Uint8Array> {
   })
 }
 
-function pickMimeType(): string | undefined {
+export function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return undefined
   return MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type))
 }
