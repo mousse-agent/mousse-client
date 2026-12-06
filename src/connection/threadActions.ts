@@ -1,25 +1,33 @@
 // A thread's menu on the computer that runs it: rename, pin, archive, regenerate its title and set when it deletes
 // itself. The methods are the ones the computer offers phones (mousse/src/mms/bridge/remote/capabilities.ts,
 // BRIDGE_REMOTE_METHODS); each answers with the changed thread, and the lists stream then shows the change.
-// Archive and mark seen go as routed calls (`routed.threads.archive`, `routed.threads.markSeen`;
-// mousse/src/shared/bridge/routed.ts ROUTED_METHODS), whose answer is `{ ok: true, result }` or
-// `{ ok: false, error: { code, message } }`, as the native Mousse Mobile calls them.
+// Archive is `threads.archive` (`threads.settle` on an older computer). Mark seen exists only as a routed method
+// (`routed.threads.markSeen`, mousse/src/shared/bridge/routed.ts), and every routed method needs the `settings`
+// grant (OwnerRoutes.methodFor), which a phone does not get by default: the phone offers it only once a harmless
+// call shows the computer lets it through. Its answer is `{ ok: true, result }` or `{ ok: false, error }`.
 // Deleting is not here: only the computer that runs a thread deletes it.
 
 /** Which of the menu's actions a computer offers phones, from its `net.info`. Rename, pin and archive are always there. */
 export interface ThreadActionSupport {
   regenerateTitle: boolean
   expiry: boolean
-  /** `routed.threads.markSeen` (net.info `routed`): clears a thread's Done, as opening it on the desktop does. */
+  /**
+   * `routed.threads.markSeen` is offered (net.info `routed`) and this phone may call it: clears a thread's Done, as
+   * opening it on the desktop does. Off on a phone without the computer's `settings` grant, the default.
+   */
   markSeen: boolean
   /**
-   * The computer refuses to archive a thread that still runs something (`thread_busy`) unless asked to stop it
-   * (`routed.threads.archive` version 3). An older computer archives, and stops, without asking.
+   * `threads.archive`: the computer refuses to archive a thread that still runs something unless asked to stop it
+   * (`force`). An older computer (`threads.settle` only) archives, and stops, without asking.
    */
   archiveGuard: boolean
 }
 
-/** Archiving would stop what the thread still runs: the computer asks for a Stop and archive. */
+/**
+ * Archiving would stop what the thread still runs: the computer asks for a Stop and archive. Over a phone's call
+ * the computer's `thread_busy` arrives as `outcome_uncertain` (a refused change it cannot name to a phone), so an
+ * unforced archive answered that way is taken as this too; the person then decides, and the list shows the truth.
+ */
 export class ThreadBusyError extends Error {
   readonly code = 'thread_busy'
 }
@@ -50,6 +58,9 @@ type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: 
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** A thread id no computer has, to ask whether mark seen is let through without touching a thread. */
+const MARK_SEEN_PROBE = 'mousse-phone-probe'
 
 const NONE: ThreadActionSupport = { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false }
 
@@ -85,28 +96,42 @@ export function plainThreadError(error: unknown): Error {
 /** `threads.*` menu actions over a computer session. */
 export class SessionThreadActions implements ThreadActions {
   private supported?: Promise<ThreadActionSupport>
-  /** net.info `routed.threads.archive`: 0 sends the legacy `threads.settle`. */
-  private archiveVersion = 0
+  /** net.info lists `threads.archive`; without it the legacy `threads.settle` goes. */
+  private archives = false
 
   constructor(private readonly rpc: Rpc) {}
 
   support(): Promise<ThreadActionSupport> {
     this.supported ??= this.rpc('net.info', {}).then(
-      (value) => {
+      async (value) => {
         if (!isObject(value)) return NONE
         const methods = Array.isArray(value.remote) ? new Set(value.remote.filter((entry) => typeof entry === 'string')) : new Set()
-        this.archiveVersion = routedVersion(value, 'threads.archive')
+        this.archives = methods.has('threads.archive')
         return {
           regenerateTitle: methods.has('threads.regenerateTitle'),
           expiry: methods.has('threads.setExpiry'),
-          markSeen: routedVersion(value, 'threads.markSeen') >= 1,
-          archiveGuard: this.archiveVersion >= 3,
+          markSeen: await this.mayMarkSeen(value),
+          archiveGuard: this.archives,
         }
       },
       // A computer from before net.info refuses it: it has neither.
       () => NONE,
     )
     return this.supported
+  }
+
+  /**
+   * Whether this phone may call `routed.threads.markSeen` there: asked once with a thread id no computer has, which
+   * a phone it lets through answers (`{ seen: false }`, or a routed refusal) and one without the grant refuses outright.
+   */
+  private async mayMarkSeen(info: Record<string, unknown>): Promise<boolean> {
+    if ( routedVersion(info, 'threads.markSeen') < 1) return false
+    try {
+      const value = await this.rpc('routed.threads.markSeen', { threadId: MARK_SEEN_PROBE })
+      return isObject(value) && typeof value.ok === 'boolean'
+    } catch {
+      return false
+    }
   }
 
   private async call(method: string, params: Record<string, unknown>): Promise<void> {
@@ -148,9 +173,16 @@ export class SessionThreadActions implements ThreadActions {
 
   async archive(threadId: string, archived: boolean, force = false): Promise<void> {
     await this.support()
-    if (!this.archiveVersion) return this.call('threads.settle', { threadId, settled: archived })
-    // `force` exists from version 3; an older computer stops without asking anyway.
-    await this.routed('threads.archive', { threadId, archived, ...(force && archived && this.archiveVersion >= 3 ? { force: true } : {}) }, true)
+    if (!this.archives) return this.call('threads.settle', { threadId, settled: archived })
+    const confirmed = force && archived
+    try {
+      await this.rpc('threads.archive', { threadId, archived, ...(confirmed ? { force: true } : {}) }, { idem: crypto.randomUUID() })
+    } catch (error) {
+      // The computer refused to stop what the thread runs (its `thread_busy` reaches a phone as `outcome_uncertain`).
+      if (archived && !confirmed && (error as { code?: unknown } | undefined)?.code === 'outcome_uncertain')
+        throw new ThreadBusyError('The computer didn’t archive this thread: it may still be working.')
+      throw plainThreadError(error)
+    }
   }
 
   regenerateTitle(threadId: string): Promise<void> {

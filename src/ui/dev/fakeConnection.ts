@@ -32,6 +32,7 @@ import type {
 } from '../../connection/types'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
+import { NetError } from '../../net/errors'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 
 export interface FakeConnectionOptions {
@@ -211,7 +212,7 @@ export class FakeSession implements ComputerSession {
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean }> = []
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: true, archiveGuard: true }) {
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
   }
 
@@ -765,12 +766,12 @@ export class FakeThreadMenu extends SessionThreadActions {
 
   /** net.info as the desktop answers it: the phone methods (`remote`) and the routed methods with their versions. */
   private info(): Record<string, unknown> {
-    const remote = ['threads.rename', 'threads.pin', 'threads.archive', 'threads.settle']
+    // `archiveGuard` off: a computer from before `threads.archive`, which takes only `threads.settle`.
+    const remote = ['threads.rename', 'threads.pin', ...(this.offered.archiveGuard ? ['threads.archive'] : []), 'threads.settle']
     if (this.offered.regenerateTitle) remote.push('threads.regenerateTitle')
     if (this.offered.expiry) remote.push('threads.setExpiry')
-    const routed: Record<string, number> = { 'threads.get': 1, 'threads.pin': 1 }
-    if (this.offered.markSeen) routed['threads.markSeen'] = 1
-    if (this.offered.archiveGuard) routed['threads.archive'] = 3
+    // A current desktop lists its routed methods to everyone, though a phone may call them only with `settings`.
+    const routed: Record<string, number> = { 'threads.get': 1, 'threads.pin': 1, 'threads.markSeen': 1, 'threads.archive': 3 }
     return { v: 1, version: 'demo', remote, routed }
   }
 
@@ -778,6 +779,9 @@ export class FakeThreadMenu extends SessionThreadActions {
     if (method === 'net.info') return this.info()
     const threadId = String(params.threadId)
     const routed = method.startsWith('routed.')
+    // Every routed method needs the computer's `settings` grant; `markSeen` here stands for a phone given it.
+    if (routed && !this.offered.markSeen) throw new NetError('forbidden')
+    if (method === 'routed.threads.markSeen' && !this.threads.some((entry) => entry.id === threadId)) return { ok: true, result: { seen: false } }
     const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : undefined
     this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}), ...(params.force === true ? { force: true as const } : {}) })
     await sleep(method === 'threads.regenerateTitle' ? this.latencyMs + 900 : this.latencyMs)
@@ -794,9 +798,10 @@ export class FakeThreadMenu extends SessionThreadActions {
       case 'threads.rename': thread.title = String(params.name); return done()
       case 'threads.pin': thread.pinned = params.pinned === true; return done()
       case 'threads.settle': thread.settled = params.settled === true; return done()
-      case 'routed.threads.archive':
+      case 'threads.archive':
+        // The computer's `thread_busy` reaches a phone as `outcome_uncertain`: a change it refused, unnamed.
         if (params.archived === true && params.force !== true && !thread.settled && (this.busy(threadId) || this.busyAlso.has(threadId)))
-          return refuse('thread_busy', 'This thread is still working: archiving it stops its turn.')
+          throw new NetError('outcome_uncertain')
         thread.settled = params.archived === true
         return done()
       case 'routed.threads.markSeen': this.seen(threadId); return done({ seen: true })
