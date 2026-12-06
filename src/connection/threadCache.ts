@@ -155,8 +155,7 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
       untouched: (threadId) => {
         const target = threadId === undefined ? scopeOf(accountId, nodeId) : keyOf(accountId, nodeId, threadId)
         const touches = this.touches.get(target) ?? 0
-        const clears = this.clears
-        return () => current() && (this.touches.get(target) ?? 0) === touches && this.clears === clears
+        return () => current() && (this.touches.get(target) ?? 0) === touches
       },
       remove: (threadId) => {
         if (current()) this.remove([keyOf(accountId, nodeId, threadId)])
@@ -313,14 +312,20 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     this.clears += 1
     this.clearLog.push(matchKey)
     if (this.clearLog.length > 64) this.clearLog.shift()
-    for (const key of [...this.memory.keys()]) if (matchKey(key)) this.memory.delete(key)
-    for (const key of [...this.pending.keys()]) if (matchKey(key)) this.pending.delete(key)
+    // Only entries a clear really drops count as changed (`untouched`): a clear that matches nothing changes nothing.
+    const dropped = new Set<string>()
+    for (const key of [...this.memory.keys()]) if (matchKey(key)) { this.memory.delete(key); dropped.add(key) }
+    for (const key of [...this.pending.keys()]) if (matchKey(key)) { this.pending.delete(key); dropped.add(key) }
+    for (const key of dropped) this.changed(key)
     if (!this.backend) return Promise.resolve()
     const backend = this.backend
     return this.enqueue(async () => {
       const rows = await this.rows()
       const keys = [...rows.values()].filter(matchRow).map((row) => row.key)
-      for (const key of keys) rows.delete(key)
+      for (const key of keys) {
+        rows.delete(key)
+        if (!dropped.has(key)) this.changed(key)
+      }
       if (keys.length) await backend.delete(keys)
     })
   }

@@ -926,3 +926,42 @@ describe('BotChat drops answers asked for before the chat changed', () => {
     expect(saved.peek('bot-2')?.messages[0]?.text).toBe('Fresh')
   })
 })
+
+describe('BotChat access refusals and closed views', () => {
+  it('a refusal while loading older messages purges the saved copy', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const saved = cache.scope('acct', 'studio')
+    let refuse!: (error: Error) => void
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => page?.beforeSeq !== undefined
+      ? new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject))
+      : Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }))
+    const { container } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+    expect(await screen.findByText('Shown')).toBeInTheDocument()
+    await waitFor(() => expect(saved.peek('bot-1')).toBeDefined(), { timeout: 3000 })
+    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    await waitFor(() => expect(refuse).toBeDefined())
+    refuse(new BotsNotSharedError())
+    await waitFor(() => expect(saved.peek('bot-1')).toBeUndefined())
+    await waitFor(() => expect(screen.queryByText('Shown')).not.toBeInTheDocument())
+  })
+
+  it('an empty answer for a closed view does not erase the reopened chat’s copy', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const saved = cache.scope('acct', 'studio')
+    let first!: (value: { messages: BotChatMessage[] }) => void
+    let calls = 0
+    const chat = vi.fn(() => (++calls === 1
+      ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (first = resolve))
+      : Promise.resolve({ messages: [stubMessage({ seq: 2, id: 'm2', text: 'Fresh' })] })))
+    const bots = { ...stubBots({ chat }), saved }
+    const closed = render(<BotChat bot={stubBot()} bots={bots} />)
+    await waitFor(() => expect(first).toBeDefined())
+    closed.unmount()
+    render(<BotChat bot={stubBot()} bots={bots} />)
+    expect(await screen.findByText('Fresh')).toBeInTheDocument()
+    await waitFor(() => expect(saved.peek('bot-1')).toBeDefined(), { timeout: 3000 })
+    first({ messages: [] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(saved.peek('bot-1')?.messages[0]?.text).toBe('Fresh')
+  })
+})

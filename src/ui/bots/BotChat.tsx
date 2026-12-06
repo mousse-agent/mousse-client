@@ -566,6 +566,16 @@ const WorkLine = memo(function WorkLine({ item, chip, onStop }: { item: BotWorkI
   )
 })
 
+/**
+ * A refusal that ends access: `bots_off`/`setting_off` drops every saved chat of the computer, a gone bot its own. Skipped
+ * when a newer copy was saved after the request started (`untouched` taken before asking).
+ */
+function purgeRefused(bots: ComputerBots, botId: string, failure: BotsNotSharedError | BotGoneError, scopeUntouched?: () => boolean, botUntouched?: () => boolean): void {
+  if (failure instanceof BotsNotSharedError) {
+    if (scopeUntouched?.()) void bots.saved?.clear()
+  } else if (botUntouched?.()) bots.saved?.remove(botId)
+}
+
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
 const NO_WORK: BotWorkItem[] = []
@@ -691,9 +701,7 @@ export function BotChat({
       if (run !== reads.current || !isView(bots, bot.id)) return
       // A computer that no longer shares its bots with this phone keeps none of them here; a bot that is gone keeps nothing.
       if (failure instanceof BotsNotSharedError || failure instanceof BotGoneError) {
-        if (failure instanceof BotsNotSharedError) {
-          if (scopeUntouched?.()) void bots.saved?.clear()
-        } else if (botUntouched?.()) bots.saved?.remove(bot.id)
+        purgeRefused(bots, bot.id, failure, scopeUntouched, botUntouched)
         generation.current += 1
         setLiveFor(undefined)
         setChat(undefined)
@@ -705,6 +713,8 @@ export function BotChat({
     }
   }, [bot.id, bots, put])
   useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
+  // A closed view's latest-page answers no longer count: an empty one must not erase the copy a reopened chat saved.
+  useEffect(() => () => { reads.current += 1 }, [])
 
   // Load detail when any automation card is visible so it shows live status.
   const hasAutomationCard = Boolean(chat?.messages.some((message) => message.cards?.some((card) => card.type === 'automation')))
@@ -726,6 +736,8 @@ export function BotChat({
     const asked = generation.current
     const valid = bots.saved?.mark(botId)
     const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid())
+    const scopeUntouched = bots.saved?.untouched()
+    const botUntouched = bots.saved?.untouched(botId)
     const operation = (async () => {
       try {
         const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
@@ -737,7 +749,17 @@ export function BotChat({
         setChat((current) => current && { messages: upsertMessages(current.messages, page.messages), hasMore: page.messages.length > 0, loadingOlder: false })
         return page.messages.length > 0 && page.messages[0]!.seq < oldestSeq
       } catch (failure) {
+        // Losing access while paging ends the saved copy too, unless a newer one was saved meanwhile.
+        const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
+        if (refused) purgeRefused(bots, botId, failure, scopeUntouched, botUntouched)
         if (!isView(bots, botId)) return false
+        if (refused && generation.current === asked) {
+          generation.current += 1
+          setLiveFor(undefined)
+          setChat(undefined)
+          setLoad('failed')
+          return false
+        }
         setError(errorText(failure))
         setChat((current) => current && { ...current, loadingOlder: false })
         return false

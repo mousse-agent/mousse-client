@@ -296,3 +296,27 @@ describe('a late refusal from read-ahead never wipes a newer copy', () => {
     expect(scope.peek('other')).toBeUndefined()
   })
 })
+
+describe('purges count only real changes to what they purge', () => {
+  const bot = (id: string, at: string): ListBot => ({ id, name: id, unread: 0, last: { text: 'hi', at, author: 'bot' } }) as unknown as ListBot
+  const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
+
+  it('a no-op retain on another computer does not stop a bots_off purge', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    const laptop = cache.scope('acct', 'laptop')
+    scope.write('other', entry([1]))
+    await cache.settle()
+    let refuse!: (error: Error) => void
+    const bots = { chat: () => new Promise((_resolve, reject) => (refuse = reject)) } as unknown as ComputerBots
+    const ahead = new BotReadAhead(bots, scope, () => true)
+    ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z'), bot('other', '2026-01-01T00:00:00.000Z')]))
+    await until(() => !!refuse, 200)
+    await laptop.retain(() => true)
+    await laptop.clear()
+    refuse(new BotsNotSharedError())
+    await until(() => !(ahead as unknown as { running: boolean }).running, 200)
+    await cache.settle()
+    expect(scope.peek('other')).toBeUndefined()
+  })
+})
