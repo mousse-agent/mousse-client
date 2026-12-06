@@ -2,11 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import type { SessionLink, StreamRecord, SubscriptionHandlers } from '../../src/net/session'
-import { PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, type TerminalEvent } from '../../src/connection/terminals'
+import { AttachedTerminal, INPUT_LIMIT, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, StreamClaims, type TerminalEvent } from '../../src/connection/terminals'
 import { snapshotBodies, until } from './helpers'
 
-const STREAM = 'str_terminal'
-const OWNER = 'nod_owner'
+const STREAM = 'str_00000000000000000000000002'
+const OWNER = 'nod_00000000000000000000000001'
+const OTHER = 'nod_00000000000000000000000003'
 const PTY = 'pty-1'
 const SUBJECT = `mousse:pty:${PTY}`
 
@@ -29,7 +30,7 @@ const data = (sequence: number, text: string, extra: Record<string, unknown> = {
 type Handler = (params: Record<string, unknown>) => unknown
 
 function fakeLink(handlers: Record<string, Handler>, snapshot: () => StreamRecord[]) {
-  const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+  const calls: Array<{ method: string; params: Record<string, unknown>; options?: { signal?: AbortSignal } }> = []
   const subs: SubscriptionHandlers[] = []
   const stateListeners = new Set<(state: string) => void>()
   const link = {
@@ -38,8 +39,8 @@ function fakeLink(handlers: Record<string, Handler>, snapshot: () => StreamRecor
       stateListeners.add(listener)
       return () => stateListeners.delete(listener)
     },
-    rpc: vi.fn(async (method: string, params: Record<string, unknown>) => {
-      calls.push({ method, params })
+    rpc: vi.fn(async (method: string, params: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+      calls.push({ method, params, options })
       const handler = handlers[method]
       if (!handler) throw new NetError('forbidden')
       return handler(params)
@@ -140,7 +141,7 @@ describe('a thread’s terminals', () => {
   })
 
   it('refuses output another device signed', async () => {
-    const { link } = fakeLink(attachHandlers(), () => [...terminalSnapshot('', 0), record('thread.event', { type: 'pty.data', data: { ptyId: PTY, sequence: 1, data: 'x' } }, { node: 'nod_other' })])
+    const { link } = fakeLink(attachHandlers(), () => [...terminalSnapshot('', 0), record('thread.event', { threadId: SUBJECT, type: 'pty.data', data: { ptyId: PTY, sequence: 1, data: 'x' } }, { node: OTHER })])
     const events: TerminalEvent[] = []
     new SessionTerminals(link).attach('t1', PTY, (event) => events.push(event))
     await until(() => events.some((event) => event.type === 'paused'))
@@ -180,5 +181,148 @@ describe('a thread’s terminals', () => {
     expect(splitInput('abcdef', 4)).toEqual(['abcd', 'ef'])
     expect(splitInput('abc😀d', 4)).toEqual(['abc', '😀d'])
     expect(splitInput('')).toEqual([])
+  })
+})
+
+/** Attaches and waits for the subscription; returns what the test needs to drive it. */
+async function attached(overrides: Record<string, Handler> = {}, snapshot = () => terminalSnapshot('$ ', 0), options = {}) {
+  const fake = fakeLink(attachHandlers(overrides), snapshot)
+  const events: TerminalEvent[] = []
+  const terminal = new AttachedTerminal(fake.link, 't1', PTY, (event) => events.push(event), options)
+  terminal.start()
+  await vi.waitFor(() => expect(fake.subs.length).toBe(1))
+  return { ...fake, events, terminal }
+}
+
+const writes = (calls: Array<{ method: string; params: Record<string, unknown> }>) => calls.filter((call) => call.method === 'routed.pty.write')
+
+describe('terminal review fixes', () => {
+  it('never lets input reach the terminal after the screen let go, even if the connection sends it again', async () => {
+    let release!: () => void
+    const { calls, subs, terminal, link } = await attached({
+      'routed.pty.write': () => new Promise((resolve) => { release = () => resolve(ok({})) }),
+    })
+    subs[0].caughtUp!()
+    expect(terminal.write(1, 'rm -rf build\r')).toBe(true)
+    await vi.waitFor(() => expect(writes(calls)).toHaveLength(1))
+    const write = writes(calls)[0]
+    terminal.stop()
+    // The call is cancelled, and the params a lost path would send again no longer name a terminal or an input number.
+    expect(write.options?.signal?.aborted).toBe(true)
+    expect(write.params).toEqual({})
+    void link.rpc('routed.pty.write', write.params, write.options)
+    expect(calls.at(-1)!.params).toEqual({})
+    release()
+  })
+
+  it('waits for a close on its way, and a replaced attach never closes its replacement', async () => {
+    const streams = new StreamClaims()
+    let finishOpen!: () => void
+    let firstOpen = true
+    const order: string[] = []
+    const answer = ok({ kind: 'terminal', subject: SUBJECT, descriptor: { kind: 'node.thread', id: STREAM, authority: OWNER }, head: { epoch: 1, seq: 0 } })
+    const fake = fakeLink(attachHandlers({
+      'routed.stream.open': () => {
+        order.push('open')
+        if (!firstOpen) return answer
+        firstOpen = false
+        return new Promise((resolve) => { finishOpen = () => resolve(answer) })
+      },
+      'routed.stream.close': () => { order.push('close'); return ok({}) },
+    }), () => terminalSnapshot('$ ', 0))
+    const a = new AttachedTerminal(fake.link, 't1', PTY, () => undefined, { streams })
+    a.start()
+    await vi.waitFor(() => expect(order).toEqual(['open']))
+    // The first attach is replaced while its open is still on its way: its close goes out before the new open.
+    a.stop()
+    const b = new AttachedTerminal(fake.link, 't1', PTY, () => undefined, { streams })
+    b.start()
+    await vi.waitFor(() => expect(order).toEqual(['open', 'close', 'open']))
+    // The first open answers late: nothing closes the second attach's stream.
+    finishOpen()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(order).toEqual(['open', 'close', 'open'])
+    b.stop()
+    await vi.waitFor(() => expect(order).toEqual(['open', 'close', 'open', 'close']))
+  })
+
+  it('stops sending when the computer already had an input number, says so, and numbers again from the computer', async () => {
+    vi.useFakeTimers()
+    let lookups = 0
+    const { calls, subs, terminal, events } = await attached({
+      'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq: lookups++ === 0 ? 4 : 9 }),
+      'routed.pty.write': (params) => ok(params.data === 'c' ? {} : { duplicate: true }),
+    }, undefined, { retryMs: 1_000 })
+    subs[0].caughtUp!()
+    terminal.write(1, 'a')
+    terminal.write(1, 'b')
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, message: expect.stringContaining('may not have reached') }))
+    // `b` was dropped with the generation, not sent after the uncertain one.
+    expect(writes(calls)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => expect(subs.length).toBe(2))
+    subs[1].caughtUp!()
+    expect(terminal.write(2, 'c')).toBe(true)
+    await vi.waitFor(() => expect(writes(calls)).toHaveLength(2))
+    expect(writes(calls)[1].params).toMatchObject({ seq: 10, data: 'c' })
+    terminal.stop()
+  })
+
+  it.each([
+    ['a descriptor of another kind', { kind: 'node.lists', id: STREAM, authority: OWNER }],
+    ['a descriptor with no authority', { kind: 'node.thread', id: STREAM }],
+    ['a descriptor with a malformed authority', { kind: 'node.thread', id: STREAM, authority: 'owner' }],
+  ])('does not follow %s', async (_name, descriptor) => {
+    const { link, subs } = fakeLink(attachHandlers({ 'routed.stream.open': () => ok({ kind: 'terminal', subject: SUBJECT, descriptor }) }), () => terminalSnapshot('', 0))
+    const events: TerminalEvent[] = []
+    const terminal = new AttachedTerminal(link, 't1', PTY, (event) => events.push(event), { retryMs: 60_000 })
+    terminal.start()
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused' }))
+    expect(subs).toHaveLength(0)
+    terminal.stop()
+  })
+
+  it('refuses an event about another terminal and a snapshot of another thread', async () => {
+    const wrongSubject = record('thread.event', { threadId: 'mousse:pty:other', type: 'pty.data', data: { ptyId: PTY, sequence: 1, data: 'x' } })
+    const first = fakeLink(attachHandlers(), () => [...terminalSnapshot('', 0), wrongSubject])
+    const events: TerminalEvent[] = []
+    new AttachedTerminal(first.link, 't1', PTY, (event) => events.push(event)).start()
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: true }))
+
+    const otherThread = snapshotBodies(SUBJECT, { kind: 'mousse.terminal', version: 1, threadId: 't2', ptyId: PTY, scrollback: 'secret', sequence: 0 }).map(({ type, body }) => record(type, body))
+    const second = fakeLink(attachHandlers(), () => otherThread)
+    const seen: TerminalEvent[] = []
+    new AttachedTerminal(second.link, 't1', PTY, (event) => seen.push(event)).start()
+    await vi.waitFor(() => expect(seen.at(-1)).toMatchObject({ type: 'paused', final: true }))
+    expect(seen.some((event) => event.type === 'output')).toBe(false)
+  })
+
+  it('reads again after a delay when asked for a snapshot, and gives up on a subscription that never catches up', async () => {
+    vi.useFakeTimers()
+    const { calls, subs, events, terminal } = await attached({}, undefined, { retryMs: 1_000, catchUpMs: 5_000 })
+    const lookups = () => calls.filter((call) => call.method === 'routed.pty.lookup').length
+    subs[0].snapshotRequired!('gap', { epoch: 1, seq: 0 })
+    subs[0].snapshotRequired!('gap', { epoch: 1, seq: 0 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lookups()).toBe(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => expect(subs.length).toBe(2))
+    expect(lookups()).toBe(2)
+    // The new subscription never says it caught up.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(events.at(-1)).toMatchObject({ type: 'paused', final: false })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => expect(subs.length).toBe(3))
+    terminal.stop()
+  })
+
+  it('holds at most INPUT_LIMIT bytes of input waiting to be sent', async () => {
+    const { subs, terminal } = await attached({ 'routed.pty.write': () => new Promise(() => undefined) })
+    subs[0].caughtUp!()
+    expect(terminal.write(1, 'é'.repeat(INPUT_LIMIT / 2 + 1))).toBe(false)
+    expect(terminal.write(1, 'x'.repeat(INPUT_LIMIT - 10))).toBe(true)
+    expect(terminal.write(1, '€€€€')).toBe(false)
+    expect(terminal.write(1, 'y'.repeat(9))).toBe(true)
+    terminal.stop()
   })
 })

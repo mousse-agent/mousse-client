@@ -10,8 +10,10 @@ import { SnapshotAssembler } from './lists'
 export const PROJECT_SHELL_AGENT_ID = '__project-shell__'
 /** Characters per `pty.write`; the desktop takes up to 256,000, and smaller parts keep each frame small. */
 const INPUT_PART = 8 * 1024
-/** What one write may carry in all, as on Mousse Mobile. */
+/** UTF-8 bytes of input that may wait to be sent, as on Mousse Mobile. */
 export const INPUT_LIMIT = 512 * 1024
+/** How long a new subscription may take to catch up, as on Mousse Mobile. */
+const CATCH_UP_MS = 20_000
 const RETRY_MS = 1_000
 const CLOSE_DEADLINE_MS = 500
 
@@ -140,17 +142,73 @@ export class SessionTerminals implements ThreadTerminals {
     await routedCall(this.link, 'pty.kill', { threadId, ptyId }, { idem: crypto.randomUUID() })
   }
 
+  private readonly streams = new StreamClaims()
+
   attach(threadId: string, ptyId: string, onEvent: (event: TerminalEvent) => void): TerminalAttachment {
-    const attached = new AttachedTerminal(this.link, threadId, ptyId, onEvent)
+    const attached = new AttachedTerminal(this.link, threadId, ptyId, onEvent, { streams: this.streams })
     attached.start()
     return attached
   }
 }
 
-type Action = { kind: 'write'; data: string } | { kind: 'resize'; cols: number; rows: number }
+/** One open of a terminal's stream on the computer, which keeps one per device and terminal. */
+interface Claim {
+  key: string
+}
+
+/**
+ * Who holds each terminal's stream on this phone. The computer keys the stream by caller and terminal, so a close
+ * from an attach that was replaced would close its replacement: only the current holder closes, and a new open waits
+ * for a close already on its way.
+ */
+export class StreamClaims {
+  private readonly holders = new Map<string, Claim>()
+  private readonly closing = new Map<string, Promise<void>>()
+
+  /** Waits for a close of `key` on its way, then holds it; an earlier holder no longer closes it. */
+  async take(key: string): Promise<Claim> {
+    for (let pending = this.closing.get(key); pending; pending = this.closing.get(key)) await pending
+    const claim = { key }
+    this.holders.set(key, claim)
+    return claim
+  }
+
+  holds(claim: Claim): boolean {
+    return this.holders.get(claim.key) === claim
+  }
+
+  /** Lets go of `claim`; closes the stream only while it is still the holder. */
+  release(claim: Claim, close: () => Promise<unknown>): void {
+    if (!this.holds(claim)) return
+    this.holders.delete(claim.key)
+    const done: Promise<void> = close().then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      if (this.closing.get(claim.key) === done) this.closing.delete(claim.key)
+    })
+    this.closing.set(claim.key, done)
+  }
+}
+
+type Action = { kind: 'write'; data: string; bytes: number } | { kind: 'resize'; cols: number; rows: number }
 
 /** Thrown inside one generation: the terminal ended, so nothing is retried. */
 class Exited extends Error {}
+
+/** The computer had already applied an input number it was sent: what this phone typed may or may not have arrived. */
+const UNCERTAIN = 'Some of what you typed may not have reached the terminal. Check it before typing again.'
+
+const NODE_ID = /^nod_[0-9abcdefghjkmnpqrstvwxyz]{26}$/
+const STREAM_ID = /^str_[0-9abcdefghjkmnpqrstvwxyz]{26}$/
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length
+
+export interface AttachOptions {
+  streams?: StreamClaims
+  retryMs?: number
+  /** How long a new subscription may take to catch up before the attach is tried again. */
+  catchUpMs?: number
+}
 
 /** One attach of one terminal, reopened on each new generation until it exits, fails for good or is stopped. */
 export class AttachedTerminal implements TerminalAttachment {
@@ -159,11 +217,19 @@ export class AttachedTerminal implements TerminalAttachment {
   private stopped = false
   private seq = 0
   private actions: Action[] = []
+  /** UTF-8 bytes of the input waiting to be sent. */
+  private queuedBytes = 0
   private sending = false
   private unsubscribe?: () => void
   private stream?: string
+  private claim?: Claim
   private retry?: ReturnType<typeof setTimeout>
+  private catchUp?: ReturnType<typeof setTimeout>
   private offState?: () => void
+  /** Cancels the current generation's calls; its input is never sent again once aborted. */
+  private abort?: AbortController
+  /** The params of this generation's input calls still in flight, emptied when the generation ends. */
+  private inFlight = new Set<Record<string, unknown>>()
   /** A failed generation waits to be tried again. */
   private waiting = false
   /** The generation whose output is being followed, and where it is in the terminal's numbered output. */
@@ -171,14 +237,21 @@ export class AttachedTerminal implements TerminalAttachment {
   private nextPart = 0
   private assembler?: SnapshotAssembler
   private authority?: string
+  private readonly streams: StreamClaims
+  private readonly retryMs: number
+  private readonly catchUpMs: number
 
   constructor(
     private readonly link: Link,
     private readonly threadId: string,
     private readonly ptyId: string,
     private readonly emit: (event: TerminalEvent) => void,
-    private readonly retryMs = RETRY_MS,
-  ) {}
+    options: AttachOptions = {},
+  ) {
+    this.streams = options.streams ?? new StreamClaims()
+    this.retryMs = options.retryMs ?? RETRY_MS
+    this.catchUpMs = options.catchUpMs ?? CATCH_UP_MS
+  }
 
   private get subject(): string {
     return `mousse:pty:${this.ptyId}`
@@ -193,8 +266,11 @@ export class AttachedTerminal implements TerminalAttachment {
   }
 
   write(generation: number, data: string): boolean {
-    if (!this.accepts(generation) || !data || data.length > INPUT_LIMIT) return false
-    for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part })
+    if (!this.accepts(generation) || !data) return false
+    const bytes = utf8Length(data)
+    if (this.queuedBytes + bytes > INPUT_LIMIT) return false
+    for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, bytes: utf8Length(part) })
+    this.queuedBytes += bytes
     void this.drain(generation)
     return true
   }
@@ -221,18 +297,33 @@ export class AttachedTerminal implements TerminalAttachment {
     return !this.stopped && this.ready && generation !== 0 && generation === this.generation
   }
 
-  /** Leaves the current generation: its queued input is dropped and its stream closed. */
+  /**
+   * Leaves the current generation: its queued input is dropped, its calls cancelled and its stream closed. A call the
+   * connection would send again after a lost path carries the same params object: emptied here, the computer refuses
+   * it (`ptyId` and `seq` are required), so input never reaches the terminal after its screen let go.
+   */
   private endGeneration(): void {
     this.ready = false
     this.actions = []
+    this.queuedBytes = 0
+    this.abort?.abort()
+    this.abort = undefined
+    for (const params of this.inFlight) for (const key of Object.keys(params)) delete params[key]
+    this.inFlight.clear()
     clearTimeout(this.retry)
+    clearTimeout(this.catchUp)
     this.unsubscribe?.()
     this.unsubscribe = undefined
-    if (this.stream && this.link.state === 'open') {
-      const close = routedCall(this.link, 'stream.close', this.target, { deadlineMs: CLOSE_DEADLINE_MS })
-      void close.catch(() => undefined)
-    }
     this.stream = undefined
+    if (this.claim) this.releaseClaim(this.claim)
+    this.claim = undefined
+  }
+
+  private releaseClaim(claim: Claim): void {
+    const link = this.link
+    this.streams.release(claim, () =>
+      link.state === 'open' ? routedCall(link, 'stream.close', this.target, { deadlineMs: CLOSE_DEADLINE_MS }) : Promise.resolve(),
+    )
   }
 
   private async open(): Promise<void> {
@@ -240,24 +331,36 @@ export class AttachedTerminal implements TerminalAttachment {
     this.waiting = false
     this.endGeneration()
     const generation = ++this.generation
+    this.abort = new AbortController()
+    const signal = this.abort.signal
     const current = () => !this.stopped && generation === this.generation
     try {
-      const found = await routedCall(this.link, 'pty.lookup', { threadId: this.threadId, ptyId: this.ptyId })
+      const found = await routedCall(this.link, 'pty.lookup', { threadId: this.threadId, ptyId: this.ptyId }, { signal })
       if (!current()) return
       if (found.alive === false) throw new Exited()
       if (found.alive !== true || found.ptyId !== this.ptyId || (found.threadId !== undefined && found.threadId !== this.threadId) || !Number.isSafeInteger(found.lastSeq))
         throw bad('pty.lookup')
       this.seq = found.lastSeq as number
+      const claim = await this.streams.take(this.ptyId)
+      if (!current()) return this.releaseClaim(claim)
+      this.claim = claim
       const opened = await routedCall(this.link, 'stream.open', this.target)
-      if (!current()) {
-        void routedCall(this.link, 'stream.close', this.target, { deadlineMs: CLOSE_DEADLINE_MS }).catch(() => undefined)
-        return
-      }
+      // A generation that ended meanwhile let go of its claim: closing now would only close what replaced it.
+      if (!current()) return
       const descriptor = opened.descriptor
-      if (opened.kind !== 'terminal' || opened.subject !== this.subject || !isObject(descriptor) || typeof descriptor.id !== 'string' || !descriptor.id)
+      if (
+        opened.kind !== 'terminal' ||
+        opened.subject !== this.subject ||
+        !isObject(descriptor) ||
+        descriptor.kind !== 'node.thread' ||
+        typeof descriptor.id !== 'string' ||
+        !STREAM_ID.test(descriptor.id) ||
+        typeof descriptor.authority !== 'string' ||
+        !NODE_ID.test(descriptor.authority)
+      )
         throw bad('stream.open')
       this.stream = descriptor.id
-      this.authority = typeof descriptor.authority === 'string' ? descriptor.authority : undefined
+      this.authority = descriptor.authority
       await this.follow(generation, descriptor.id)
     } catch (error) {
       if (current()) this.fail(error)
@@ -274,9 +377,14 @@ export class AttachedTerminal implements TerminalAttachment {
     this.assembler = new SnapshotAssembler(this.subject)
     this.receive(snapshot.records)
     if (this.sequence === undefined) throw bad('snapshot.get')
+    const live = () => !this.stopped && generation === this.generation
+    // A subscription that never catches up is tried again, as any other failure.
+    this.catchUp = setTimeout(() => {
+      if (live() && !this.ready) this.fail(new NetError('deadline_exceeded'))
+    }, this.catchUpMs)
     this.unsubscribe = this.link.subscribe(stream, snapshot.target, {
       records: (records) => {
-        if (this.stopped || generation !== this.generation) return
+        if (!live()) return
         try {
           this.receive(records)
         } catch (error) {
@@ -284,15 +392,17 @@ export class AttachedTerminal implements TerminalAttachment {
         }
       },
       caughtUp: () => {
-        if (this.stopped || generation !== this.generation || this.ready) return
+        if (!live() || this.ready) return
+        clearTimeout(this.catchUp)
         this.ready = true
         this.emit({ type: 'ready', generation })
       },
+      // Read again through the delayed retry, so a computer that keeps asking cannot make it spin.
       snapshotRequired: () => {
-        if (generation === this.generation) void this.open()
+        if (live()) this.fail(new NetError('snapshot_required', 'The terminal is catching up.'))
       },
       ended: (error) => {
-        if (generation !== this.generation) return
+        if (!live()) return
         this.unsubscribe = undefined
         this.fail(error)
       },
@@ -301,24 +411,34 @@ export class AttachedTerminal implements TerminalAttachment {
 
   /** Applies records in order: the terminal's snapshot resets the screen, numbered output is added once. */
   private receive(records: StreamRecord[]): void {
+    const foreign = () => new NetError('forbidden', 'The terminal sent output that is not its own.')
     for (const record of records) {
       const { envelope } = record
-      if (envelope.stream !== this.stream || (this.authority && envelope.author.node !== this.authority))
-        throw new NetError('forbidden', 'The terminal sent output that is not its own.')
+      if (envelope.stream !== this.stream || envelope.author?.node !== this.authority) throw foreign()
+      const body = envelope.body
+      // Every record of this stream is about this terminal: a snapshot part or event naming another is refused.
+      if (envelope.type.startsWith('thread.') && (!isObject(body) || body.threadId !== this.subject)) throw foreign()
       const snapshot = this.assembler!.apply([record])
       if (snapshot !== undefined) {
-        if (!isObject(snapshot) || snapshot.kind !== 'mousse.terminal' || snapshot.version !== 1 || snapshot.ptyId !== this.ptyId || !Number.isSafeInteger(snapshot.sequence))
-          throw bad('the terminal snapshot')
+        if (
+          !isObject(snapshot) ||
+          snapshot.kind !== 'mousse.terminal' ||
+          snapshot.version !== 1 ||
+          snapshot.threadId !== this.threadId ||
+          snapshot.ptyId !== this.ptyId ||
+          !Number.isSafeInteger(snapshot.sequence)
+        )
+          throw foreign()
         this.sequence = snapshot.sequence as number
         this.nextPart = 0
         this.emit({ type: 'output', text: typeof snapshot.scrollback === 'string' ? snapshot.scrollback : '', reset: true })
         if (snapshot.alive === false) throw new Exited()
         continue
       }
-      if (envelope.type !== 'thread.event' || !isObject(envelope.body)) continue
-      const { type, data } = envelope.body
+      if (envelope.type !== 'thread.event' || !isObject(body)) continue
+      const { type, data } = body
       if (!isObject(data)) continue
-      if (data.ptyId !== this.ptyId) throw new NetError('forbidden', 'The terminal sent output that is not its own.')
+      if (data.ptyId !== this.ptyId) throw foreign()
       // Output from before the snapshot was taken is already in its scrollback.
       if (this.sequence === undefined) continue
       if (type === 'pty.exit') throw new Exited()
@@ -342,13 +462,25 @@ export class AttachedTerminal implements TerminalAttachment {
   private async drain(generation: number): Promise<void> {
     if (this.sending) return
     this.sending = true
+    const signal = this.abort?.signal
     try {
-      while (this.actions.length && generation === this.generation && !this.stopped) {
+      while (this.actions.length && generation === this.generation && !this.stopped && signal && !signal.aborted) {
         const action = this.actions.shift()!
         this.seq += 1
-        const params = { threadId: this.threadId, ptyId: this.ptyId, seq: this.seq }
-        if (action.kind === 'write') await routedCall(this.link, 'pty.write', { ...params, data: action.data })
-        else await routedCall(this.link, 'pty.resize', { ...params, cols: action.cols, rows: action.rows })
+        const params: Record<string, unknown> = { threadId: this.threadId, ptyId: this.ptyId, seq: this.seq }
+        if (action.kind === 'write') params.data = action.data
+        else Object.assign(params, { cols: action.cols, rows: action.rows })
+        this.inFlight.add(params)
+        try {
+          const reply = await routedCall(this.link, action.kind === 'write' ? 'pty.write' : 'pty.resize', params, { signal })
+          // The computer had this number already (a resend, or another attach used it): stop, and number again from
+          // where the computer is, as Mousse Mobile does.
+          if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
+        } finally {
+          this.inFlight.delete(params)
+          // Counted until the computer answers, so input in flight counts against the limit too.
+          if (action.kind === 'write' && generation === this.generation) this.queuedBytes -= action.bytes
+        }
       }
     } catch (error) {
       if (generation === this.generation && !this.stopped) this.fail(error)
