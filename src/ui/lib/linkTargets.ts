@@ -1,6 +1,7 @@
 // Where a thread or bot link leads on this phone, from the lists its computers last sent. Nothing here asks a
 // computer: a link to a thread or bot the lists don't hold says it can't open here instead of guessing.
 import type { ComputerLists, ThreadStatus } from '../../connection/types'
+import type { BotLaunchedThreadStatus } from '../../connection/bots'
 import type { MousseLink } from './mousseLinks'
 
 /** One of the account's computers this phone can open, with the lists it last sent. */
@@ -9,6 +10,8 @@ export interface LinkSource {
   name: string
   offline: boolean
   lists?: ComputerLists
+  /** The lists came from the computer just now, not from this phone's saved copy. */
+  current?: boolean
 }
 
 export type LinkTone = 'neutral' | 'working' | 'waiting' | 'done' | 'failed'
@@ -29,6 +32,17 @@ export interface LinkTarget {
   icon: 'thread' | 'bot' | 'lock' | 'computer'
   /** The screen it opens, else why it can't. */
   open: { route: { name: 'thread'; nodeId: string; threadId: string } | { name: 'bot'; nodeId: string; botId: string } } | { notice: LinkNotice }
+}
+
+/** A launched thread's status from its bot's list, as the chip's words. */
+function launchedWords(status: BotLaunchedThreadStatus | undefined): { status?: string; tone: LinkTone } {
+  switch (status) {
+    case 'running': case 'subagents': case 'queued': return { status: 'Working', tone: 'working' }
+    case 'needs_input': return { status: 'Waiting', tone: 'waiting' }
+    case 'done': return { status: 'Done', tone: 'done' }
+    case 'failed': return { status: 'Failed', tone: 'failed' }
+    default: return { tone: 'neutral' }
+  }
 }
 
 function statusWords(status: ThreadStatus | undefined): { status?: string; tone: LinkTone } {
@@ -71,7 +85,8 @@ function threadTarget(link: MousseLink, label: string | undefined, from: string 
     const route = { name: 'thread' as const, nodeId: source.nodeId, threadId: link.id }
     const title = label ?? (listed?.title || launched?.title || 'Thread')
     if (source.offline) return { label: title, status: 'Offline', tone: 'neutral', icon: 'thread', open: { route } }
-    return { label: title, ...statusWords(source.lists?.status[link.id]), icon: 'thread', open: { route } }
+    const status = source.lists?.status[link.id]
+    return { label: title, ...(status || !launched ? statusWords(status) : launchedWords(launched.status)), icon: 'thread', open: { route } }
   }
   // Lists not read yet from the one computer it can be on: open it and let the thread screen connect.
   const single = where.length === 1 ? where[0] : undefined
@@ -114,4 +129,15 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
   const single = where.length === 1 ? where[0] : undefined
   if (single && !single.lists) return { label: fallback, tone: 'neutral', icon: 'bot', open: { route: { name: 'bot', nodeId: single.nodeId, botId: link.id } } }
   return { label: fallback, status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: notShared } }
+}
+
+/**
+ * Whether a link opened from outside the app can be decided now: it already leads somewhere, or every online
+ * computer it may be on has sent its lists since the app started. A saved list that lacks the target is not final.
+ */
+export function launchReady(link: MousseLink, sources: readonly LinkSource[], computersKnown: boolean): boolean {
+  if (!computersKnown) return false
+  if ('route' in linkTarget(link, undefined, undefined, sources).open) return true
+  const relevant = link.node ? sources.filter((source) => source.nodeId === link.node) : sources
+  return relevant.every((source) => source.offline || source.current)
 }

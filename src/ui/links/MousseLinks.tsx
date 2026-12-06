@@ -8,18 +8,31 @@ import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter } from '../state/router'
 import { threadComputers } from '../lib/newThread'
 import { parseMousseLink, type MousseLink } from '../lib/mousseLinks'
-import { linkTarget, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
+import { launchReady, linkTarget, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
 import { Sheet } from '../components/Sheet'
 import { Button } from '../components/primitives'
 import { Bot, Lock, MessageSquare, Monitor } from '../components/icons'
 import { copyText } from '../timeline/actions'
 
-interface LinksValue {
+export interface LinksValue {
   target(link: MousseLink, label: string | undefined, from: string | undefined): LinkTarget
   open(link: MousseLink, label: string | undefined, from: string | undefined): void
 }
 
-const LinksContext = createContext<LinksValue | null>(null)
+let launchUrlTaken = false
+
+/**
+ * The URL that started the app, once per app run. Capacitor keeps answering getLaunchUrl with it, so a provider
+ * mounted again (signing back in) must not open it a second time.
+ */
+export async function takeLaunchUrlOnce(read: () => Promise<{ url: string } | undefined>): Promise<string | undefined> {
+  if (launchUrlTaken) return undefined
+  launchUrlTaken = true
+  return (await read())?.url
+}
+
+/** Exported for tests that render messages without the whole app. */
+export const LinksContext = createContext<LinksValue | null>(null)
 /** The computer whose thread or bot chat shows the message: an unqualified link names a thread there. */
 export const LinkOrigin = createContext<string | undefined>(undefined)
 
@@ -37,7 +50,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     const view = views.get(computer.nodeId)
     if (view?.link === 'removed') return []
     const offline = !computer.online || view?.link === 'error' || view?.link === 'closed'
-    return [{ nodeId: computer.nodeId, name: computer.name, offline, ...(view?.lists ? { lists: view.lists } : {}) }]
+    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live' || view?.listsState === 'polling', ...(view?.lists ? { lists: view.lists } : {}) }]
   }), [enrolled, views])
   const [notice, setNotice] = useState<LinkNotice & { href: string }>()
   const [copied, setCopied] = useState(false)
@@ -60,11 +73,11 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
       const link = parseMousseLink(url)
       if (link) setLaunched({ link, at: Date.now() })
     }
-    void CapacitorApp.getLaunchUrl().then((launch) => take(launch?.url), () => undefined)
+    void takeLaunchUrlOnce(() => CapacitorApp.getLaunchUrl()).then(take, () => undefined)
     const handle = CapacitorApp.addListener('appUrlOpen', ({ url }) => take(url))
     return () => { void handle.then((listener) => listener.remove()) }
   }, [])
-  const ready = computers.data !== undefined && sources.every((source) => source.offline || source.lists)
+  const ready = !!launched && launchReady(launched.link, sources, computers.data !== undefined)
   const pending = useRef(launched)
   pending.current = launched
   useEffect(() => {

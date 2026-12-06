@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { linkLabel, parseMousseLink, splitBareLinks } from '../../src/ui/lib/mousseLinks'
-import { linkTarget, type LinkSource } from '../../src/ui/lib/linkTargets'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink } from '../../src/ui/lib/mousseLinks'
+import { launchReady, linkTarget, type LinkSource } from '../../src/ui/lib/linkTargets'
+import { LinksContext, takeLaunchUrlOnce, type LinksValue } from '../../src/ui/links/MousseLinks'
+import { Markdown } from '../../src/ui/timeline/Markdown'
 import type { ComputerLists } from '../../src/connection/types'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -23,15 +25,14 @@ describe('parseMousseLink', () => {
   })
 })
 
-describe('splitBareLinks', () => {
+describe('bare links', () => {
   it('finds bare addresses at word starts and drops sentence punctuation', () => {
-    const pieces = splitBareLinks('See mousse://thread/t-1. Also xmousse://thread/t-2 and (mousse://bot/b).')
-    expect(pieces).toEqual([
-      'See ', { link: expect.objectContaining({ id: 't-1' }), text: 'mousse://thread/t-1' },
-      '. Also xmousse://thread/t-2 and (', { link: expect.objectContaining({ kind: 'bot', id: 'b' }), text: 'mousse://bot/b' }, ').',
-    ])
-    expect(splitBareLinks('mousse://pair#abc')).toEqual(['mousse://pair#abc'])
-    expect(splitBareLinks('mousse://thread/t-ü')).toEqual(['mousse://thread/t-ü'])
+    expect(bareLinkStart('See mousse://thread/t-1.')).toBe(4)
+    expect(bareLinkLength('mousse://thread/t-1.')).toBe('mousse://thread/t-1'.length)
+    expect(bareLinkStart('xmousse://thread/t-2')).toBe(-1)
+    expect(bareLinkStart('a', 'x')).toBe(-1)
+    expect(bareLinkLength('mousse://pair#abc')).toBe(0)
+    expect(bareLinkLength('mousse://thread/t-ü')).toBe(0)
   })
 
   it('labels drop a mention @ and addresses', () => {
@@ -89,5 +90,60 @@ describe('link chips in a thread', () => {
     fireEvent.click(within(far).getByRole('button', { name: 'Close' }))
     fireEvent.click(relay)
     await waitFor(() => expect(screen.getAllByText('Relay reconnect backoff').length).toBeGreaterThan(0))
+  })
+})
+
+function renderMarkdown(text: string) {
+  const opened: string[] = []
+  const value: LinksValue = {
+    target: (link, label) => ({ label: label ?? link.id, tone: 'neutral', icon: link.kind === 'bot' ? 'bot' : 'thread', open: { notice: { title: '', text: '' } } }),
+    open: (link) => { opened.push(link.href) },
+  }
+  const utils = render(<LinksContext.Provider value={value}><Markdown text={text} /></LinksContext.Provider>)
+  return { ...utils, opened }
+}
+
+describe('link chips in Markdown', () => {
+  it('keeps Markdown inside a bare address part of it', () => {
+    const { container, opened } = renderMarkdown('Open mousse://thread/_draft_ now, not `mousse://thread/code` or xmousse://thread/no.')
+    const chips = container.querySelectorAll('.m-link-chip')
+    expect(chips).toHaveLength(1)
+    expect(container.querySelector('em')).toBeNull()
+    expect(container.querySelector('code')?.textContent).toBe('mousse://thread/code')
+    fireEvent.click(chips[0])
+    expect(opened).toEqual(['mousse://thread/_draft_'])
+  })
+
+  it('never puts a chip inside a link', () => {
+    const { container } = renderMarkdown('[mousse://thread/t-relay](https://example.com) and [see mousse://bot/b](mousse://thread/t-1)')
+    expect(container.querySelectorAll('a .m-link-chip, .m-link-chip .m-link-chip')).toHaveLength(0)
+    expect(container.querySelector('a')?.textContent).toBe('mousse://thread/t-relay')
+    expect(container.querySelectorAll('.m-link-chip')).toHaveLength(1)
+  })
+})
+
+describe('launch links', () => {
+  const link = parseMousseLink('mousse://thread/t-new')!
+  const saved: LinkSource = { nodeId: 'n1', name: 'Studio', offline: false, lists: lists({ threads: [thread('t-old', 'Old')] }) }
+
+  it('waits for the live list before a saved list miss is final', () => {
+    expect(launchReady(link, [saved], true)).toBe(false)
+    expect(launchReady(link, [{ ...saved, current: true }], true)).toBe(true)
+    expect(launchReady(link, [{ ...saved, offline: true }], true)).toBe(true)
+    expect(launchReady(link, [saved], false)).toBe(false)
+    expect(launchReady(parseMousseLink('mousse://thread/t-old')!, [saved], true)).toBe(true)
+  })
+
+  it('reads the URL that started the app only once', async () => {
+    const read = async () => ({ url: 'mousse://thread/t-1' })
+    expect(await takeLaunchUrlOnce(read)).toBe('mousse://thread/t-1')
+    expect(await takeLaunchUrlOnce(read)).toBeUndefined()
+  })
+})
+
+describe('threads a bot started', () => {
+  it('show the launched thread status', () => {
+    const source: LinkSource = { nodeId: 'n1', name: 'S', offline: false, current: true, lists: lists({ bots: [{ id: 'b', name: 'Pip', threads: [{ threadId: 't-b', title: 'Child', status: 'needs_input' }] } as never] }) }
+    expect(linkTarget(parseMousseLink('mousse://thread/t-b')!, undefined, 'n1', [source])).toMatchObject({ label: 'Child', status: 'Waiting', tone: 'waiting' })
   })
 })

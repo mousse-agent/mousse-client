@@ -89,34 +89,26 @@ function addressLength(text: string, start: number): number {
   return end - start
 }
 
-export type TextPiece = string | { link: MousseLink; text: string }
+/** Letters, digits and `_`: an address right after one is part of a word, not a link. */
+export const WORD_CHAR = /[\p{L}\p{N}_]/u
 
 /**
- * Splits prose into plain text and the bare thread and bot addresses in it. An address counts only where a word
- * starts, so `xmousse://thread/a` stays text.
+ * How many characters at `start` are a bare thread or bot address, 0 when none is. The caller checks that a word
+ * starts there.
  */
-export function splitBareLinks(text: string): TextPiece[] {
-  if (!text.toLowerCase().includes(SCHEME)) return [text]
-  const out: TextPiece[] = []
-  let plain = ''
-  let index = 0
-  while (index < text.length) {
-    const before = index > 0 ? text[index - 1] : ''
-    const startsWord = !before || !/[\p{L}\p{N}_]/u.test(before)
-    const length = startsWord ? addressLength(text, index) : 0
-    const link = length ? parseMousseLink(text.slice(index, index + length)) : undefined
-    if (link) {
-      if (plain) out.push(plain)
-      plain = ''
-      out.push({ link, text: text.slice(index, index + length) })
-      index += length
-      continue
-    }
-    plain += text[index]
-    index++
+export function bareLinkLength(text: string, start = 0): number {
+  const length = addressLength(text, start)
+  return length && parseMousseLink(text.slice(start, start + length)) ? length : 0
+}
+
+/** Where the first bare address that starts a word begins in `text`, else -1. */
+export function bareLinkStart(text: string, before = ''): number {
+  const lower = text.toLowerCase()
+  for (let at = lower.indexOf(SCHEME); at >= 0; at = lower.indexOf(SCHEME, at + 1)) {
+    const previous = at > 0 ? text[at - 1] : before
+    if ((!previous || !WORD_CHAR.test(previous)) && bareLinkLength(text, at)) return at
   }
-  if (plain) out.push(plain)
-  return out
+  return -1
 }
 
 /** A link's own words worth showing, without a mention's `@` and unless they only repeat the address. */
