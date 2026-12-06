@@ -6,6 +6,9 @@
 // method it does not offer fails with `BotsUnsupportedError`, and a missing field reads as absent. A
 // computer whose "Share bots with other devices" is off lists no bots and refuses every call
 // (`BotsNotSharedError`).
+import { sha256 } from '../net/crypto'
+import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
+import type { AppletSubmission } from './types'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
@@ -202,7 +205,14 @@ export type RemoteBotCard =
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'
 
-export interface BotChatFile { name: string; mime?: string; image?: true }
+/** `path`: the file's place in the bot's files folder, which `file` reads; absent when the computer keeps it elsewhere. */
+export interface BotChatFile { name: string; mime?: string; image?: true; path?: string }
+
+/** An applet a bot's message published, by its reference (`applets: [{reference}]`); `bots.applets.get` reads its source. */
+export interface BotAppletRef { appletId: string; revisionId: string; sourceHash: string; title: string; description: string }
+
+/** A file read from a bot's files folder. */
+export interface BotFile { mime: string; bytes: Uint8Array }
 
 export interface BotChatQuote {
   id: string
@@ -235,6 +245,8 @@ export interface BotChatMessage {
   activationId?: string
   /** A file's name and type; `image` when `attachment` can read it (a computer from before images sends the name only). */
   attachments?: BotChatFile[]
+  /** The applets this message published; its text names them as plain lines after `plainFrom`. */
+  applets?: BotAppletRef[]
   replyTo?: BotChatQuote
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
@@ -494,6 +506,10 @@ export interface ComputerBots {
   editMemory?(botId: string, id: string, text: string): Promise<BotMemoryItem | undefined>
   /** The image at `index` of message `messageId`'s files. */
   attachment(botId: string, messageId: string, index: number): Promise<BotAttachmentImage>
+  /** The file at `path` in the bot's files folder (`bots.chat.file`), whole. */
+  file?(botId: string, path: string): Promise<BotFile>
+  /** The source of an applet message `messageId` published (`bots.applets.get`), checked against its hash. */
+  appletSource?(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission>
   /** About → Automations → Remove. */
   removeSchedule(botId: string, scheduleId: string): Promise<BotDetail>
   /** About → Can use → Switch on/off. */
@@ -677,11 +693,37 @@ function quote(value: unknown): BotChatQuote | undefined {
   return { id: value.id as string, author: author(value.author), text: typeof value.text === 'string' ? value.text : '', ...(value.gone === true ? { gone: true } : {}) }
 }
 
+const APPLET_ID = /^[a-zA-Z0-9_-]{1,80}$/
+
+/** A well-formed applet reference, as the desktop's `isAppletReference` checks it. */
+export function parseAppletRef(value: unknown): BotAppletRef | undefined {
+  if (!isObject(value)) return undefined
+  const text = (key: string, max: number) => (typeof value[key] === 'string' && (value[key] as string).length <= max ? (value[key] as string) : undefined)
+  const appletId = text('appletId', 80)
+  const revisionId = text('revisionId', 80)
+  const sourceHash = text('sourceHash', 128)
+  const title = text('title', 200)
+  const description = text('description', 2000)
+  if (!appletId || !APPLET_ID.test(appletId) || !revisionId || !APPLET_ID.test(revisionId)) return undefined
+  if (sourceHash === undefined || title === undefined || description === undefined) return undefined
+  return { appletId, revisionId, sourceHash, title, description }
+}
+
+/** A file's place inside a bot's files folder as another device names it (the desktop's `isBotFileRef`). */
+export function isBotFileRef(value: unknown): value is string {
+  if (typeof value !== 'string' || !value || value.length > 1024) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\\:]/.test(value)) return false
+  if (value.startsWith('/') || value.startsWith('~')) return false
+  return value.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && !/[. ]$/.test(part))
+}
+
 export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   if (!isObject(value) || !str(value.id) || typeof value.seq !== 'number') return undefined
   const attachments = listOf(value.attachments, (entry): BotChatFile | undefined => (isObject(entry) && str(entry.name)
-    ? { name: entry.name as string, ...(str(entry.mime) ? { mime: entry.mime as string } : {}), ...(entry.image === true ? { image: true as const } : {}) }
+    ? { name: entry.name as string, ...(str(entry.mime) ? { mime: entry.mime as string } : {}), ...(entry.image === true ? { image: true as const } : {}), ...(isBotFileRef(entry.path) ? { path: entry.path } : {}) }
     : undefined))
+  const applets = listOf(value.applets, (entry) => (isObject(entry) ? parseAppletRef(entry.reference) : undefined)).slice(0, APPLETS_PER_MESSAGE)
   const asked = ask(value.ask)
   const action = parseActionCard(value.action)
   const question = parseQuestion(value.question)
@@ -717,6 +759,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(error ? { error } : {}),
     ...(str(value.activationId) ? { activationId: value.activationId as string } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(applets.length ? { applets } : {}),
     ...(reply ? { replyTo: reply } : {}),
     ...(str(value.clientRequestId) ? { clientRequestId: value.clientRequestId as string } : {}),
   }
@@ -975,6 +1018,50 @@ export function parseAttachmentPart(value: unknown): { mime: string; size: numbe
   return offset + bytes.length <= size ? { mime, size, offset, bytes } : undefined
 }
 
+/** The largest file the phone reads from a bot's files folder (the desktop's `REMOTE_BOT_FILE_BYTES`). */
+export const MAX_BOT_READ_BYTES = 25 * 1024 * 1024
+/** One page of `bots.chat.file` and `bots.applets.get` as base64: 40 KiB of bytes. */
+const PAGE_B64 = Math.ceil((40 * 1024) / 3) * 4
+
+/** One page of a file or an applet's source: its total size, where it starts, its type and bytes; undefined when malformed. */
+export function parsePage(value: unknown, limit: number): { size: number; offset: number; mime?: string; bytes: Uint8Array } | undefined {
+  if (!isObject(value)) return undefined
+  const { size, offset, dataB64 } = value
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > limit) return undefined
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > size) return undefined
+  if (typeof dataB64 !== 'string' || dataB64.length > PAGE_B64 || !/^[A-Za-z0-9+/=]*$/.test(dataB64)) return undefined
+  let bytes: Uint8Array
+  try {
+    bytes = Uint8Array.from(atob(dataB64), (char) => char.charCodeAt(0))
+  } catch {
+    return undefined
+  }
+  if (offset + bytes.length > size || (!bytes.length && offset < size)) return undefined
+  return { size, offset, bytes, ...(str(value.mime) ? { mime: (value.mime as string).slice(0, 128) } : {}) }
+}
+
+/** Reads pages from the start to the size the first one names; `read` asks for the page at an offset. */
+async function readPages(read: (offset: number) => Promise<unknown>, limit: number, tooLarge: string, broken: string): Promise<{ mime?: string; bytes: Uint8Array }> {
+  const parts: Uint8Array[] = []
+  let offset = 0
+  let first: { size: number; mime?: string } | undefined
+  do {
+    const raw = await read(offset)
+    if (isObject(raw) && typeof raw.size === 'number' && raw.size > limit) throw new Error(tooLarge)
+    const page = parsePage(raw, limit)
+    if (!page || page.offset !== offset || (first && (page.size !== first.size || page.mime !== first.mime))) throw new Error(broken)
+    first ??= { size: page.size, mime: page.mime }
+    parts.push(page.bytes)
+    offset += page.bytes.length
+  } while (offset < first.size)
+  const bytes = new Uint8Array(offset)
+  let at = 0
+  for (const part of parts) { bytes.set(part, at); at += part.length }
+  return { mime: first.mime, bytes }
+}
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+
 type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string }) => Promise<unknown>
 
 function refusalOf(value: unknown): void {
@@ -994,6 +1081,8 @@ const GONE: Record<string, string> = {
   'bots.questions.answer': 'This question is gone.',
   'bots.actions.answer': 'This action is gone.',
   'bots.chat.attachment': 'This picture is gone.',
+  'bots.chat.file': 'This file is gone.',
+  'bots.applets.get': 'This applet is gone.',
 }
 
 /**
@@ -1238,6 +1327,38 @@ export class SessionBots implements ComputerBots {
       if (!part.bytes.length) break
     }
     throw new Error('This file can’t be shown here.')
+  }
+
+  async file(botId: string, path: string): Promise<BotFile> {
+    if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
+    const read = await readPages(
+      (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false),
+      MAX_BOT_READ_BYTES,
+      `This file is larger than ${MAX_BOT_READ_BYTES / 1024 / 1024} MB. Open it on the computer.`,
+      'This file couldn’t be read. Try again.',
+    )
+    return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
+  }
+
+  async appletSource(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission> {
+    const broken = 'This applet couldn’t be read on the phone. Open it on the computer.'
+    const { bytes } = await readPages(
+      async (offset) => {
+        const page = await this.call('bots.applets.get', { botId, messageId, appletId: applet.appletId, revisionId: applet.revisionId, ...(offset ? { offset } : {}) }, false)
+        if (!isObject(page) || page.appletId !== applet.appletId || page.revisionId !== applet.revisionId || page.sourceHash !== applet.sourceHash) throw new Error(broken)
+        return page
+      },
+      APPLET_SOURCE_LIMIT,
+      'This applet is too large to open on a phone.',
+      broken,
+    )
+    // The desktop names a source by the SHA-256 of its JSON, as these bytes are.
+    if (hex(sha256(bytes)) !== applet.sourceHash.toLowerCase()) throw new Error(broken)
+    try {
+      return validateAppletSubmission(JSON.parse(new TextDecoder().decode(bytes)))
+    } catch {
+      throw new Error(broken)
+    }
   }
 
   async removeSchedule(botId: string, scheduleId: string): Promise<BotDetail> {

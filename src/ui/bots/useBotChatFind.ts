@@ -11,7 +11,7 @@ import { botGroupTime } from './messageGroups'
 export function botFindText(message: BotChatMessage): string {
   if (message.action) return [actionTitle(message.action), actionStatus(message.action)].filter(Boolean).join('\n\n')
   if (message.actionSentAt) return `Sent · ${botGroupTime(message.actionSentAt)}`
-  if (message.plainFrom !== undefined && (message.question || message.cards?.length)) return message.text.slice(0, message.plainFrom).trimEnd()
+  if (message.plainFrom !== undefined && (message.question || message.cards?.length || message.applets?.length)) return message.text.slice(0, message.plainFrom).trimEnd()
   return message.text
 }
 

@@ -25,6 +25,10 @@ const running = new Set<string>()
 const savedStates = new Map<string, unknown>()
 const SAVED_STATES_MAX = 32
 
+/** Sources read from a computer on the first Run; a revision never changes. */
+const loadedSources = new Map<string, NonNullable<ChatApplet['source']>>()
+const UNREADABLE = 'This applet could not be read on the phone. Open the thread on the computer to use it.'
+
 const keyOf = (applet: ChatApplet) => `${applet.appletId}/${applet.revisionId}`
 
 export type AppletEvent =
@@ -195,7 +199,13 @@ function AppletView({ applet, children, onRestart, onStop, onClose }: {
  * An applet in the transcript: its content at its own height under a quiet name, with no card. The
  * name opens it over the whole screen. On a phone an applet runs only after a tap.
  */
-export const AppletCard = memo(function AppletCard({ applet }: { applet: ChatApplet }) {
+export const AppletCard = memo(function AppletCard({ applet, loadSource, unreadable = UNREADABLE }: {
+  applet: ChatApplet
+  /** Reads the source on the first Run when `applet` has none (a bot's applet is read from its computer). */
+  loadSource?: () => Promise<NonNullable<ChatApplet['source']>>
+  /** What the card says when the source can't be read here. */
+  unreadable?: string
+}) {
   const key = keyOf(applet)
   const { addToDraft } = useTimelineActions()
   const [active, setActive] = useState(() => running.has(key))
@@ -203,9 +213,34 @@ export const AppletCard = memo(function AppletCard({ applet }: { applet: ChatApp
   const [error, setError] = useState<string>()
   const [request, setRequest] = useState<string>()
   const [generation, setGeneration] = useState(0)
-  const source = applet.source
+  const [loaded, setLoaded] = useState(() => loadedSources.get(key))
+  const [loading, setLoading] = useState(false)
+  const source = applet.source ?? loaded
+  const runnable = !!source || !!loadSource
 
   function start() {
+    if (!source && loadSource) {
+      if (loading) return
+      setLoading(true)
+      setError(undefined)
+      loadSource().then(
+        (read) => {
+          loadedSources.set(key, read)
+          while (loadedSources.size > SAVED_STATES_MAX) loadedSources.delete(loadedSources.keys().next().value!)
+          setLoaded(read)
+          setLoading(false)
+          running.add(key)
+          setGeneration((value) => value + 1)
+          setActive(true)
+        },
+        (failure: unknown) => {
+          setLoading(false)
+          setError(failure instanceof Error && failure.message ? failure.message : unreadable)
+        },
+      )
+      return
+    }
+    if (!source) return
     running.add(key)
     setError(undefined)
     setGeneration((value) => value + 1)
@@ -219,7 +254,7 @@ export const AppletCard = memo(function AppletCard({ applet }: { applet: ChatApp
 
   function openLarge() {
     // Opening the applet is a tap on it, so it runs.
-    if (source && !active) start()
+    if (runnable && !active) start()
     setOpen(true)
   }
 
@@ -243,7 +278,7 @@ export const AppletCard = memo(function AppletCard({ applet }: { applet: ChatApp
         <p className="m-applet__error" role="alert">
           {error}
           <span className="m-applet__error-actions">
-            {source && !open && <button type="button" className="m-applet__link" onClick={start}>Restart</button>}
+            {runnable && !open && <button type="button" className="m-applet__link" onClick={start}>Restart</button>}
             {addToDraft && (
               <button
                 type="button"
@@ -263,13 +298,15 @@ export const AppletCard = memo(function AppletCard({ applet }: { applet: ChatApp
           // A stopped applet keeps no empty space; its error says what happened.
           !error && (
             <div className="m-applet__idle">
-              {source ? (
+              {runnable ? (
                 <>
                   {applet.description && <span>{applet.description}</span>}
-                  <button type="button" className="m-applet__button m-applet__button--primary" onClick={start}>Run</button>
+                  <button type="button" className="m-applet__button m-applet__button--primary" onClick={start} disabled={loading}>
+                    {loading ? 'Opening…' : 'Run'}
+                  </button>
                 </>
               ) : (
-                'This applet could not be read on the phone. Open the thread on the computer to use it.'
+                unreadable
               )}
             </div>
           )
@@ -296,13 +333,13 @@ export const AppletCard = memo(function AppletCard({ applet }: { applet: ChatApp
       {open && (
         <AppletView
           applet={applet}
-          onRestart={source ? start : undefined}
+          onRestart={runnable ? start : undefined}
           onStop={active ? stop : undefined}
           onClose={() => setOpen(false)}
         >
           {frame(false) ?? (
             <div className="m-applet__idle">
-              {error ?? (source ? 'The applet is stopped. Tap Restart to run it again.' : 'This applet could not be read on the phone. Open the thread on the computer to use it.')}
+              {error ?? (loading ? 'Opening…' : runnable ? 'The applet is stopped. Tap Restart to run it again.' : unreadable)}
             </div>
           )}
         </AppletView>

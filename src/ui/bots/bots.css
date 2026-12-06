@@ -953,3 +953,12 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   .bot-typing-dots > i { animation: none; }
   .bot-section-chevron, .bot-about-fold__chevron, .bot-worked__chevron, .bot-switch, .bot-switch__thumb { transition: none; }
 }
+
+/* A file in the bot's files folder: a tap saves or shares it on the phone. */
+.bot-file-save { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
+.bot-file-pill.is-button { border: 0; font: inherit; font-size: var(--bot-meta); cursor: pointer; min-height: 32px; text-align: start; }
+.bot-file-pill.is-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bot-file-pill.is-failed { color: var(--danger); }
+.bot-file-pill__note { color: var(--text-secondary); opacity: 0.8; }
+.bot-file-pill__note::before { content: '·'; margin-inline-end: 6px; }
+.bot-file-error { font-size: var(--bot-meta); color: var(--danger); }

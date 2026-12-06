@@ -6,8 +6,8 @@
 // or WebP in a reply shows as it is. A web image is never loaded (it would tell its server who read
 // the chat and when): it shows as a link that opens in the browser. SVG never shows.
 import { useEffect, useState } from 'react'
-import { isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
-import { Image as ImageIcon, Paperclip } from '../components/icons'
+import { isBotsUnsupported, type BotChatFile, type BotFile, type ComputerBots } from '../../connection/bots'
+import { Download, Image as ImageIcon, Paperclip } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 
@@ -141,7 +141,7 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
     ? indexedFiles.map((entry) => ({ file: { name: entry.name, image: true as const }, index: entry.index }))
     : (files ?? []).flatMap((file, index) => (isImageAttachment(file) && !skipIndices?.has(index) ? [{ file, index }] : []))
   if (!images.length) return null
-  if (noAttachments.has(bots)) return <BotOtherFiles files={images.map((entry) => entry.file)} images={false} />
+  if (noAttachments.has(bots)) return <BotOtherFiles files={images.map((entry) => entry.file)} images={false} bots={bots} botId={botId} />
   return (
     <div className="bot-images" data-count={Math.min(images.length, 4)}>
       {images.map(({ file, index }) => <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} />)}
@@ -149,11 +149,97 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
   )
 }
 
-/** A message's other files (and its images when they can't be shown), as name pills. */
-export function BotOtherFiles({ files, images }: { files: BotChatFile[]; images: boolean }) {
+/** A size in plain words: 820 B, 12 KB, 3.4 MB. */
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** A file name safe to save under: no folders, no control characters. */
+// eslint-disable-next-line no-control-regex
+const savedName = (name: string) => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'file'
+
+/**
+ * Hands a file read from the computer to the phone: the system share sheet where the WebView offers one for files
+ * (save to Files, send to an app), otherwise a download. False when the owner closed the share sheet.
+ */
+export async function saveBotFile(name: string, file: BotFile): Promise<boolean> {
+  const type = file.mime || 'application/octet-stream'
+  const blob = new Blob([file.bytes as BlobPart], { type })
+  const fileName = savedName(name)
+  if (typeof File === 'function' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+    const shared = new File([blob], fileName, { type })
+    if (navigator.canShare({ files: [shared] })) {
+      try {
+        await navigator.share({ files: [shared], title: fileName })
+        return true
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return false
+        // Sharing failed for another reason: fall back to a download.
+      }
+    }
+  }
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.rel = 'noopener'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  return true
+}
+
+type SaveState = { kind: 'idle' } | { kind: 'reading' } | { kind: 'saved'; size: number } | { kind: 'failed'; reason: string }
+
+/** A file in the bot's files folder: a tap reads it from the computer and saves or shares it on the phone. */
+function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string }) {
+  const [state, setState] = useState<SaveState>({ kind: 'idle' })
+  async function save() {
+    if (state.kind === 'reading') return
+    setState({ kind: 'reading' })
+    try {
+      const read = await bots.file(botId, path)
+      const done = await saveBotFile(file.name, read)
+      setState(done ? { kind: 'saved', size: read.bytes.length } : { kind: 'idle' })
+    } catch (error) {
+      setState({ kind: 'failed', reason: error instanceof Error && error.message ? error.message : 'This file couldn’t be read. Try again.' })
+    }
+  }
+  const note = state.kind === 'reading' ? 'Reading…' : state.kind === 'saved' ? `Saved · ${formatFileSize(state.size)}` : undefined
+  return (
+    <span className="bot-file-save">
+      <button
+        type="button"
+        className={`bot-file-pill is-button${state.kind === 'failed' ? ' is-failed' : ''}`}
+        aria-label={`Save ${file.name}`}
+        aria-busy={state.kind === 'reading' || undefined}
+        onClick={() => void save()}
+      >
+        <Download size={12} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
+      </button>
+      {state.kind === 'failed' && <span className="bot-file-error" role="alert">{state.reason}</span>}
+    </span>
+  )
+}
+
+/**
+ * A message's other files (and its images when they can't be shown), as name pills. A file in the bot's files folder
+ * saves to the phone on a tap when the computer can send it; any other shows its name only.
+ */
+export function BotOtherFiles({ files, images, bots, botId }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string }) {
   const others = images ? files.filter((file) => !isImageAttachment(file)) : files
   if (!others.length) return null
-  return <div className="bot-you-files">{others.map((file, index) => <span key={`${index}:${file.name}`} className="bot-file-pill"><Paperclip size={12} aria-hidden />{file.name}</span>)}</div>
+  const reader = bots?.file && botId ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
+  return (
+    <div className="bot-you-files">
+      {others.map((file, index) => reader && file.path
+        ? <BotFileChip key={`${index}:${file.name}`} file={file} path={file.path} bots={reader} botId={botId!} />
+        : <span key={`${index}:${file.name}`} className="bot-file-pill"><Paperclip size={12} aria-hidden />{file.name}</span>)}
+    </div>
+  )
 }
 
 /** An image in a message's text: a `data:` picture as a thumbnail, a web image as a link to open in the browser, anything else its name. */

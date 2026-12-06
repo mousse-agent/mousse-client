@@ -50,6 +50,7 @@ import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
+import { AppletCard } from '../timeline/AppletCard'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
@@ -328,11 +329,12 @@ const Message = memo(function Message({
   const [stepsOpen, setStepsOpen] = useState(false)
   const cards = row.cards?.length ? row.cards : undefined
   const question = row.question
-  // Slice plain fallback text when cards or interactive question choices are drawn below.
+  const applets = row.applets?.length ? row.applets : undefined
+  // Slice plain fallback text when cards, applets or interactive question choices are drawn below.
   const message = useMemo(() => {
-    if ((!question && !cards) || row.plainFrom === undefined) return row
+    if ((!question && !cards && !applets) || row.plainFrom === undefined) return row
     return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd() }
-  }, [question, cards, row])
+  }, [question, cards, applets, row])
 
   const quoted = quote && message.replyTo
   const files = message.attachments ?? []
@@ -364,7 +366,7 @@ const Message = memo(function Message({
                 )}
               </div>
             )}
-            {!!files.length && <BotOtherFiles files={files} images={images} />}
+            {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
           </div>
         </div>
         {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
@@ -456,13 +458,21 @@ const Message = memo(function Message({
             onOpenAbout={onOpenAbout}
           />
         )}
+        {applets?.map((applet) => (
+          <AppletCard
+            key={`${applet.appletId}/${applet.revisionId}`}
+            applet={{ appletId: applet.appletId, revisionId: applet.revisionId, title: applet.title.slice(0, 120) || 'Applet', description: applet.description.slice(0, 1000) }}
+            loadSource={bots.appletSource ? () => bots.appletSource!(bot.id, message.id, applet) : undefined}
+            unreadable="This applet could not be read on the phone. Open the chat on the computer to use it."
+          />
+        ))}
         {openAsk && (
           <p className="bot-bubble-ask">
             <Shield size={14} aria-hidden />
             <span><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></span>
           </p>
         )}
-        {!!files.length && <BotOtherFiles files={files} images={images} />}
+        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         {stepsOpen && <BotSteps chips={steps} onOpenThread={onOpenThread} />}
         {steps.length > 0 && (
