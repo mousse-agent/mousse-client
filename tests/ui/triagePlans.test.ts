@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
-import { archivePlan, batchTargets, pinPlan, unreadTargets } from '../../src/ui/sidebar/batch'
+import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unreadTargets } from '../../src/ui/sidebar/batch'
 import { mergeLists, triageCounts, triageMatches } from '../../src/ui/sidebar/model'
 import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
@@ -70,7 +70,13 @@ describe('project-first placement', () => {
     ])
   })
 
-  it('prefers the computer last used for the project, then the current one, then one online', () => {
+  it('keeps two projects of one name on the same computer as separate choices', () => {
+    const twice = projectGroups([{ nodeId: 'mac', projects: [project('a1', 'app', 0), project('a2', 'App', 1)] }, { nodeId: 'pc', projects: [project('b1', 'app')] }])
+    expect(twice.map((group) => group.places.map((place) => `${place.nodeId}/${place.projectId}`))).toEqual([['mac/a1', 'pc/b1'], ['mac/a2']])
+    expect(new Set(twice.map((group) => group.key)).size).toBe(2)
+  })
+
+  it('prefers an online computer: the one last used for the project, then the current one, then any; offline ones only when none is online', () => {
     const mousse = groups[1]!
     const online = new Set(['mac', 'pc'])
     expect(placeFor(mousse, { lastUsed: 'pc', current: 'mac', online })).toEqual({ nodeId: 'pc', projectId: 'p1' })
@@ -78,5 +84,47 @@ describe('project-first placement', () => {
     expect(placeFor(mousse, { lastUsed: 'pc', current: 'pc', online: new Set(['mac']) })).toEqual({ nodeId: 'mac', projectId: 'm1' })
     expect(placeFor(mousse, { lastUsed: 'pc', online: new Set() })).toEqual({ nodeId: 'pc', projectId: 'p1' })
     expect(placeFor(mousse, { online: new Set() })).toEqual({ nodeId: 'mac', projectId: 'm1' })
+  })
+})
+
+describe('running a batch', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('keeps at most the limit in flight on one computer', async () => {
+    const limit = limiter(2)
+    let active = 0
+    let most = 0
+    const releases: Array<() => void> = []
+    const jobs = Array.from({ length: 5 }, () => limit(async () => {
+      active += 1
+      most = Math.max(most, active)
+      await new Promise<void>((resolve) => releases.push(resolve))
+      active -= 1
+    }))
+    for (let round = 0; round < 5; round += 1) { await tick(); releases.shift()?.() }
+    await tick()
+    while (releases.length) { releases.shift()!(); await tick() }
+    await Promise.all(jobs)
+    expect(most).toBe(2)
+  })
+
+  it('runs one thread’s changes in the order asked, even after a failure', async () => {
+    const inTurn = serializer()
+    const order: string[] = []
+    let release!: () => void
+    const first = inTurn('t', () => new Promise<void>((resolve) => { release = resolve }).then(() => { order.push('archive'); throw new Error('no') }))
+    const second = inTurn('t', async () => { order.push('unarchive') })
+    const other = inTurn('u', async () => { order.push('other') })
+    await other
+    expect(order).toEqual(['other'])
+    release()
+    await expect(first).rejects.toThrow('no')
+    await second
+    expect(order).toEqual(['other', 'archive', 'unarchive'])
+  })
+
+  it('groups refusals by reason with their counts', () => {
+    expect(outcomeText('Archived', 2, ['Offline.', 'Offline.', 'Disk full'])).toBe('Archived: 2 threads. 2 threads didn’t change: Offline. 1 thread didn’t change: Disk full.')
+    expect(outcomeText('Pinned', 0, ['Offline.'])).toBe('1 thread didn’t change: Offline.')
   })
 })

@@ -69,17 +69,22 @@ export function projectGroups(sources: ReadonlyArray<{ nodeId: string; projects:
       const key = projectGroupKey(project.name)
       if (!key) continue
       const group = groups.get(key) ?? { key, name: project.name.trim(), places: [] }
-      // A computer with two projects of one name offers its first.
-      if (!group.places.some((place) => place.nodeId === nodeId)) group.places.push({ nodeId, projectId: project.id })
-      groups.set(key, group)
+      if (!group.places.some((place) => place.nodeId === nodeId)) {
+        group.places.push({ nodeId, projectId: project.id })
+        groups.set(key, group)
+      } else {
+        // One computer with two projects of one name: the second stays its own choice, shown with its folder.
+        groups.set(`${key}\u0000${nodeId}\u0000${project.id}`, { key: `${key}\u0000${nodeId}\u0000${project.id}`, name: project.name.trim(), places: [{ nodeId, projectId: project.id }] })
+      }
     }
   }
   return [...groups.values()]
 }
 
 /**
- * Where a thread in a project group starts: the computer last used for that project, else the one the screen is on,
- * else the first online one, else the first one. `online` lists the computers that can be reached now.
+ * Where a thread in a project group starts. Online computers come first: the one last used for that project, else
+ * the one the screen is on, else the first online one. With none online: the last used, the current, then the
+ * first. `online` lists the computers that can be reached now.
  */
 export function placeFor(group: ProjectGroup, options: { lastUsed?: string; current?: string; online: ReadonlySet<string> }): ProjectPlace | undefined {
   const usable = (nodeId: string | undefined) => (nodeId ? group.places.find((place) => place.nodeId === nodeId && options.online.has(nodeId)) : undefined)

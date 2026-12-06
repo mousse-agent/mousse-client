@@ -17,9 +17,9 @@ export interface SwipeHandlers {
  * vertical move is a scroll and is left alone; the click a swipe's lift makes does not also open the row. Without
  * `onSwipe` the handlers do nothing. `offset` is how far the row is drawn to the left now.
  */
-export function useSwipe(onSwipe: (() => void) | undefined): { handlers: SwipeHandlers; offset: number } {
+export function useSwipe(onSwipe: (() => void) | undefined): { handlers: SwipeHandlers; offset: number; cancel(): void } {
   const [offset, setOffset] = useState(0)
-  const start = useRef<{ x: number; y: number; swiping: boolean }>(undefined)
+  const start = useRef<{ x: number; y: number; swiping: boolean; pointerId: number; row: HTMLElement }>(undefined)
   const swipe = useRef(onSwipe)
   swipe.current = onSwipe
 
@@ -31,11 +31,12 @@ export function useSwipe(onSwipe: (() => void) | undefined): { handlers: SwipeHa
   const handlers: SwipeHandlers = {
     onPointerDown(event) {
       if (!swipe.current || event.isPrimary === false || event.pointerType === 'mouse') return
-      start.current = { x: event.clientX, y: event.clientY, swiping: false }
+      start.current = { x: event.clientX, y: event.clientY, swiping: false, pointerId: event.pointerId, row: event.currentTarget }
     },
     onPointerMove(event) {
       const from = start.current
-      if (!from) return
+      // Only the finger that started the swipe moves the row.
+      if (!from || event.pointerId !== from.pointerId) return
       const dx = event.clientX - from.x
       const dy = event.clientY - from.y
       if (!from.swiping) {
@@ -50,13 +51,15 @@ export function useSwipe(onSwipe: (() => void) | undefined): { handlers: SwipeHa
       if (!from?.swiping) { reset(); return }
       const commit = offset >= SWIPE_COMMIT_PX
       reset()
-      // The lift's click lands on the row: it must not open it.
+      // The lift's click lands on the row: it must not open it. Only that row's click is dropped, and only right
+      // after the lift, so a tap elsewhere (Undo) still works if the WebView never sends the lift's click.
+      const row = from.row
       const drop = (event: Event) => { event.preventDefault(); event.stopPropagation() }
-      window.addEventListener('click', drop, { capture: true, once: true })
-      setTimeout(() => window.removeEventListener('click', drop, { capture: true }), 400)
+      row.addEventListener('click', drop, { capture: true, once: true })
+      setTimeout(() => row.removeEventListener('click', drop, { capture: true }), 300)
       if (commit) swipe.current?.()
     },
     onPointerCancel: reset,
   }
-  return { handlers, offset }
+  return { handlers, offset, cancel: reset }
 }

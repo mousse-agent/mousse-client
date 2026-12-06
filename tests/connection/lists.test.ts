@@ -183,6 +183,24 @@ class StubSession implements ComputerSession {
 describe('computer store', () => {
   const lists = (title: string): ComputerLists => ({ ...parseLists(desktopLists())!, threads: [{ id: 't', title, createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true }] })
 
+  it('puts a changed row back only while nothing newer replaced it', () => {
+    const cache = memoryListsCache()
+    cache.write('acct', 'node', { ...lists('Saved'), status: { t: { state: 'completed' } } })
+    const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => new StubSession(), drop: () => undefined })
+    const archived = store.updateThread('t', { settled: true })
+    const unarchived = store.updateThread('t', { settled: false, pinned: true })
+    // The older change was refused after a newer one: the newer one stays.
+    archived()
+    expect(store.view().lists?.threads[0]).toMatchObject({ settled: false, pinned: true })
+    unarchived()
+    expect(store.view().lists?.threads[0]).toMatchObject({ settled: true, pinned: false })
+
+    const seen = store.updateStatus('t', undefined)
+    expect(store.view().lists?.status.t).toBeUndefined()
+    seen()
+    expect(store.view().lists?.status.t).toEqual({ state: 'completed' })
+  })
+
   it('shows saved lists at once, follows the computer, and saves what it shows', async () => {
     vi.useFakeTimers()
     try {

@@ -86,7 +86,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const [optionsKey, setOptionsKey] = useState<string>()
   const [optionsNotice, setOptionsNotice] = useState<{ text: string; error?: boolean; undo?: () => void }>()
   const optionsResult = useCallback((result: ThreadOptionsResult | { error: string }) => {
-    setOptionsNotice('error' in result ? { text: result.error, error: true } : { text: result.message, ...(result.undo ? { undo: result.undo } : {}) })
+    setOptionsNotice('error' in result ? { text: result.error, error: true } : { text: result.message, ...(result.failed ? { error: true } : {}), ...(result.undo ? { undo: result.undo } : {}) })
   }, [])
   const closeOptions = useCallback(() => setOptionsKey(undefined), [])
   const openOptions = useCallback((thread: ListThread) => { setOptionsNotice(undefined); setOptionsKey(thread.id) }, [])
@@ -262,7 +262,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         {...(batch.selection ? { selection: batch.selection } : {})}
         onToggleSelect={batch.toggle}
         onStartSelect={batch.start}
-        onSwipeArchive={batch.swipe}
+        onSwipeArchive={batch.archiveThread}
       />
       </ErrorBoundary>
     )
@@ -320,6 +320,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         showComputer={labelled}
         onResult={optionsResult}
         onClose={closeOptions}
+        onArchive={batch.archiveThread}
         {...(tab === 'threads' ? { onSelect: (thread: ListThread) => { closeOptions(); batch.start(); batch.toggle(thread) } } : {})}
       />
       {batch.confirm}

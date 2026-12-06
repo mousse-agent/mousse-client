@@ -47,3 +47,40 @@ export function unreadTargets(targets: readonly BatchTarget[], markSeen: (nodeId
 
 /** "1 thread", "3 threads". */
 export const threadCount = (count: number) => `${count} ${count === 1 ? 'thread' : 'threads'}`
+
+/** Runs at most `max` jobs at once; the rest wait their turn in order. One per computer keeps a big batch under its session's request limit. */
+export function limiter(max: number): <T>(job: () => Promise<T>) => Promise<T> {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return async <T>(job: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve))
+    active += 1
+    try {
+      return await job()
+    } finally {
+      active -= 1
+      waiting.shift()?.()
+    }
+  }
+}
+
+/** Runs each key's jobs one after another, in the order asked: a thread's changes reach its computer in turn. */
+export function serializer(): <T>(key: string, job: () => Promise<T>) => Promise<T> {
+  const tails = new Map<string, Promise<unknown>>()
+  return <T>(key: string, job: () => Promise<T>): Promise<T> => {
+    const run = (tails.get(key) ?? Promise.resolve()).then(job, job)
+    const tail = run.catch(() => undefined)
+    tails.set(key, tail)
+    void tail.then(() => { if (tails.get(key) === tail) tails.delete(key) })
+    return run
+  }
+}
+
+/** "Archived: 2 threads. 1 thread didn’t change: offline." — failures grouped by reason, with their counts. */
+export function outcomeText(verb: string, done: number, failures: readonly string[]): string {
+  const groups = new Map<string, number>()
+  for (const reason of failures) groups.set(reason, (groups.get(reason) ?? 0) + 1)
+  const failed = [...groups].map(([reason, count]) => `${threadCount(count)} didn’t change: ${reason.replace(/\.$/, '')}.`).join(' ')
+  const lead = done ? `${verb}: ${threadCount(done)}.` : ''
+  return [lead, failed].filter(Boolean).join(' ')
+}

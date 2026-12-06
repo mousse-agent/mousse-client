@@ -32,7 +32,7 @@ import type {
 } from '../../connection/types'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
-import type { ThreadActions, ThreadActionSupport } from '../../connection/threadActions'
+import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -211,8 +211,8 @@ export class FakeSession implements ComputerSession {
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean }> = []
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: true }) {
-    this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId))
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: true, archiveGuard: true }) {
+    this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -731,19 +731,31 @@ export function createFakeConnection(options?: FakeConnectionOptions): MousseCon
 /** Generated titles the demo's Regenerate title picks from, in turn. */
 const DEMO_TITLES = ['Tidy the thread list', 'Hold a thread for its options', 'Phone menu for threads']
 
-/** The demo computer's thread menu: changes its threads as the computer would and sends new lists. */
-export class FakeThreadMenu implements ThreadActions {
-  /** Every call, for tests. */
-  readonly calls: Array<{ method: string; threadId: string; value?: unknown }> = []
-  /** The next call fails with this message, for tests. */
+/**
+ * The demo computer's thread menu: the phone's own `SessionThreadActions` over a stand-in for the computer's RPCs,
+ * answering in the desktop's shapes (net.info `remote` and `routed`, `{ thread }` replies, routed envelopes and the
+ * `thread_busy` refusal), so the demo and tests go through the same requests a real computer receives.
+ */
+export class FakeThreadMenu extends SessionThreadActions {
+  /** Every change asked of the computer, for tests (net.info is left out). */
+  readonly calls: Array<{ method: string; threadId: string; value?: unknown; force?: true }> = []
+  /** The next change fails with this message, for tests. */
   failNext?: string
+  /** Threads the computer finds still running something though the list shows them idle (a background command), for tests. */
+  readonly busyAlso = new Set<string>()
   private readonly expiry = new Map<string, { expiresAt: string; stopsRun: boolean }>()
   private titles = 0
 
-  constructor(private readonly threads: ThreadSummary[], private readonly supported: ThreadActionSupport, private readonly latencyMs: number, private readonly changed: () => void, private readonly seen: (threadId: string) => void = () => undefined) {}
-
-  support(): Promise<ThreadActionSupport> {
-    return Promise.resolve({ ...this.supported })
+  constructor(
+    private readonly threads: ThreadSummary[],
+    private readonly offered: ThreadActionSupport,
+    private readonly latencyMs: number,
+    private readonly changed: () => void,
+    private readonly seen: (threadId: string) => void = () => undefined,
+    /** Whether the thread still runs something, which an unforced archive refuses. */
+    private readonly busy: (threadId: string) => boolean = () => false,
+  ) {
+    super((method, params) => this.answer(method, params))
   }
 
   expiryOf(threadId: string): { expiresAt?: string; expiryStopsRun?: boolean } {
@@ -751,50 +763,55 @@ export class FakeThreadMenu implements ThreadActions {
     return entry ? { expiresAt: entry.expiresAt, ...(entry.stopsRun ? { expiryStopsRun: true } : {}) } : {}
   }
 
-  private async change(method: string, threadId: string, value: unknown, apply: (thread: ThreadSummary) => void, delayMs = this.latencyMs): Promise<void> {
-    this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}) })
-    await sleep(delayMs)
+  /** net.info as the desktop answers it: the phone methods (`remote`) and the routed methods with their versions. */
+  private info(): Record<string, unknown> {
+    const remote = ['threads.rename', 'threads.pin', 'threads.archive', 'threads.settle']
+    if (this.offered.regenerateTitle) remote.push('threads.regenerateTitle')
+    if (this.offered.expiry) remote.push('threads.setExpiry')
+    const routed: Record<string, number> = { 'threads.get': 1, 'threads.pin': 1 }
+    if (this.offered.markSeen) routed['threads.markSeen'] = 1
+    if (this.offered.archiveGuard) routed['threads.archive'] = 3
+    return { v: 1, version: 'demo', remote, routed }
+  }
+
+  private async answer(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (method === 'net.info') return this.info()
+    const threadId = String(params.threadId)
+    const routed = method.startsWith('routed.')
+    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : undefined
+    this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}), ...(params.force === true ? { force: true as const } : {}) })
+    await sleep(method === 'threads.regenerateTitle' ? this.latencyMs + 900 : this.latencyMs)
     if (this.failNext) {
       const message = this.failNext
       this.failNext = undefined
       throw new Error(message)
     }
     const thread = this.threads.find((entry) => entry.id === threadId)
-    if (!thread) throw new Error('This thread is gone from the computer.')
-    apply(thread)
-    this.changed()
-  }
-
-  rename(threadId: string, name: string): Promise<void> {
-    const trimmed = name.trim()
-    if (!trimmed) return Promise.reject(new Error('Write a name first.'))
-    return this.change('threads.rename', threadId, trimmed, (thread) => { thread.title = trimmed })
-  }
-
-  pin(threadId: string, pinned: boolean): Promise<void> {
-    return this.change('threads.pin', threadId, pinned, (thread) => { thread.pinned = pinned })
-  }
-
-  settle(threadId: string, settled: boolean): Promise<void> {
-    return this.change('threads.settle', threadId, settled, (thread) => { thread.settled = settled })
-  }
-
-  regenerateTitle(threadId: string): Promise<void> {
-    if (!this.supported.regenerateTitle) return Promise.reject(new Error('unknown_method'))
-    // The title model takes a moment.
-    return this.change('threads.regenerateTitle', threadId, undefined, (thread) => { thread.title = DEMO_TITLES[this.titles++ % DEMO_TITLES.length]! }, this.latencyMs + 900)
-  }
-
-  setExpiry(threadId: string, expiresAt: string | null, stopsRun: boolean): Promise<void> {
-    if (!this.supported.expiry) return Promise.reject(new Error('unknown_method'))
-    return this.change('threads.setExpiry', threadId, expiresAt, () => {
-      if (expiresAt) this.expiry.set(threadId, { expiresAt, stopsRun })
-      else this.expiry.delete(threadId)
-    })
-  }
-
-  markSeen(threadId: string): Promise<void> {
-    if (!this.supported.markSeen) return Promise.reject(new Error('unknown_method'))
-    return this.change('threads.markSeen', threadId, undefined, () => this.seen(threadId))
+    const refuse = (code: string, message: string) => (routed ? { ok: false, error: { code, message } } : { ok: false, error: message })
+    if (!thread) return refuse('thread_not_found', 'This thread is gone from the computer.')
+    const done = (result: unknown = { thread: { id: threadId } }) => { this.changed(); return routed ? { ok: true, result } : result }
+    switch (method) {
+      case 'threads.rename': thread.title = String(params.name); return done()
+      case 'threads.pin': thread.pinned = params.pinned === true; return done()
+      case 'threads.settle': thread.settled = params.settled === true; return done()
+      case 'routed.threads.archive':
+        if (params.archived === true && params.force !== true && !thread.settled && (this.busy(threadId) || this.busyAlso.has(threadId)))
+          return refuse('thread_busy', 'This thread is still working: archiving it stops its turn.')
+        thread.settled = params.archived === true
+        return done()
+      case 'routed.threads.markSeen': this.seen(threadId); return done({ seen: true })
+      case 'threads.regenerateTitle':
+        if (!this.offered.regenerateTitle) throw new Error('unknown_method')
+        thread.title = DEMO_TITLES[this.titles++ % DEMO_TITLES.length]!
+        return done()
+      case 'threads.setExpiry': {
+        if (!this.offered.expiry) throw new Error('unknown_method')
+        const at = typeof params.expiresAt === 'string' ? params.expiresAt : null
+        if (at) this.expiry.set(threadId, { expiresAt: at, stopsRun: params.stopsRun === true })
+        else this.expiry.delete(threadId)
+        return done()
+      }
+    }
+    throw new Error('unknown_method')
   }
 }

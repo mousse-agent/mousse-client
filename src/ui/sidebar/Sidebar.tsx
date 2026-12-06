@@ -137,8 +137,9 @@ function ThreadCard({ thread, projectName, status, active, now, computer, select
   onSwipe?(): void
 }) {
   const selecting = selected !== undefined
-  const hold = useLongPress(selecting ? undefined : onOptions)
   const swipe = useSwipe(selecting ? undefined : onSwipe)
+  // Once a hold opens the options, the same finger moving on can no longer archive the row behind the sheet.
+  const hold = useLongPress(selecting || !onOptions ? undefined : () => { swipe.cancel(); onOptions() })
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
   return (
     <div className="m-sb-swipe">

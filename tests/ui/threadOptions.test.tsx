@@ -168,11 +168,11 @@ describe('each option', () => {
     fireEvent.click(option('Archive'))
     expect(await screen.findByText('Archived “Landing page copy”.')).toBeInTheDocument()
     expect(within(document.querySelector('.m-sb-feed')!).queryByText('Landing page copy')).toBeNull()
-    expect(session.threadMenu.calls).toEqual([{ method: 'threads.settle', threadId: 't-landing', value: true }])
+    expect(session.threadMenu.calls).toEqual([{ method: 'routed.threads.archive', threadId: 't-landing', value: true }])
 
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(within(document.querySelector('.m-sb-feed')!).getByText('Landing page copy')).toBeInTheDocument())
-    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.settle', threadId: 't-landing', value: false })
+    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'routed.threads.archive', threadId: 't-landing', value: false })
 
     // An archived thread offers Unarchive, no Pin or Delete after, and Delete only on its computer.
     fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
@@ -259,7 +259,7 @@ describe('each option', () => {
 
   it('leaves out Regenerate title and Delete after on a computer that does not offer them', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: false, expiry: false, markSeen: false })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: true })
     await screen.findByText('Landing page copy')
     await hold(card('Landing page copy'))
     const dialog = await screen.findByRole('dialog')
