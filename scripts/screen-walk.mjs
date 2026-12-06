@@ -68,6 +68,9 @@ async function main() {
         isMobile: true,
         hasTouch: true
       })
+      // The app's own theme setting wins over the system scheme, so pick it explicitly.
+      const appearance = JSON.stringify({ theme: theme === 'light' ? 'light' : 'mousse-dark' })
+      await context.addInitScript((value) => { localStorage.setItem('mousse.appearance', value) }, appearance)
       for (const screen of screens) {
         const page = await context.newPage()
         const errors = []
