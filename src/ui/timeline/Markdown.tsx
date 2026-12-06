@@ -2,11 +2,13 @@
 // (agent-elements/markdown.tsx). marked only tokenizes; every token renders as a React element,
 // so raw HTML in a reply shows as text and never runs.
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react'
-import { marked, type Token, type Tokens } from 'marked'
+import { Marked, type Token, type Tokens } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
 import { useHighlight } from './useHighlight'
 import { Check, Copy, TextWrap } from './icons'
 import { MessageImage } from './ImageLightbox'
+import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink, WORD_CHAR } from '../lib/mousseLinks'
+import { MousseLinkChip } from '../links/MousseLinks'
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
 
@@ -144,30 +146,71 @@ function ImageToken({ href, alt, title }: { href: string; alt: string; title?: s
   return src && !src.startsWith('mailto:') ? <MessageImage src={src} alt={alt} title={title} /> : <>{alt}</>
 }
 
-function inline(tokens: Token[] | undefined, key = ''): ReactNode[] {
-  return (tokens ?? []).map((token, index) => inlineToken(token, `${key}${index}`))
+interface BareLinkToken { type: 'mousseBareLink'; raw: string; text: string }
+
+/**
+ * Bare `mousse://thread/…` and `mousse://bot/…` addresses, read while tokenizing so Markdown inside them
+ * (`_draft_`) stays part of the address. Code spans, autolinks and `[words](…)` links are read before it.
+ */
+const md = new Marked({
+  gfm: true,
+  breaks: false,
+  extensions: [{
+    name: 'mousseBareLink',
+    level: 'inline',
+    start(src: string) {
+      const at = bareLinkStart(src)
+      return at < 0 ? undefined : at
+    },
+    tokenizer(src: string, tokens: Token[]) {
+      const previous = tokens[tokens.length - 1]?.raw.slice(-1) ?? ''
+      if (previous && WORD_CHAR.test(previous)) return undefined
+      const length = bareLinkLength(src)
+      return length ? { type: 'mousseBareLink', raw: src.slice(0, length), text: src.slice(0, length) } : undefined
+    },
+  }],
+})
+
+/** The visible text of inline tokens: entities decoded, Markdown syntax dropped. */
+function plainText(tokens: Token[] | undefined): string {
+  return (tokens ?? []).map((token) => {
+    if ('tokens' in token && token.tokens?.length) return plainText(token.tokens)
+    if (token.type === 'br') return ' '
+    return 'text' in token && typeof token.text === 'string' ? decode(token.text) : ''
+  }).join('')
 }
 
-function inlineToken(token: Token, key: string): ReactNode {
+/** `inLink`: inside a link's own words, where a nested chip would be a button inside a link. */
+function inline(tokens: Token[] | undefined, key = '', inLink = false): ReactNode[] {
+  return (tokens ?? []).map((token, index) => inlineToken(token, `${key}${index}`, inLink))
+}
+
+function inlineToken(token: Token, key: string, inLink = false): ReactNode {
   switch (token.type) {
     case 'text': {
       const text = token as Tokens.Text
-      return text.tokens?.length ? <span key={key}>{inline(text.tokens, key)}</span> : decode(text.text)
+      return text.tokens?.length ? <span key={key}>{inline(text.tokens, key, inLink)}</span> : decode(text.text)
     }
     case 'escape':
       return (token as Tokens.Escape).text
     case 'strong':
-      return <strong key={key} className="m-md-strong">{inline((token as Tokens.Strong).tokens, key)}</strong>
+      return <strong key={key} className="m-md-strong">{inline((token as Tokens.Strong).tokens, key, inLink)}</strong>
     case 'em':
-      return <em key={key}>{inline((token as Tokens.Em).tokens, key)}</em>
+      return <em key={key}>{inline((token as Tokens.Em).tokens, key, inLink)}</em>
     case 'del':
-      return <del key={key}>{inline((token as Tokens.Del).tokens, key)}</del>
+      return <del key={key}>{inline((token as Tokens.Del).tokens, key, inLink)}</del>
     case 'codespan':
       return <code key={key} className="m-md-code">{decode((token as Tokens.Codespan).text)}</code>
     case 'br':
       return <br key={key} />
+    case 'mousseBareLink': {
+      const text = (token as unknown as BareLinkToken).text
+      const link = inLink ? undefined : parseMousseLink(text)
+      return link ? <MousseLinkChip key={key} link={link} fallback={text} /> : text
+    }
     case 'link': {
       const link = token as Tokens.Link
+      if (inLink) return <span key={key}>{inline(link.tokens, key, true)}</span>
       if (link.href.toLowerCase().startsWith('mousse-file://')) {
         let path = link.text
         try {
@@ -177,8 +220,12 @@ function inlineToken(token: Token, key: string): ReactNode {
         }
         return <code key={key} className="m-md-code m-md-file" title={path}>{inline(link.tokens, key)}</code>
       }
+      const mousse = parseMousseLink(link.href)
+      if (mousse) {
+        return <MousseLinkChip key={key} link={mousse} label={linkLabel(plainText(link.tokens), mousse)} fallback={<span>{inline(link.tokens, key, true)}</span>} />
+      }
       const href = safeHref(link.href)
-      if (!href) return <span key={key}>{inline(link.tokens, key)}</span>
+      if (!href) return <span key={key}>{inline(link.tokens, key, true)}</span>
       return (
         <a
           key={key}
@@ -190,7 +237,7 @@ function inlineToken(token: Token, key: string): ReactNode {
             openLink(href)
           }}
         >
-          {inline(link.tokens, key)}
+          {inline(link.tokens, key, true)}
         </a>
       )
     }
@@ -291,6 +338,6 @@ export interface MarkdownProps {
 }
 
 export const Markdown = memo(function Markdown({ text, className = '', streaming }: MarkdownProps) {
-  const tokens = useMemo(() => marked.lexer(prepare(text), { gfm: true, breaks: false }), [text])
+  const tokens = useMemo(() => md.lexer(prepare(text)), [text])
   return <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>{blocks(tokens)}</div>
 })

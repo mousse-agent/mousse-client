@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink } from '../../src/ui/lib/mousseLinks'
+import { launchReady, linkTarget, type LinkSource } from '../../src/ui/lib/linkTargets'
+import { LinksContext, takeLaunchUrlOnce, type LinksValue } from '../../src/ui/links/MousseLinks'
+import { Markdown } from '../../src/ui/timeline/Markdown'
+import type { ComputerLists } from '../../src/connection/types'
+import { installMatchMedia, renderApp } from './helpers'
+
+const NODE = 'nod_abcdefghjkmnpqrstvwxyz0123'
+
+describe('parseMousseLink', () => {
+  it('reads thread and bot addresses, qualified or not', () => {
+    expect(parseMousseLink('mousse://thread/t-1')).toEqual({ kind: 'thread', href: 'mousse://thread/t-1', id: 't-1' })
+    expect(parseMousseLink(`MOUSSE://Thread/${NODE}:t_2/`)).toEqual({ kind: 'thread', href: `mousse://thread/${NODE}:t_2`, id: 't_2', node: NODE })
+    expect(parseMousseLink('mousse://bot/b1')).toEqual({ kind: 'bot', href: 'mousse://bot/b1', id: 'b1' })
+    expect(parseMousseLink(`mousse://bot/${NODE}:b1/message/m9`)).toEqual({ kind: 'bot', href: `mousse://bot/${NODE}:b1/message/m9`, id: 'b1', node: NODE, message: 'm9' })
+  })
+
+  it('refuses everything else', () => {
+    for (const href of [
+      'mousse://pair#abc', 'mousse://net/join?x', 'mousse://oauth/callback', 'https://x.dev', 'mousse://thread/', 'mousse://thread/a b',
+      'mousse://thread/nod_bad:t', 'mousse://bot/b1/other/x', 'mousse://thread/t-ü', `mousse://thread/${'a'.repeat(201)}`, undefined,
+    ]) expect(parseMousseLink(href)).toBeUndefined()
+  })
+})
+
+describe('bare links', () => {
+  it('finds bare addresses at word starts and drops sentence punctuation', () => {
+    expect(bareLinkStart('See mousse://thread/t-1.')).toBe(4)
+    expect(bareLinkLength('mousse://thread/t-1.')).toBe('mousse://thread/t-1'.length)
+    expect(bareLinkStart('xmousse://thread/t-2')).toBe(-1)
+    expect(bareLinkStart('a', 'x')).toBe(-1)
+    expect(bareLinkLength('mousse://pair#abc')).toBe(0)
+    expect(bareLinkLength('mousse://thread/t-ü')).toBe(0)
+  })
+
+  it('labels drop a mention @ and addresses', () => {
+    const link = parseMousseLink('mousse://bot/b')!
+    expect(linkLabel('@Alpha', link)).toBe('Alpha')
+    expect(linkLabel('mousse://bot/b', link)).toBeUndefined()
+    expect(linkLabel('  ', link)).toBeUndefined()
+  })
+})
+
+const lists = (over: Partial<ComputerLists> = {}): ComputerLists => ({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: 0, ...over })
+const thread = (id: string, title: string) => ({ id, title, createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true })
+
+describe('linkTarget', () => {
+  const sources: LinkSource[] = [
+    { nodeId: 'n1', name: 'Studio', offline: false, lists: lists({ threads: [thread('t-1', 'Relay')], status: { 't-1': { state: 'processing' } }, bots: [{ id: 'b1', name: 'Pip', chat: { activationId: 'a' } } as never] }) },
+    { nodeId: 'n2', name: 'Laptop', offline: true, lists: lists({ threads: [thread('t-2', 'Notes')], bots: [{ id: 'b2', name: 'Ada' } as never] }) },
+  ]
+
+  it('opens listed threads with their status', () => {
+    const target = linkTarget(parseMousseLink('mousse://thread/t-1')!, undefined, 'n1', sources)
+    expect(target).toMatchObject({ label: 'Relay', status: 'Working', open: { route: { name: 'thread', nodeId: 'n1', threadId: 't-1' } } })
+    expect(linkTarget(parseMousseLink('mousse://thread/t-2')!, 'Mine', undefined, sources)).toMatchObject({ label: 'Mine', status: 'Offline', open: { route: { nodeId: 'n2' } } })
+  })
+
+  it('says why a thread cannot open', () => {
+    expect(linkTarget(parseMousseLink('mousse://thread/t-9')!, undefined, 'n1', sources)).toMatchObject({ status: "Can't open here", quiet: true, open: { notice: { title: "Can't open this thread here" } } })
+    expect(linkTarget(parseMousseLink(`mousse://thread/${NODE}:t-1`)!, undefined, 'n1', sources)).toMatchObject({ status: 'Other computer', open: { notice: { title: 'A thread on another computer' } } })
+  })
+
+  it('opens shared bots and explains the rest', () => {
+    expect(linkTarget(parseMousseLink('mousse://bot/b1')!, undefined, 'n1', sources)).toMatchObject({ label: 'Pip', status: 'Working', open: { route: { name: 'bot', nodeId: 'n1', botId: 'b1' } } })
+    expect(linkTarget(parseMousseLink('mousse://bot/b2')!, undefined, undefined, sources)).toMatchObject({ status: 'Offline', open: { notice: { title: 'Ada' } } })
+    expect(linkTarget(parseMousseLink('mousse://bot/zz')!, 'Zed', 'n1', sources)).toMatchObject({ status: "Can't open here", open: { notice: { title: '@Zed' } } })
+  })
+
+  it('opens a thread on a computer whose lists are not read yet', () => {
+    expect(linkTarget(parseMousseLink('mousse://thread/t-x')!, undefined, 'n3', [{ nodeId: 'n3', name: 'X', offline: false }])).toMatchObject({ open: { route: { nodeId: 'n3', threadId: 't-x' } } })
+  })
+})
+
+describe('link chips in a thread', () => {
+  it('shows chips that open threads and bots, and explains unavailable ones', async () => {
+    installMatchMedia()
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const relay = await screen.findByRole('button', { name: /^Thread: the relay work/ })
+    await screen.findByRole('button', { name: /^Thread: Fetch extra Kokoro voices/ })
+    await screen.findByRole('button', { name: /^Bot: Pip/ })
+    fireEvent.click(await screen.findByRole('button', { name: "Thread: A thread, Can't open here" }))
+    const dialog = await screen.findByRole('dialog', { name: "Can't open this thread here" })
+    expect(within(dialog).getByRole('button', { name: 'Copy link' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Thread: A thread on another computer, Other computer' }))
+    const far = await screen.findByRole('dialog', { name: 'A thread on another computer' })
+    fireEvent.click(within(far).getByRole('button', { name: 'Close' }))
+    fireEvent.click(relay)
+    await waitFor(() => expect(screen.getAllByText('Relay reconnect backoff').length).toBeGreaterThan(0))
+  })
+})
+
+function renderMarkdown(text: string) {
+  const opened: string[] = []
+  const value: LinksValue = {
+    target: (link, label) => ({ label: label ?? link.id, tone: 'neutral', icon: link.kind === 'bot' ? 'bot' : 'thread', open: { notice: { title: '', text: '' } } }),
+    open: (link) => { opened.push(link.href) },
+  }
+  const utils = render(<LinksContext.Provider value={value}><Markdown text={text} /></LinksContext.Provider>)
+  return { ...utils, opened }
+}
+
+describe('link chips in Markdown', () => {
+  it('keeps Markdown inside a bare address part of it', () => {
+    const { container, opened } = renderMarkdown('Open mousse://thread/_draft_ now, not `mousse://thread/code` or xmousse://thread/no.')
+    const chips = container.querySelectorAll('.m-link-chip')
+    expect(chips).toHaveLength(1)
+    expect(container.querySelector('em')).toBeNull()
+    expect(container.querySelector('code')?.textContent).toBe('mousse://thread/code')
+    fireEvent.click(chips[0])
+    expect(opened).toEqual(['mousse://thread/_draft_'])
+  })
+
+  it('never puts a chip inside a link', () => {
+    const { container } = renderMarkdown('[mousse://thread/t-relay](https://example.com) and [see mousse://bot/b](mousse://thread/t-1)')
+    expect(container.querySelectorAll('a .m-link-chip, .m-link-chip .m-link-chip')).toHaveLength(0)
+    expect(container.querySelector('a')?.textContent).toBe('mousse://thread/t-relay')
+    expect(container.querySelectorAll('.m-link-chip')).toHaveLength(1)
+  })
+})
+
+describe('launch links', () => {
+  const link = parseMousseLink('mousse://thread/t-new')!
+  const saved: LinkSource = { nodeId: 'n1', name: 'Studio', offline: false, lists: lists({ threads: [thread('t-old', 'Old')] }) }
+
+  it('waits for the live list before a saved list miss is final', () => {
+    expect(launchReady(link, [saved], true)).toBe(false)
+    expect(launchReady(link, [{ ...saved, current: true }], true)).toBe(true)
+    expect(launchReady(link, [{ ...saved, offline: true }], true)).toBe(true)
+    expect(launchReady(link, [saved], false)).toBe(false)
+    expect(launchReady(parseMousseLink('mousse://thread/t-old')!, [saved], true)).toBe(true)
+  })
+
+  it('reads the URL that started the app only once', async () => {
+    const read = async () => ({ url: 'mousse://thread/t-1' })
+    expect(await takeLaunchUrlOnce(read)).toBe('mousse://thread/t-1')
+    expect(await takeLaunchUrlOnce(read)).toBeUndefined()
+  })
+})
+
+describe('threads a bot started', () => {
+  it('show the launched thread status', () => {
+    const source: LinkSource = { nodeId: 'n1', name: 'S', offline: false, current: true, lists: lists({ bots: [{ id: 'b', name: 'Pip', threads: [{ threadId: 't-b', title: 'Child', status: 'needs_input' }] } as never] }) }
+    expect(linkTarget(parseMousseLink('mousse://thread/t-b')!, undefined, 'n1', [source])).toMatchObject({ label: 'Child', status: 'Waiting', tone: 'waiting' })
+  })
+})
+
+describe('review follow-ups', () => {
+  it('chip labels show the visible text of the link words', () => {
+    const { container } = renderMarkdown('[R&amp;D](mousse://thread/t-1) and [*Relay*](mousse://thread/t-2)')
+    expect([...container.querySelectorAll('.m-link-chip__label')].map((chip) => chip.textContent)).toEqual(['R&D', 'Relay'])
+  })
+
+  it('an offline computer without lists gives a bot link no route', () => {
+    const target = linkTarget(parseMousseLink('mousse://bot/b')!, 'Pip', 'n1', [{ nodeId: 'n1', name: 'Laptop', offline: true }])
+    expect(target).toMatchObject({ status: 'Offline', quiet: true, open: { notice: { title: '@Pip' } } })
+  })
+  it('opening an available target closes an open notice', async () => {
+    installMatchMedia()
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const relay = await screen.findByRole('button', { name: /^Thread: the relay work/ })
+    fireEvent.click(await screen.findByRole('button', { name: "Thread: A thread, Can't open here" }))
+    await screen.findByRole('dialog', { name: "Can't open this thread here" })
+    // A launch link can arrive while the notice is open; a chip click stands in for it here.
+    fireEvent.click(relay)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
