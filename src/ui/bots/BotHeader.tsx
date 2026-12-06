@@ -34,6 +34,31 @@ export function useBotPose(bot: ListBot | undefined): BotFaceState {
   return happy && bot.state === 'idle' ? 'happy' : bot.state
 }
 
+/**
+ * The header floats over the chat with no band behind it, so the screen under it needs its height:
+ * this keeps `--bot-header-h` on the parent in step with the header's own height, which grows with
+ * the presence and computer lines.
+ */
+function useFloatingHeaderHeight() {
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const header = ref.current
+    const screen = header?.parentElement
+    if (!header || !screen) return
+    const update = () => screen.style.setProperty('--bot-header-h', `${header.offsetHeight}px`)
+    update()
+    if (typeof ResizeObserver === 'undefined') return () => screen.style.removeProperty('--bot-header-h')
+    const observer = new ResizeObserver(update)
+    // Border box: the safe-area inset is padding, and a padding-only change must still re-measure.
+    observer.observe(header, { box: 'border-box' })
+    return () => {
+      observer.disconnect()
+      screen.style.removeProperty('--bot-header-h')
+    }
+  }, [])
+  return ref
+}
+
 export function BotHeader({
   bot,
   name,
@@ -67,8 +92,10 @@ export function BotHeader({
         launchedGroups(bot.threads ?? [], Date.now()).ended.length > 0),
   )
 
+  const headerRef = useFloatingHeaderHeight()
+
   return (
-    <header className="bot-header">
+    <header ref={headerRef} className="bot-header">
       <div className="bot-header__side">{leading}</div>
       <div className="bot-header__who">
         <button
