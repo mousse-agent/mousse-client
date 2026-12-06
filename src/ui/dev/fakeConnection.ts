@@ -34,6 +34,7 @@ import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiv
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
+import { FakeTerminals } from './fakeTerminals'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -207,6 +208,8 @@ export class FakeSession implements ComputerSession {
   readonly bots = new FakeBots(() => this.emitLists())
   /** The thread menu: rename, pin, archive, regenerate title, delete after. */
   readonly threadMenu: FakeThreadMenu
+  /** The threads' terminals; the redesign thread has one with a little history. */
+  readonly terminals: FakeTerminals
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
@@ -214,6 +217,7 @@ export class FakeSession implements ComputerSession {
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
+    this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
   }
 
   watchLists(handlers: ListsHandlers): () => void {
