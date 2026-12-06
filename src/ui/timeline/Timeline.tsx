@@ -2,7 +2,7 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
@@ -40,6 +40,9 @@ import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
 import { WithSentQuotes } from '../components/SentQuotes'
+import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { composerFor } from '../components/SelectionReplyButton'
+import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
 
 // ---- Message actions ----
@@ -128,8 +131,10 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
   const foldable = useTallEnoughToFold(textRef, item.text)
   const folded = foldable && !expanded
   const images = item.images ?? []
+  const row = useMessageRow(item.id, !!item.text.trim() && !item.id.startsWith('pending:'))
   return (
-    <div className="m-tl-user" data-testid="chat-item" data-role="user" data-item-id={item.id}>
+    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} aria-selected={row['aria-selected']} data-testid="chat-item" data-role="user" data-item-id={item.id}>
+      <SwipeReplyMark />
       {images.length > 0 && (
         <div className="m-tl-user__images">
           {images.map((image, index) =>
@@ -177,6 +182,7 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
       <div className="m-tl-toolbar m-tl-toolbar--user">
         {item.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(item.createdAt).toISOString()}>{formatTimestamp(item.createdAt)}</time>}
         {item.text.trim() && <CopyButton text={item.text} />}
+        {item.text.trim() && <SelectMessageButton id={item.id} />}
       </div>
       {viewing && <ImageLightbox src={viewing.src} name={viewing.name} onClose={() => setViewing(undefined)} />}
     </div>
@@ -219,8 +225,10 @@ function ErrorBox({ title = 'Request failed', message }: { title?: string; messa
 const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: ChatItem; live: boolean }) {
   const streaming = item.status === 'streaming' && live
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
+  const row = useMessageRow(item.id, showActions)
   return (
-    <div className="m-tl-assistant" data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
+    <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} aria-selected={row['aria-selected']} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
+      {showActions && <SwipeReplyMark />}
       {item.parts ? (
         item.parts.map((part, index) =>
           part.type === 'applet' ? (
@@ -245,6 +253,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
           <CopyButton text={item.text} />
           <ReadAloudButton text={item.text} speechKey={item.id} toolbar />
           <MetadataButton item={item} />
+          <SelectMessageButton id={item.id} />
         </div>
       )}
     </div>
@@ -587,9 +596,21 @@ export interface TimelineProps {
   onAddToDraft?: (text: string) => void
   onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   onDismiss?: (requestId: string) => Promise<void>
+  /** Which conversation this is: message selection starts over when it changes. */
+  selectionKey?: string
 }
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss }: TimelineProps) {
+/** Puts a whole message in its conversation's composer as a reply quote (the swipe and the selection bar's Reply). */
+function quoteWholeMessage(id: string, text: string): void {
+  const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
+  const target = row && composerFor(row)
+  const quote = quoteTextOf(text)
+  if (!target || !quote) return
+  const detail: ComposerQuoteDetail = { target, quote: { text: quote, sourceId: id } }
+  window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
+}
+
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey }: TimelineProps) {
   const turns = useMemo(() => groupTurns(items), [items])
   const approvedPlans = useMemo(() => {
     const approved = new Set<string>()
@@ -608,6 +629,14 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     [onApprovePlan, active, approvedPlans, onAddToDraft],
   )
   const images = useMemo(() => threadImages(items, safeHref), [items])
+  const selection = useMessageSelection(selectionKey)
+  const textOf = useCallback((id: string) => items.find((item) => item.id === id)?.text ?? '', [items])
+  const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id)), [textOf])
+  const selectionContext = useMemo(() => ({ selection, reply: replyTo }), [selection, replyTo])
+  const picked = useMemo<SelectedMessage[]>(
+    () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
+    [items, selection],
+  )
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
   const stoppedAfterLast = display.phase === 'stopped' && !active
@@ -616,6 +645,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
 
   return (
     <TimelineActionsContext.Provider value={actions}>
+      <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
       <div className="m-tl" data-testid="timeline">
         {turns.map((turn, index) => {
@@ -654,7 +684,9 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} />
         ))}
       </div>
+      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text)} />
       </ImageGalleryContext.Provider>
+      </MessageSelectionContext.Provider>
     </TimelineActionsContext.Provider>
   )
 }
