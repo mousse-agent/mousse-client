@@ -147,3 +147,25 @@ describe('threads a bot started', () => {
     expect(linkTarget(parseMousseLink('mousse://thread/t-b')!, undefined, 'n1', [source])).toMatchObject({ label: 'Child', status: 'Waiting', tone: 'waiting' })
   })
 })
+
+describe('review follow-ups', () => {
+  it('chip labels show the visible text of the link words', () => {
+    const { container } = renderMarkdown('[R&amp;D](mousse://thread/t-1) and [*Relay*](mousse://thread/t-2)')
+    expect([...container.querySelectorAll('.m-link-chip__label')].map((chip) => chip.textContent)).toEqual(['R&D', 'Relay'])
+  })
+
+  it('an offline computer without lists gives a bot link no route', () => {
+    const target = linkTarget(parseMousseLink('mousse://bot/b')!, 'Pip', 'n1', [{ nodeId: 'n1', name: 'Laptop', offline: true }])
+    expect(target).toMatchObject({ status: 'Offline', quiet: true, open: { notice: { title: '@Pip' } } })
+  })
+  it('opening an available target closes an open notice', async () => {
+    installMatchMedia()
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const relay = await screen.findByRole('button', { name: /^Thread: the relay work/ })
+    fireEvent.click(await screen.findByRole('button', { name: "Thread: A thread, Can't open here" }))
+    await screen.findByRole('dialog', { name: "Can't open this thread here" })
+    // A launch link can arrive while the notice is open; a chip click stands in for it here.
+    fireEvent.click(relay)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})

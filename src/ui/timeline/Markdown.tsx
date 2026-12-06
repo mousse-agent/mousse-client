@@ -171,6 +171,15 @@ const md = new Marked({
   }],
 })
 
+/** The visible text of inline tokens: entities decoded, Markdown syntax dropped. */
+function plainText(tokens: Token[] | undefined): string {
+  return (tokens ?? []).map((token) => {
+    if ('tokens' in token && token.tokens?.length) return plainText(token.tokens)
+    if (token.type === 'br') return ' '
+    return 'text' in token && typeof token.text === 'string' ? decode(token.text) : ''
+  }).join('')
+}
+
 /** `inLink`: inside a link's own words, where a nested chip would be a button inside a link. */
 function inline(tokens: Token[] | undefined, key = '', inLink = false): ReactNode[] {
   return (tokens ?? []).map((token, index) => inlineToken(token, `${key}${index}`, inLink))
@@ -213,7 +222,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       }
       const mousse = parseMousseLink(link.href)
       if (mousse) {
-        return <MousseLinkChip key={key} link={mousse} label={linkLabel(link.text, mousse)} fallback={<span>{inline(link.tokens, key, true)}</span>} />
+        return <MousseLinkChip key={key} link={mousse} label={linkLabel(plainText(link.tokens), mousse)} fallback={<span>{inline(link.tokens, key, true)}</span>} />
       }
       const href = safeHref(link.href)
       if (!href) return <span key={key}>{inline(link.tokens, key, true)}</span>

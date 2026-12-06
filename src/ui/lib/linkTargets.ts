@@ -127,6 +127,9 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
     return { label: name, ...busy, icon: 'bot', open: { route: { name: 'bot', nodeId: source.nodeId, botId: bot.id } } }
   }
   const single = where.length === 1 ? where[0] : undefined
+  if (single && !single.lists && single.offline) {
+    return { label: fallback, status: 'Offline', tone: 'neutral', quiet: true, icon: 'bot', open: { notice: { title: label ? `@${label}` : 'A bot', text: `${single.name} is offline, so this bot's chat can't open now.` } } }
+  }
   if (single && !single.lists) return { label: fallback, tone: 'neutral', icon: 'bot', open: { route: { name: 'bot', nodeId: single.nodeId, botId: link.id } } }
   return { label: fallback, status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: notShared } }
 }

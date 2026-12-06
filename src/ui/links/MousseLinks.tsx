@@ -58,7 +58,10 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
   const target = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => linkTarget(link, label, from, sources), [sources])
   const open = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => {
     const result = linkTarget(link, label, from, sources)
-    if ('route' in result.open) router.push(result.open.route)
+    if ('route' in result.open) {
+      setNotice(undefined)
+      router.push(result.open.route)
+    }
     else {
       setCopied(false)
       setNotice({ ...result.open.notice, href: link.href })
