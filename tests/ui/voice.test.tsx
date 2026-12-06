@@ -217,6 +217,21 @@ describe('dictation with the phone recognizer', () => {
     expect(session.speech.selections.dictation).toBeNull()
   })
 
+  it('throws the words away when the app is hidden mid-dictation', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    act(() => recognition.hear('private words', false))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    await waitFor(() => expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument())
+    // A late result from the recognizer changes nothing.
+    act(() => recognition.hear('private words later', true))
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
   it('explains a denied recognizer without falling back to the computer', async () => {
     await open()
     FakeRecognition.failWith = 'not-allowed'
