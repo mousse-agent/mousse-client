@@ -114,7 +114,14 @@ export class TerminalText {
       // A line that is full wraps onto the next, as a terminal of that width would.
       if (this.col >= MAX_LINE_CHARS) this.newLine()
       const room = MAX_LINE_CHARS - this.col
-      const piece = rest.slice(0, room)
+      let piece = rest.slice(0, room)
+      // Never split a character made of two UTF-16 units: it wraps whole onto the next line.
+      const last = piece.charCodeAt(piece.length - 1)
+      if (piece.length < rest.length && last >= 0xd800 && last <= 0xdbff) piece = piece.slice(0, -1)
+      if (!piece) {
+        this.newLine()
+        continue
+      }
       rest = rest.slice(piece.length)
       const line = this.line.padEnd(this.col, ' ')
       this.line = line.slice(0, this.col) + piece + line.slice(this.col + piece.length)

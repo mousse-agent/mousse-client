@@ -43,6 +43,12 @@ describe('terminal text bounds', () => {
     expect(text.toString()).not.toContain('00b')
   })
 
+  it('wraps a character of two UTF-16 units whole at the line limit', () => {
+    const text = new TerminalText()
+    text.write(`${'a'.repeat(MAX_LINE_CHARS - 1)}😀b`)
+    expect(text.toString().split('\n')).toEqual(['a'.repeat(MAX_LINE_CHARS - 1), '😀b'])
+  })
+
   it('consumes a long title split across chunks, through its terminator, and a long control sequence', () => {
     const text = new TerminalText()
     text.write('a\x1b]0;')
