@@ -54,6 +54,13 @@ export class Endpointer {
     this.done = false
   }
 
+  /** Speech already started at `at` (heard while a reply was speaking): only its end is left to find. */
+  startSpeech(at: number): void {
+    this.reset()
+    this.startedAt = at
+    this.speechAt = at
+  }
+
   push(level: number, now: number): EndpointerEvent {
     if (this.done) return null
     const { speechLevel, speechStartMs, silenceEndMs, noSpeechMs, maxUtteranceMs } = this.options

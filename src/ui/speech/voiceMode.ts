@@ -30,18 +30,20 @@ export interface VoiceState {
   interruptByVoice: boolean
 }
 
-/** One reply of the conversation, in order; `text` is the full text so far. */
-export interface VoiceReply {
+/** One message of the conversation, in order; `text` is the full text so far. */
+export interface VoiceMessage {
   id: string
   text: string
+  /** Written (or spoken) by the person, not a reply. */
+  mine?: boolean
 }
 
 /** The conversation voice chat speaks in: a thread or a bot chat. */
 export interface VoiceConversation {
   /** True while a reply is being made. */
   working: boolean
-  /** Replies so far, oldest first. */
-  replies: readonly VoiceReply[]
+  /** The person's messages and the replies so far, oldest first. */
+  messages: readonly VoiceMessage[]
   send(text: string): Promise<boolean>
   /** Stops the reply being made. */
   stop(): void
@@ -55,7 +57,8 @@ export interface VoicePlayer {
 
 export interface VoiceModeDeps {
   speech: ComputerSpeech
-  openMic(): Promise<VoiceMic>
+  /** Opens the microphone; `onError` hears of a recorder that fails later. */
+  openMic(onError: (error: unknown) => void): Promise<VoiceMic>
   createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
   now?(): number
   /** How often the microphone is checked. */
@@ -66,8 +69,10 @@ export interface VoiceModeDeps {
   bargeIn?: Partial<EndpointerOptions>
   /** How long the conversation must stay idle before a reply counts as finished. */
   settleMs?: number
-  /** With no sign of a reply this long after sending, listen again. */
+  /** With no sign of the sent message this long (and nothing else running), listen again. */
   replyTimeoutMs?: number
+  /** A turn that ended with no reply yet waits this long after sending for the reply to arrive. */
+  emptyGraceMs?: number
   interruptByVoice?: boolean
 }
 
@@ -80,6 +85,53 @@ export const END_OF_TURN_MS = 800
 const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs: 250, noSpeechMs: Number.POSITIVE_INFINITY, maxUtteranceMs: Number.POSITIVE_INFINITY }
 
 const OFF: Omit<VoiceState, 'interruptByVoice'> = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null }
+
+/** The longest piece read in one request: short pieces start sooner and stay far inside the 40 KiB limit. */
+export const MAX_PIECE_CHARS = 3000
+
+/** Splits text into pieces of at most `max` characters, at sentence ends or spaces where it can. */
+export function splitSpeech(text: string, max = MAX_PIECE_CHARS): string[] {
+  const pieces: string[] = []
+  let rest = text.trim()
+  while (rest.length > max) {
+    const window = rest.slice(0, max)
+    const sentence = Math.max(window.lastIndexOf('. '), window.lastIndexOf('! '), window.lastIndexOf('? '), window.lastIndexOf('\n'))
+    const space = window.lastIndexOf(' ')
+    const cut = sentence > max / 3 ? sentence + 1 : space > max / 3 ? space : max
+    pieces.push(rest.slice(0, cut).trim())
+    rest = rest.slice(cut).trim()
+  }
+  if (rest) pieces.push(rest)
+  return pieces
+}
+
+const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+/**
+ * Where the message sent for this turn is: the first new message of the person's with the words
+ * sent, or failing that their first new message. Null until it shows.
+ */
+export function findSentMessage(messages: readonly VoiceMessage[], seen: ReadonlySet<string>, said: string): number | null {
+  const wanted = normalize(said)
+  let fallback: number | null = null
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (!message.mine || seen.has(message.id)) continue
+    if (normalize(message.text) === wanted) return index
+    fallback ??= index
+  }
+  return fallback
+}
+
+/** The replies to the message at `anchor`: what follows it, up to the person's next message. */
+export function repliesAfter(messages: readonly VoiceMessage[], anchor: number): VoiceMessage[] {
+  const replies: VoiceMessage[] = []
+  for (let index = anchor + 1; index < messages.length; index++) {
+    if (messages[index].mine) break
+    replies.push(messages[index])
+  }
+  return replies
+}
 
 /**
  * Where the part of `text` that can be read now ends: after its last finished paragraph that is not
@@ -97,7 +149,11 @@ export function speakableEnd(text: string, from: number): number {
 
 /** The reply of one spoken turn, read aloud as it grows. */
 interface ReplyTurn {
+  /** Messages there before sending: none of them is this turn's. */
   seen: Set<string>
+  said: string
+  /** True once the sent message shows in the conversation. */
+  admitted: boolean
   sawWorking: boolean
   sentAt: number
   settled: boolean
@@ -185,7 +241,7 @@ export class VoiceModeController {
       return
     }
     try {
-      const mic = await this.deps.openMic()
+      const mic = await this.deps.openMic((error) => { if (id === this.session) this.fail(microphoneError(error)) })
       if (id !== this.session) {
         mic.close()
         return
@@ -228,15 +284,26 @@ export class VoiceModeController {
     this.set({ phase: 'error', error: message, heard: false, partial: '' })
   }
 
-  /** Listens for the next spoken turn. */
-  private listen(): void {
-    if (!this.mic) return
+  /**
+   * Listens for the next spoken turn. `speechAt` carries speech already heard over a reply, so a
+   * short "wait" still makes a turn.
+   */
+  private listen(speechAt?: number): void {
+    const mic = this.mic
+    if (!mic) return
     this.stopReplyVoice()
     this.transcription?.abort()
     this.transcription = null
-    this.endpointer.reset()
-    this.set({ phase: 'listening', heard: false, partial: '' })
-    if (!this.state.muted) this.mic.record()
+    if (speechAt === undefined) this.endpointer.reset()
+    else this.endpointer.startSpeech(speechAt)
+    this.set({ phase: 'listening', heard: speechAt !== undefined, partial: '' })
+    if (this.state.muted) return
+    try {
+      mic.record()
+      if (speechAt !== undefined) mic.commit()
+    } catch (cause) {
+      this.fail(microphoneError(cause))
+    }
   }
 
   private tick(): void {
@@ -246,7 +313,10 @@ export class VoiceModeController {
     const now = this.now()
     if (this.state.phase === 'listening') {
       const event = this.endpointer.push(level, now)
-      if (event === 'speech-start') this.set({ heard: true })
+      if (event === 'speech-start') {
+        mic.commit()
+        this.set({ heard: true })
+      }
       else if (event === 'speech-end') void this.endTurn()
       else if (event === 'no-speech') {
         // Nobody spoke: start a fresh recording so the upload stays small.
@@ -254,7 +324,7 @@ export class VoiceModeController {
         this.listen()
       }
     } else if (this.state.phase === 'speaking' && this.state.interruptByVoice) {
-      if (this.bargeIn.push(level, now) === 'speech-start') this.listen()
+      if (this.bargeIn.push(level, now) === 'speech-start') this.listen(now - (this.deps.bargeIn?.speechStartMs ?? BARGE_IN.speechStartMs ?? 0))
     }
   }
 
@@ -300,7 +370,9 @@ export class VoiceModeController {
     const conversation = this.conversation
     if (!conversation) return
     const turn: ReplyTurn = {
-      seen: new Set(conversation.replies.map((reply) => reply.id)),
+      seen: new Set(conversation.messages.map((message) => message.id)),
+      said: text,
+      admitted: false,
       sawWorking: false,
       sentAt: this.now(),
       settled: false,
@@ -326,13 +398,25 @@ export class VoiceModeController {
       this.listen()
       return
     }
-    // A message that starts nothing (a held queue, an older computer) must not leave voice chat waiting for ever.
+    this.watchAdmission(turn)
+    this.followReply()
+  }
+
+  /**
+   * A message that never shows (a held queue, an older computer) must not leave voice chat waiting
+   * for ever. While another reply runs, the message may be queued behind it: keep waiting.
+   */
+  private watchAdmission(turn: ReplyTurn): void {
     turn.timeout = setTimeout(() => {
-      if (this.turn !== turn || turn.sawWorking || turn.taken.size) return
+      turn.timeout = null
+      if (this.turn !== turn || turn.admitted) return
+      if (this.conversation?.working) {
+        this.watchAdmission(turn)
+        return
+      }
       this.showNotice('No reply came back.')
       this.listen()
     }, this.deps.replyTimeoutMs ?? 20_000)
-    this.followReply()
   }
 
   /** Queues what the reply has finished saying, and notices when it has ended. */
@@ -340,27 +424,39 @@ export class VoiceModeController {
     const turn = this.turn
     const conversation = this.conversation
     if (!turn || !conversation || turn.settled) return
+    const anchor = findSentMessage(conversation.messages, turn.seen, turn.said)
+    // Until the sent message shows, whatever runs or replies belongs to something else.
+    if (anchor === null) return
+    turn.admitted = true
     if (conversation.working) turn.sawWorking = true
-    this.collect(conversation.replies, false)
-    if (conversation.working) {
-      if (turn.settle) clearTimeout(turn.settle)
-      turn.settle = null
-      return
-    }
-    if (!turn.sawWorking && !turn.taken.size && !conversation.replies.some((reply) => !turn.seen.has(reply.id))) return
+    this.collect(repliesAfter(conversation.messages, anchor), false)
     if (turn.settle) clearTimeout(turn.settle)
+    turn.settle = null
+    if (conversation.working) return
     // A reply can end and another part follow at once: the turn has ended once the conversation stays idle.
-    turn.settle = setTimeout(() => {
-      turn.settle = null
-      const latest = this.conversation
-      if (this.turn !== turn || !latest || latest.working) return
-      turn.settled = true
-      this.collect(latest.replies, true)
-      this.pump()
-    }, this.deps.settleMs ?? 600)
+    turn.settle = setTimeout(() => this.settleTurn(turn), this.deps.settleMs ?? 600)
   }
 
-  private collect(replies: readonly VoiceReply[], final: boolean): void {
+  private settleTurn(turn: ReplyTurn): void {
+    turn.settle = null
+    const latest = this.conversation
+    if (this.turn !== turn || !latest || latest.working) return
+    const anchor = findSentMessage(latest.messages, turn.seen, turn.said)
+    if (anchor === null) return
+    const replies = repliesAfter(latest.messages, anchor)
+    // A bot's reply can come a moment after it goes idle, with the next page of its chat: wait a little for it.
+    const waited = this.now() - turn.sentAt
+    const grace = this.deps.emptyGraceMs ?? 5000
+    if (!replies.some((reply) => reply.text.trim()) && !turn.taken.size && waited < grace) {
+      turn.settle = setTimeout(() => this.settleTurn(turn), Math.min(grace - waited, 1000))
+      return
+    }
+    turn.settled = true
+    this.collect(replies, true)
+    this.pump()
+  }
+
+  private collect(replies: readonly VoiceMessage[], final: boolean): void {
     const turn = this.turn
     if (!turn) return
     const fresh = replies.filter((reply) => !turn.seen.has(reply.id))
@@ -371,8 +467,7 @@ export class VoiceModeController {
       const upto = final || index < fresh.length - 1 ? reply.text.length : speakableEnd(reply.text, before.length)
       if (upto <= before.length) return
       turn.taken.set(reply.id, reply.text.slice(0, upto))
-      const piece = reply.text.slice(before.length, upto).trim()
-      if (piece) turn.queue.push(piece)
+      turn.queue.push(...splitSpeech(reply.text.slice(before.length, upto)))
     })
     this.pump()
   }

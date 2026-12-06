@@ -47,7 +47,7 @@ import {
 } from '../components/icons'
 import { Composer, type ComposerFiles, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
-import type { VoiceReply } from '../speech/voiceMode'
+import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
@@ -966,10 +966,12 @@ export function BotChat({
     void bots.stop(bot.id).catch((failure) => setError(errorText(failure)))
   }, [bot.id, bots])
 
-  // Voice chat reads the bot's text messages aloud, not its notices, reports or errors.
-  const voiceReplies = useMemo<VoiceReply[]>(() => messages.flatMap((message) =>
-    message.author === 'bot' && message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.text }] : []), [messages])
-  const voice = useVoiceChat(speech, { working, replies: voiceReplies, send: (text) => send(text), stop }, `bot:${bot.id}`)
+  // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors.
+  const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
+    if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
+    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.text }] : []
+  }), [messages, pending])
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text), stop }, `bot:${bot.id}`)
 
   const doingStatus = bot.activity ? `${bot.activity.text}${bot.activity.highlight ? ` ${bot.activity.highlight}` : ''}` : undefined
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
