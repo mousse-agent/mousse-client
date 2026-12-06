@@ -50,6 +50,9 @@ interface Playback {
 
 const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
 
+/** play() interrupted by pause() rejects with AbortError: that is the pause, not a failure. */
+const isAbort = (error: unknown): boolean => !!error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
+
 /** Plays clips in order through audio elements, which keep the pitch when the rate changes. */
 export class ClipPlayer implements Playback {
   private readonly queue: SpeechClip[] = []
@@ -85,7 +88,10 @@ export class ClipPlayer implements Playback {
     const current = this.current
     if (!current) return this.next()
     const audio = current.audio
-    audio.play().then(() => { if (this.current?.audio === audio && !this.paused) this.events.playing() }).catch((error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) })
+    audio.play().then(() => { if (this.current?.audio === audio && !this.paused) this.events.playing() }).catch((error: unknown) => {
+      if (this.current?.audio !== audio || (this.paused && isAbort(error))) return
+      this.fail(asError(error))
+    })
   }
 
   stop(): void {
@@ -131,7 +137,10 @@ export class ClipPlayer implements Playback {
           if (this.paused) audio.pause()
           else this.events.playing()
         },
-        (error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) },
+        (error: unknown) => {
+          if (this.current?.audio !== audio || (this.paused && isAbort(error))) return
+          this.fail(asError(error))
+        },
       )
   }
 
