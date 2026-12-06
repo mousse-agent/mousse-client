@@ -64,6 +64,11 @@ export interface ThreadCacheScope<T = CachedThread> {
    * saved from an answer to a request that started after it. Nothing else (removals, unrelated writes) keeps one.
    */
   refused(request: number, threadId?: string): Promise<void>
+  /**
+   * Whether request `request` started before the latest refusal (or empty answer) for this computer or, with an id, for
+   * that entry: its answer belongs to what was withdrawn, so it is neither shown nor saved.
+   */
+  outdated(request: number, threadId?: string): boolean
   remove(threadId: string): void
   /** Forgets every entry of this account and computer; the scope stays usable. */
   clear(): Promise<void>
@@ -119,6 +124,8 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   private readonly requests = new Map<string, number>()
   /** The request whose answer each entry written in this app run holds; saved copies from before hold 0. */
   private readonly savedUnder = new Map<string, number>()
+  /** The latest refused request per account and computer, and per entry. */
+  private readonly refusedAt = new Map<string, number>()
   /** The keys each recent clear matched, by clear number, so a read that started before one that matched it brings nothing back. */
   private readonly clearLog: Array<(key: string) => boolean> = []
   private clears = 0
@@ -149,11 +156,15 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
   scope(accountId: string, nodeId: string): ThreadCacheScope<T> {
     const revision = this.revision(accountId, nodeId)
     const current = () => this.revision(accountId, nodeId) === revision
+    const outdated = (request: number, threadId?: string) =>
+      request < (this.refusedAt.get(scopeOf(accountId, nodeId)) ?? 0) ||
+      (threadId !== undefined && request < (this.refusedAt.get(keyOf(accountId, nodeId, threadId)) ?? 0))
     return {
       peek: (threadId) => (current() ? this.peek(keyOf(accountId, nodeId, threadId)) : undefined),
       read: async (threadId) => (current() ? this.read(keyOf(accountId, nodeId, threadId), current) : undefined),
       write: (threadId, entry, since, under) => {
         if (!current() || (since && !since())) return
+        if (under !== undefined && outdated(under, threadId)) return
         this.write({ accountId, nodeId, threadId }, entry)
         this.savedUnder.set(keyOf(accountId, nodeId, threadId), under ?? 0)
       },
@@ -167,8 +178,12 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
         this.requests.set(scopeKey, next)
         return next
       },
+      outdated: (request, threadId) => outdated(request, threadId),
       refused: (request, threadId) => {
         if (!current()) return Promise.resolve()
+        // Recorded even when a newer copy survives: answers to requests that started earlier are withdrawn.
+        const at = threadId === undefined ? scopeOf(accountId, nodeId) : keyOf(accountId, nodeId, threadId)
+        this.refusedAt.set(at, Math.max(this.refusedAt.get(at) ?? 0, request))
         const newer = (id: string) => (this.savedUnder.get(keyOf(accountId, nodeId, id)) ?? 0) > request
         if (threadId === undefined) return this.clearScope(accountId, nodeId, newer)
         if (!newer(threadId)) this.remove([keyOf(accountId, nodeId, threadId)])

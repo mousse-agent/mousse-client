@@ -364,3 +364,43 @@ describe('access-loss purges win unless a later request saved a copy', () => {
     expect(scope.peek('new')).toBeDefined()
   })
 })
+
+describe('answers to requests older than a refusal are withdrawn', () => {
+  const bot = (id: string, at: string): ListBot => ({ id, name: id, unread: 0, last: { text: 'hi', at, author: 'bot' } }) as unknown as ListBot
+  const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
+
+  for (const wide of [false, true])
+    for (const order of ['save then refusal', 'refusal then save'] as const) {
+      it(`read-ahead: ${wide ? 'computer-wide' : 'bot'} refusal, ${order}`, async () => {
+        const cache = botChatCache(memoryThreadCacheBackend())
+        const scope = cache.scope('acct', 'studio')
+        let answer!: (value: { messages: BotChatMessage[] }) => void
+        const bots = { chat: () => new Promise((resolve) => (answer = resolve)) } as unknown as ComputerBots
+        const ahead = new BotReadAhead(bots, scope, () => true)
+        ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z')]))
+        await until(() => !!answer, 200)
+        // Request 1 is held. Request 2 is refused; request 3 saves a fresh copy.
+        const second = scope.begin()
+        const third = scope.begin()
+        const save = () => scope.write('b1', entry([7], { lastAt: 'fresh' }), undefined, third)
+        if (order === 'save then refusal') save()
+        await scope.refused(second, wide ? undefined : 'b1')
+        if (order === 'refusal then save') save()
+        answer({ messages: [msg(1, 'withdrawn')] })
+        await until(() => !(ahead as unknown as { running: boolean }).running, 200)
+        await cache.settle()
+        expect(scope.peek('b1')?.messages.map((message) => message.text)).toEqual(['m7'])
+      })
+    }
+
+  it('a request started after the refusal still saves', () => {
+    const scope = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    const refusedRequest = scope.begin()
+    void scope.refused(refusedRequest)
+    const later = scope.begin()
+    expect(scope.outdated(refusedRequest - 1)).toBe(true)
+    expect(scope.outdated(later, 'b1')).toBe(false)
+    scope.write('b1', entry([1]), undefined, later)
+    expect(scope.peek('b1')).toBeDefined()
+  })
+})

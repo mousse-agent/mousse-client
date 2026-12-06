@@ -678,6 +678,8 @@ export function BotChat({
     const request = bots.saved?.begin()
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
+      // Asked before a refusal (or an empty answer) that came back since: it holds withdrawn messages.
+      if (request !== undefined && bots.saved?.outdated(request, bot.id)) return
       // No messages: the chat was cleared on the computer, so the phone's copy goes too, at once and open or not.
       if (page.messages.length === 0) purgeFor(bots, bot.id, request, false)
       if (run !== reads.current || !isView(bots, bot.id)) return
@@ -734,7 +736,7 @@ export function BotChat({
     // Taken before asking: a chat cleared or replaced meanwhile (on the computer or here) drops this older page.
     const asked = generation.current
     const valid = bots.saved?.mark(botId)
-    const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid())
+    const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid()) && !(request !== undefined && bots.saved?.outdated(request, botId))
     const request = bots.saved?.begin()
     const operation = (async () => {
       try {

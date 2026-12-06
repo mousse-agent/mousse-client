@@ -985,3 +985,47 @@ describe('BotChat purges on access loss even after the chat closed', () => {
     expect((await cache.usage()).threads).toBe(0)
   })
 })
+
+describe('BotChat withdraws answers to requests older than a refusal', () => {
+  for (const wide of [false, true])
+    for (const order of ['save then refusal', 'refusal then save'] as const) {
+      it(`latest page: ${wide ? 'computer-wide' : 'bot'} refusal, ${order}`, async () => {
+        const cache = botChatCache(memoryThreadCacheBackend())
+        const saved = cache.scope('acct', 'studio')
+        let answer!: (value: { messages: BotChatMessage[] }) => void
+        const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
+        render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+        await waitFor(() => expect(answer).toBeDefined())
+        const second = saved.begin()
+        const third = saved.begin()
+        const save = () => saved.write('bot-1', { messages: [stubMessage({ seq: 7, id: 'm7', text: 'Fresh' })], hasMore: false, savedAt: 3 }, undefined, third)
+        if (order === 'save then refusal') save()
+        await saved.refused(second, wide ? undefined : 'bot-1')
+        if (order === 'refusal then save') save()
+        answer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Withdrawn' })] })
+        await new Promise((resolve) => setTimeout(resolve, 1300))
+        await cache.settle()
+        expect(screen.queryByText('Withdrawn')).not.toBeInTheDocument()
+        expect(saved.peek('bot-1')?.messages.map((message) => message.text)).toEqual(['Fresh'])
+      })
+    }
+
+  it('older page: a refusal after it was asked drops it', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const saved = cache.scope('acct', 'studio')
+    let olderAnswer!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => page?.beforeSeq !== undefined
+      ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (olderAnswer = resolve))
+      : Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }))
+    const { container } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+    expect(await screen.findByText('Shown')).toBeInTheDocument()
+    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    await waitFor(() => expect(olderAnswer).toBeDefined())
+    const second = saved.begin()
+    saved.write('bot-1', { messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })], hasMore: false, savedAt: 3 }, undefined, saved.begin())
+    await saved.refused(second, 'bot-1')
+    olderAnswer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Withdrawn older' })] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText('Withdrawn older')).not.toBeInTheDocument()
+  })
+})

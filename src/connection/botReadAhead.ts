@@ -67,7 +67,7 @@ export class BotReadAhead {
       const request = this.cache.begin()
       try {
         const page = await this.bots.chat(bot.id, { limit: PREFETCH_BOT_PAGE })
-        if (!valid()) continue
+        if (!valid() || this.cache.outdated(request, bot.id)) continue
         // An open chat may have saved a newer copy meanwhile; add to that one.
         const chat = withLatestPage(this.cache.peek(bot.id) ?? saved, page.messages)
         if (chat.messages.length) this.cache.write(bot.id, savedChat(chat, bot.last?.at), valid, request)
