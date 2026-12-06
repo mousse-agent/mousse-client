@@ -641,6 +641,8 @@ export function BotChat({
   const older = useRef<Promise<boolean>>()
   /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
   const access = useRef<() => boolean>()
+  /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
+  const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true) => {
@@ -662,6 +664,9 @@ export function BotChat({
     if (!chatRef.current) setLoad('loading')
     // Taken before asking: hiding the bot or losing access meanwhile means this answer is never saved.
     const valid = bots.saved?.mark(bot.id)
+    // A purge this answer decides on must not undo a newer copy saved meanwhile (access came back).
+    const scopeUntouched = bots.saved?.untouched()
+    const botUntouched = bots.saved?.untouched(bot.id)
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
       if (run !== reads.current || !isView(bots, bot.id)) return
@@ -671,10 +676,12 @@ export function BotChat({
       const gap = first !== undefined && held.length > 0 && held.at(-1)!.seq < first && !held.some((message) => message.seq === first)
       // No messages: the chat was cleared on the computer, so the phone's copy goes too.
       const replace = gap || !chatRef.current || page.messages.length === 0
+      // Older pages asked for before a replacement belong to what was replaced.
+      if (replace) generation.current += 1
       put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
       if (page.messages.length === 0) {
         // At once, not on the save timer: closing the chat must not keep the old copy.
-        bots.saved?.remove(bot.id)
+        if (!valid || valid()) bots.saved?.remove(bot.id)
         setLiveFor(undefined)
       } else if (!valid || valid()) {
         access.current = valid
@@ -684,8 +691,10 @@ export function BotChat({
       if (run !== reads.current || !isView(bots, bot.id)) return
       // A computer that no longer shares its bots with this phone keeps none of them here; a bot that is gone keeps nothing.
       if (failure instanceof BotsNotSharedError || failure instanceof BotGoneError) {
-        if (failure instanceof BotsNotSharedError) void bots.saved?.clear()
-        else bots.saved?.remove(bot.id)
+        if (failure instanceof BotsNotSharedError) {
+          if (scopeUntouched?.()) void bots.saved?.clear()
+        } else if (botUntouched?.()) bots.saved?.remove(bot.id)
+        generation.current += 1
         setLiveFor(undefined)
         setChat(undefined)
         setLoad('failed')
@@ -713,10 +722,18 @@ export function BotChat({
     const botId = bot.id
     const oldestSeq = cache.messages[0]!.seq
     setChat((current) => current && { ...current, loadingOlder: true })
+    // Taken before asking: a chat cleared or replaced meanwhile (on the computer or here) drops this older page.
+    const asked = generation.current
+    const valid = bots.saved?.mark(botId)
+    const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid())
     const operation = (async () => {
       try {
         const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
         if (!isView(bots, botId)) return false
+        if (!current()) {
+          setChat((held) => held && { ...held, loadingOlder: false })
+          return false
+        }
         setChat((current) => current && { messages: upsertMessages(current.messages, page.messages), hasMore: page.messages.length > 0, loadingOlder: false })
         return page.messages.length > 0 && page.messages[0]!.seq < oldestSeq
       } catch (failure) {

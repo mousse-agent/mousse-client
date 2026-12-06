@@ -258,3 +258,41 @@ describe('late work never lands after a removal or clear', () => {
     expect(inner.data.size).toBe(0)
   })
 })
+
+describe('a late refusal from read-ahead never wipes a newer copy', () => {
+  const bot = (id: string, at: string): ListBot => ({ id, name: id, unread: 0, last: { text: 'hi', at, author: 'bot' } }) as unknown as ListBot
+  const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
+
+  for (const refusal of ['bots_off', 'gone'] as const) {
+    it(`keeps a copy saved after the request started when the answer is ${refusal}`, async () => {
+      const cache = botChatCache(memoryThreadCacheBackend())
+      const scope = cache.scope('acct', 'studio')
+      let refuse!: (error: Error) => void
+      const bots = { chat: () => new Promise((_resolve, reject) => (refuse = reject)) } as unknown as ComputerBots
+      const ahead = new BotReadAhead(bots, scope, () => true)
+      ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z')]))
+      await until(() => !!refuse, 200)
+      // Access came back and the chat screen saved a fresh copy meanwhile.
+      scope.write('b1', entry([1, 2], { lastAt: 'fresh' }))
+      refuse(refusal === 'bots_off' ? new BotsNotSharedError() : new BotGoneError())
+      await until(() => !(ahead as unknown as { running: boolean }).running, 200)
+      await cache.settle()
+      expect(scope.peek('b1')?.lastAt).toBe('fresh')
+    })
+  }
+
+  it('still forgets everything when nothing changed meanwhile', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    scope.write('other', entry([1]))
+    let refuse!: (error: Error) => void
+    const bots = { chat: () => new Promise((_resolve, reject) => (refuse = reject)) } as unknown as ComputerBots
+    const ahead = new BotReadAhead(bots, scope, () => true)
+    ahead.run(listsOf([bot('b1', '2026-01-02T00:00:00.000Z'), bot('other', '2026-01-01T00:00:00.000Z')]))
+    await until(() => !!refuse, 200)
+    refuse(new BotsNotSharedError())
+    await until(() => !(ahead as unknown as { running: boolean }).running, 200)
+    await cache.settle()
+    expect(scope.peek('other')).toBeUndefined()
+  })
+})

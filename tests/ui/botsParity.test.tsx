@@ -880,3 +880,49 @@ describe('BotChat saves only under the access it read with', () => {
     expect(backend.data.size).toBe(0)
   })
 })
+
+describe('BotChat drops answers asked for before the chat changed', () => {
+  it('drops an older page asked for before the chat was cleared on the computer', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const saved = cache.scope('acct', 'studio')
+    let latest: BotChatMessage[] = [stubMessage({ seq: 5, id: 'm5', text: 'Before clear' })]
+    let olderAnswer!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => page?.beforeSeq !== undefined
+      ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (olderAnswer = resolve))
+      : Promise.resolve({ messages: latest }))
+    const bots = { ...stubBots({ chat }), saved }
+    const { container, rerender } = render(<BotChat bot={stubBot({ last: { text: 'a', at: '2026-11-12T10:00:00.000Z', author: 'bot' } })} bots={bots} />)
+    expect(await screen.findByText('Before clear')).toBeInTheDocument()
+    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
+    await waitFor(() => expect(olderAnswer).toBeDefined())
+    // Cleared on the computer: the latest page comes back empty.
+    latest = []
+    rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={bots} />)
+    await waitFor(() => expect(screen.queryByText('Before clear')).not.toBeInTheDocument())
+    // Then a new message.
+    latest = [stubMessage({ seq: 6, id: 'm6', text: 'After clear' })]
+    rerender(<BotChat bot={stubBot({ last: { text: 'c', at: '2026-11-12T10:02:00.000Z', author: 'bot' } })} bots={bots} />)
+    expect(await screen.findByText('After clear')).toBeInTheDocument()
+    olderAnswer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Deleted long ago' })] })
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await cache.settle()
+    expect(screen.queryByText('Deleted long ago')).not.toBeInTheDocument()
+    expect(saved.peek('bot-1')?.messages.map((message) => message.text) ?? []).not.toContain('Deleted long ago')
+  })
+
+  it('a late refusal does not wipe a copy saved after access came back', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const saved = cache.scope('acct', 'studio')
+    let refuse!: (error: Error) => void
+    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject)))
+    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+    await waitFor(() => expect(chat).toHaveBeenCalled())
+    saved.write('bot-2', { messages: [stubMessage({ text: 'Fresh' })], hasMore: false, savedAt: 2 })
+    refuse(new BotsNotSharedError())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await cache.settle()
+    expect(saved.peek('bot-2')?.messages[0]?.text).toBe('Fresh')
+  })
+})
