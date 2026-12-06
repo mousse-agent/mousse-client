@@ -806,17 +806,36 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-look-picker__shuffle:active { background: var(--ui-pressed); }
 
 /* ---------- The top of a bot's chat (BotHeader.tsx) ---------- */
-.bot-screen { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+/* The header floats over the chat with no band of its own: only its glass bubbles and pills show.
+   BotHeader.tsx keeps --bot-header-h on .bot-screen so the content starts below it and scrolls under
+   it, fading out behind the status bar instead of behind a box. */
+.bot-screen { --bot-header-h: calc(var(--safe-top) + 120px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
 .bot-header {
-  flex: none;
-  position: relative;
+  position: absolute;
+  inset: 0 0 auto;
   z-index: 3;
   display: grid;
   grid-template-columns: minmax(var(--touch-target), auto) minmax(0, 1fr) minmax(var(--touch-target), auto);
   align-items: start;
   gap: 4px;
   padding: calc(var(--safe-top) + 8px) 12px 6px;
-  background: linear-gradient(var(--app-window-bg) 82%, color-mix(in srgb, var(--app-window-bg) 0%, transparent));
+  background: none;
+  pointer-events: none;
+}
+.bot-header > * > * { pointer-events: auto; }
+.bot-screen > .m-scroll,
+.bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
+.bot-screen .bot-find-bar { margin-top: var(--bot-header-h); }
+.bot-screen .m-thread__scroll {
+  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
+}
+/* With the find bar open the transcript starts below it, clear of the header and the status bar. */
+.bot-screen .bot-find-bar ~ .m-thread__scroll {
+  padding-top: 0;
+  scroll-padding-top: 0;
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
 }
 .bot-header__side { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 18px; }
 .bot-header__side--end { justify-content: flex-end; }
@@ -895,7 +914,10 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header__presence[data-kind='typing'],
 .bot-header__presence[data-kind='busy'] { color: var(--accent); }
 .bot-header__presence.is-button:active { background: var(--ui-pressed); }
-.bot-header__computer { margin: 2px 0 0; font-size: 11.5px; color: var(--text-secondary); }
+.bot-header__computer { margin: 2px 0 0; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; color: var(--text-secondary); }
+/* Messages scroll under the floating header: the small lines get a soft pill of the page colour. */
+.bot-header__presence,
+.bot-header__computer { background: color-mix(in srgb, var(--app-window-bg) 78%, transparent); }
 
 /* Bot thread banner (BotThreadHeader.tsx). */
 .bot-thread-banner {
