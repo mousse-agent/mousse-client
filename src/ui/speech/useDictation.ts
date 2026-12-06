@@ -60,9 +60,19 @@ interface Capture {
 export type DictationPath = 'onDevice' | 'computer' | 'online' | 'none'
 
 /**
+ * The computer answered that it cannot dictate at all (an older Mousse, no speech host, speech
+ * unavailable there), as opposed to having no model chosen yet.
+ */
+export function computerCannotDictate(cause: unknown): boolean {
+  return cause instanceof SpeechError && (cause.code === 'unsupported' || cause.code === 'no_host' || cause.code === 'unavailable')
+}
+
+/**
  * Where dictation turns speech into text, preferring privacy as the mobile app does: on the phone
- * when it can recognize locally; else the computer's dictation model; and only when the computer
- * has none, the phone's online recognition service (which needs consent first).
+ * when it can recognize locally; else the computer's dictation model; and only when there is no
+ * computer speech, the phone's online recognition service (which needs consent first). When the
+ * computer then answers that it cannot dictate (computerCannotDictate), the online service is
+ * offered too.
  */
 export function dictationPath(recognizer: DeviceRecognizer | null, speech: ComputerSpeech | undefined): DictationPath {
   if (recognizer?.onDevice) return 'onDevice'
@@ -134,18 +144,20 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   const transcribe = async (upload: SpeechRecordingUpload, mimeType: string) => {
     if (!speech) return
+    const mine = attempt.current
     const controller = new AbortController()
     transcription.current = controller
     setTranscribing(true)
     setPartial('')
     try {
       const text = (await upload.transcribe(mimeType, { onPartial: (value) => mounted.current && setPartial(value), signal: controller.signal })).trim()
-      if (!mounted.current || controller.signal.aborted) return
+      if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
       modelKnown.set(speech, true)
       if (text) onTranscriptRef.current(text)
       else showNotice(NO_SPEECH_MESSAGE)
     } catch (cause) {
-      if (!mounted.current || controller.signal.aborted) return
+      if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
+      if (computerCannotDictate(cause) && offerOnline()) return
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         modelKnown.delete(speech)
         setChooser({ type: 'transcribe', upload, mimeType })
@@ -199,7 +211,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         finishCapture(current)
         if (current.discard || !mounted.current) return
         const type = recorder.mimeType || mimeType || 'audio/webm'
-        void current.chain.then(() => transcribe(current.upload, type))
+        // Thrown away (hidden app, another thread) while the last audio was still queued: no text.
+        void current.chain.then(() => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) })
       }
       const startedAt = Date.now()
       setRecordingDuration(0)
@@ -296,13 +309,22 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     if (disabled || isRecording || transcribing || recordingPending || capture.current || listening.current) return
     // The microphone should not hear a message being read aloud.
     readAloud.pause()
-    const path = dictationPath(recognizer, speech)
-    if (path === 'onDevice') return listen(recognizer!, false)
-    if (path === 'online') {
-      if (!onlineConsentGiven()) return setConsentOpen(true)
-      return listen(recognizer!, true)
-    }
+    const mine = attempt.current
+    // Tapped before the phone's recognizer was looked up: wait for it rather than pick the computer.
+    const device = recognizer ?? (await findDeviceRecognizer().catch(() => null))
+    if (!mounted.current || attempt.current !== mine) return
+    const path = dictationPath(device, speech)
+    if (path === 'onDevice') return listen(device!, false)
+    if (path === 'online') return void offerOnline(device)
     await startComputer()
+  }
+
+  /** Uses the phone's online recognizer, asking once first. False when the phone has none. */
+  const offerOnline = (device: DeviceRecognizer | null = recognizer): boolean => {
+    if (!device?.online) return false
+    if (onlineConsentGiven()) void listen(device, true)
+    else setConsentOpen(true)
+    return true
   }
 
   /** Throws away whatever is in progress: listening, recording, or waiting for text. */
@@ -352,7 +374,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         }
         modelKnown.set(speech, true)
       } catch (cause) {
-        if (mounted.current) setError(errorMessage(cause))
+        if (!mounted.current || attempt.current !== mine) return
+        if (computerCannotDictate(cause) && offerOnline()) return
+        setError(errorMessage(cause))
         return
       } finally {
         if (mounted.current) setRecordingPending(false)
@@ -409,7 +433,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       accept: () => {
         setConsentOpen(false)
         giveOnlineConsent()
-        if (recognizer) void listen(recognizer, true)
+        void findDeviceRecognizer().then((device) => { if (device?.online && mounted.current) void listen(device, true) }, () => undefined)
       },
       decline: () => setConsentOpen(false),
     },
