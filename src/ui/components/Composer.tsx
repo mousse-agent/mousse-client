@@ -13,6 +13,7 @@ import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
 import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
+import { nativePhotoSources, photoCancelled, pickPhotos, takePhoto } from '../lib/nativePhotos'
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
@@ -140,6 +141,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const camera = useRef<HTMLInputElement>(null)
   const photos = useRef<HTMLInputElement>(null)
   const [attaching, setAttaching] = useState(false)
+  const native = useMemo(nativePhotoSources, [])
   const finePointer = useFinePointer()
   const [focused, setFocused] = useState(false)
   const [foldMotion, setFoldMotion] = useState(false)
@@ -398,8 +400,22 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   function onPicked(input: HTMLInputElement) {
     const picked = [...(input.files ?? [])]
     input.value = ''
+    take(picked)
+  }
+
+  function take(picked: File[]) {
     if (fileOptions) addAnyFiles(picked)
     else void addFiles(picked)
+  }
+
+  /** In the app: the camera, or the iOS photo library, through the camera plugin rather than the system's chooser. */
+  function fromNative(source: 'camera' | 'library') {
+    setAttaching(false)
+    const room = fileOptions ? fileOptions.max - files.length : MAX_IMAGES - images.length
+    const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(Math.max(1, room))
+    picking.then(take, (error: unknown) => {
+      if (!photoCancelled(error)) setError(error instanceof Error ? error.message : 'The photo could not be read.')
+    })
   }
 
   function removeFile(id: string) {
@@ -618,8 +634,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       </form>
       <Sheet open={attaching} title="Attach" onClose={() => setAttaching(false)}>
         <div className="m-list">
-          {!finePointer && <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Camera" detail="Take a photo" onClick={() => choose(camera)} />}
-          <ListRow leading={<span className="m-row__icon"><Image /></span>} title="Photos" detail="Choose from your library" onClick={() => choose(photos)} />
+          {(native.camera || !finePointer) && <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Camera" detail="Take a photo" onClick={() => native.camera ? fromNative('camera') : choose(camera)} />}
+          <ListRow leading={<span className="m-row__icon"><Image /></span>} title="Photos" detail="Choose from your library" onClick={() => native.library ? fromNative('library') : choose(photos)} />
           {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
         </div>
       </Sheet>
