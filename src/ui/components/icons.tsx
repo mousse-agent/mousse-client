@@ -88,6 +88,9 @@ import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
 import BrowserIcon from '@hugeicons/core-free-icons/BrowserIcon'
 import CancelCircleIcon from '@hugeicons/core-free-icons/CancelCircleIcon'
 import CheckListIcon from '@hugeicons/core-free-icons/CheckListIcon'
+import Share08Icon from '@hugeicons/core-free-icons/Share08Icon'
+import TextSelectionIcon from '@hugeicons/core-free-icons/TextSelectionIcon'
+import CheckmarkSquare02Icon from '@hugeicons/core-free-icons/CheckmarkSquare02Icon'
 import CircleDotDashedIcon from '@hugeicons/core-free-icons/CircleDotDashedIcon'
 import CircleGaugeIcon from '@hugeicons/core-free-icons/CircleGaugeIcon'
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon'
@@ -233,3 +236,6 @@ export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
 export const Terminal = /* @__PURE__ */ createIcon('Terminal', ComputerTerminal01Icon)
+export const Share = /* @__PURE__ */ createIcon('Share', Share08Icon)
+export const TextSelect = /* @__PURE__ */ createIcon('TextSelect', TextSelectionIcon)
+export const SelectMessage = /* @__PURE__ */ createIcon('SelectMessage', CheckmarkSquare02Icon)
