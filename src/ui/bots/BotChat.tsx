@@ -50,6 +50,8 @@ import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
+import { AppletCard } from '../timeline/AppletCard'
+import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
@@ -286,6 +288,15 @@ interface MessageProps {
   onOpenThread?(threadId: string): void
 }
 
+/** Tells computers apart for the applet sources kept after a read: one tag per computer's bot methods. */
+const computerTags = new WeakMap<ComputerBots, number>()
+let nextComputerTag = 0
+function computerTag(bots: ComputerBots): number {
+  let tag = computerTags.get(bots)
+  if (tag === undefined) computerTags.set(bots, (tag = ++nextComputerTag))
+  return tag
+}
+
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
@@ -328,11 +339,12 @@ const Message = memo(function Message({
   const [stepsOpen, setStepsOpen] = useState(false)
   const cards = row.cards?.length ? row.cards : undefined
   const question = row.question
-  // Slice plain fallback text when cards or interactive question choices are drawn below.
+  const applets = row.applets?.length ? row.applets : undefined
+  // Slice plain fallback text when cards, applets or interactive question choices are drawn below.
   const message = useMemo(() => {
-    if ((!question && !cards) || row.plainFrom === undefined) return row
+    if ((!question && !cards && !applets) || row.plainFrom === undefined) return row
     return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd() }
-  }, [question, cards, row])
+  }, [question, cards, applets, row])
 
   const quoted = quote && message.replyTo
   const files = message.attachments ?? []
@@ -364,7 +376,7 @@ const Message = memo(function Message({
                 )}
               </div>
             )}
-            {!!files.length && <BotOtherFiles files={files} images={images} />}
+            {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
           </div>
         </div>
         {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
@@ -456,13 +468,25 @@ const Message = memo(function Message({
             onOpenAbout={onOpenAbout}
           />
         )}
+        {applets?.map((applet) => {
+          const sourceKey = [computerTag(bots), bot.id, applet.appletId, applet.revisionId, applet.sourceHash].join('|')
+          return (
+          <AppletCard
+            key={sourceKey}
+            sourceKey={sourceKey}
+            applet={{ appletId: applet.appletId, revisionId: applet.revisionId, title: applet.title.slice(0, 120) || 'Applet', description: applet.description.slice(0, 1000) }}
+            loadSource={bots.appletSource ? () => bots.appletSource!(bot.id, message.id, applet) : undefined}
+            unreadable="This applet could not be read on the phone. Open the chat on the computer to use it."
+          />
+          )
+        })}
         {openAsk && (
           <p className="bot-bubble-ask">
             <Shield size={14} aria-hidden />
             <span><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></span>
           </p>
         )}
-        {!!files.length && <BotOtherFiles files={files} images={images} />}
+        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         {stepsOpen && <BotSteps chips={steps} onOpenThread={onOpenThread} />}
         {steps.length > 0 && (
@@ -570,6 +594,8 @@ export interface BotChatProps {
 const BOT_COMPOSER_FILES: ComposerFiles = { max: MAX_BOT_FILES, refusal: botFileRefusal }
 
 /** Whether two sends carry the same files, so a send again after a failure is the same message. */
+const NO_PLANS: ReadonlySet<string> = new Set()
+
 const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.length && a.every((file, index) => file === b[index])
 
 /** The chat of one bot on its computer. `bot` follows the computer's lists. */
@@ -584,6 +610,13 @@ export function BotChat({
   onOpenThread,
   speech,
 }: BotChatProps) {
+  // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
+  const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
+  const appletActions = useMemo<TimelineActions>(
+    () => ({ busy: false, approvedPlans: NO_PLANS, addToDraft: (text) => setAddition((last) => ({ text, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true })) }),
+    [],
+  )
+  const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
   const [chat, setChat] = useState<ChatCache>()
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
@@ -981,6 +1014,7 @@ export function BotChat({
   return (
     <MarkdownImageRenderer.Provider value={renderBotImage}>
       <ShowQuotedContext.Provider value={show}>
+      <TimelineActionsContext.Provider value={appletActions}>
         <div className="m-thread bot-chat" style={style}>
           {find.open && (
             <div className="bot-find-bar" role="search" aria-label="Find in chat">
@@ -1166,7 +1200,7 @@ export function BotChat({
               active={working}
               placeholder={`Message ${bot.name}`}
               draftKey={`bot:${bot.id}`}
-              prefill={prefill}
+              prefill={composerPrefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}
               files={BOT_COMPOSER_FILES}
@@ -1176,6 +1210,7 @@ export function BotChat({
             />}
           </div>
         </div>
+      </TimelineActionsContext.Provider>
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
   )

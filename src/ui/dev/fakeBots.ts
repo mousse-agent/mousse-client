@@ -1,7 +1,11 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message.
+import { appletSourceHash } from '../../connection/applets'
+import type { AppletSubmission } from '../../connection/types'
 import type {
   BotActionRefusal,
+  BotAppletRef,
+  BotFile,
   BotAttachmentImage,
   BotChatMessage,
   BotChatPage,
@@ -33,6 +37,22 @@ function demoBotReply(text: string): string {
 /** A small picture: the photo the owner attached, and the chart in a reply. */
 const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAADRklEQVR42g3MsQquIBgA0Pucd2lpaWlpaWlpaWlpEa6CCCKFEUYI8UEJIogURtTQ69z/PMD58xc9CbpTFDN05igUyJfIVcjWyDRoaxF0aEVIE7QwpASaJJIKDRoJQNwg5hANiET0789f/CT4TnHM8JnjUGBfYldhW2PT4K3F0OEVYU3wwrASeJJYKjxoLABzg5nDNGAS8S+iT0LvlMaMnjkNBfUldRW1NTUN3VoKHV0R1YQujCpBJ0mlooOmAig3lDlKAyWR/iL+JPxOecz4mfNQcF9yV3Fbc9PwreXQ8RVxTfjCuBJ8klwqPmgugHPDmeM0cBL5L+qfpL/TPmb9mfeh6H3Zu6q3dW+afmt76PoV9Zr0C+uV6CfZS9UPuhfQc9Mz19PQk9j/ovFJxjsdYzae+RiK0Zejq0Zbj6YZt3aEblzRqMm4sFGJcZKjVOOgRwEjNyNzIw0jieMvmp9kvtM5ZvOZz6GYfTm7arb1bJp5a2fo5hXNmswLm5WYJzlLNQ96FjBzMzM30zCTOP8i/ST6TnXM9JnrUGhfaldpW2vT6K3V0OkVaU30wrQSepJaKj1oLUBzo5nTNGgS9S+CJ4E7hZjBmUMowJfgKrA1mAa2FqCDFYEmsDBQAiYJUsGgQQBwA8wBDUAi/KL9SfY73WO2n/keit2Xu6t2W++m2bd2h25f0a7JvrBdiX2Su1T7oHcBOzc7czsNO4n7L7JPYu/UxsyeuQ2F9aV1lbW1NY3dWgudXZHVxC7MKmEnaaWyg7YCLDeWOUuDJdH+Iv8k/k59zPyZ+1B4X3pXeVt70/it9dD5FXlN/MK8En6SXio/aC/Ac+OZ8zR4Ev0vOp7kuNMjZseZH6E4fHm46rD1YZpjaw/ojhUdmhwLO5Q4JnlIdQz6EHBwczB30HCQePyi60muO71idp35FYrLl5erLltfprm29oLuWtGlybWwS4lrkpdU16AvARc3F3MXDReJ1y96n+S90zdm75m/oXh9+brqtfVrmndrX+jeFb2avAt7lXgn+Ur1DvoV8HLzMvfS8JL4/qLvSb47/WL2nfkXis+Xn6s+W3+m+bb2g+5b0afJt7BPiW+Sn1TfoD8BHzcfcx8NH4nfv/9RPP8vpV9HpQAAAABJRU5ErkJggg=='
 
+/** The applet Juno's nightly report published: a small chart of test times. */
+export const DEMO_BOT_APPLET: AppletSubmission = {
+  schemaVersion: 1,
+  title: 'Nightly test times',
+  description: 'Minutes per platform, last night.',
+  html: '<ul id="bars"></ul>',
+  css: 'ul{list-style:none;margin:0;padding:16px;display:grid;gap:8px}li{display:grid;grid-template-columns:72px 1fr 48px;gap:8px;align-items:center;color:var(--text-primary)}span.bar{height:10px;border-radius:5px;background:var(--accent)}',
+  js: "const times={Linux:11,macOS:14,Windows:19};const list=document.getElementById('bars');for(const [name,minutes] of Object.entries(times)){const row=document.createElement('li');row.innerHTML='<span>'+name+'</span><span class=\"bar\" style=\"width:'+(minutes*5)+'%\"></span><span>'+minutes+' min</span>';list.appendChild(row)}",
+  stateVersion: 1,
+}
+const DEMO_APPLET_REF: BotAppletRef = { appletId: 'nightly-times', revisionId: 'rev-1', sourceHash: appletSourceHash(DEMO_BOT_APPLET), title: DEMO_BOT_APPLET.title, description: DEMO_BOT_APPLET.description }
+/** The demo files in the bots' files folders, by their places there. */
+const DEMO_FILES: Record<string, BotFile> = {
+  'inbox/statement.pdf': { mime: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4\n% Demo statement\n') },
+}
+
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
 interface FakeBot { bot: ListBot; messages: BotChatMessage[]; reminders: BotReminderItem[]; memory: BotMemoryItem[]; schedules: BotRunItem[]; permissions: BotPermissionItem[] }
@@ -61,7 +81,7 @@ function initialBots(): FakeBot[] {
       messages: [
         { seq: 1, id: 'm1', at: minutesAgo(60 * 24 * 3), author: 'bot', kind: 'text', text: "Hi! I'm **Pip**. Each morning at 8 I'll sort your inbox and tell you what needs you.", chips: [{ icon: 'name', text: 'Picked a name', highlight: 'Pip' }] },
         { seq: 2, id: 'm1b', at: minutesAgo(60 * 24 * 3 - 1), author: 'bot', kind: 'text', text: 'Tell me what matters most, and I’ll remember it.', chips: [] },
-        { seq: 3, id: 'm1c', at: minutesAgo(60 * 24 * 2), author: 'owner', kind: 'text', text: 'Here’s the receipt from the bank, keep an eye out for more like it.', chips: [], attachments: [{ name: 'receipt.png', mime: 'image/png', image: true }, { name: 'statement.pdf', mime: 'application/pdf' }] },
+        { seq: 3, id: 'm1c', at: minutesAgo(60 * 24 * 2), author: 'owner', kind: 'text', text: 'Here’s the receipt from the bank, keep an eye out for more like it.', chips: [], attachments: [{ name: 'receipt.png', mime: 'image/png', image: true }, { name: 'statement.pdf', mime: 'application/pdf', path: 'inbox/statement.pdf' }] },
         { seq: 4, id: 'm1d', at: minutesAgo(60 * 24 * 2 - 2), author: 'bot', kind: 'text', text: `Got it. This week so far:\n\n![Mail this week](data:image/png;base64,${PICTURE})\n\nMore on [the bank’s site](https://example.com/statements).`, chips: [{ icon: 'memory', text: 'Remembered', highlight: 'bank receipts' }] },
         { seq: 5, id: 'bm_rem_0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: 'Reminder: water the plants.', chips: [], reminder: { expiresAt: minutesAgo(-120) } },
         { seq: 6, id: 'm2', at: minutesAgo(15), author: 'owner', kind: 'text', text: 'Can you start today?', chips: [] },
@@ -90,7 +110,7 @@ function initialBots(): FakeBot[] {
       messages: [
         { seq: 1, id: 'r1', at: minutesAgo(5), author: 'owner', kind: 'text', text: 'Did the nightly pass?', chips: [] },
         { seq: 2, id: 'r2', at: minutesAgo(3), author: 'bot', kind: 'text', text: 'Checking the nightly now. I’ll tell you here when I know.', chips: [{ icon: 'think', text: 'Started work', highlight: 'Check tonight’s nightly' }] },
-        { seq: 3, id: 'r0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: '**Nightly 20261110 passed.** 2,814 tests, 0 failures. The Windows build took 4 minutes longer than usual.', chips: [{ icon: 'web', text: 'Read', highlight: 'github.com' }] },
+        { seq: 3, id: 'r0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: '**Nightly 20261110 passed.** 2,814 tests, 0 failures. The Windows build took 4 minutes longer than usual.\n\n_Applet: Nightly test times. It opens on the computer._', plainFrom: 105, applets: [DEMO_APPLET_REF], chips: [{ icon: 'web', text: 'Read', highlight: 'github.com' }] },
       ].sort((a, b) => a.at.localeCompare(b.at)).map((message, index) => ({ ...message, seq: index + 1 })) as BotChatMessage[],
     },
   ]
@@ -279,6 +299,19 @@ export class FakeBots implements ComputerBots {
     const message = this.find(botId).messages.find((candidate) => candidate.id === messageId)
     if (!message?.attachments?.[index]?.image) throw new Error('This picture is gone.')
     return { mimeType: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) }
+  }
+
+  async file(botId: string, path: string): Promise<BotFile> {
+    this.find(botId)
+    const file = DEMO_FILES[path]
+    if (!file) throw new Error('This file is gone.')
+    return file
+  }
+
+  async appletSource(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission> {
+    const message = this.find(botId).messages.find((candidate) => candidate.id === messageId)
+    if (!message?.applets?.some((known) => known.appletId === applet.appletId && known.revisionId === applet.revisionId)) throw new Error('This applet is gone.')
+    return DEMO_BOT_APPLET
   }
 
   async removeSchedule(botId: string, scheduleId: string): Promise<BotDetail> {
