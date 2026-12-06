@@ -150,8 +150,6 @@
 .m-voice__actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .m-voice__mute[aria-pressed='true'] { color: var(--danger); }
 .m-voice__notice { padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
-.m-voice__option { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 2px 4px; font-size: 12px; color: var(--text-secondary); }
-.m-voice__option input { margin: 0; accent-color: var(--accent); }
 .m-voice__error { display: flex; flex-direction: column; gap: 4px; padding: 4px; font-size: 13px; color: var(--danger); }
 .m-voice__error-actions { display: flex; gap: 14px; }
 .m-voice__error-actions button { border: 0; background: transparent; padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-primary); }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
-import { loadVoiceInterrupt, saveVoiceInterrupt } from '../lib/composerPrefs'
+import { interruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
 import { ClipPlayer, readAloud } from './readAloud'
 import { SpeechModelSheet } from './SpeechModelSheet'
@@ -34,7 +34,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
           speech,
           openMic: (onError) => openVoiceMic(speech, { onError }),
           createPlayer: (events) => new ClipPlayer(events),
-          interruptByVoice: loadVoiceInterrupt(),
+          interruptByVoice: interruptByVoice(),
         })
       : null,
     [speech],
@@ -42,6 +42,12 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
   const state = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.get ?? offState)
 
   useEffect(() => { controller?.update(conversation) })
+  // Interrupt by voice lives in Settings: a change there applies to a voice chat already running.
+  useEffect(() => {
+    if (!controller) return undefined
+    controller.setInterruptByVoice(interruptByVoice())
+    return subscribeVoicePrefs(() => controller.setInterruptByVoice(interruptByVoice()))
+  }, [controller])
   useEffect(() => () => controller?.exit(), [controller, conversationKey])
   // The microphone is let go when the app goes to the background.
   useEffect(() => {
@@ -173,19 +179,6 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
             </button>
           </div>
         </div>
-      )}
-      {state.phase !== 'error' && (
-        <label className="m-voice__option">
-          <input
-            type="checkbox"
-            checked={state.interruptByVoice}
-            onChange={(event) => {
-              controller.setInterruptByVoice(event.target.checked)
-              saveVoiceInterrupt(event.target.checked)
-            }}
-          />
-          <span>Interrupt by voice</span>
-        </label>
       )}
       {speech && state.chooser && (
         <SpeechModelSheet
