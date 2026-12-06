@@ -46,6 +46,9 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   /** Counts settings loads and model writes, so only the latest load ends the wait, and no read older than a write undoes it. */
   const loads = useRef(0)
   const writes = useRef(0)
+  /** The newest load whose model list, and whose thread read, are on screen: an older answer that ends later is dropped. */
+  const shownOptions = useRef(0)
+  const shownDetails = useRef(0)
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
   const [usage, setUsage] = useState<ContextUsage>()
   const [error, setError] = useState<string>()
@@ -74,9 +77,14 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
     const writesAt = writes.current
     const current = () => alive.current && scope.current === at
     markReady(false)
-    const options = composerOptions(session, threadId, fresh).then((value) => { if (current()) setOptions(value) })
+    const options = composerOptions(session, threadId, fresh).then((value) => {
+      if (!current() || load < shownOptions.current) return
+      shownOptions.current = load
+      setOptions(value)
+    })
     const details = session.getThread(threadId).then((value) => {
-      if (!current() || value.id !== threadId) return
+      if (!current() || value.id !== threadId || load < shownDetails.current) return
+      shownDetails.current = load
       setProjectId(value.projectId)
       // A model picked since this read started is newer than its answer.
       if (writes.current !== writesAt) return

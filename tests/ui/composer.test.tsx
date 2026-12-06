@@ -73,6 +73,28 @@ describe('composer controls', () => {
     await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
   })
 
+  it('keeps the newest sheet read when an older one ends later', async () => {
+    const { session } = await open()
+    const read = session().getThread.bind(session())
+    const held: Array<() => void> = []
+    vi.spyOn(session(), 'getThread').mockImplementation((id) => {
+      // Read now, answered later: what the thread was when this read began.
+      const answer = read(id)
+      return new Promise((resolve) => held.push(() => resolve(answer)))
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    await waitFor(() => expect(held).toHaveLength(1))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    await waitFor(() => expect(held).toHaveLength(2))
+    held[1]()
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    held[0]()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+  })
+
   it('keeps the sheet waiting for its own read, even when an earlier read of the thread ends later', async () => {
     const original = FakeSession.prototype.getThread
     const held: Array<() => void> = []
