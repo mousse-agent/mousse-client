@@ -64,8 +64,8 @@ describe('message selection', () => {
     // While selecting, a tap on a message selects it.
     fireEvent.click(row('u1'))
     expect(within(bar).getByText('2 selected')).toBeInTheDocument()
-    expect(row('u1')).toHaveAttribute('aria-selected', 'true')
-    expect(row('a1')).toHaveAttribute('aria-selected', 'false')
+    expect(row('u1')).toHaveClass('is-selected')
+    expect(row('a1')).not.toHaveClass('is-selected')
     // Reply and Select text are for one message.
     expect(within(bar).queryByRole('button', { name: 'Reply' })).not.toBeInTheDocument()
     expect(within(bar).queryByRole('button', { name: 'Select text' })).not.toBeInTheDocument()
@@ -91,19 +91,19 @@ describe('message selection', () => {
     vi.useFakeTimers()
     renderThread()
     const target = row('a1').querySelector('.m-tl-assistant__text')!
-    fireEvent.touchStart(target, { touches: [{ clientX: 50, clientY: 50 }] })
+    fireEvent.touchStart(target, { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
     act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
-    fireEvent.touchEnd(target, { touches: [] })
+    fireEvent.touchEnd(target, { touches: [], changedTouches: [{ identifier: 0 }] })
     fireEvent.click(target)
-    expect(row('a1')).toHaveAttribute('aria-selected', 'true')
+    expect(row('a1')).toHaveClass('is-selected')
     expect(screen.getByText('1 selected')).toBeInTheDocument()
   })
 
   it('a press that moves is a scroll, not a selection', () => {
     vi.useFakeTimers()
     renderThread()
-    fireEvent.touchStart(row('u1'), { touches: [{ clientX: 50, clientY: 50 }] })
-    fireEvent.touchMove(row('u1'), { touches: [{ clientX: 50, clientY: 90 }] })
+    fireEvent.touchStart(row('u1'), { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
+    fireEvent.touchMove(row('u1'), { touches: [{ identifier: 0, clientX: 50, clientY: 90 }] })
     act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
     expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
   })
@@ -115,16 +115,16 @@ describe('message selection', () => {
     try {
       renderThread()
       const composer = screen.getByRole('textbox', { name: 'Message' })
-      fireEvent.touchStart(row('a1'), { touches: [{ clientX: 20, clientY: 50 }] })
-      fireEvent.touchMove(row('a1'), { touches: [{ clientX: 60, clientY: 52 }] })
+      fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 40, clientY: 50 }] })
+      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 80, clientY: 52 }] })
       expect(row('a1')).toHaveClass('is-swiping')
-      fireEvent.touchMove(row('a1'), { touches: [{ clientX: 110, clientY: 52 }] })
-      fireEvent.touchEnd(row('a1'), { touches: [] })
+      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 130, clientY: 52 }] })
+      fireEvent.touchEnd(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(quotes).toEqual([{ target: composer, quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1' } }])
       // A short pull springs back without replying.
-      fireEvent.touchStart(row('u1'), { touches: [{ clientX: 20, clientY: 50 }] })
-      fireEvent.touchMove(row('u1'), { touches: [{ clientX: 50, clientY: 50 }] })
-      fireEvent.touchEnd(row('u1'), { touches: [] })
+      fireEvent.touchStart(row('u1'), { touches: [{ identifier: 0, clientX: 40, clientY: 50 }] })
+      fireEvent.touchMove(row('u1'), { touches: [{ identifier: 0, clientX: 70, clientY: 50 }] })
+      fireEvent.touchEnd(row('u1'), { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(quotes).toHaveLength(1)
       fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
       fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
@@ -156,5 +156,101 @@ describe('message selection', () => {
     fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
     fireEvent.click(screen.getByRole('button', { name: 'Share' }))
     await waitFor(() => expect(share).toHaveBeenCalledWith({ text: 'Done.\n\nThe relay retries now.' }))
+  })
+})
+
+describe('message selection: review fixes', () => {
+  const swipe = (element: Element, from: number, to: number) => {
+    fireEvent.touchStart(element, { touches: [{ identifier: 0, clientX: from, clientY: 50 }] })
+    fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: from + 30, clientY: 51 }] })
+    fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: to, clientY: 51 }] })
+  }
+  const listenQuotes = () => {
+    const quotes: unknown[] = []
+    const listen = (event: Event) => quotes.push((event as CustomEvent).detail)
+    window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
+    return { quotes, stop: () => window.removeEventListener(COMPOSER_QUOTE_EVENT, listen) }
+  }
+
+  it('a cancelled swipe past the reply distance springs back without replying', () => {
+    const { quotes, stop } = listenQuotes()
+    try {
+      renderThread()
+      swipe(row('a1'), 40, 140)
+      expect(row('a1')).toHaveClass('is-swiping')
+      fireEvent.touchCancel(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
+      expect(row('a1')).not.toHaveClass('is-swiping')
+      expect(quotes).toHaveLength(0)
+    } finally {
+      stop()
+    }
+  })
+
+  it('leaves a drag from the left edge to the system back gesture', () => {
+    const { quotes, stop } = listenQuotes()
+    try {
+      renderThread()
+      swipe(row('a1'), 10, 140)
+      expect(row('a1')).not.toHaveClass('is-swiping')
+      fireEvent.touchEnd(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
+      expect(quotes).toHaveLength(0)
+    } finally {
+      stop()
+    }
+  })
+
+  it('a second finger cancels the long press and the swipe', () => {
+    vi.useFakeTimers()
+    renderThread()
+    fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
+    fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 50, clientY: 50 }, { identifier: 1, clientX: 90, clientY: 80 }] })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+  })
+
+  it('keeps keyboard activation of another message’s controls while selecting', async () => {
+    renderThread()
+    fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
+    // A keyboard click (detail 0) on another row's Copy copies that message instead of selecting it.
+    fireEvent.click(within(row('u2')).getByRole('button', { name: 'Copy' }), { detail: 0 })
+    await waitFor(() => expect(written).toEqual(['Thanks']))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    // The named Select button still works from the keyboard, and rows carry no aria-selected.
+    fireEvent.click(within(row('u2')).getByRole('button', { name: 'Select message' }), { detail: 0 })
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+    expect(within(row('u2')).getByRole('button', { name: 'Deselect message' })).toHaveAttribute('aria-pressed', 'true')
+    expect(row('u2')).not.toHaveAttribute('aria-selected')
+  })
+
+  it('drops a selected message, and Select text, when the message goes or stops being selectable', () => {
+    const { rerender } = renderThread()
+    fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(within(row('u2')).getByRole('button', { name: 'Select message' }))
+    const later = items.filter((item) => item.id !== 'u2')
+    rerender(
+      <div data-quote-source="">
+        <Timeline items={later} display={idle} active={false} selectionKey="t1" />
+        <textarea className="m-composer__input" aria-label="Message" />
+      </div>,
+    )
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Select text' }))
+    expect(row('u1')).toHaveClass('is-picking')
+    rerender(
+      <div data-quote-source="">
+        <Timeline items={later.filter((item) => item.id !== 'u1')} display={idle} active={false} selectionKey="t1" />
+        <textarea className="m-composer__input" aria-label="Message" />
+      </div>,
+    )
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+  })
+
+  it('shows a visible notice when Share falls back to copying', async () => {
+    renderThread()
+    fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    await waitFor(() => expect(document.getElementById('m-notice-toast')).toHaveAttribute('data-shown'))
+    expect(document.getElementById('m-notice-toast')).toHaveTextContent('Sharing isn’t available here, so the text was copied')
+    expect(written).toEqual(['Done.\n\nThe relay retries now.'])
   })
 })

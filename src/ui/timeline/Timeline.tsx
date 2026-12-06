@@ -131,9 +131,9 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
   const foldable = useTallEnoughToFold(textRef, item.text)
   const folded = foldable && !expanded
   const images = item.images ?? []
-  const row = useMessageRow(item.id, !!item.text.trim() && !item.id.startsWith('pending:'))
+  const row = useMessageRow(item.id)
   return (
-    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} aria-selected={row['aria-selected']} data-testid="chat-item" data-role="user" data-item-id={item.id}>
+    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id}>
       <SwipeReplyMark />
       {images.length > 0 && (
         <div className="m-tl-user__images">
@@ -225,9 +225,9 @@ function ErrorBox({ title = 'Request failed', message }: { title?: string; messa
 const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: ChatItem; live: boolean }) {
   const streaming = item.status === 'streaming' && live
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
-  const row = useMessageRow(item.id, showActions)
+  const row = useMessageRow(item.id)
   return (
-    <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} aria-selected={row['aria-selected']} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
+    <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
       {item.parts ? (
         item.parts.map((part, index) =>
@@ -600,6 +600,16 @@ export interface TimelineProps {
   selectionKey?: string
 }
 
+/**
+ * Whether a timeline item can be selected, copied, shared and swiped: a sent message of yours with words, or a finished
+ * reply with words. One rule for the gestures, the Select buttons and the bar.
+ */
+export function selectableItem(item: ChatItem): boolean {
+  if (!item.text.trim()) return false
+  if (item.role === 'user') return !item.id.startsWith('pending:')
+  return item.role === 'assistant' && item.kind === 'message' && item.status !== 'streaming' && !item.incomplete
+}
+
 /** Puts a whole message in its conversation's composer as a reply quote (the swipe and the selection bar's Reply). */
 function quoteWholeMessage(id: string, text: string): void {
   const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
@@ -629,13 +639,14 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     [onApprovePlan, active, approvedPlans, onAddToDraft],
   )
   const images = useMemo(() => threadImages(items, safeHref), [items])
-  const selection = useMessageSelection(selectionKey)
+  const eligible = useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items])
+  const selection = useMessageSelection(selectionKey, eligible)
   const textOf = useCallback((id: string) => items.find((item) => item.id === id)?.text ?? '', [items])
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id)), [textOf])
-  const selectionContext = useMemo(() => ({ selection, reply: replyTo }), [selection, replyTo])
+  const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
   const picked = useMemo<SelectedMessage[]>(
-    () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
-    [items, selection],
+    () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
+    [items, selection, eligible],
   )
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')

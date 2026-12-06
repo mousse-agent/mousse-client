@@ -264,6 +264,19 @@ export function botMessageWords(message: BotChatMessage): string {
   return from ? from.message : message.text
 }
 
+/**
+ * The bot chat messages that can be selected, copied, shared and swiped: those shown as a message (not folded into a
+ * system line), already sent, with words; and the expired reviews shown under their line.
+ */
+export function selectableBotIds(rows: readonly BotChatRow[]): Set<string> {
+  const ids = new Set<string>()
+  for (const row of rows) {
+    const messages = row.kind === 'message' ? [row.message] : row.expiredReviews ?? []
+    for (const message of messages) if (botMessageWords(message).trim()) ids.add(message.id)
+  }
+  return ids
+}
+
 const senderName = (from: BotMessageFrom, sender: ListBot | undefined) => sender?.name ?? from.name
 
 interface MessageProps {
@@ -373,7 +386,7 @@ const Message = memo(function Message({
   }, [question, cards, applets, row])
 
   const quoted = quote && message.replyTo
-  const selectable = useMessageRow(row.id, !pending && !!onReply && !!botMessageWords(row).trim())
+  const selectable = useMessageRow(row.id)
   const files = message.attachments ?? []
   const skipImages = useMemo(() => galleryIndices(cards), [cards])
   const images = !pending && files.some((file, index) => isImageAttachment(file) && !skipImages.has(index))
@@ -384,7 +397,6 @@ const Message = memo(function Message({
         ref={selectable.ref}
         className={`bot-msg bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}${found ? ' is-found' : ''}${selectable.className}`}
         style={selectable.style}
-        aria-selected={selectable['aria-selected']}
         data-message-id={message.id}
         title={pending ? undefined : botFullTime(message.at)}
       >
@@ -443,7 +455,6 @@ const Message = memo(function Message({
       ref={selectable.ref}
       data-message-id={message.id}
       style={selectable.style ? { ...fromStyle, ...selectable.style } : fromStyle}
-      aria-selected={selectable['aria-selected']}
       title={botFullTime(message.at)}
     >
       <SwipeReplyMark />
@@ -1201,15 +1212,16 @@ export function BotChat({
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-chat .m-composer__input')?.focus())
   }, [])
   const show = useCallback((id: string) => { void showMessage(id) }, [showMessage])
-  const selection = useMessageSelection(bot.id)
+  const eligible = useMemo(() => selectableBotIds(rows), [rows])
+  const selection = useMessageSelection(bot.id, eligible)
   const replyById = useCallback((id: string) => {
     const message = messages.find((candidate) => candidate.id === id)
     if (message) reply(message)
   }, [messages, reply])
-  const selectionContext = useMemo(() => ({ selection, reply: replyById }), [selection, replyById])
+  const selectionContext = useMemo(() => ({ selection, eligible, reply: replyById }), [selection, eligible, replyById])
   const picked = useMemo<SelectedMessage[]>(
-    () => (selection.selecting ? messages.filter((message) => selection.ids.has(message.id)).map((message) => ({ id: message.id, text: botMessageWords(message) })) : []),
-    [messages, selection],
+    () => (selection.selecting ? messages.filter((message) => selection.ids.has(message.id) && eligible.has(message.id)).map((message) => ({ id: message.id, text: botMessageWords(message) })) : []),
+    [messages, selection, eligible],
   )
   const stop = useCallback(() => {
     void bots.stop(bot.id).catch((failure) => setError(errorText(failure)))

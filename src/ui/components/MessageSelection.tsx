@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from 'react-dom'
 import { Copy, Reply, SelectMessage, Share, TextSelect, X } from './icons'
 import { COMPOSER_QUOTE_EVENT } from '../lib/composerQuotes'
-import { announce, joinMessages, shareText } from '../lib/messageShare'
+import { joinMessages, shareText, showNotice } from '../lib/messageShare'
 import { copyText } from '../timeline/actions'
 import '../theme/selection.css'
 
@@ -17,6 +17,8 @@ const PRESS_SLOP = 10
 /** How far (px) to the right a message is pulled before letting go replies to it. */
 export const SWIPE_REPLY_DISTANCE = 64
 const SWIPE_MAX = 96
+/** A drag that starts this close (px) to the left edge belongs to the system's back gesture, not to a reply. */
+export const EDGE_ZONE = 24
 
 export interface MessageSelection {
   /** Selected message ids. */
@@ -31,14 +33,38 @@ export interface MessageSelection {
   endText(): void
 }
 
-/** The selection of one conversation. It starts over when `resetKey` changes (another thread or bot). */
-export function useMessageSelection(resetKey?: string): MessageSelection {
+/** Marks the page with the input last used, so text is held back from selection only while a finger drives the rows. */
+function useInputModality(): void {
+  useEffect(() => {
+    const root = document.documentElement
+    const onPointer = (event: PointerEvent) => { root.dataset.input = event.pointerType === 'touch' ? 'touch' : 'pointer' }
+    const onTouch = () => { root.dataset.input = 'touch' }
+    document.addEventListener('pointerdown', onPointer, true)
+    document.addEventListener('touchstart', onTouch, { capture: true, passive: true })
+    return () => {
+      document.removeEventListener('pointerdown', onPointer, true)
+      document.removeEventListener('touchstart', onTouch, true)
+    }
+  }, [])
+}
+
+/**
+ * The selection of one conversation, over the messages in `eligible` (the rows that can be selected now). It starts over
+ * when `resetKey` changes (another thread or bot), and drops any message that leaves `eligible` (removed, or turned
+ * into a line that cannot be selected).
+ */
+export function useMessageSelection(resetKey: string | undefined, eligible: ReadonlySet<string>): MessageSelection {
   const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set())
   const [textOf, setTextOf] = useState<string>()
+  useInputModality()
   useEffect(() => {
     setIds(new Set())
     setTextOf(undefined)
   }, [resetKey])
+  useEffect(() => {
+    setIds((current) => ([...current].every((id) => eligible.has(id)) ? current : new Set([...current].filter((id) => eligible.has(id)))))
+    setTextOf((current) => (current && eligible.has(current) ? current : undefined))
+  }, [eligible])
   const toggle = useCallback((id: string) => {
     setTextOf(undefined)
     setIds((current) => {
@@ -75,6 +101,8 @@ export function useMessageSelection(resetKey?: string): MessageSelection {
 
 interface RowContext {
   selection: MessageSelection
+  /** The messages that can be selected now: one rule for the gestures, the Select buttons and the bar. */
+  eligible: ReadonlySet<string>
   /** Replies to a whole message (the swipe). Missing where replying is not possible. */
   reply?: (id: string) => void
 }
@@ -96,15 +124,15 @@ export interface MessageRowProps {
   ref: RefCallback<HTMLElement>
   className: string
   style?: CSSProperties
-  'aria-selected'?: boolean
 }
 
 /**
  * Makes a message row selectable: a long press selects it, a tap toggles it while messages are selected, and a swipe
- * to the right replies. `enabled` false (a message still streaming or sending) leaves the row as it was.
+ * to the right replies. A row outside the conversation's eligible messages is left as it was.
  */
-export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
+export function useMessageRow(id: string): MessageRowProps {
   const context = useContext(MessageSelectionContext)
+  const enabled = !!context?.eligible.has(id)
   const [element, setElement] = useState<HTMLElement | null>(null)
   const [offset, setOffset] = useState(0)
   const active = !!context && enabled
@@ -118,7 +146,7 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
   useEffect(() => {
     if (!element || !active) return undefined
     let timer: ReturnType<typeof setTimeout> | undefined
-    let start: { x: number; y: number } | undefined
+    let start: { x: number; y: number; touch: number } | undefined
     let swiping = false
     let swipeAllowed = false
     let pulled = 0
@@ -127,10 +155,22 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
       if (timer) clearTimeout(timer)
       timer = undefined
     }
+    const reset = () => {
+      stopTimer()
+      swiping = false
+      start = undefined
+      pulled = 0
+      setOffset(0)
+    }
     const onStart = (event: TouchEvent) => {
-      if (latest.current.picking || event.touches.length !== 1) return
+      // A second finger is a pinch or a two-finger scroll: the press and the swipe are off.
+      if (event.touches.length !== 1) {
+        reset()
+        return
+      }
+      if (latest.current.picking) return
       const touch = event.touches[0]!
-      start = { x: touch.clientX, y: touch.clientY }
+      start = { x: touch.clientX, y: touch.clientY, touch: touch.identifier }
       swallowClick = false
       swiping = false
       pulled = 0
@@ -146,11 +186,19 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
         latest.current.context?.selection.toggle(latest.current.id)
       }, LONG_PRESS_MS)
       const current = latest.current.context
-      swipeAllowed = !!current?.reply && !current.selection.selecting && !scrollsSideways(target, element)
+      swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE && !scrollsSideways(target, element)
     }
     const onMove = (event: TouchEvent) => {
       if (!start) return
-      const touch = event.touches[0]!
+      if (event.touches.length !== 1) {
+        reset()
+        return
+      }
+      const touch = [...event.touches].find((candidate) => candidate.identifier === start!.touch)
+      if (!touch) {
+        reset()
+        return
+      }
       const dx = touch.clientX - start.x
       const dy = touch.clientY - start.y
       if (Math.abs(dx) > PRESS_SLOP || Math.abs(dy) > PRESS_SLOP) stopTimer()
@@ -165,18 +213,15 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
         setOffset(pulled)
       }
     }
-    const onEnd = () => {
-      stopTimer()
-      if (swiping) {
-        if (pulled >= SWIPE_REPLY_DISTANCE) {
-          navigator.vibrate?.(10)
-          latest.current.context?.reply?.(latest.current.id)
-        }
+    // Only the finger that started, lifting, completes a swipe; a cancelled touch (the system took it) just springs back.
+    const onEnd = (event: TouchEvent) => {
+      if (start && ![...event.changedTouches].some((touch) => touch.identifier === start!.touch)) return
+      const reply = swiping && pulled >= SWIPE_REPLY_DISTANCE
+      reset()
+      if (reply) {
+        navigator.vibrate?.(10)
+        latest.current.context?.reply?.(latest.current.id)
       }
-      swiping = false
-      start = undefined
-      pulled = 0
-      setOffset(0)
     }
     // While messages are selected a tap on a message selects it instead of doing what it would.
     const onClick = (event: MouseEvent) => {
@@ -188,6 +233,8 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
       }
       const current = latest.current.context
       if (!current?.selection.selecting) return
+      // A control activated from the keyboard or a screen reader (no pointer: detail 0) keeps its own action.
+      if (event.detail === 0 && (event.target as Element | null)?.closest?.('button, a, input, textarea, select, summary, [role="button"]')) return
       event.preventDefault()
       event.stopPropagation()
       current.selection.toggle(latest.current.id)
@@ -199,7 +246,7 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
     element.addEventListener('touchstart', onStart, { passive: true })
     element.addEventListener('touchmove', onMove, { passive: false })
     element.addEventListener('touchend', onEnd)
-    element.addEventListener('touchcancel', onEnd)
+    element.addEventListener('touchcancel', reset)
     element.addEventListener('click', onClick, true)
     element.addEventListener('contextmenu', onMenu)
     return () => {
@@ -207,7 +254,7 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
       element.removeEventListener('touchstart', onStart)
       element.removeEventListener('touchmove', onMove)
       element.removeEventListener('touchend', onEnd)
-      element.removeEventListener('touchcancel', onEnd)
+      element.removeEventListener('touchcancel', reset)
       element.removeEventListener('click', onClick, true)
       element.removeEventListener('contextmenu', onMenu)
     }
@@ -223,14 +270,13 @@ export function useMessageRow(id: string, enabled: boolean): MessageRowProps {
     ref: setElement,
     className: ` ${classes.join(' ')}`,
     ...(offset ? { style: { '--swipe': `${offset}px`, '--swipe-ready': offset >= SWIPE_REPLY_DISTANCE ? 1 : 0.4 } as CSSProperties } : {}),
-    ...(selection?.selecting ? { 'aria-selected': selected } : {}),
   }
 }
 
 /** The named Select action beside a message's Copy, for screen readers and keyboards (and anyone without a long press). */
 export function SelectMessageButton({ id, className = 'm-tl-action' }: { id: string; className?: string }) {
   const context = useContext(MessageSelectionContext)
-  if (!context) return null
+  if (!context?.eligible.has(id)) return null
   const selected = context.selection.ids.has(id)
   return (
     <button
@@ -311,7 +357,7 @@ export function MessageSelectionBar({ selection, picked, onReply }: MessageSelec
         aria-label="Copy"
         disabled={!words}
         onClick={() => {
-          void copyText(words).then((ok) => announce(ok ? (picked.length === 1 ? 'Message copied' : 'Messages copied') : 'Could not copy'))
+          void copyText(words).then((ok) => showNotice(ok ? (picked.length === 1 ? 'Message copied' : 'Messages copied') : 'Could not copy'))
           selection.clear()
         }}
       >
@@ -324,8 +370,8 @@ export function MessageSelectionBar({ selection, picked, onReply }: MessageSelec
         disabled={!words}
         onClick={() => {
           void shareText(words).then((outcome) => {
-            if (outcome === 'copied') announce('Sharing is not available here; copied instead')
-            else if (outcome === 'failed') announce('Could not share')
+            if (outcome === 'copied') showNotice('Sharing isn’t available here, so the text was copied')
+            else if (outcome === 'failed') showNotice('Could not share')
           })
           selection.clear()
         }}

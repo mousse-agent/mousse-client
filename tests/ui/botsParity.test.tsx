@@ -1114,3 +1114,17 @@ describe('BotChat message selection', () => {
     expect(screen.getByRole('status', { name: /Replying to Pip/ })).toBeInTheDocument()
   })
 })
+
+describe('BotChat selectable messages', () => {
+  it('counts shown messages and expired reviews with words, not system lines', async () => {
+    const { selectableBotIds } = await import('../../src/ui/bots/BotChat')
+    const review = stubMessage({ id: 'r1', text: 'Send the report' })
+    const ids = selectableBotIds([
+      { kind: 'message', message: stubMessage({ id: 'm1', text: 'Hi' }) },
+      { kind: 'message', message: stubMessage({ id: 'm2', text: '  ' }) },
+      { kind: 'system', id: 'm3', at: '2026-11-12T10:00:00.000Z', text: 'Expired · not sent', of: 'm3' },
+      { kind: 'system', id: 'g1', at: '2026-11-12T10:00:00.000Z', text: '1 expired', expiredReviews: [review] },
+    ])
+    expect([...ids]).toEqual(['m1', 'r1'])
+  })
+})
