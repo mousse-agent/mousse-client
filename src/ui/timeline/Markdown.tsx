@@ -9,6 +9,7 @@ import { Check, Copy, TextWrap } from './icons'
 import { MessageImage } from './ImageLightbox'
 import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink, WORD_CHAR } from '../lib/mousseLinks'
 import { MousseLinkChip } from '../links/MousseLinks'
+import { BoundedCache } from '../lib/boundedCache'
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
 
@@ -335,9 +336,65 @@ export interface MarkdownProps {
   className?: string
   /** The live reply: blocks that appear in it fade in (timeline.css). */
   streaming?: boolean
+  /**
+   * Draw a settled text over LONG_TEXT in part, with a button for the rest. Only where nothing
+   * searches the drawn text (a bot chat's Find in chat does), so a match is never hidden.
+   */
+  shorten?: boolean
 }
 
-export const Markdown = memo(function Markdown({ text, className = '', streaming }: MarkdownProps) {
-  const tokens = useMemo(() => md.lexer(prepare(text)), [text])
-  return <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>{blocks(tokens)}</div>
+/**
+ * Parsed texts kept across views, so reopening a thread or scrolling a reply back into view does not
+ * parse it again. Bounded by count and by text length (about 4 MB of UTF-16 text); a streaming reply
+ * changes every frame and is not kept.
+ */
+export const markdownTokens = new BoundedCache<string, Token[]>(300, 2_000_000, (text) => text.length)
+
+export function parseMarkdown(text: string, keep = true): Token[] {
+  const cached = markdownTokens.get(text)
+  if (cached) return cached
+  const tokens = md.lexer(prepare(text))
+  if (keep) markdownTokens.set(text, tokens)
+  return tokens
+}
+
+/** A settled text longer than this (characters) is drawn up to a paragraph break, with a button for the rest. */
+export const LONG_TEXT = 8_000
+
+/** The first part of a long text, ending at a paragraph break (or a line break) so a block is not cut in two. */
+export function shortenedText(text: string, limit = LONG_TEXT): string | undefined {
+  if (text.length <= limit) return undefined
+  const head = text.slice(0, limit)
+  const paragraph = head.lastIndexOf('\n\n')
+  const line = head.lastIndexOf('\n')
+  const cut = paragraph > limit / 2 ? paragraph : line > limit / 2 ? line : limit
+  let shown = text.slice(0, cut).trimEnd()
+  // An open code fence is closed, so the rest of the reply isn't drawn as code.
+  // It is closed with the marker that opened it (` or ~, at least as long).
+  let fence: string | undefined
+  for (const line of shown.split('\n')) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (!marker) continue
+    if (!fence) fence = marker
+    else if (marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length).trim()) fence = undefined
+  }
+  if (fence) shown += `\n${fence}`
+  return shown
+}
+
+export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten }: MarkdownProps) {
+  const [full, setFull] = useState(false)
+  const short = !shorten || streaming || full ? undefined : shortenedText(text)
+  const source = short ?? text
+  const tokens = useMemo(() => parseMarkdown(source, !streaming), [source, streaming])
+  return (
+    <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>
+      {blocks(tokens)}
+      {short !== undefined && (
+        <button type="button" className="m-md-more" onClick={() => setFull(true)}>
+          Show full message ({Math.ceil((text.length - short.length) / 1000)}k more characters)
+        </button>
+      )}
+    </div>
+  )
 })

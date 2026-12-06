@@ -44,6 +44,95 @@ function validLists(value: unknown): value is ComputerLists {
   )
 }
 
+/** What one computer's saved lists may hold: enough for the sidebar at a cold start, never the whole history. */
+export const SAVED_LISTS_LIMITS = { threads: 400, chats: 100, projects: 300, bots: 64, bytes: 512 * 1024 } as const
+
+const newestFirst = <T extends { updatedAt?: number }>(a: T, b: T) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+
+/** Threads open on screen now: saved first, with pinned ones, so a cold start shows them. */
+const openThreads = new Map<string, number>()
+
+/** Marks a thread as open until the returned function is called. */
+export function markThreadOpen(threadId: string): () => void {
+  openThreads.set(threadId, (openThreads.get(threadId) ?? 0) + 1)
+  return () => {
+    const count = (openThreads.get(threadId) ?? 1) - 1
+    if (count > 0) openThreads.set(threadId, count)
+    else openThreads.delete(threadId)
+  }
+}
+
+/**
+ * The lists as saved: open and pinned threads first, then started ones, then the most recently
+ * updated, within the count limits. Projects of the kept threads go first. While the text is over
+ * the size limit, the collection taking the most room is halved; open and pinned threads are trimmed
+ * only once nothing else is left, and at worst the lists are saved empty.
+ */
+export function encodeBoundedLists(
+  lists: ComputerLists,
+  limits: Record<keyof typeof SAVED_LISTS_LIMITS, number> = SAVED_LISTS_LIMITS,
+  open: ReadonlySet<string> | ReadonlyMap<string, unknown> = openThreads,
+): string {
+  const rank = (thread: ListThread) => (open.has(thread.id) ? 0 : thread.pinned ? 1 : thread.started ? 2 : 3)
+  const threads = [...lists.threads].sort((a, b) => rank(a) - rank(b) || newestFirst(a, b))
+  const kept = threads.filter((thread) => rank(thread) <= 1).length
+  const chats = [...lists.chats].sort(newestFirst)
+  const caps = { threads: limits.threads, chats: limits.chats, projects: limits.projects, bots: limits.bots }
+  for (;;) {
+    const saved = threads.slice(0, caps.threads)
+    const ids = new Set(saved.map((thread) => thread.id))
+    const used = new Set(saved.map((thread) => thread.projectId))
+    const parts = {
+      threads: saved,
+      chats: chats.slice(0, caps.chats),
+      projects: [...lists.projects].sort((a, b) => Number(used.has(b.id)) - Number(used.has(a.id))).slice(0, caps.projects),
+      bots: lists.bots.slice(0, caps.bots),
+    }
+    const status = Object.fromEntries(Object.entries(lists.status).filter(([id]) => ids.has(id)))
+    const text = JSON.stringify({ ...lists, ...parts, status })
+    // Counted in UTF-16 units, which is how localStorage measures its quota.
+    if (text.length <= limits.bytes) return text
+    // The room each collection takes beyond its protected rows (open and pinned threads).
+    const room = {
+      threads: JSON.stringify(saved.slice(Math.min(kept, saved.length))).length - 2,
+      chats: JSON.stringify(parts.chats).length - 2,
+      projects: JSON.stringify(parts.projects).length - 2,
+      bots: JSON.stringify(parts.bots).length - 2,
+    }
+    const largest = (Object.keys(room) as Array<keyof typeof room>).filter((key) => room[key] > 0).sort((x, y) => room[y] - room[x])[0]
+    if (largest === 'threads') caps.threads = Math.max(kept, Math.floor(saved.length / 2))
+    else if (largest) caps[largest] = Math.floor(parts[largest].length / 2)
+    else if (caps.threads > 0) caps.threads = Math.floor(Math.min(caps.threads, saved.length) / 2)
+    else return JSON.stringify({ ...lists, threads: [], chats: [], projects: [], bots: [], status: {} })
+  }
+}
+
+/** Stores with a save waiting for its timer. */
+const dirtyStores = new Set<{ flushSave(): void }>()
+let watchedDocument: Document | undefined
+let watchedWindow: Window | undefined
+let watchingPause = false
+
+/** Writes every waiting save at once. Called when the app is hidden, paused or its page is unloaded. */
+export function flushSavedLists(): void {
+  for (const store of [...dirtyStores]) store.flushSave()
+}
+
+function watchAppHidden(): void {
+  if (typeof document !== 'undefined' && watchedDocument !== document) {
+    const page = (watchedDocument = document)
+    page.addEventListener('visibilitychange', () => { if (page.visibilityState === 'hidden') flushSavedLists() })
+  }
+  if (typeof window !== 'undefined' && watchedWindow !== window) {
+    watchedWindow = window
+    window.addEventListener('pagehide', flushSavedLists)
+  }
+  if (watchingPause) return
+  watchingPause = true
+  // Android and iOS may stop a paused app without another event reaching the page.
+  void import('@capacitor/app').then(({ App }) => App.addListener('pause', flushSavedLists)).catch(() => undefined)
+}
+
 /** A cache in the webview's localStorage, which Capacitor keeps across app starts. Never throws. */
 export function storageListsCache(storage: Storage | undefined = safeLocalStorage()): ListsCache {
   return {
@@ -61,7 +150,7 @@ export function storageListsCache(storage: Storage | undefined = safeLocalStorag
     },
     write(accountId, nodeId, lists) {
       try {
-        storage?.setItem(keyOf(accountId, nodeId), JSON.stringify(lists))
+        storage?.setItem(keyOf(accountId, nodeId), encodeBoundedLists(lists))
       } catch {
         // Full or unavailable storage only costs the next cold start its instant lists.
       }
@@ -125,6 +214,8 @@ export const QUOTA_RETRY_MS = 60_000
  */
 export const QUIET_RECONNECT_MS = 30_000
 const SAVE_DELAY_MS = 500
+/** Routine saves are at least this far apart: a busy computer changes its lists every second. */
+export const SAVE_EVERY_MS = 5_000
 
 export interface ComputerStoreOptions {
   nodeId: string
@@ -148,6 +239,9 @@ export class ComputerStore {
   private attached?: { session: ComputerSession; stop: () => void }
   private retryTimer?: ReturnType<typeof setTimeout>
   private saveTimer?: ReturnType<typeof setTimeout>
+  private lastSaveAt = -Infinity
+  /** The latest lists from the computer: what is saved. */
+  private confirmed?: ComputerLists
   private attempts = 0
   private opening = 0
   /** An open started by `connect` has not settled yet. */
@@ -270,7 +364,8 @@ export class ComputerStore {
       lists: (lists) => {
         if (this.attached?.session !== session) return
         this.set({ lists, listsState: this.current.listsState === 'polling' ? 'polling' : 'live' })
-        this.save(lists)
+        this.confirmed = lists
+        this.save()
       },
       state: (state, error) => {
         if (this.attached?.session !== session) return
@@ -346,19 +441,31 @@ export class ComputerStore {
     }, delay)
   }
 
-  private save(lists: ComputerLists): void {
+  private save(): void {
     clearTimeout(this.saveTimer)
+    dirtyStores.add(this)
+    watchAppHidden()
+    const delay = Math.max(SAVE_DELAY_MS, this.lastSaveAt + SAVE_EVERY_MS - Date.now())
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined
-      this.options.cache.write(this.options.accountId, this.options.nodeId, lists)
-    }, SAVE_DELAY_MS)
+      this.writeNow()
+    }, delay)
   }
 
-  private flushSave(): void {
+  private writeNow(): void {
+    dirtyStores.delete(this)
+    // What the computer sent, never a change shown before it confirmed it (which it may refuse).
+    if (!this.confirmed) return
+    this.lastSaveAt = Date.now()
+    this.options.cache.write(this.options.accountId, this.options.nodeId, this.confirmed)
+  }
+
+  /** Writes a waiting save now; the app is going to the background and may be stopped there. */
+  flushSave(): void {
     if (this.saveTimer === undefined) return
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
-    if (this.current.lists) this.options.cache.write(this.options.accountId, this.options.nodeId, this.current.lists)
+    this.writeNow()
   }
 
   private set(patch: Partial<ComputerView>): void {
