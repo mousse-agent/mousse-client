@@ -217,7 +217,7 @@ describe('voice chat on the phone', () => {
     session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
 
     fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
-    expect(await screen.findByRole('status', { name: 'Voice chat: Listening' })).toBeInTheDocument()
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
     expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled()
 
@@ -246,22 +246,23 @@ describe('voice chat on the phone', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/Microphone access was denied/)
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('status', { name: 'Voice chat: Listening' })).toBeInTheDocument()
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
     const mute = screen.getByRole('button', { name: 'Mute' })
     fireEvent.click(mute)
     expect(mute).toHaveAttribute('aria-pressed', 'true')
-    expect(await screen.findByRole('status', { name: 'Voice chat: Muted' })).toBeInTheDocument()
+    expect(await screen.findByText('Voice chat: Muted')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
   })
 
   it('asks for a read aloud voice before it starts when the computer has none', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
     const session = await open('t-voice-chat-models')
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
     const sheet = await screen.findByRole('dialog', { name: 'Choose a read aloud voice' })
     fireEvent.click(await within(sheet).findByRole('radio', { name: /GPT-4o mini TTS/ }))
     fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and read' }))
-    expect(await screen.findByRole('status', { name: 'Voice chat: Listening' })).toBeInTheDocument()
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
     expect(session.speech.selections.readAloud).toMatchObject({ modelId: 'gpt-4o-mini-tts' })
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
   })

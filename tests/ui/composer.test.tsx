@@ -198,8 +198,9 @@ describe('composer controls', () => {
     expect(form).not.toHaveAttribute('data-folded')
     scrollTo(600)
     expect(form).toHaveAttribute('data-folded')
-    // Folded, it keeps its input line and the send button; the footer is out of reach.
-    expect(screen.getByRole('button', { name: 'Voice input' })).toBeInTheDocument()
+    // Folded, it keeps its input line and one action: voice chat in send's place, as the desktop's empty send slot.
+    expect(screen.getByRole('button', { name: 'Voice chat' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Model: / })).not.toBeInTheDocument()
 
     // Focus (or text) opens it at once.

@@ -3,7 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
-import { speakableEnd, VoiceModeController, type VoiceConversation, type VoicePlayer, type VoiceReply } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_CHARS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 
 describe('end of speech', () => {
@@ -53,35 +53,44 @@ describe('speakable text', () => {
   })
 })
 
-/** A microphone whose loudness the test sets; it records to the fake computer. */
+/** A microphone whose loudness the test sets; a take uploads to the fake computer once committed. */
 class FakeMic implements VoiceMic {
   level = 0
   muted = false
   closed = false
   takes = 0
   discards = 0
-  private upload: ReturnType<FakeComputerSpeech['startRecording']> | null = null
+  uploads = 0
+  failRecord = false
+  private take: { upload: ReturnType<FakeComputerSpeech['startRecording']> | null } | null = null
   readonly levels = null
   constructor(private readonly speech: FakeComputerSpeech) {}
   loudness() { return this.muted ? 0 : this.level }
-  get recording() { return this.upload !== null }
+  get recording() { return this.take !== null }
   record() {
-    if (this.upload) return
+    if (this.failRecord) throw Object.assign(new Error('recorder'), { name: 'NotSupportedError' })
+    if (this.take) return
     this.takes++
-    this.upload = this.speech.startRecording()
-    this.upload.add(new Uint8Array(100))
+    this.take = { upload: null }
+  }
+  commit() {
+    if (!this.take || this.take.upload) return
+    this.uploads++
+    this.take.upload = this.speech.startRecording()
+    this.take.upload.add(new Uint8Array(100))
   }
   async finish() {
-    const upload = this.upload
-    this.upload = null
+    this.commit()
+    const upload = this.take?.upload ?? null
+    this.take = null
     return upload ? { upload, mimeType: 'audio/webm' } : null
   }
   discard() {
-    if (this.upload) this.discards++
-    this.upload = null
+    if (this.take) this.discards++
+    this.take = null
   }
   setMuted(muted: boolean) { this.muted = muted }
-  close() { this.closed = true; this.upload = null }
+  close() { this.closed = true; this.take = null }
 }
 
 class FakePlayer implements VoicePlayer {
@@ -94,7 +103,9 @@ class FakePlayer implements VoicePlayer {
   stop() { this.stopped = true }
 }
 
-function setup(options: { interruptByVoice?: boolean; models?: boolean } = {}) {
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
   if (options.models !== false) {
     speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }
@@ -103,13 +114,19 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean } = {}) {
   const mic = new FakeMic(speech)
   const players: FakePlayer[] = []
   const sent: string[] = []
-  const conversation: VoiceConversation & { replies: VoiceReply[] } = {
+  let voice!: VoiceModeController
+  const conversation: VoiceConversation & { messages: VoiceMessage[] } = {
     working: false,
-    replies: [{ id: 'old', text: 'An earlier reply.' }],
-    send: vi.fn(async (text: string) => { sent.push(text); return true }),
+    messages: [{ id: 'old-q', text: 'Earlier question', mine: true }, { id: 'old', text: 'An earlier reply.' }],
+    send: vi.fn(async (text: string) => {
+      sent.push(text)
+      // The computer takes the message: it shows in the conversation, as the thread's own row.
+      if (options.admit !== false) change({ messages: [...conversation.messages, { id: `u${sent.length}`, text, mine: true }] })
+      return true
+    }),
     stop: vi.fn(),
   }
-  const voice = new VoiceModeController({
+  voice = new VoiceModeController({
     speech,
     openMic: async () => mic,
     createPlayer: (events) => { const player = new FakePlayer(events); players.push(player); return player },
@@ -117,14 +134,23 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean } = {}) {
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
     settleMs: 10,
+    emptyGraceMs: 500,
+    replyTimeoutMs: 60,
     interruptByVoice: options.interruptByVoice ?? false,
   })
   voice.update(conversation)
-  const change = (next: Partial<VoiceConversation>) => {
+  function change(next: Partial<VoiceConversation>) {
     Object.assign(conversation, next)
     voice.update({ ...conversation })
   }
-  return { speech, mic, players, sent, conversation, voice, change }
+  /** Sets the text of reply `id`, adding it at the end when new. */
+  const reply = (id: string, text: string, working?: boolean) => {
+    const messages = conversation.messages.some((message) => message.id === id)
+      ? conversation.messages.map((message) => (message.id === id ? { ...message, text } : message))
+      : [...conversation.messages, { id, text }]
+    change({ messages, ...(working === undefined ? {} : { working }) })
+  }
+  return { speech, mic, players, sent, conversation, voice, change, reply }
 }
 
 async function speakTurn(ctx: ReturnType<typeof setup>) {
@@ -140,16 +166,19 @@ describe('voice chat', () => {
     await ctx.voice.start()
     expect(ctx.voice.get().phase).toBe('listening')
     expect(ctx.mic.takes).toBe(1)
+    // Silence stays on the phone: nothing goes to the computer before speech is heard.
+    expect(ctx.mic.uploads).toBe(0)
 
     await speakTurn(ctx)
+    expect(ctx.mic.uploads).toBe(1)
     expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
     expect(ctx.voice.get().said).toBe(FAKE_TRANSCRIPT)
 
     // The reply streams: a finished paragraph is read while the rest is written; the earlier reply never is.
-    ctx.change({ working: true, replies: [...ctx.conversation.replies, { id: 'r1', text: 'Sure.\n\nFirst I will' }] })
+    ctx.reply('r1', 'Sure.\n\nFirst I will', true)
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Sure.']))
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
-    ctx.change({ replies: [ctx.conversation.replies[0], { id: 'r1', text: 'Sure.\n\nFirst I will check the file.' }] })
+    ctx.reply('r1', 'Sure.\n\nFirst I will check the file.')
     expect(ctx.players[0].ended).toBe(false)
     ctx.change({ working: false })
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Sure.', 'First I will check the file.']))
@@ -167,26 +196,54 @@ describe('voice chat', () => {
     const ctx = setup()
     await ctx.voice.start()
     await speakTurn(ctx)
-    ctx.change({ working: true, replies: [...ctx.conversation.replies, { id: 'r1', text: 'Let me look.' }] })
-    ctx.change({ replies: [...ctx.conversation.replies, { id: 'r2', text: 'Found it' }] })
+    ctx.reply('r1', 'Let me look.', true)
+    ctx.reply('r2', 'Found it')
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Let me look.']))
-    ctx.change({ working: false, replies: [...ctx.conversation.replies.slice(0, 2), { id: 'r2', text: 'Found it: the token expired.' }] })
+    ctx.reply('r2', 'Found it: the token expired.', false)
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Let me look.', 'Found it: the token expired.']))
+  })
+
+  it('reads only the replies to its own message, not an earlier turn it was queued behind or older history', async () => {
+    const ctx = setup({ admit: false })
+    await ctx.voice.start()
+    // Another turn is running when the spoken message goes out: the message waits in the queue.
+    ctx.change({ working: true })
+    await speakTurn(ctx)
+    ctx.reply('other', 'The earlier turn finishes.', false)
+    // An older page of history loads in front as well.
+    ctx.change({ messages: [{ id: 'older', text: 'A much older reply.' }, ...ctx.conversation.messages] })
+    await pause(40)
+    expect(ctx.speech.spoken).toEqual([])
+    expect(ctx.voice.get().phase).toBe('thinking')
+
+    // Now the queued message runs and gets its reply.
+    ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'mine', text: FAKE_TRANSCRIPT, mine: true }] })
+    ctx.reply('r1', 'Here is the answer.', false)
+    await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is the answer.']))
+  })
+
+  it('splits a long reply into pieces the computer can read', async () => {
+    expect(splitSpeech('One. Two. Three.', 10)).toEqual(['One. Two.', 'Three.'])
+    const long = `${'word '.repeat(1500)}end.`
+    const pieces = splitSpeech(long)
+    expect(pieces.length).toBeGreaterThan(1)
+    expect(pieces.every((piece) => piece.length <= MAX_PIECE_CHARS)).toBe(true)
+    expect(pieces.join(' ')).toBe(long.trim().replace(/\s+/g, ' '))
   })
 
   it('stops the voice on tap while the reply goes on, and Stop reply stops the reply too', async () => {
     const ctx = setup()
     await ctx.voice.start()
     await speakTurn(ctx)
-    ctx.change({ working: true, replies: [...ctx.conversation.replies, { id: 'r1', text: 'One.\n\nTwo' }] })
+    ctx.reply('r1', 'One.\n\nTwo', true)
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
     ctx.voice.interrupt()
     expect(ctx.voice.get().phase).toBe('listening')
     expect(ctx.players[0].stopped).toBe(true)
     expect(ctx.conversation.stop).not.toHaveBeenCalled()
     // The rest of that reply is no longer read.
-    ctx.change({ working: false, replies: [ctx.conversation.replies[0], { id: 'r1', text: 'One.\n\nTwo and three.' }] })
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    ctx.reply('r1', 'One.\n\nTwo and three.', false)
+    await pause(30)
     expect(ctx.speech.spoken).toEqual(['One.'])
 
     await speakTurn(ctx)
@@ -196,19 +253,23 @@ describe('voice chat', () => {
     expect(ctx.voice.get().phase).toBe('listening')
   })
 
-  it('cuts a reply short when the person speaks over it, only with interrupt by voice on', async () => {
+  it('cuts a reply short when the person speaks over it, only with interrupt by voice on, and keeps that speech as a turn', async () => {
     const ctx = setup()
     await ctx.voice.start()
     await speakTurn(ctx)
-    ctx.change({ working: true, replies: [...ctx.conversation.replies, { id: 'r1', text: 'One.\n\nTwo' }] })
+    ctx.reply('r1', 'One.\n\nTwo', true)
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
     ctx.mic.level = 0.9
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await pause(20)
     expect(ctx.voice.get().phase).toBe('speaking')
 
     ctx.voice.setInterruptByVoice(true)
-    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    await waitFor(() => expect(ctx.voice.get().phase).not.toBe('speaking'))
     expect(ctx.players[0].stopped).toBe(true)
+    // The speech that cut in already counts: a short "wait" is sent once the person pauses.
+    expect(ctx.voice.get().heard).toBe(true)
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.sent).toHaveLength(2))
   })
 
   it('throws away the turn being spoken on mute, and listens afresh on unmute', async () => {
@@ -220,7 +281,7 @@ describe('voice chat', () => {
     expect(ctx.voice.get()).toMatchObject({ muted: true, heard: false, phase: 'listening' })
     expect(ctx.mic.muted).toBe(true)
     expect(ctx.mic.discards).toBe(1)
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await pause(40)
     expect(ctx.sent).toEqual([])
     ctx.voice.toggleMute()
     expect(ctx.mic.takes).toBe(2)
@@ -238,7 +299,7 @@ describe('voice chat', () => {
     expect(ctx.mic.takes).toBe(0)
   })
 
-  it('explains a denied microphone', async () => {
+  it('explains a denied microphone, and stops cleanly when the recorder fails', async () => {
     const ctx = setup()
     const voice = new VoiceModeController({
       speech: ctx.speech,
@@ -248,18 +309,28 @@ describe('voice chat', () => {
     await voice.start()
     expect(voice.get().phase).toBe('error')
     expect(voice.get().error).toMatch(/Microphone access was denied/)
+
+    ctx.mic.failRecord = true
+    await ctx.voice.start()
+    expect(ctx.voice.get().phase).toBe('error')
+    expect(ctx.mic.closed).toBe(true)
   })
 
-  it('listens again with a note when nothing was recognized or the message could not be sent', async () => {
+  it('listens again with a note when the message could not be sent or never shows', async () => {
     const ctx = setup()
     ctx.conversation.send = vi.fn(async () => false)
     ctx.voice.update(ctx.conversation)
     await ctx.voice.start()
-    ctx.mic.level = 0.9
-    await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
-    ctx.mic.level = 0
+    await speakTurn(ctx).catch(() => undefined)
     await waitFor(() => expect(ctx.voice.get().notice).toBe('The message could not be sent.'))
     expect(ctx.voice.get().phase).toBe('listening')
     ctx.voice.exit()
+
+    const quiet = setup({ admit: false })
+    await quiet.voice.start()
+    await speakTurn(quiet)
+    await waitFor(() => expect(quiet.voice.get().notice).toBe('No reply came back.'))
+    expect(quiet.voice.get().phase).toBe('listening')
+    quiet.voice.exit()
   })
 })
