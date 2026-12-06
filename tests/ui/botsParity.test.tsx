@@ -1128,3 +1128,21 @@ describe('BotChat selectable messages', () => {
     expect([...ids]).toEqual(['m1', 'r1'])
   })
 })
+
+describe('BotChat keyboard selection', () => {
+  it('offers Select message for a question whose shown words are all in its choices', async () => {
+    const pip = stubBot({ id: 'bot_pip', name: 'Pip' })
+    const asking = stubMessage({
+      seq: 1,
+      id: 'q-msg',
+      text: 'Which flat?\n1. Flat A\n2. Flat B',
+      plainFrom: 0,
+      question: { questionId: 'q1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: false, status: 'open' },
+    })
+    const { container } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages: [asking] })) })} />)
+    await screen.findByRole('button', { name: 'Flat A' })
+    const article = container.querySelector<HTMLElement>('article[data-message-id="q-msg"]')!
+    fireEvent.click(within(article).getByRole('button', { name: 'Select message' }), { detail: 0 })
+    expect(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByText('1 selected')).toBeInTheDocument()
+  })
+})

@@ -407,7 +407,7 @@ const Message = memo(function Message({
             <span className="bot-msg__tools">
               {message.text && <CopyTextButton text={message.text} />}
               <ReplyButton onReply={() => onReply(row)} />
-              {message.text && <SelectMessageButton id={row.id} className="bot-reply-button" />}
+              <SelectMessageButton id={row.id} className="bot-reply-button" />
             </span>
           )}
           <div className="bot-you-content">
@@ -471,7 +471,7 @@ const Message = memo(function Message({
                 {copySource && <CopyTextButton text={copySource} />}
                 {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
                 {onReply && <ReplyButton onReply={() => onReply(row)} />}
-                {copySource && <SelectMessageButton id={row.id} className="bot-reply-button" />}
+                <SelectMessageButton id={row.id} className="bot-reply-button" />
               </span>
             )}
           </div>
@@ -484,7 +484,7 @@ const Message = memo(function Message({
                 {copySource && <CopyTextButton text={copySource} />}
                 {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
                 {onReply && <ReplyButton onReply={() => onReply(row)} />}
-                {copySource && <SelectMessageButton id={row.id} className="bot-reply-button" />}
+                <SelectMessageButton id={row.id} className="bot-reply-button" />
               </span>
             )}
           </div>
