@@ -136,7 +136,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
   }, [])
 
   return (
-    <SpeechProvider speech={session.speech}>
+    <SpeechProvider speech={session.speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
     <div className="m-thread m-thread--timeline">
       <div

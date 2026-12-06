@@ -22,6 +22,8 @@ interface PendingRead {
 }
 
 interface ReadAloudState {
+  /** Voice chat is on: read aloud is unavailable until it ends. */
+  blocked: boolean
   activeKey: string | null
   status: ReadAloudStatus
   /** The start of the message being read, for the bar. */
@@ -83,7 +85,7 @@ export class ClipPlayer implements Playback {
     const current = this.current
     if (!current) return this.next()
     const audio = current.audio
-    audio.play().catch((error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) })
+    audio.play().then(() => { if (this.current?.audio === audio && !this.paused) this.events.playing() }).catch((error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) })
   }
 
   stop(): void {
@@ -105,7 +107,8 @@ export class ClipPlayer implements Playback {
 
   private next(): void {
     this.release()
-    if (this.stopped) return
+    // While paused the next clip waits in the queue; resume() starts it.
+    if (this.stopped || this.paused) return
     const clip = this.queue.shift()
     if (!clip) {
       if (this.finished) this.events.done()
@@ -119,9 +122,15 @@ export class ClipPlayer implements Playback {
     audio.onended = () => this.next()
     audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
     Promise.resolve()
-      .then(() => audio.play())
+      // Paused before this clip's play ran: it starts on resume instead.
+      .then(() => (this.current?.audio === audio && !this.paused ? audio.play() : undefined))
       .then(
-        () => { if (this.current?.audio === audio) this.events.playing() },
+        () => {
+          if (this.current?.audio !== audio) return
+          // Paused while play() was settling: hold it there.
+          if (this.paused) audio.pause()
+          else this.events.playing()
+        },
         (error: unknown) => { if (this.current?.audio === audio) this.fail(asError(error)) },
       )
   }
@@ -209,7 +218,7 @@ export class DevicePlayer implements Playback {
 }
 
 class ReadAloudStore {
-  private state: ReadAloudState = { activeKey: null, status: 'idle', excerpt: '', error: null, chooser: null }
+  private state: ReadAloudState = { blocked: false, activeKey: null, status: 'idle', excerpt: '', error: null, chooser: null }
   private readonly listeners = new Set<() => void>()
   private session: { id: number; controller: AbortController; player: Playback } | null = null
   private lastId = 0
@@ -241,6 +250,7 @@ class ReadAloudStore {
    * phone's own voice reads it.
    */
   toggle(speech: ComputerSpeech | undefined, key: string, text: string): void {
+    if (this.state.blocked) return
     if (this.state.activeKey === key && this.state.status !== 'idle') {
       this.stop()
       return
@@ -269,13 +279,22 @@ class ReadAloudStore {
     if (this.state.activeKey !== null || this.state.status !== 'idle') this.set({ activeKey: null, status: 'idle', excerpt: '' })
   }
 
+  /** Voice chat started or ended: while it runs nothing is read aloud, and the buttons hide. */
+  setBlocked = (blocked: boolean): void => {
+    if (blocked) {
+      this.stop()
+      if (this.state.chooser) this.set({ chooser: null })
+    }
+    if (this.state.blocked !== blocked) this.set({ blocked })
+  }
+
   closeChooser = (): void => this.set({ chooser: null })
 
   /** A model was chosen: read the message that asked for it. */
   chosen = (): void => {
     const pending = this.state.chooser
     this.set({ chooser: null })
-    if (pending) this.start(pending)
+    if (pending && !this.state.blocked) this.start(pending)
   }
 
   /** Begins a read; its player's events reach the store only while it is the current read. */
@@ -350,11 +369,12 @@ export function useComputerSpeech(): ComputerSpeech | undefined {
 
 /**
  * Gives a thread's messages the computer's read aloud, and hosts its first-use chooser. Leaving
- * the thread stops reading; leaving the app pauses it.
+ * or changing the thread stops reading; leaving the app pauses it.
  */
-export function SpeechProvider({ speech, children }: { speech?: ComputerSpeech; children: ReactNode }) {
+export function SpeechProvider({ speech, scope, children }: { speech?: ComputerSpeech; scope?: string; children: ReactNode }) {
   const state = useReadAloud()
-  useEffect(() => () => readAloud.stop(), [speech])
+  // A new thread (the wide layout keeps this mounted) or computer stops the message being read.
+  useEffect(() => () => readAloud.stop(), [speech, scope])
   useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'hidden') readAloud.pause() }
     document.addEventListener('visibilitychange', onVisibility)
@@ -385,7 +405,7 @@ export function SpeechProvider({ speech, children }: { speech?: ComputerSpeech; 
 export function ReadAloudButton({ speechKey, text, toolbar = false }: { speechKey: string; text: string; toolbar?: boolean }) {
   const speech = useContext(SpeechContext)
   const state = useReadAloud()
-  if (!speech && !canSpeakOnDevice()) return null
+  if (state.blocked || (!speech && !canSpeakOnDevice())) return null
   const status = state.activeKey === speechKey ? state.status : 'idle'
   const error = state.error?.key === speechKey ? state.error.message : null
   const active = status !== 'idle'
