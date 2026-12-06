@@ -1,7 +1,7 @@
 // Questions and approvals the computer is waiting on, answered like the desktop's
 // ComposerQuestionModal: one question at a time, options as A/B/C choices, a typed answer,
 // Back / Next / Submit, and dismiss. Answers use option ids, or the typed text.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PendingQuestion, PendingQuestions, QuestionAnswers } from '../../connection/types'
 import { Check, MessageQuestion, X } from './icons'
 import { Spinner } from './ToolCards'
@@ -31,6 +31,13 @@ export function resolveAnswers(questions: PendingQuestion[], answers: QuestionAn
   return out
 }
 
+/** An approval's first line says what it asks; the rest is what it would run, shown apart as code. */
+export function approvalParts(prompt: string): { title: string; detail?: string } {
+  const [title = '', ...rest] = prompt.trim().split('\n')
+  const detail = rest.join('\n').trim()
+  return { title, ...(detail ? { detail } : {}) }
+}
+
 const letter = (index: number) => String.fromCharCode(65 + (index % 26))
 
 export interface QuestionPromptProps {
@@ -45,6 +52,8 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
   const [answers, setAnswers] = useState<QuestionAnswers>(() => initial(pending.questions))
   const [customs, setCustoms] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
+  /** Set at once on a tap, before `busy` draws, so a quick second tap sends nothing. */
+  const sending = useRef(false)
 
   useEffect(() => {
     setStep(0)
@@ -60,11 +69,13 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
   const canAnswer = !!onAnswer
 
   const submit = async (values: QuestionAnswers) => {
-    if (!onAnswer) return
+    if (!onAnswer || sending.current) return
+    sending.current = true
     setBusy(true)
     try {
       await onAnswer(pending.requestId, values)
     } finally {
+      sending.current = false
       setBusy(false)
     }
   }
@@ -113,14 +124,19 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
           </button>
         )}
       </header>
-      <p className="m-tl-question__prompt">{question.prompt}</p>
       {isApproval ? (
+        <ApprovalPrompt prompt={question.prompt} />
+      ) : (
+        <p className="m-tl-question__prompt">{question.prompt}</p>
+      )}
+      {isApproval ? (
+        // Equal, neutral choices in the computer's order, none suggested: an approval is read, then decided.
         <div className="m-tl-question__approval">
           {question.options.map((option) => (
             <button
               key={option.id}
               type="button"
-              className={`m-tl-question__decide${/approve|allow|yes|accept/i.test(option.id + option.label) ? ' m-tl-question__decide--primary' : ''}`}
+              className="m-tl-question__decide"
               disabled={!canAnswer || busy}
               onClick={() => void submit({ [question.id]: option.id })}
             >
@@ -182,5 +198,15 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
       )}
       {!canAnswer && <p className="m-tl-question__note">Answer this on the computer.</p>}
     </section>
+  )
+}
+
+function ApprovalPrompt({ prompt }: { prompt: string }) {
+  const { title, detail } = approvalParts(prompt)
+  return (
+    <>
+      <p className="m-tl-question__prompt">{title}</p>
+      {detail && <pre className="m-tl-question__detail" aria-label="Details">{detail}</pre>}
+    </>
   )
 }
