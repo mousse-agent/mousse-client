@@ -168,9 +168,10 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  const load = useCallback(async () => {
+  /** Reads the terminals again; `keepError` keeps a refusal just shown (a close the computer refused). */
+  const load = useCallback(async (keepError = false) => {
     if (!terminals) return
-    setError(undefined)
+    if (!keepError) setError(undefined)
     try {
       const listed = await terminals.list(threadId)
       setRows(listed)
@@ -200,12 +201,14 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
   const close = async (row: TerminalRow) => {
     if (!terminals) return
     setError(undefined)
+    let refused = false
     try {
       await terminals.kill(threadId, row.id)
     } catch (failure) {
+      refused = true
       setError(terminalMessage(failure))
     }
-    await load()
+    await load(refused)
   }
 
   const active = rows?.find((entry) => entry.id === selected)
