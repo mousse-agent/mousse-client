@@ -9,10 +9,11 @@ import {
   type CachedBotChat,
 } from '../../src/connection/botChatCache'
 import type { BotChatMessage, ListBot } from '../../src/connection/bots'
-import type { ComputerLists } from '../../src/connection/types'
-import { PREFETCH_BOT_AGAIN_MS, RealComputerSession } from '../../src/connection/computerSession'
+import { BotGoneError, BotsNotSharedError, plainBotError, type ComputerBots } from '../../src/connection/bots'
+import type { ComputerLists, ListsState } from '../../src/connection/types'
+import { BotReadAhead, PREFETCH_BOT_AGAIN_MS } from '../../src/connection/botReadAhead'
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
-import type { SessionLink } from '../../src/net/session'
+import { utf8 } from '../../src/net/bytes'
 import { until } from './helpers'
 
 const msg = (seq: number, text = `m${seq}`): BotChatMessage => ({ seq, id: `m${seq}`, at: new Date(seq * 1000).toISOString(), author: 'bot', kind: 'text', text, chips: [] }) as unknown as BotChatMessage
@@ -83,57 +84,130 @@ describe('saved bot chats', () => {
   })
 })
 
+describe('saved bot chats stay in step with the computer', () => {
+  it('measures sizes in UTF-8 bytes', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    cache.scope('acct', 'studio').write('bot1', entry([1], { messages: [msg(1, 'héllo 🙂 ünïcode')] }))
+    await cache.settle()
+    const [text] = [...backend.data.values()]
+    expect((await cache.usage()).bytes).toBe(utf8(text!).length)
+    expect(utf8(text!).length).toBeGreaterThan(text!.length)
+  })
+
+  it('a read that started before a removal or clear brings nothing back', async () => {
+    const backend = memoryThreadCacheBackend()
+    const seed = botChatCache(backend)
+    seed.scope('acct', 'studio').write('bot1', entry([1]))
+    seed.scope('acct', 'studio').write('bot2', entry([1]))
+    await seed.settle()
+    let cache = botChatCache(backend)
+    let scope = cache.scope('acct', 'studio')
+    let reading = scope.read('bot1')
+    scope.remove('bot1')
+    expect(await reading).toBeUndefined()
+    expect(scope.peek('bot1')).toBeUndefined()
+
+    cache = botChatCache(backend)
+    scope = cache.scope('acct', 'studio')
+    reading = scope.read('bot2')
+    void scope.clear()
+    expect(await reading).toBeUndefined()
+    await cache.settle()
+    expect((await cache.usage()).threads).toBe(0)
+  })
+
+  it('a write removed before it reaches storage is never stored', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = botChatCache(backend)
+    const scope = cache.scope('acct', 'studio')
+    scope.write('bot1', entry([1]))
+    scope.remove('bot1')
+    await cache.settle()
+    expect(backend.data.size).toBe(0)
+  })
+
+  it('a chat cleared on the computer clears the copy', () => {
+    expect(withLatestPage({ messages: [msg(1), msg(2)], hasMore: true }, [])).toEqual({ messages: [], hasMore: false })
+  })
+
+  it('reads the computer refusals that end access', () => {
+    const refusal = (code: string, reason?: string) => Object.assign(new Error(code), { code, ...(reason ? { reason } : {}) })
+    expect(plainBotError('bots.chat.list', refusal('forbidden', 'bots_off'))).toBeInstanceOf(BotsNotSharedError)
+    expect(plainBotError('bots.chat.list', refusal('stream_unknown'))).toBeInstanceOf(BotGoneError)
+    expect(plainBotError('bots.memory.forget', refusal('stream_unknown'))).not.toBeInstanceOf(BotGoneError)
+  })
+})
+
 describe('reading recent bot chats ahead', () => {
   const bot = (id: string, at?: string): ListBot => ({ id, name: id, unread: 0, ...(at ? { last: { text: 'hi', at, author: 'bot' } } : {}) }) as unknown as ListBot
-
-  function botLink() {
-    const asked: string[] = []
-    const link = {
-      path: 'relay',
-      state: 'open',
-      closeReason: undefined,
-      onStateChange: () => () => undefined,
-      onClose: () => () => undefined,
-      close: () => undefined,
-      async rpc(method: string, params: { botId?: string }) {
-        if (method !== 'bots.chat.list') throw new Error(`unexpected ${method}`)
-        asked.push(params.botId!)
-        return { messages: [{ id: `${params.botId}-1`, seq: 1, at: '2026-01-01T00:00:00.000Z', author: 'bot', kind: 'text', text: `Hi from ${params.botId}` }] }
-      },
-    }
-    return { link: link as unknown as SessionLink, asked }
-  }
-
   const listsOf = (bots: ListBot[]) => ({ threads: [], bots, chats: [] }) as unknown as ComputerLists
 
-  it('saves the newest bot chats that changed, at most once in a while each', async () => {
+  function setup(answer: (botId: string) => Promise<{ messages: BotChatMessage[] }> = async (botId) => ({ messages: [msg(1, `Hi from ${botId}`)] })) {
     const cache = botChatCache(memoryThreadCacheBackend())
     const scope = cache.scope('acct', 'studio')
+    const asked: string[] = []
+    const bots = { chat: async (botId: string) => { asked.push(botId); return answer(botId) } } as unknown as ComputerBots
+    let now = 1_000_000
+    const ahead = new BotReadAhead(bots, scope, () => true, () => now)
+    const idle = () => until(() => !(ahead as unknown as { running: boolean }).running, 200)
+    return { cache, scope, asked, ahead, idle, later: (ms: number) => (now += ms) }
+  }
+
+  it('saves the newest bot chats that changed, at most once in a while each', async () => {
+    const { scope, asked, ahead, idle, later } = setup()
     scope.write('same', { ...entry([1]), lastAt: '2026-01-03T00:00:00.000Z' })
-    const { link, asked } = botLink()
-    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, botChatCache: scope })
-    const prefetch = (lists: ComputerLists) => (session as unknown as { prefetch(lists: ComputerLists): void }).prefetch(lists)
-    const bots = [bot('old', '2026-01-01T00:00:00.000Z'), bot('new', '2026-01-04T00:00:00.000Z'), bot('same', '2026-01-03T00:00:00.000Z'), bot('quiet')]
-    prefetch(listsOf(bots))
-    await until(() => !!scope.peek('new'), 200)
+    ahead.run(listsOf([bot('old', '2026-01-01T00:00:00.000Z'), bot('new', '2026-01-04T00:00:00.000Z'), bot('same', '2026-01-03T00:00:00.000Z'), bot('quiet')]))
+    await idle()
     // The two most recent: `same` has nothing newer than its saved copy; `old` and `quiet` are not among them.
     expect(asked).toEqual(['new'])
     expect(scope.peek('new')).toMatchObject({ lastAt: '2026-01-04T00:00:00.000Z', hasMore: true })
     expect(scope.peek('new')!.messages.map((message) => message.text)).toEqual(['Hi from new'])
 
-    // A newer message soon after: within the cooldown it waits.
-    await until(() => !(session as unknown as { prefetching: boolean }).prefetching, 200)
-    prefetch(listsOf([bot('new', '2026-01-05T00:00:00.000Z'), bot('same', '2026-01-03T00:00:00.000Z')]))
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    const changed = listsOf([bot('new', '2026-01-05T00:00:00.000Z'), bot('same', '2026-01-03T00:00:00.000Z')])
+    ahead.run(changed)
+    await idle()
     expect(asked).toEqual(['new'])
+    later(PREFETCH_BOT_AGAIN_MS + 1)
+    ahead.run(changed)
+    await idle()
+    expect(asked).toEqual(['new', 'new'])
+    expect(scope.peek('new')?.lastAt).toBe('2026-01-05T00:00:00.000Z')
+  })
 
-    // After it, the changed chat is read again.
-    const readAhead = (session as unknown as { readAhead: Map<string, number> }).readAhead
-    readAhead.set('bot:new', Date.now() - PREFETCH_BOT_AGAIN_MS - 1)
-    await until(() => !(session as unknown as { prefetching: boolean }).prefetching, 200)
-    prefetch(listsOf([bot('new', '2026-01-05T00:00:00.000Z'), bot('same', '2026-01-03T00:00:00.000Z')]))
-    await until(() => asked.length === 2, 200)
-    await until(() => scope.peek('new')?.lastAt === '2026-01-05T00:00:00.000Z', 200)
-    session.close()
+  it('forgets chats of bots the live lists no longer show, but not from polled lists', async () => {
+    const { cache, scope, ahead } = setup()
+    scope.write('kept', entry([1], { lastAt: 'a' }))
+    scope.write('gone', entry([1], { lastAt: 'a' }))
+    let state: ListsState = 'polling'
+    const listener = ahead.listener(() => state, () => listsOf([bot('kept', 'a')]))
+    listener.lists(listsOf([]))
+    await cache.settle()
+    expect(scope.peek('kept')).toBeDefined()
+    expect(scope.peek('gone')).toBeDefined()
+    state = 'live'
+    listener.state('live')
+    await cache.settle()
+    expect(scope.peek('kept')).toBeDefined()
+    expect(scope.peek('gone')).toBeUndefined()
+  })
+
+  it('forgets every chat when bots are no longer shared, and a bot the computer says is gone', async () => {
+    const { cache, scope, ahead, idle } = setup(async (botId) => { throw botId === 'gone' ? new BotGoneError() : new BotsNotSharedError() })
+    scope.write('other', entry([1]))
+    scope.write('gone', entry([1]))
+    ahead.run(listsOf([bot('gone', '2026-01-02T00:00:00.000Z'), bot('other', '2026-01-01T00:00:00.000Z')]))
+    await idle()
+    await cache.settle()
+    expect(scope.peek('gone')).toBeUndefined()
+    expect(scope.peek('other')).toBeUndefined()
+  })
+
+  it('removes the copy when the computer answers an empty chat', async () => {
+    const { scope, ahead, idle } = setup(async () => ({ messages: [] }))
+    scope.write('cleared', entry([1, 2], { lastAt: 'a' }))
+    ahead.run(listsOf([bot('cleared', '2026-01-02T00:00:00.000Z')]))
+    await idle()
+    expect(scope.peek('cleared')).toBeUndefined()
   })
 })

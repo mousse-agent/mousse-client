@@ -6,6 +6,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   botFileRefusal,
+  BotGoneError,
   BotsNotSharedError,
   isBotsUnsupported,
   MAX_BOT_FILES,
@@ -633,6 +634,10 @@ export function BotChat({
   const reads = useRef(0)
   const chatRef = useRef(chat)
   chatRef.current = chat
+  /** The computer and bot this view shows now: an answer asked for another is dropped. */
+  const viewRef = useRef({ bots, botId: bot.id })
+  viewRef.current = { bots, botId: bot.id }
+  const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
@@ -655,18 +660,21 @@ export function BotChat({
     if (!chatRef.current) setLoad('loading')
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
-      if (run !== reads.current) return
+      if (run !== reads.current || !isView(bots, bot.id)) return
       setLoad(undefined)
       const held = chatRef.current?.messages ?? []
       const first = page.messages[0]?.seq
       const gap = first !== undefined && held.length > 0 && held.at(-1)!.seq < first && !held.some((message) => message.seq === first)
-      put(page.messages, { replace: gap || !chatRef.current, hasMore: gap || !chatRef.current ? page.messages.length > 0 : undefined })
+      // No messages: the chat was cleared on the computer, so the phone's copy goes too.
+      const replace = gap || !chatRef.current || page.messages.length === 0
+      put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
       setLiveFor(bot.id)
     } catch (failure) {
-      if (run !== reads.current) return
-      // A computer that no longer shares its bots keeps nothing on this phone.
-      if (failure instanceof BotsNotSharedError) {
-        bots.saved?.remove(bot.id)
+      if (run !== reads.current || !isView(bots, bot.id)) return
+      // A computer that no longer shares its bots with this phone keeps none of them here; a bot that is gone keeps nothing.
+      if (failure instanceof BotsNotSharedError || failure instanceof BotGoneError) {
+        if (failure instanceof BotsNotSharedError) void bots.saved?.clear()
+        else bots.saved?.remove(bot.id)
         setLiveFor(undefined)
         setChat(undefined)
         setLoad('failed')
@@ -697,9 +705,11 @@ export function BotChat({
     const operation = (async () => {
       try {
         const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
+        if (!isView(bots, botId)) return false
         setChat((current) => current && { messages: upsertMessages(current.messages, page.messages), hasMore: page.messages.length > 0, loadingOlder: false })
         return page.messages.length > 0 && page.messages[0]!.seq < oldestSeq
       } catch (failure) {
+        if (!isView(bots, botId)) return false
         setError(errorText(failure))
         setChat((current) => current && { ...current, loadingOlder: false })
         return false
@@ -731,6 +741,7 @@ export function BotChat({
   useEffect(() => {
     setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
     failedSend.current = undefined
+    older.current = undefined
     // After the app restarts the saved copy is on the phone's storage: show it while the computer answers.
     const botId = bot.id
     let live = true
@@ -749,7 +760,10 @@ export function BotChat({
     const saved = bots.saved
     if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
     const botId = bot.id
-    const timer = window.setTimeout(() => saved.write(botId, savedChat(chat, lastAt)), CHAT_SAVE_DELAY_MS)
+    const timer = window.setTimeout(() => {
+      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt))
+      else saved.remove(botId)
+    }, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [chat, liveFor, bot.id, bots, lastAt])
 

@@ -529,6 +529,7 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
       )}>
         <Suspense fallback={<div className="m-scroll"><div className="m-content"><div className="m-loading"><Spinner label="Loading" /></div></div></div>}>
           <BotChat
+            key={`${nodeId}/${bot.id}`}
             bot={bot}
             allBots={lists?.bots ?? []}
             bots={botsApi}

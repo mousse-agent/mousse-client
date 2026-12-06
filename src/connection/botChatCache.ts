@@ -70,6 +70,8 @@ export function upsertMessages(held: readonly BotChatMessage[], incoming: readon
  * it replaces them, and older ones load from the computer again.
  */
 export function withLatestPage(held: { messages: readonly BotChatMessage[]; hasMore: boolean } | undefined, page: readonly BotChatMessage[]): { messages: BotChatMessage[]; hasMore: boolean } {
+  // The computer holds no messages any more (the chat was cleared there): neither does the phone.
+  if (!page.length) return { messages: [], hasMore: false }
   const messages = held?.messages ?? []
   const first = page[0]?.seq
   const gap = first !== undefined && messages.length > 0 && messages.at(-1)!.seq < first && !messages.some((message) => message.seq === first)

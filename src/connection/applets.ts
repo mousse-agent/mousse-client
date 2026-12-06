@@ -141,7 +141,7 @@ function keepSource(key: string, submission: AppletSubmission): void {
     keptSources.set(key, held)
     return
   }
-  const bytes = JSON.stringify(submission).length
+  const bytes = utf8(JSON.stringify(submission)).length
   keptSources.set(key, { submission, bytes })
   keptBytes += bytes
   while (keptSources.size > APPLET_SOURCES_MAX || keptBytes > APPLET_SOURCES_MAX_BYTES) {

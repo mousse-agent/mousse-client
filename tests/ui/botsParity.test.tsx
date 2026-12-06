@@ -4,6 +4,7 @@ import { installMatchMedia } from './helpers'
 import {
   botActionRefusal,
   botActionRefusalText,
+  BotGoneError,
   BotsNotSharedError,
   parseBot,
   parseBotMessage,
@@ -789,5 +790,45 @@ describe('BotChat saved copy', () => {
     render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
     await waitFor(() => expect(screen.queryByText('Saved hello')).not.toBeInTheDocument())
     expect(saved.peek('bot-1')).toBeUndefined()
+  })
+})
+
+describe('BotChat saved copy follows the shown bot and the computer', () => {
+  it('drops a late page of the previous bot instead of saving it under the next one', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    let lateA!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn((botId: string) => botId === 'bot-a'
+      ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (lateA = resolve))
+      : Promise.resolve({ messages: [stubMessage({ seq: 1, id: 'b1', text: 'From B' })] }))
+    const bots = { ...stubBots({ chat }), saved }
+    const { rerender } = render(<BotChat bot={stubBot({ id: 'bot-a', name: 'A' })} bots={bots} />)
+    rerender(<BotChat bot={stubBot({ id: 'bot-b', name: 'B' })} bots={bots} />)
+    expect(await screen.findByText('From B')).toBeInTheDocument()
+    lateA({ messages: [stubMessage({ seq: 9, id: 'a9', text: 'From A' })] })
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    expect(screen.queryByText('From A')).not.toBeInTheDocument()
+    expect(saved.peek('bot-b')?.messages.map((message) => message.text)).toEqual(['From B'])
+    expect(saved.peek('bot-a')).toBeUndefined()
+  })
+
+  it('clears the copy when the computer answers an empty chat', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    saved.write('bot-1', { messages: [stubMessage({ text: 'Old hello' })], hasMore: false, savedAt: 1 })
+    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat: vi.fn(async () => ({ messages: [] })) }), saved }} />)
+    await waitFor(() => expect(screen.queryByText('Old hello')).not.toBeInTheDocument())
+    await waitFor(() => expect(saved.peek('bot-1')).toBeUndefined(), { timeout: 3000 })
+  })
+
+  it('forgets every saved chat of the computer when bots are switched off for this phone, and a gone bot', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    saved.write('bot-1', { messages: [stubMessage({ text: 'Saved hello' })], hasMore: false, savedAt: 1 })
+    saved.write('bot-2', { messages: [stubMessage({ text: 'Other' })], hasMore: false, savedAt: 1 })
+    const off = { ...stubBots({ chat: vi.fn(async () => { throw new BotsNotSharedError() }) }), saved }
+    const { unmount } = render(<BotChat bot={stubBot()} bots={off} />)
+    await waitFor(() => expect(saved.peek('bot-2')).toBeUndefined())
+    unmount()
+    saved.write('bot-3', { messages: [stubMessage({ text: 'Gone soon' })], hasMore: false, savedAt: 1 })
+    render(<BotChat bot={stubBot({ id: 'bot-3' })} bots={{ ...stubBots({ chat: vi.fn(async () => { throw new BotGoneError() }) }), saved }} />)
+    await waitFor(() => expect(saved.peek('bot-3')).toBeUndefined())
   })
 })

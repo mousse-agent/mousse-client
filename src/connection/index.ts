@@ -285,8 +285,11 @@ class RealConnection implements MousseConnection {
 
   /** Signs out of Mousse ID and forgets this phone's relay credentials. Enrollments stay on the phone. */
   async signOut(): Promise<void> {
+    const accountId = this.session?.current()?.account.id
     await this.store.clearGrants()
     await this.session?.signOut()
+    // Saved threads and bot chats belong to the account: sign-out finishes once they are gone.
+    if (accountId) await Promise.all([this.threads.clearAccount(accountId), this.botChats.clearAccount(accountId)])
   }
 
   async openSignUp(): Promise<void> {
@@ -314,6 +317,8 @@ class RealConnection implements MousseConnection {
     // Mousse ID marks a phone's registration revoked once a computer's roster revokes it, which reaches phones that were offline then.
     for (const row of inventory.registrations) {
       if (row.revokedAt === null) continue
+      // A computer that revoked this account keeps no saved bot chats here, open session or not.
+      void this.botChats.clearComputer(accountId, row.nodeId)
       const own = (await this.store.loaded(accountId)).some((entry) => entry.stored.enrollment.node === row.nodeId)
       if (own) await this.forget(row.nodeId)
     }
@@ -323,7 +328,10 @@ class RealConnection implements MousseConnection {
     const rows = new Map<string, InventoryRegistration>()
     for (const row of inventory.registrations) {
       if (row.revokedAt !== null || ownNodes.has(row.nodeId)) continue
-      if ((revocations.get(row.userId)?.[row.nodeId] ?? 0) >= (row.keyEpoch ?? 1)) continue
+      if ((revocations.get(row.userId)?.[row.nodeId] ?? 0) >= (row.keyEpoch ?? 1)) {
+        void this.botChats.clearComputer(accountId, row.nodeId)
+        continue
+      }
       const held = rows.get(row.nodeId)
       if (!held || (row.online && !held.online) || (row.online === held.online && row.expiresAt > held.expiresAt)) rows.set(row.nodeId, row)
     }
@@ -753,7 +761,7 @@ class RealConnection implements MousseConnection {
       }
       if (subject !== node) {
         await this.threads.clearComputer(accountId, subject)
-        await this.botChats.clearComputer(accountId, subject)
+        void this.botChats.clearComputer(accountId, subject)
       }
     }
   }
