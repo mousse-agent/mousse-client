@@ -50,49 +50,57 @@ public class MousseSpeechPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
-        if (getPermissionState("microphone") != PermissionState.GRANTED) {
-            requestPermissionForAlias("microphone", call, "microphoneAnswered");
-            return;
-        }
-        main.post(() -> begin(call));
+        main.post(() -> {
+            if (active != null) {
+                call.reject("Already listening", "busy");
+                return;
+            }
+            // The call is the attempt: cancel, the app pausing or a settle clears it, and a
+            // permission answer that arrives after that never opens the microphone.
+            active = call;
+            if (getPermissionState("microphone") != PermissionState.GRANTED) {
+                requestPermissionForAlias("microphone", call, "microphoneAnswered");
+                return;
+            }
+            begin(call);
+        });
     }
 
     @PermissionCallback
     private void microphoneAnswered(PluginCall call) {
-        if (getPermissionState("microphone") != PermissionState.GRANTED) {
-            call.reject("Microphone permission denied", "denied");
-            return;
-        }
-        main.post(() -> begin(call));
+        main.post(() -> {
+            if (active != call) return;
+            if (getPermissionState("microphone") != PermissionState.GRANTED) {
+                finish(null, "denied");
+                return;
+            }
+            begin(call);
+        });
     }
 
     private void begin(PluginCall call) {
-        if (active != null) {
-            call.reject("Already listening", "busy");
-            return;
-        }
+        if (active != call || recognizer != null) return;
         boolean onDevice = Boolean.TRUE.equals(call.getBoolean("onDevice", false));
         try {
             if (onDevice) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext())) {
-                    call.reject("On-device recognition is unavailable", "unavailable");
+                    finish(null, "unavailable");
                     return;
                 }
                 recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext());
             } else {
                 if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
-                    call.reject("Speech recognition is unavailable", "unavailable");
+                    finish(null, "unavailable");
                     return;
                 }
                 recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
             }
         } catch (RuntimeException error) {
-            call.reject("Speech recognition is unavailable", "unavailable");
+            finish(null, "unavailable");
             return;
         }
-        active = call;
         heard = "";
-        recognizer.setRecognitionListener(new Listener());
+        recognizer.setRecognitionListener(new Listener(recognizer));
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         String language = call.getString("language");
@@ -106,7 +114,7 @@ public class MousseSpeechPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         main.post(() -> {
-            if (active != null && recognizer != null) {
+            if (recognizer != null) {
                 recognizer.stopListening();
                 if (stopTimeout == null) {
                     stopTimeout = () -> finish(heard, null);
@@ -194,6 +202,13 @@ public class MousseSpeechPlugin extends Plugin {
     }
 
     private class Listener implements RecognitionListener {
+        /** Callbacks from a recognizer that was already released belong to an older attempt. */
+        private final SpeechRecognizer owner;
+
+        Listener(SpeechRecognizer owner) {
+            this.owner = owner;
+        }
+
         @Override public void onReadyForSpeech(Bundle params) {}
         @Override public void onBeginningOfSpeech() {}
         @Override public void onRmsChanged(float rmsdB) {}
@@ -205,7 +220,7 @@ public class MousseSpeechPlugin extends Plugin {
         @Override
         public void onPartialResults(Bundle partialResults) {
             String text = first(partialResults);
-            if (text == null || active == null) return;
+            if (text == null || recognizer != owner) return;
             heard = text;
             JSObject event = new JSObject();
             event.put("text", text);
@@ -214,12 +229,14 @@ public class MousseSpeechPlugin extends Plugin {
 
         @Override
         public void onResults(Bundle results) {
+            if (recognizer != owner) return;
             String text = first(results);
             finish(text != null ? text : heard, null);
         }
 
         @Override
         public void onError(int error) {
+            if (recognizer != owner) return;
             String code = code(error);
             // Words already heard still count when the recognizer ends without a final match.
             if ("no_speech".equals(code) && !heard.isEmpty()) finish(heard, null);
