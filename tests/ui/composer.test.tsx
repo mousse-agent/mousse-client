@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 
 beforeEach(() => installMatchMedia())
 
@@ -70,6 +70,38 @@ describe('composer controls', () => {
     expect((await read('t-voices')).model).toBeUndefined()
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
     release()
+    await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
+  })
+
+  it('keeps the sheet waiting for its own read, even when an earlier read of the thread ends later', async () => {
+    const original = FakeSession.prototype.getThread
+    const held: Array<() => void> = []
+    const spy = vi.spyOn(FakeSession.prototype, 'getThread').mockImplementation(function (this: FakeSession, id: string) {
+      return new Promise((resolve) => held.push(() => resolve(original.call(this, id))))
+    })
+    try {
+      renderApp({ signedIn: true, routes: thread('t-voices') })
+      // The models are in before the thread: the sheet opens and starts its own read.
+      fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+      await waitFor(() => expect(held).toHaveLength(2))
+      held[0]()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const row = () => within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
+      expect(row()).toBeDisabled()
+      held[1]()
+      await waitFor(() => expect(row()).toBeEnabled())
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps the thread read when the model list cannot be read again', async () => {
+    const { session } = await open()
+    // Another device picks a model; then the computer's model list fails to load.
+    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    vi.spyOn(session(), 'composerOptions').mockRejectedValue(new Error('offline'))
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
     await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
   })
 

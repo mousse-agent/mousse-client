@@ -38,9 +38,14 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   const [model, setModel] = useState<ModelSelection>()
   const [projectId, setProjectId] = useState<string>()
   const [permissionMode, setPermissionMode] = useState<PermissionMode>()
-  /** The thread whose settings were last read in full; changes wait until the current one is. */
-  const [settingsFor, setSettingsFor] = useState<string>()
-  const settingsReady = useRef<string>()
+  /** Whether the latest settings load (opening the thread, or the model sheet) has finished; picks wait for it. */
+  const [settingsReady, setSettingsReady] = useState(false)
+  const ready = useRef(false)
+  /** Bumped when the composer moves to another thread or computer: older replies are then ignored. */
+  const scope = useRef(0)
+  /** Counts settings loads and model writes, so only the latest load ends the wait, and no read older than a write undoes it. */
+  const loads = useRef(0)
+  const writes = useRef(0)
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
   const [usage, setUsage] = useState<ContextUsage>()
   const [error, setError] = useState<string>()
@@ -54,49 +59,50 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   const alive = useRef(true)
   const { active } = thread
 
+  const markReady = useCallback((value: boolean) => {
+    ready.current = value
+    setSettingsReady(value)
+  }, [])
+
+  /**
+   * Reads the models and the thread's settings. Each read that succeeds is kept, whatever the other did; a
+   * failed one keeps what was shown. Only the latest load ends the wait, and only for the thread it read.
+   */
+  const loadSettings = useCallback((fresh: boolean) => {
+    const load = ++loads.current
+    const at = scope.current
+    const writesAt = writes.current
+    const current = () => alive.current && scope.current === at
+    markReady(false)
+    const options = composerOptions(session, threadId, fresh).then((value) => { if (current()) setOptions(value) })
+    const details = session.getThread(threadId).then((value) => {
+      if (!current() || value.id !== threadId) return
+      setProjectId(value.projectId)
+      // A model picked since this read started is newer than its answer.
+      if (writes.current !== writesAt) return
+      setModel(value.model)
+      setPermissionMode(value.permissionMode)
+    })
+    void Promise.allSettled([options, details]).then(() => { if (current() && loads.current === load) markReady(true) })
+  }, [session, threadId, markReady])
+
   useEffect(() => {
     alive.current = true
-    let cancelled = false
+    scope.current += 1
     setModel(undefined)
     setPermissionMode(undefined)
-    setSettingsFor(undefined)
-    settingsReady.current = undefined
     setUsage(undefined)
     setError(undefined)
-    composerOptions(session, threadId).then((value) => { if (!cancelled) setOptions(value) }, () => undefined)
-    session.getThread(threadId).then((details) => {
-      if (cancelled) return
-      setModel(details.model)
-      setProjectId(details.projectId)
-      setPermissionMode(details.permissionMode)
-      settingsReady.current = threadId
-      setSettingsFor(threadId)
-    }, () => undefined)
-    return () => { cancelled = true; alive.current = false }
-  }, [session, threadId])
+    loadSettings(false)
+    return () => { alive.current = false }
+  }, [loadSettings])
 
-  // Opening the model sheet reads the models and the thread's settings again (another device may have changed them);
-  // changes wait until both are in.
-  const refreshSettings = useCallback(() => {
-    settingsReady.current = undefined
-    setSettingsFor(undefined)
-    Promise.all([composerOptions(session, threadId, true), session.getThread(threadId)]).then(([value, details]) => {
-      if (!alive.current || details.id !== threadId) return
-      setOptions(value)
-      setModel(details.model)
-      setPermissionMode(details.permissionMode)
-      settingsReady.current = threadId
-      setSettingsFor(threadId)
-    }, () => {
-      // Unread: keep what was shown and let it be changed, as before the sheet opened.
-      if (!alive.current) return
-      settingsReady.current = threadId
-      setSettingsFor(threadId)
-    })
-  }, [session, threadId])
+  // Opening the model sheet reads the models and the thread's settings again: another device may have changed them.
+  const refreshSettings = useCallback(() => loadSettings(true), [loadSettings])
 
   const refreshUsage = useCallback(() => {
-    session.contextUsage(threadId).then((value) => { if (alive.current && value) setUsage(value) }, () => undefined)
+    const at = scope.current
+    session.contextUsage(threadId).then((value) => { if (alive.current && scope.current === at && value) setUsage(value) }, () => undefined)
   }, [session, threadId])
 
   // The context grows as turns run: read it on open, when a turn starts or ends, and regularly while
@@ -118,14 +124,17 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
 
   const selectModel = useCallback((nextProvider: string, modelId: string) => {
     // Checked again at the tap: the sheet may still be reading this thread's settings.
-    if (settingsReady.current !== threadId) return
+    if (!ready.current) return
     const provider = options?.providers.find((entry) => entry.id === nextProvider)
     const next: ModelSelection = { ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId }
     const previous = model
+    const at = scope.current
+    const write = ++writes.current
     setModel(next)
-    session.setThreadModel(threadId, next).then(() => refreshUsage(), (cause) => {
-      if (!alive.current) return
-      setModel(previous)
+    session.setThreadModel(threadId, next).then(() => { if (scope.current === at) refreshUsage() }, (cause) => {
+      if (!alive.current || scope.current !== at) return
+      // A later pick already replaced this one on screen.
+      if (writes.current === write) setModel(previous)
       setError(errorMessage(cause))
     })
   }, [options, model, session, threadId, refreshUsage])
@@ -136,7 +145,7 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
     modelId: selection?.model,
     onSelectModel: selectModel,
     permission: shownPermission(options.permission, permissionMode, computerName),
-    settingsLoading: settingsFor !== threadId,
+    settingsLoading: !settingsReady,
     onOpenSettings: refreshSettings,
     skills: options.skills,
     commands: options.commands,

@@ -36,6 +36,8 @@ function openErrorMessage(cause: unknown): string {
     return 'The computer could not read it. Updating Mousse on the computer may fix this.'
   return errorMessage(cause)
 }
+/** Why a card does not send an answer again: the first may have reached the computer. */
+const ANSWER_NOT_RESENT = 'The answer may already have reached the computer, so it is not sent again from here. Check it or answer on the computer.'
 const WORKING_PHASES = new Set(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
 
 /** An older computer refuses the answer methods; say where to answer instead. */
@@ -166,14 +168,16 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       return
     }
     if (answeredHere.current.has(requestId)) {
-      setError('Your answer was already sent.')
+      setError(ANSWER_NOT_RESENT)
       return
     }
     answeredHere.current.add(requestId)
     try {
       if (!(await session.answerQuestions(threadId, requestId, answers))) setError('These questions were already answered or expired.')
     } catch (cause) {
-      setError(questionError(cause))
+      // It may have reached the computer, so this card never sends it again (a second answer could act twice).
+      const message = questionError(cause)
+      setError(message.includes('Answer on the computer') ? message : `${message} ${ANSWER_NOT_RESENT}`)
     }
   }, [session, threadId])
   const dismiss = useCallback(async (requestId: string) => {
