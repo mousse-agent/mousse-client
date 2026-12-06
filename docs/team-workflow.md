@@ -83,7 +83,7 @@ The full test suite runs locally, once, before a PR is opened. For a code change
 
 Once relevant checks pass, do not broaden or repeat testing without a new change, failure, or concrete unresolved concern. Reuse passing evidence for unchanged code and state what was tested. Documentation-only changes normally need diff and consistency review, not application tests.
 
-Hosted CI (`.github/workflows/ci.yml`) runs on pull requests and pushes to `main`: lockfile install, typecheck, tests, the web build and an Android debug build. Keep it basic and leave the full suite to the local run. Actual GitHub-enforced checks still apply.
+Hosted CI (`.github/workflows/ci.yml`) runs on pull requests and pushes to `main`: lockfile install, typecheck, tests, the web build and an Android debug build. It runs the full suite too, but the local run before a PR is opened is still required. Actual GitHub-enforced checks still apply.
 
 ## Review and merge
 
@@ -119,7 +119,7 @@ If a push fails, retain the local work and state that it is not backed up remote
 
 Skills are instructions, not access controls. Maintainers must configure GitHub separately:
 
-- Require PRs into the default branch. If basic CI checks are added, require them only after confirming they pass. Do not make a hosted full-suite run the routine gate; the full suite is run locally before a PR is opened.
+- Require PRs into the default branch. If basic CI checks are added, require them only after confirming they pass. The hosted run does not replace running the full suite locally before a PR is opened.
 - Require conversation resolution and block default-branch force pushes and deletion.
 - Set the review policy consistently with the routine/sensitive distinction above. A blanket one-review requirement will block routine merges during absences; sensitive-review requirements here remain procedural unless separately enforced in GitHub.
 - Enable automatic deletion of merged PR head branches. Do not automatically delete unmerged branches.

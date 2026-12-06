@@ -50,9 +50,16 @@ async function main() {
   const server = await createServer({ root, logLevel: 'error', server: { port: 0, strictPort: false } })
   await server.listen()
   const base = server.resolvedUrls.local[0].replace(/\/$/, '')
-  const browser = await chromium.launch()
   const failures = []
+  let browser
   try {
+    try {
+      browser = await chromium.launch()
+    } catch (error) {
+      console.error(`Could not start Chromium: ${error.message.split('\n')[0]}\nRun \`npx playwright install chromium\` once, then try again.`)
+      process.exitCode = 1
+      return
+    }
     for (const theme of THEMES) {
       const context = await browser.newContext({
         viewport: { width: args.width, height: args.height },
@@ -84,7 +91,7 @@ async function main() {
       await context.close()
     }
   } finally {
-    await browser.close()
+    await browser?.close()
     await server.close()
   }
   if (failures.length) {
