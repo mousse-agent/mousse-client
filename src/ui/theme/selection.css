@@ -74,7 +74,7 @@ body:has(.m-selection-bar) .bot-header { visibility: hidden; }
   position: fixed;
   z-index: 1001;
   left: 50%;
-  bottom: calc(96px + var(--safe-bottom, 0px));
+  bottom: calc(140px + var(--safe-bottom, 0px));
   max-width: calc(100vw - 32px);
   padding: 9px 14px;
   border: 1px solid var(--ui-line-strong);

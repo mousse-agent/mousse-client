@@ -254,3 +254,18 @@ describe('message selection: review fixes', () => {
     expect(written).toEqual(['Done.\n\nThe relay retries now.'])
   })
 })
+
+describe('selectable timeline items', () => {
+  it('takes replies with no kind, and leaves out streaming, cut-off, plan and tool rows', async () => {
+    const { selectableItem } = await import('../../src/ui/timeline/Timeline')
+    const base = { createdAt: at, status: 'done' as const, text: 'Words' }
+    expect(selectableItem({ ...base, id: 'a', role: 'assistant' })).toBe(true)
+    expect(selectableItem({ ...base, id: 'b', role: 'assistant', status: 'streaming' })).toBe(false)
+    expect(selectableItem({ ...base, id: 'c', role: 'assistant', incomplete: true })).toBe(false)
+    expect(selectableItem({ ...base, id: 'd', role: 'assistant', kind: 'plan' })).toBe(false)
+    expect(selectableItem({ ...base, id: 'e', role: 'tool', kind: 'tool' })).toBe(false)
+    expect(selectableItem({ ...base, id: 'f', role: 'user' })).toBe(true)
+    expect(selectableItem({ ...base, id: 'pending:g', role: 'user' })).toBe(false)
+    expect(selectableItem({ ...base, id: 'h', role: 'user', text: '  ' })).toBe(false)
+  })
+})

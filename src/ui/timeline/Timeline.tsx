@@ -607,7 +607,9 @@ export interface TimelineProps {
 export function selectableItem(item: ChatItem): boolean {
   if (!item.text.trim()) return false
   if (item.role === 'user') return !item.id.startsWith('pending:')
-  return item.role === 'assistant' && item.kind === 'message' && item.status !== 'streaming' && !item.incomplete
+  if (item.role !== 'assistant' || item.status === 'streaming' || item.incomplete) return false
+  // The rows drawn as a reply message (ReplyItem), not plans, thoughts, tools or notices.
+  return !item.kind || !['plan', 'thinking', 'tool', 'compaction', 'handoff', 'progress', 'warning'].includes(item.kind)
 }
 
 /** Puts a whole message in its conversation's composer as a reply quote (the swipe and the selection bar's Reply). */
