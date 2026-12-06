@@ -39,7 +39,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scan a Mousse Desktop connection QR code.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate messages; your computer turns the recording into text.</string>
+	<string>Dictate messages and talk in voice chat.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turn what you dictate into text on this phone.</string>
 	<key>UIMainStoryboardFile</key>
 	<string>Main</string>
 	<key>UIRequiredDeviceCapabilities</key>
