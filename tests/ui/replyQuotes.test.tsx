@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -158,6 +158,9 @@ describe('replying to selected text in a thread', () => {
 })
 
 describe('replying to selected text in a bot chat', () => {
+  // The bot chat is a lazy chunk; load it before the test so its first compile does not eat the findBy timeout.
+  beforeAll(() => import('../../src/ui/bots/BotChat'))
+
   it('sends the quote in the message and shows it in the bubble', async () => {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
     const log = await screen.findByRole('log', { name: /messages$/ })

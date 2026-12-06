@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../src/ui/bots/face/liveFaces', () => ({ LIVE_FACES: true }))
 import { faceGuardState, faceGuardTripped, faceMode, faceRendererAllowed, faceRendererReady, FACE_RENDERER_REVISION, resetFaceGuard, setFaceMode, CONFIRM_MS } from '../../src/ui/bots/face/faceGuard'
 import { faceDiagnosticsLines, type FaceDiagnosticsInput } from '../../src/ui/bots/face/faceDiagnosticsText'
+// Imported up front: loading BotFace inside the test compiles it on the test's clock, which can time out under full-suite load.
+import { createElement } from 'react'
+import { act, render } from '@testing-library/react'
+import { BotFace } from '../../src/ui/bots/face/BotFace'
+import { resetSharedFaceRenderer } from '../../src/ui/bots/face/faceRenderer'
 
 function memoryStore(initial: string | null) {
   const writes: string[] = []
@@ -153,10 +158,6 @@ describe('bot face guard', () => {
 
 describe('turning 3D faces off', () => {
   it('stops faces that are already live', async () => {
-    const { createElement } = await import('react')
-    const { render, act } = await import('@testing-library/react')
-    const { BotFace } = await import('../../src/ui/bots/face/BotFace')
-    const { resetSharedFaceRenderer } = await import('../../src/ui/bots/face/faceRenderer')
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect() {}, drawImage() {} } as never)
     const ready = { status: () => 'ready' as const, canvas: document.createElement('canvas'), ensureSize() {}, draw() {}, finish() {}, onRestored() {}, dispose() {} }
     resetSharedFaceRenderer(() => ({ createGpu: () => ready, createCanvas: () => document.createElement('canvas'), requestFrame: () => 0, cancelFrame() {}, now: () => 0, pixelRatio: () => 1 }) as never)
