@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach } from 'vitest'
+import { afterEach, beforeAll } from 'vitest'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
 
 afterEach(() => cleanup())
+// The highlighter is a lazy chunk; load it up front so its first compile does not eat the waitFor timeout.
+beforeAll(() => import('../../src/ui/timeline/highlight'))
 
 const at = Date.parse('2026-10-21T10:00:00Z')
 const items: ChatItem[] = [
@@ -68,7 +70,7 @@ describe('timeline', () => {
     // Markdown: table, highlighted code, safe link, raw HTML as text.
     expect(screen.getByRole('columnheader', { name: 'Case' }).closest('table')).toHaveTextContent('retry')
     expect(screen.getByText('ts')).toBeInTheDocument()
-    // The highlighter loads on first use, then colours the block.
+    // The highlighter loads on first use (preloaded above), then colours the block.
     await waitFor(() => expect(container.querySelector('.m-code .hljs-keyword')).toHaveTextContent('const'))
     expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', 'https://example.com/')
     expect(screen.getByText(/<b>/)).toBeInTheDocument()
