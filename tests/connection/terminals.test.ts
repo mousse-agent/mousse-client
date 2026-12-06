@@ -72,7 +72,7 @@ afterEach(() => vi.useRealTimers())
 describe('a thread’s terminals', () => {
   it('lists, opens and closes terminals with the desktop’s routed rows', async () => {
     const { link, calls } = fakeLink({
-      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 } }),
+      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1, 'stream.open': 1, 'stream.close': 1 } }),
       'routed.pty.list': () => ok({ ptys: [{ ptyId: 'a', agentId: PROJECT_SHELL_AGENT_ID }, { ptyId: 'b', label: ' dev server ' }, { nope: true }] }),
       'routed.pty.create': () => ok({ ptyId: 'c' }),
       'routed.pty.kill': () => ok({}),
@@ -90,7 +90,7 @@ describe('a thread’s terminals', () => {
   it('is not offered to a phone without the computer grant, which every routed row needs', async () => {
     // The desktop advertises the rows in `net.info`, then refuses a phone's call: forbidden, reason `capability`.
     const { link } = fakeLink({
-      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 } }),
+      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1, 'stream.open': 1, 'stream.close': 1 } }),
       'routed.pty.list': () => { throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) },
     }, () => [])
     const terminals = new SessionTerminals(link)
@@ -100,7 +100,7 @@ describe('a thread’s terminals', () => {
     expect(terminalMessage(refusal)).toMatch(/Phones don’t have it/)
     // Any other refusal is still reported, not taken as "no terminals".
     const other = fakeLink({
-      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 } }),
+      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1, 'stream.open': 1, 'stream.close': 1 } }),
       'routed.pty.list': () => { throw new NetError('deadline_exceeded') },
     }, () => [])
     await expect(new SessionTerminals(other.link).supported('t1')).rejects.toMatchObject({ code: 'deadline_exceeded' })
@@ -259,17 +259,59 @@ describe('terminal review fixes', () => {
     const a = new AttachedTerminal(fake.link, 't1', PTY, () => undefined, { streams })
     a.start()
     await vi.waitFor(() => expect(order).toEqual(['open']))
-    // The first attach is replaced while its open is still on its way: its close goes out before the new open.
+    // The first attach is replaced while its open is still on its way: the new one waits for that open.
     a.stop()
     const b = new AttachedTerminal(fake.link, 't1', PTY, () => undefined, { streams })
     b.start()
-    await vi.waitFor(() => expect(order).toEqual(['open', 'close', 'open']))
-    // The first open answers late: nothing closes the second attach's stream.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(order).toEqual(['open'])
+    // The late open answers: what it made is closed first, then the new attach opens, and nothing closes that.
     finishOpen()
+    await vi.waitFor(() => expect(order).toEqual(['open', 'close', 'open']))
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(order).toEqual(['open', 'close', 'open'])
     b.stop()
     await vi.waitFor(() => expect(order).toEqual(['open', 'close', 'open', 'close']))
+  })
+
+  it('closes a stream whose open answers after the screen let go', async () => {
+    let finishOpen!: () => void
+    const order: string[] = []
+    const answer = ok({ kind: 'terminal', subject: SUBJECT, descriptor: { kind: 'node.thread', id: STREAM, authority: OWNER }, head: { epoch: 1, seq: 0 } })
+    const fake = fakeLink(attachHandlers({
+      'routed.stream.open': () => { order.push('open'); return new Promise((resolve) => { finishOpen = () => resolve(answer) }) },
+      'routed.stream.close': () => { order.push('close'); return ok({}) },
+    }), () => terminalSnapshot('$ ', 0))
+    const a = new AttachedTerminal(fake.link, 't1', PTY, () => undefined)
+    a.start()
+    await vi.waitFor(() => expect(order).toEqual(['open']))
+    a.stop()
+    // Nothing is closed before the open answers: a close that overtook it would leave the stream open.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(order).toEqual(['open'])
+    finishOpen()
+    await vi.waitFor(() => expect(order).toEqual(['open', 'close']))
+    expect(fake.subs).toHaveLength(0)
+  })
+
+  it('takes no input while the connection is not open, and drops what was waiting when it drops', async () => {
+    const { subs, terminal, link, calls } = await attached({ 'routed.pty.write': () => new Promise(() => undefined) })
+    subs[0].caughtUp!()
+    expect(terminal.write(1, 'a')).toBe(true)
+    expect(terminal.write(1, 'b')).toBe(true)
+    ;(link as unknown as { state: string }).state = 'connecting'
+    expect(terminal.write(1, 'c')).toBe(false)
+    expect(terminal.resize(1, 80, 24)).toBe(false)
+    expect(writes(calls)).toHaveLength(1)
+    terminal.stop()
+  })
+
+  it('is not offered by a computer that lists the terminal rows but not private streams', async () => {
+    const { link } = fakeLink({
+      'net.info': () => ({ routed: { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 } }),
+      'routed.pty.list': () => ok({ ptys: [] }),
+    }, () => [])
+    expect(await new SessionTerminals(link).supported('t1')).toBe(false)
   })
 
   it('stops sending when the computer already had an input number, says so, and numbers again from the computer', async () => {

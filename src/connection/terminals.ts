@@ -133,7 +133,7 @@ export class SessionTerminals implements ThreadTerminals {
 
   async supported(threadId: string): Promise<boolean> {
     const routed = await this.routed()
-    if (!routed || !['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in routed)) return false
+    if (!routed || !['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize', 'stream.open', 'stream.close'].every((row) => row in routed)) return false
     // `net.info` lists the rows whether or not this phone may call them: ask once, so a phone without the grant is
     // not offered a screen that can only be refused.
     try {
@@ -177,6 +177,8 @@ export class SessionTerminals implements ThreadTerminals {
 /** One open of a terminal's stream on the computer, which keeps one per device and terminal. */
 interface Claim {
   key: string
+  /** Its `stream.open` on its way: settles once that open answered and, if its attach ended meanwhile, was closed. */
+  opening?: Promise<void>
 }
 
 /**
@@ -188,10 +190,25 @@ export class StreamClaims {
   private readonly holders = new Map<string, Claim>()
   private readonly closing = new Map<string, Promise<void>>()
 
-  /** Waits for a close of `key` on its way, then holds it; an earlier holder no longer closes it. */
+  /**
+   * Waits for a close of `key` on its way, and for an earlier holder's open still on its way (an attach that ended
+   * meanwhile closes what that open made), then holds it; an earlier holder no longer closes it.
+   */
   async take(key: string): Promise<Claim> {
-    for (let pending = this.closing.get(key); pending; pending = this.closing.get(key)) await pending
-    const claim = { key }
+    for (;;) {
+      const closing = this.closing.get(key)
+      if (closing) {
+        await closing
+        continue
+      }
+      const opening = this.holders.get(key)?.opening
+      if (opening) {
+        await opening
+        continue
+      }
+      break
+    }
+    const claim: Claim = { key }
     this.holders.set(key, claim)
     return claim
   }
@@ -291,7 +308,8 @@ export class AttachedTerminal implements TerminalAttachment {
   }
 
   write(generation: number, data: string): boolean {
-    if (!this.accepts(generation) || !data) return false
+    // Nothing is queued while the connection is not open: the connection would hold it and could send it on a new path.
+    if (!this.accepts(generation) || !data || this.link.state !== 'open') return false
     const bytes = utf8Length(data)
     if (this.queuedBytes + bytes > INPUT_LIMIT) return false
     for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, bytes: utf8Length(part) })
@@ -301,7 +319,7 @@ export class AttachedTerminal implements TerminalAttachment {
   }
 
   resize(generation: number, cols: number, rows: number): boolean {
-    if (!this.accepts(generation) || !Number.isFinite(cols) || !Number.isFinite(rows)) return false
+    if (!this.accepts(generation) || this.link.state !== 'open' || !Number.isFinite(cols) || !Number.isFinite(rows)) return false
     const clamp = (value: number, max: number) => Math.min(max, Math.max(2, Math.round(value)))
     // A resize waiting behind others is replaced: only the latest size matters.
     this.actions = this.actions.filter((action) => action.kind !== 'resize')
@@ -340,7 +358,9 @@ export class AttachedTerminal implements TerminalAttachment {
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.stream = undefined
-    if (this.claim) this.releaseClaim(this.claim)
+    // A claim whose open is still on its way is let go of when that open answers (see `open`): closing now could reach
+    // the computer before the open does and leave the stream open.
+    if (this.claim && !this.claim.opening) this.releaseClaim(this.claim)
     this.claim = undefined
   }
 
@@ -369,9 +389,20 @@ export class AttachedTerminal implements TerminalAttachment {
       const claim = await this.streams.take(this.ptyId)
       if (!current()) return this.releaseClaim(claim)
       this.claim = claim
-      const opened = await routedCall(this.link, 'stream.open', this.target)
-      // A generation that ended meanwhile let go of its claim: closing now would only close what replaced it.
+      let opened: Record<string, unknown> | undefined
+      let failure: unknown
+      const opening = routedCall(this.link, 'stream.open', this.target).then(
+        (value) => { opened = value },
+        (error: unknown) => { failure = error },
+      ).then(() => {
+        claim.opening = undefined
+        // The attach ended while its open was on its way: close what it opened, unless a newer attach holds it.
+        if (!current()) this.releaseClaim(claim)
+      })
+      claim.opening = opening
+      await opening
       if (!current()) return
+      if (failure !== undefined || !opened) throw failure ?? bad('stream.open')
       const descriptor = opened.descriptor
       if (
         opened.kind !== 'terminal' ||
@@ -511,7 +542,7 @@ export class AttachedTerminal implements TerminalAttachment {
     this.sending = true
     const signal = this.abort?.signal
     try {
-      while (this.actions.length && generation === this.generation && !this.stopped && signal && !signal.aborted) {
+      while (this.actions.length && generation === this.generation && !this.stopped && signal && !signal.aborted && this.link.state === 'open') {
         const action = this.actions.shift()!
         this.seq += 1
         const params: Record<string, unknown> = { threadId: this.threadId, ptyId: this.ptyId, seq: this.seq }
@@ -533,6 +564,11 @@ export class AttachedTerminal implements TerminalAttachment {
       if (generation === this.generation && !this.stopped) this.fail(error)
     } finally {
       this.sending = false
+    }
+    // Input left when the connection dropped is not kept for a new path: it is dropped.
+    if (this.link.state !== 'open' && generation === this.generation) {
+      this.actions = []
+      this.queuedBytes = 0
     }
     if (this.actions.length && this.accepts(this.generation)) void this.drain(this.generation)
   }
