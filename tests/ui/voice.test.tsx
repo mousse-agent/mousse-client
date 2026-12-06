@@ -119,9 +119,10 @@ describe('dictation on the phone', () => {
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     const footer = () => box.closest('form')!.querySelector('.m-composer__tools')!
-    // Empty, as on the desktop: the microphone, then a send button that waits for words.
+    // Empty, as on the desktop: the microphone, then voice chat in send's place until there are words.
     await screen.findByRole('button', { name: 'Voice input' })
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Voice chat' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
     const order = () => [...footer().querySelectorAll('button')].map((button) => button.getAttribute('aria-label')).slice(-2)
@@ -177,9 +178,94 @@ describe('read aloud on the phone', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and read' }))
 
     const stop = await within(replies[0]).findByRole('button', { name: 'Stop reading' })
-    expect(session.speech.spoken).toEqual(['The working tree is clean, so this starts from main. Tell me what to change next.'])
-    expect(play).toHaveBeenCalled()
+    // The button turns to stop while the voice loads, before the computer has the text.
+    await waitFor(() => expect(session.speech.spoken).toEqual(['The working tree is clean, so this starts from main. Tell me what to change next.']))
+    await waitFor(() => expect(play).toHaveBeenCalled())
     fireEvent.click(stop)
     expect(await within(replies[0]).findByRole('button', { name: 'Read aloud' })).toBeInTheDocument()
+  })
+})
+
+/** The microphone's loudness as the voice chat meter reads it, set by the test. */
+let micLevel = 0
+class FakeAudioContext {
+  sampleRate = 48_000
+  createAnalyser() {
+    return {
+      fftSize: 1024,
+      frequencyBinCount: 512,
+      smoothingTimeConstant: 0,
+      minDecibels: -100,
+      maxDecibels: 0,
+      getFloatFrequencyData: (out: Float32Array) => out.fill(-100),
+      getFloatTimeDomainData: (out: Float32Array) => out.fill(micLevel),
+    }
+  }
+  createMediaStreamSource() { return { connect: () => undefined, disconnect: () => undefined } }
+  resume() { return Promise.resolve() }
+  close() { return Promise.resolve() }
+}
+
+describe('voice chat on the phone', () => {
+  it('starts from the empty composer, sends what was said after a pause, reads the reply aloud and ends', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    const session = await open('t-voice-chat')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled()
+    // Interrupt by voice is a setting (Settings › Voice), not a control on the bar.
+    expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
+
+    // Speech, then the desktop's pause: the words go to the thread as a message.
+    micLevel = 0.5
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+    micLevel = 0
+    await waitFor(() => expect(session.sent.map((entry) => entry.text)).toEqual([FAKE_TRANSCRIPT]), { timeout: 4000 })
+
+    // The reply is read aloud with the computer's voice once written, then voice chat listens again.
+    await waitFor(() => expect(session.speech.spoken).toEqual([expect.stringContaining(`Here is the plan for "${FAKE_TRANSCRIPT}"`)]), { timeout: 8000 })
+    expect(play).toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+    expect(trackStop).toHaveBeenCalled()
+  }, 20_000)
+
+  it('mutes the microphone and shows a denied microphone with a retry', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    const session = await open('t-voice-chat-mute')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/Microphone access was denied/)
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    const mute = screen.getByRole('button', { name: 'Mute' })
+    fireEvent.click(mute)
+    expect(mute).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('Voice chat: Muted')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+  })
+
+  it('asks for a read aloud voice before it starts when the computer has none', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    const session = await open('t-voice-chat-models')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Choose a read aloud voice' })
+    fireEvent.click(await within(sheet).findByRole('radio', { name: /GPT-4o mini TTS/ }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and read' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(session.speech.selections.readAloud).toMatchObject({ modelId: 'gpt-4o-mini-tts' })
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
   })
 })

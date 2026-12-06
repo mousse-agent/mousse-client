@@ -8,6 +8,8 @@ import { loadFavorites, loadSendMode, saveFavorites, saveSendMode, type SendMode
 import { Composer, type ComposerControls } from './Composer'
 import { shownPermission } from './ComposerSheets'
 import { Notice } from './primitives'
+import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
+import type { VoiceMessage } from '../speech/voiceMode'
 
 const USAGE_POLL_MS = 5_000
 
@@ -141,6 +143,18 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
     return thread.send(text, extras)
   }
 
+  // Voice chat speaks the replies to its message: the assistant's messages, not thinking or tool rows.
+  const voiceMessages = useMemo<VoiceMessage[]>(() => thread.items.flatMap((item): VoiceMessage[] => {
+    if (item.role === 'user') return [{ id: item.id, text: item.text, mine: true }]
+    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.text }] : []
+  }), [thread.items])
+  const voice = useVoiceChat(session.speech, {
+    working: active || thread.sending,
+    messages: voiceMessages,
+    send: (text) => send(text, {}),
+    stop: () => void thread.stop(),
+  }, `${session.nodeId}.${threadId}`)
+
   const newThread = (title: string) => {
     void attempt(async () => {
       const created = await session.createThread({ projectId: projectId ?? '', ...(title ? { title } : {}) })
@@ -151,19 +165,20 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   return (
     <>
       {error && <Notice>{error}</Notice>}
-      <Composer
+      {voice.open ? <VoiceChatBar voice={voice} speech={session.speech} /> : <Composer
         active={active}
         draftKey={`${session.nodeId}.${threadId}`}
         prefill={prefill}
         controls={controls}
         speech={session.speech}
         onSend={send}
+        onVoiceChat={voice.available ? voice.start : undefined}
         onStop={() => void thread.stop()}
         onSteer={(text) => attempt(() => session.steer(threadId, text))}
         sendMode={options ? { mode: sendMode, onSwitch: () => { const next = sendMode === 'steer' ? 'queue' : 'steer'; setSendMode(next); saveSendMode(sendModeKey, next) } } : undefined}
         folded={folded}
         onNewThread={newThread}
-      />
+      />}
     </>
   )
 }

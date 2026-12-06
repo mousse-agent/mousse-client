@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, FileText, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, FileText, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { formatDuration, useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -60,6 +60,8 @@ export interface ComposerProps {
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
   onSend(text: string, extras: SendExtras): Promise<boolean> | boolean
+  /** Starts voice chat: shown in send's place while the composer is empty and no reply runs, as on the desktop. */
+  onVoiceChat?(): void
   onStop(): void
   /** `/steer <text>`: guidance for the running turn. */
   onSteer?(text: string): Promise<boolean> | boolean
@@ -116,7 +118,7 @@ function modelLabel(controls: ComposerControls): { title: string; context?: stri
  * the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
  * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false, files: fileOptions }: ComposerProps) {
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false, files: fileOptions }: ComposerProps) {
   const [text, setText] = useState(() => (draftKey ? loadDraft(draftKey) : ''))
   const [images, setImages] = useState<PendingImage[]>([])
   const [files, setFiles] = useState<PendingFile[]>([])
@@ -513,12 +515,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 </button>
               )}
               {dictateShown && <DictateButton voice={voice} />}
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} />
+              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </>
           )}
           {controls && isFolded && (
             <span className="m-composer__folded-action">
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} micInSlot />
+              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} micInSlot={!onVoiceChat} onVoiceChat={onVoiceChat} />
             </span>
           )}
         </div>
@@ -555,7 +557,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 </button>
               )}
               {dictateShown && <DictateButton voice={voice} />}
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} />
+              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
           </div>
           </div>
@@ -634,7 +636,7 @@ function DictateButton({ voice }: { voice: VoiceAction }) {
   )
 }
 
-function ActionButton({ label, hasContent, active, canSend, onStop, voice, micInSlot = false }: { label: string; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; micInSlot?: boolean }) {
+function ActionButton({ label, hasContent, active, canSend, onStop, voice, micInSlot = false, onVoiceChat }: { label: string; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; micInSlot?: boolean; onVoiceChat?(): void }) {
   // As on the desktop: recording turns the send slot into a stop square. The folded composer has room for one
   // button, so there an empty, idle composer offers the microphone in send's place.
   if (voice?.recording) {
@@ -648,6 +650,13 @@ function ActionButton({ label, hasContent, active, canSend, onStop, voice, micIn
     return (
       <button type="button" className="m-composer__action" aria-label="Voice input" aria-busy={voice.busy || undefined} disabled={voice.disabled} onClick={voice.onStart}>
         {voice.busy ? <Loader2 size={18} className="m-speech-spin" /> : <Mic size={18} />}
+      </button>
+    )
+  }
+  if (!hasContent && !active && onVoiceChat) {
+    return (
+      <button type="button" className="m-composer__action m-composer__action--voice" aria-label="Voice chat" title="Voice chat" disabled={voice?.busy} onClick={onVoiceChat}>
+        <AudioWave size={18} />
       </button>
     )
   }

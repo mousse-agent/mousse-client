@@ -30,7 +30,7 @@ interface ReadAloudState {
 const ERROR_VISIBLE_MS = 6000
 
 /** Plays clips in order through audio elements, which keep the pitch when the rate changes. */
-class ClipPlayer {
+export class ClipPlayer {
   private readonly queue: SpeechClip[] = []
   private current: { audio: HTMLAudioElement; url: string } | null = null
   private finished = false

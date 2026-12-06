@@ -1,6 +1,8 @@
 // Same meter as mousse/src/renderer/speech/audioLevels.ts: an AnalyserNode watches the audio, and
 // each bar of the wave shows one band of the speech range.
 
+import { frameLevel } from './voiceActivity'
+
 /** Returns one level per bar, each 0 (silent) to 1 (loud). */
 export type AudioLevels = () => readonly number[]
 
@@ -37,8 +39,17 @@ export function bandLevels(spectrum: ArrayLike<number>, edges: readonly number[]
   return levels
 }
 
+/** A microphone's meter: `levels` draws the wave, `loudness` is the overall level (0..1) of the latest frame. */
+export interface StreamMeter {
+  levels: AudioLevels
+  loudness(): number
+  /** Resolves true once the meter's audio context runs, false if it stays suspended for `timeoutMs`. */
+  ready(timeoutMs: number): Promise<boolean>
+  stop(): void
+}
+
 /** Meters a microphone stream in a context of its own. `stop` closes the context. */
-export function meterStream(stream: MediaStream): { levels: AudioLevels; stop(): void } | undefined {
+export function meterStream(stream: MediaStream): StreamMeter | undefined {
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Context) return undefined
   try {
@@ -53,10 +64,21 @@ export function meterStream(stream: MediaStream): { levels: AudioLevels; stop():
     void context.resume().catch(() => undefined)
     const spectrum = new Float32Array(analyser.frequencyBinCount)
     const edges = bandEdges(context.sampleRate, analyser.fftSize, WAVE_BARS)
+    const frame = new Float32Array(analyser.fftSize)
     return {
       levels: () => {
         analyser.getFloatFrequencyData(spectrum)
         return bandLevels(spectrum, edges)
+      },
+      ready: async (timeoutMs) => {
+        const running = () => context.state === undefined || context.state === 'running'
+        if (running()) return true
+        await Promise.race([context.resume().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, timeoutMs))])
+        return running()
+      },
+      loudness: () => {
+        analyser.getFloatTimeDomainData(frame)
+        return frameLevel(frame)
       },
       stop: () => {
         source.disconnect()

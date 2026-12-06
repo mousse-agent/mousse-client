@@ -4,13 +4,14 @@ import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useCo
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, ChevronRight, Info, LogOut, Monitor, Palette, QrCode, Smartphone, User, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, User, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { subscribeFaceDiagnostics } from '../bots/face/faceRenderer'
 import { currentFaceDiagnosticsLines } from '../bots/face/faceDiagnosticsText'
 import { LIVE_FACES } from '../bots/face/liveFaces'
+import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -29,6 +30,26 @@ function BotFacesSection() {
           value={mode}
           onChange={(next) => void setFaceMode(next)}
           options={[{ value: 'live', label: '3D' }, { value: 'still', label: 'Off' }]}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+/** Voice chat on this phone, as the desktop's Settings › Pill › Voice: whether speaking over a reply cuts it short. */
+function VoiceSection() {
+  const interrupt = useSyncExternalStore(subscribeVoicePrefs, interruptByVoice, interruptByVoice)
+  return (
+    <SettingsGroup title="Voice" icon={Mic}>
+      <SettingsRow
+        title="Interrupt by voice"
+        description="In voice chat, speaking while a reply is read aloud stops it and starts your next turn. Off, tap the voice bar to stop a reply."
+      >
+        <Segmented<'on' | 'off'>
+          label="Interrupt by voice"
+          value={interrupt ? 'on' : 'off'}
+          onChange={(next) => setInterruptByVoice(next === 'on')}
+          options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
         />
       </SettingsRow>
     </SettingsGroup>
@@ -233,6 +254,8 @@ export function SettingsScreen() {
             </div>
           </SettingsRow>
         </SettingsGroup>
+
+        <VoiceSection />
 
         {LIVE_FACES && <BotFacesSection />}
 

@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FAKE_ID_ORIGIN } from '../../src/ui/dev/fakeConnection'
+import { interruptByVoice, setInterruptByVoice } from '../../src/ui/lib/voicePrefs'
 import { installMatchMedia, renderApp } from './helpers'
 
 describe('settings', () => {
@@ -32,6 +33,19 @@ describe('settings', () => {
     const accents = within(colors).getByRole('radiogroup', { name: 'Accent color' })
     fireEvent.click(within(accents).getByRole('radio', { name: 'Teal' }))
     expect(within(accents).getByRole('radio', { name: 'Teal' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('keeps Interrupt by voice under Voice, off by default, and remembers the choice', () => {
+    setInterruptByVoice(false)
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    const voice = screen.getByRole('region', { name: 'Voice' })
+    const control = within(voice).getByRole('tablist', { name: 'Interrupt by voice' })
+    expect(within(control).getByRole('tab', { name: 'Off' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(within(control).getByRole('tab', { name: 'On' }))
+    expect(within(control).getByRole('tab', { name: 'On' })).toHaveAttribute('aria-selected', 'true')
+    expect(interruptByVoice()).toBe(true)
+    setInterruptByVoice(false)
   })
 
   it('handles a Mousse ID without an email', async () => {
