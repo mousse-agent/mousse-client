@@ -80,11 +80,15 @@ function forget(key: string): void {
 
 /** Drops the least recently shown thumbnails not on screen until the cache is within its limits. */
 function evict(keep?: string): void {
+  let dropped = false
   for (const oldest of [...fileImages.keys()]) {
     if (fileImages.size <= BOT_IMAGE_LIMITS.entries && keptBytes <= BOT_IMAGE_LIMITS.bytes) break
     if (oldest === keep || mounted.has(oldest)) continue
     forget(oldest)
+    dropped = true
   }
+  // A thumbnail away from the screen whose picture went shows a box; it is read again when it comes back.
+  if (dropped && keep === undefined) for (const listener of listeners) listener()
 }
 
 function remember(key: string, image: FileImage): void {
@@ -131,17 +135,35 @@ export async function scaledThumbnail(blob: Blob, edge = THUMB_EDGE): Promise<Bl
   }
 }
 
+/** Pictures read and scaled at once, at most: a long chat opened at once does not decode every picture together. */
+const MAX_READS = 3
+let reading = 0
+const waiting: Array<() => void> = []
+
+async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  if (reading >= MAX_READS) await new Promise<void>((resolve) => waiting.push(resolve))
+  reading++
+  try {
+    return await work()
+  } finally {
+    reading--
+    waiting.shift()?.()
+  }
+}
+
 function loadFileImage(bots: ComputerBots, botId: string, messageId: string, index: number, key: string): Promise<void> {
   const known = loading.get(key)
   if (known) return known
   const read = (async () => {
     try {
-      const image = await bots.attachment(botId, messageId, index)
-      const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
-      // Only the thumbnail is kept; the original goes once it is scaled.
-      const thumb = await scaledThumbnail(blob)
-      const shown = thumb ?? blob
-      remember(key, { url: URL.createObjectURL(shown), ...(thumb ? {} : { original: true as const }), bytes: shown.size })
+      const shown = await oneAtATime(async () => {
+        const image = await bots.attachment(botId, messageId, index)
+        const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
+        // Only the thumbnail is kept; the original goes once it is scaled.
+        const thumb = await scaledThumbnail(blob)
+        return { blob: thumb ?? blob, original: !thumb }
+      })
+      remember(key, { url: URL.createObjectURL(shown.blob), ...(shown.original ? { original: true as const } : {}), bytes: shown.blob.size })
     } catch (error) {
       if (isBotsUnsupported(error)) noAttachments.add(bots)
       remember(key, { failed: true })
@@ -151,17 +173,25 @@ function loadFileImage(bots: ComputerBots, botId: string, messageId: string, ind
   return read
 }
 
-function useFileImage(bots: ComputerBots, botId: string, messageId: string, index: number): FileImage | undefined {
+/**
+ * A thumbnail's picture. It is read, and kept from eviction, only while `visible` (near the screen),
+ * so a long chat holds the pictures around what the reader sees, within the budget for the rest.
+ */
+function useFileImage(bots: ComputerBots, botId: string, messageId: string, index: number, visible: boolean): FileImage | undefined {
   const key = `${computerId(bots)}\n${botId}\n${messageId}\n${index}`
   const [image, setImage] = useState(() => touch(key))
   useEffect(() => {
     const update = () => setImage(fileImages.get(key))
-    mounted.set(key, (mounted.get(key) ?? 0) + 1)
     listeners.add(update)
     update()
+    return () => { listeners.delete(update) }
+  }, [key])
+  useEffect(() => {
+    if (!visible) return undefined
+    mounted.set(key, (mounted.get(key) ?? 0) + 1)
+    touch(key)
     void loadFileImage(bots, botId, messageId, index, key)
     return () => {
-      listeners.delete(update)
       const count = (mounted.get(key) ?? 1) - 1
       if (count > 0) mounted.set(key, count)
       else {
@@ -169,8 +199,21 @@ function useFileImage(bots: ComputerBots, botId: string, messageId: string, inde
         evict()
       }
     }
-  }, [bots, botId, messageId, index, key])
+  }, [bots, botId, messageId, index, key, visible])
   return image
+}
+
+/** Whether an element is on or near the screen. True where the webview can't tell (and in tests). */
+function useNearScreen(): [(element: Element | null) => void, boolean] {
+  const [element, setElement] = useState<Element | null>(null)
+  const [near, setNear] = useState(typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    if (!element || typeof IntersectionObserver === 'undefined') return undefined
+    const observer = new IntersectionObserver((entries) => setNear(entries.some((entry) => entry.isIntersecting)), { rootMargin: '600px 0px' })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [element])
+  return [setElement, near]
 }
 
 /** Forgets the pictures read so far. Tests start clean. */
@@ -178,6 +221,8 @@ export function resetBotFileImages(): void {
   for (const key of [...fileImages.keys()]) forget(key)
   loading.clear()
   mounted.clear()
+  reading = 0
+  waiting.length = 0
   keptBytes = 0
 }
 
@@ -201,7 +246,7 @@ function FullImage({ read, name, onClose }: { read: () => Promise<Blob>; name: s
   return url ? <ImageLightbox src={url} name={name} onClose={onClose} /> : null
 }
 
-function Thumb({ url, readFull, name, failed, className }: { url?: string; readFull?: () => Promise<Blob>; name?: string; failed?: boolean; className?: string }) {
+function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: string; readFull?: () => Promise<Blob>; name?: string; failed?: boolean; className?: string; rootRef?: (element: Element | null) => void }) {
   const [open, setOpen] = useState(false)
   const [broken, setBroken] = useState(false)
   const close = useCallback(() => setOpen(false), [])
@@ -210,14 +255,14 @@ function Thumb({ url, readFull, name, failed, className }: { url?: string; readF
   if (!url || broken) {
     const gone = failed || broken
     return (
-      <span className={`${classes} is-empty${gone ? ' is-failed' : ''}`} role={gone ? 'img' : undefined} aria-label={gone ? `${label ?? 'Image'} (can't be shown)` : undefined}>
+      <span ref={rootRef} className={`${classes} is-empty${gone ? ' is-failed' : ''}`} role={gone ? 'img' : undefined} aria-label={gone ? `${label ?? 'Image'} (can't be shown)` : undefined}>
         {gone && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span></>}
       </span>
     )
   }
   return (
     <>
-      <button type="button" className={classes} aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
+      <button ref={rootRef} type="button" className={classes} aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
         <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />
       </button>
       {open && (readFull
@@ -228,13 +273,14 @@ function Thumb({ url, readFull, name, failed, className }: { url?: string; readF
 }
 
 function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string }) {
-  const image = useFileImage(bots, botId, messageId, index)
+  const [rootRef, near] = useNearScreen()
+  const image = useFileImage(bots, botId, messageId, index, near)
   const readFull = useCallback(async () => {
     const full = await bots.attachment(botId, messageId, index)
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
   }, [bots, botId, messageId, index])
   if (noAttachments.has(bots)) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
-  return <Thumb url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} />
+  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} />
 }
 
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */

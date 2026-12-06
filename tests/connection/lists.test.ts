@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
-import { ComputerStore, memoryListsCache } from '../../src/connection/computerStore'
+import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
 import { LISTS_THREAD_ID, parseLists } from '../../src/connection/lists'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
@@ -463,6 +463,29 @@ describe('saved lists and changes not yet confirmed', () => {
       undo()
       store.dispose()
       expect(cache.read('acct', 'node')?.threads[0].title).toBe('Confirmed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('a computer removed with a save waiting', () => {
+  it('never writes its lists back when the app is hidden afterwards', async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = memoryListsCache()
+      const sessions: StubSession[] = []
+      const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => { sessions.push(new StubSession()); return sessions.at(-1)! }, drop: () => undefined })
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      sessions[0].push(parseLists(desktopLists())!)
+      sessions[0].close('removed')
+      flushSavedLists()
+      store.flushSave()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(cache.read('acct', 'node')).toBeUndefined()
+      store.dispose()
+      expect(cache.read('acct', 'node')).toBeUndefined()
     } finally {
       vi.useRealTimers()
     }

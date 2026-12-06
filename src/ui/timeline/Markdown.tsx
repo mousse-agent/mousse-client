@@ -368,18 +368,21 @@ export function shortenedText(text: string, limit = LONG_TEXT): string | undefin
   const paragraph = head.lastIndexOf('\n\n')
   const line = head.lastIndexOf('\n')
   const cut = paragraph > limit / 2 ? paragraph : line > limit / 2 ? line : limit
-  let shown = text.slice(0, cut).trimEnd()
-  // An open code fence is closed, so the rest of the reply isn't drawn as code.
-  // It is closed with the marker that opened it (` or ~, at least as long).
+  const shown = text.slice(0, cut)
+  // A code block is never cut, so its Copy button copies all of it: a cut inside one moves to before
+  // the block. A fence closes only with the marker that opened it (` or ~, at least as long).
   let fence: string | undefined
+  let fenceAt = 0
+  let at = 0
   for (const line of shown.split('\n')) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (!marker) continue
-    if (!fence) fence = marker
-    else if (marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length).trim()) fence = undefined
+    if (marker && !fence) { fence = marker; fenceAt = at }
+    else if (marker && fence && marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length).trim()) fence = undefined
+    at += line.length + 1
   }
-  if (fence) shown += `\n${fence}`
-  return shown
+  if (!fence) return shown.trimEnd()
+  // A reply that is mostly one long block is drawn in full rather than as a stub.
+  return fenceAt > limit / 4 ? text.slice(0, fenceAt).trimEnd() : undefined
 }
 
 export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten }: MarkdownProps) {

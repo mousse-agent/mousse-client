@@ -53,11 +53,11 @@ describe('saved lists', () => {
 })
 
 describe('saved lists under byte pressure', () => {
-  it('keep the open and pinned threads and fit the budget across every collection', () => {
-    const threads = [thread(1, { pinned: true }), thread(2), ...Array.from({ length: 50 }, (_, i) => thread(100 + i))]
+  it('keep the pinned threads and fit the budget across every collection', () => {
+    const threads = [thread(1, { pinned: true }), thread(2, { pinned: true }), ...Array.from({ length: 50 }, (_, i) => thread(100 + i))]
     const big = { ...lists(threads), projects: Array.from({ length: 50 }, (_, i) => ({ id: `p${i}`, name: 'x'.repeat(2000) }) as never) }
     const limits = { threads: 400, chats: 100, projects: 300, bots: 64, bytes: 20_000 }
-    const text = encodeBoundedLists(big, limits, new Set(['t2']))
+    const text = encodeBoundedLists(big, limits)
     expect(text.length).toBeLessThanOrEqual(limits.bytes)
     const saved = JSON.parse(text) as ComputerLists
     expect(saved.threads.slice(0, 2).map((t) => t.id)).toEqual(['t2', 't1'])
@@ -67,7 +67,7 @@ describe('saved lists under byte pressure', () => {
     const threads = [thread(1, { pinned: true }), thread(2, { pinned: true }), thread(3)]
     const big = { ...lists(threads), projects: Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, name: 'x'.repeat(1000) }) as never) }
     const limits = { threads: 400, chats: 100, projects: 300, bots: 64, bytes: 4_000 }
-    const text = encodeBoundedLists(big, limits, new Set())
+    const text = encodeBoundedLists(big, limits)
     expect(text.length).toBeLessThanOrEqual(limits.bytes)
     const saved = JSON.parse(text) as ComputerLists
     expect(saved.threads.map((t) => t.id).sort()).toEqual(['t1', 't2', 't3'])
@@ -117,6 +117,32 @@ describe('bot images', () => {
     await waitFor(() => expect(attachment).toHaveBeenCalledTimes(2))
   })
 
+  it('read only the pictures near the screen, a few at a time, within the budget', async () => {
+    let urls = 0
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: () => undefined }))
+    // The first 10 thumbnails are near the screen; the rest are far below.
+    let observed = 0
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly report: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+      observe() { const near = observed++ < 10; this.report([{ isIntersecting: near }]) }
+      disconnect() {}
+    })
+    const size = 1.5 * 1024 * 1024
+    let active = 0
+    let most = 0
+    const attachment = vi.fn(async () => {
+      most = Math.max(most, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active--
+      return { bytes: new Uint8Array(size), mimeType: 'image/png' }
+    })
+    const files = Array.from({ length: 70 }, (_, i) => ({ name: `p${i}.png`, image: true }))
+    render(<BotImageFiles files={files as never} bots={{ attachment } as never} botId="b" messageId="m4" />)
+    await waitFor(() => expect(document.querySelectorAll('.bot-images img')).toHaveLength(10))
+    expect(attachment).toHaveBeenCalledTimes(10)
+    expect(most).toBeLessThanOrEqual(3)
+  })
+
   it('close the decoded bitmap when drawing the thumbnail fails', async () => {
     const close = vi.fn()
     vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close }))
@@ -140,16 +166,17 @@ describe('long Markdown', () => {
     expect(screen.getByText(/Paragraph 399/)).toBeTruthy()
   })
 
-  it('closes a code fence it cuts', () => {
-    const text = '```\n' + 'line\n'.repeat(3000) + '```\nafter'
-    expect(shortenedText(text)?.endsWith('\n```')).toBe(true)
+  it('never cuts inside a code block, so Copy copies all of it', () => {
+    const prose = 'Some words here.\n\n'.repeat(200)
+    const text = prose + '~~~~\n' + 'line\n'.repeat(3000) + '~~~~\nafter'
+    expect(shortenedText(text)).toBe(prose.trimEnd())
+    // A tilde block closed by backticks is still open: the cut still moves before it.
+    const mixed = prose + '~~~\n' + 'a\n```\n'.repeat(2000) + '~~~\nafter'
+    expect(shortenedText(mixed)).toBe(prose.trimEnd())
   })
 
-  it('closes a cut tilde fence with its own marker', () => {
-    const text = '~~~~\n' + 'line\n'.repeat(3000) + '~~~~\nafter'
-    const short = shortenedText(text)!
-    expect(short.endsWith('\n~~~~')).toBe(true)
-    expect(short).not.toContain('```')
+  it('draws a reply that is mostly one long code block in full', () => {
+    expect(shortenedText('```\n' + 'line\n'.repeat(3000) + '```\nafter')).toBeUndefined()
   })
 
   it('reuses parsed tokens across mounts', () => {

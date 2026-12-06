@@ -49,31 +49,17 @@ export const SAVED_LISTS_LIMITS = { threads: 400, chats: 100, projects: 300, bot
 
 const newestFirst = <T extends { updatedAt?: number }>(a: T, b: T) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
 
-/** Threads open on screen now: saved first, with pinned ones, so a cold start shows them. */
-const openThreads = new Map<string, number>()
-
-/** Marks a thread as open until the returned function is called. */
-export function markThreadOpen(threadId: string): () => void {
-  openThreads.set(threadId, (openThreads.get(threadId) ?? 0) + 1)
-  return () => {
-    const count = (openThreads.get(threadId) ?? 1) - 1
-    if (count > 0) openThreads.set(threadId, count)
-    else openThreads.delete(threadId)
-  }
-}
-
 /**
- * The lists as saved: open and pinned threads first, then started ones, then the most recently
+ * The lists as saved: pinned threads first, then started ones, then the most recently
  * updated, within the count limits. Projects of the kept threads go first. While the text is over
- * the size limit, the collection taking the most room is halved; open and pinned threads are trimmed
+ * the size limit, the collection taking the most room is halved; pinned threads are trimmed
  * only once nothing else is left, and at worst the lists are saved empty.
  */
 export function encodeBoundedLists(
   lists: ComputerLists,
   limits: Record<keyof typeof SAVED_LISTS_LIMITS, number> = SAVED_LISTS_LIMITS,
-  open: ReadonlySet<string> | ReadonlyMap<string, unknown> = openThreads,
 ): string {
-  const rank = (thread: ListThread) => (open.has(thread.id) ? 0 : thread.pinned ? 1 : thread.started ? 2 : 3)
+  const rank = (thread: ListThread) => (thread.pinned ? 1 : thread.started ? 2 : 3)
   const threads = [...lists.threads].sort((a, b) => rank(a) - rank(b) || newestFirst(a, b))
   const kept = threads.filter((thread) => rank(thread) <= 1).length
   const chats = [...lists.chats].sort(newestFirst)
@@ -92,7 +78,7 @@ export function encodeBoundedLists(
     const text = JSON.stringify({ ...lists, ...parts, status })
     // Counted in UTF-16 units, which is how localStorage measures its quota.
     if (text.length <= limits.bytes) return text
-    // The room each collection takes beyond its protected rows (open and pinned threads).
+    // The room each collection takes beyond its protected rows (pinned threads).
     const room = {
       threads: JSON.stringify(saved.slice(Math.min(kept, saved.length))).length - 2,
       chats: JSON.stringify(parts.chats).length - 2,
@@ -394,7 +380,11 @@ export class ComputerStore {
     const wasOpen = this.current.link === 'open'
     this.detach()
     if (reason === 'removed') {
+      // Nothing waiting may write the removed computer's lists back (a hide or pause flushes waiting saves).
       clearTimeout(this.saveTimer)
+      this.saveTimer = undefined
+      dirtyStores.delete(this)
+      this.confirmed = undefined
       this.options.cache.remove(this.options.accountId, this.options.nodeId)
       this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
       return
