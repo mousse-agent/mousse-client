@@ -1087,3 +1087,30 @@ describe('BotChat CodeRabbit follow-ups', () => {
     expect(saved.peek('bot-1')?.lastAt).toBe(first)
   })
 })
+
+describe('BotChat message selection', () => {
+  it('selects messages, copies them oldest first (another bot’s message as its words), and replies to one', async () => {
+    const written: string[] = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (text: string) => { written.push(text) }) } })
+    const pip = stubBot({ id: 'bot_pip', name: 'Pip' })
+    const juno = stubBot({ id: 'bot_juno', name: 'Juno' })
+    const messages: BotChatMessage[] = [
+      stubMessage({ seq: 1, id: 'm1', author: 'owner', text: 'Summarize bills' }),
+      stubMessage({ seq: 2, id: 'bm_botmsg_bot_juno_12345678-1234-1234-1234-1234567890ab', author: 'bot', text: '**Message from your bot Juno**\n\n> Electricity bill is paid.' }),
+      stubMessage({ seq: 3, id: 'm3', author: 'bot', text: 'All paid.' }),
+    ]
+    const { container } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    await screen.findByText('All paid.')
+    const article = (id: string) => container.querySelector<HTMLElement>(`article[data-message-id="${id}"]`)!
+    fireEvent.click(within(article('m3')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(article('m1'))
+    fireEvent.click(article(messages[1]!.id))
+    const bar = screen.getByRole('toolbar', { name: 'Selected messages' })
+    expect(within(bar).getByText('3 selected')).toBeInTheDocument()
+    fireEvent.click(within(bar).getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(written).toEqual(['Summarize bills\n\nElectricity bill is paid.\n\nAll paid.']))
+    fireEvent.click(within(article('m3')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Reply' }))
+    expect(screen.getByRole('status', { name: /Replying to Pip/ })).toBeInTheDocument()
+  })
+})
