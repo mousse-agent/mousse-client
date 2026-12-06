@@ -5,6 +5,7 @@ import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeCon
 import { FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
+import { SpeechError } from '../../src/connection/speech'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -154,6 +155,23 @@ describe('dictation on the phone', () => {
     expect(box).toHaveValue('')
   })
 
+  it('never transcribes a recording thrown away while its last audio was still queued', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('status', { name: /^Recording/ })
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+      // The app is hidden before the queued chunks reach the upload.
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(session.speech.recordings).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
   it('explains a denied microphone and offers a retry', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -230,6 +248,21 @@ describe('dictation with the phone recognizer', () => {
     // A late result from the recognizer changes nothing.
     act(() => recognition.hear('private words later', true))
     expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('offers online recognition, once agreed to, when the computer cannot dictate', async () => {
+    FakeRecognition.available = vi.fn(async () => 'unavailable')
+    try { localStorage.clear() } catch { /* none */ }
+    const session = await open()
+    vi.spyOn(session.speech, 'options').mockRejectedValue(new SpeechError('unsupported', 'Update Mousse on this computer to use voice from your phone.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    const consent = await screen.findByRole('alertdialog', { name: 'Online speech recognition' })
+    expect(FakeRecognition.instances).toHaveLength(0)
+    fireEvent.click(within(consent).getByRole('button', { name: 'Use online recognition' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(FakeRecognition.instances[0]!.processLocally).toBeUndefined()
+    expect(getUserMedia).not.toHaveBeenCalled()
+    FakeRecognition.available = vi.fn(async () => 'available')
   })
 
   it('explains a denied recognizer without falling back to the computer', async () => {

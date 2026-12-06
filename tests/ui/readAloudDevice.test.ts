@@ -103,6 +103,27 @@ describe('the computer voice when paused', () => {
     expect(pause).toHaveBeenCalled()
     expect(events.playing).not.toHaveBeenCalled()
   })
+
+
+  it('keeps the clip when Pause interrupts a pending play()', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    let reject!: (error: unknown) => void
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementationOnce(() => new Promise<void>((_resolve, rej) => { reject = rej }))
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    await flush()
+    player.pause()
+    reject(new DOMException('The play() request was interrupted by a call to pause().', 'AbortError'))
+    await flush()
+    expect(events.failed).not.toHaveBeenCalled()
+    play.mockImplementation(() => Promise.resolve())
+    player.resume()
+    await flush()
+    expect(events.playing).toHaveBeenCalled()
+  })
 })
 
 describe('read aloud during voice chat', () => {
