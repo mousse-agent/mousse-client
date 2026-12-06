@@ -28,7 +28,7 @@ function elementOf(node: Node): Element | null {
 }
 
 /** The shown composer nearest to `source`: the one of the same conversation. */
-function composerFor(source: Element): HTMLTextAreaElement | null {
+export function composerFor(source: Element): HTMLTextAreaElement | null {
   for (let node: Element | null = source.parentElement; node; node = node.parentElement) {
     const found = [...node.querySelectorAll<HTMLTextAreaElement>('textarea.m-composer__input')].find((input) => !input.disabled && !input.closest('[inert]'))
     if (found) return found
