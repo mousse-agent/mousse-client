@@ -1,4 +1,4 @@
-# Builds the web bundle and a signed Android APK and publishes them as a GitHub release.
+# Builds the web bundle, a signed Android APK and App Bundle (AAB) and publishes them as a GitHub release.
 #
 # Start a release by pushing a tag (`git tag v0.2.0 && git push origin v0.2.0`) or with
 # "Run workflow" in the Actions tab. The version must match package.json.
@@ -40,7 +40,7 @@ jobs:
       - run: npm test
 
   build:
-    name: Build web bundle and APK
+    name: Build web bundle, APK and AAB
     needs: check
     runs-on: ubuntu-latest
     environment: release
@@ -71,8 +71,27 @@ jobs:
           if [ "$v" != "$pkg" ]; then
             echo "::error::Releasing $v but package.json says $pkg. Bump package.json first."; exit 1
           fi
-          # Android needs an increasing whole number: 1.2.3 -> 1002003. A pre-release shares its final version's code.
-          code=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+          # Android version code (shared by the APK and AAB), distinct and increasing per release:
+          #   code = (major*1000000 + minor*1000 + patch) * 100 + n
+          # n is 99 for a stable release; a pre-release must be alpha.N (n = N, 1-29),
+          # beta.N (n = 30 + N, 1-29) or rc.N (n = 60 + N, 1-38), so alpha < beta < rc < stable
+          # and no two releases share a code. Other suffixes are refused.
+          # (1.2.3-beta.4 -> 100200334, 1.2.3 -> 100200399.) Every code is far above the old scheme's
+          # major*1000000 + minor*1000 + patch (0.2.1 was 2001), so installed apps still update.
+          # Play's limit is 2100000000, so major stays at 20 or below.
+          base=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+          suffix="${BASH_REMATCH[4]}"
+          if [ -z "$suffix" ]; then n=99
+          elif [[ "$suffix" =~ ^-(alpha|beta|rc)\.([1-9][0-9]?)$ ]]; then
+            num=${BASH_REMATCH[2]}
+            case "${BASH_REMATCH[1]}" in alpha) off=0 max=29;; beta) off=30 max=29;; rc) off=60 max=38;; esac
+            if [ "$num" -gt "$max" ]; then echo "::error::'$v': ${BASH_REMATCH[1]} numbers stop at $max"; exit 1; fi
+            n=$(( off + num ))
+          else
+            echo "::error::'$v': a pre-release must end in -alpha.N, -beta.N or -rc.N"; exit 1
+          fi
+          code=$(( base * 100 + n ))
+          if [ "$code" -ge 2100000000 ]; then echo "::error::Android version code $code is over Play's limit"; exit 1; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Releasing $v (Android version code $code)"
@@ -90,7 +109,7 @@ jobs:
       - name: Copy the web bundle into the Android project
         run: npx cap sync android
 
-      - name: Build signed APK
+      - name: Build signed APK and App Bundle
         working-directory: android
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -107,12 +126,15 @@ jobs:
           export MOUSSE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$MOUSSE_KEYSTORE_FILE"
           export MOUSSE_KEY_PASSWORD="${MOUSSE_KEY_PASSWORD:-$MOUSSE_KEYSTORE_PASSWORD}"
-          sh ./gradlew assembleRelease --no-daemon --stacktrace
+          sh ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
           rm -f "$MOUSSE_KEYSTORE_FILE"
           apk=app/build/outputs/apk/release/app-release.apk
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs "$apk"
           cp "$apk" "../out/mousse-client-$VERSION.apk"
+          aab=app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$aab" | tee /dev/stderr | grep -q 'jar verified'
+          cp "$aab" "../out/mousse-client-$VERSION.aab"
 
       - name: Checksums
         working-directory: out

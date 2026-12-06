@@ -79,11 +79,11 @@ Keep the issue body current like a PR description. Decisions, blockers, and hand
 
 While working, default to focused tests for the changed behavior and directly affected areas. Choose checks that establish the requested behavior and relevant regressions, including a targeted app check when the change warrants it.
 
-The full test suite runs locally, once, before a PR is opened. For a code change, run `npm test` on the commit you will publish and open the PR only when it passes. This repository has no hosted CI, so the local run is the real gate. If the suite fails, fix it or keep the work on its pushed task branch without a PR. A failure that looks unrelated or flaky still blocks the PR until it is shown to fail on the default branch too; the PR then names it. Rerun the suite after later commits that change code, and state the result in the PR's Verification section.
+The full test suite runs locally, once, before a PR is opened. For a code change, run `npm test` on the commit you will publish and open the PR only when it passes. Hosted CI also runs basic checks on the PR, but the local run is the real gate. If the suite fails, fix it or keep the work on its pushed task branch without a PR. A failure that looks unrelated or flaky still blocks the PR until it is shown to fail on the default branch too; the PR then names it. Rerun the suite after later commits that change code, and state the result in the PR's Verification section.
 
 Once relevant checks pass, do not broaden or repeat testing without a new change, failure, or concrete unresolved concern. Reuse passing evidence for unchanged code and state what was tested. Documentation-only changes normally need diff and consistency review, not application tests.
 
-No hosted CI is configured yet. If basic checks are added later, keep them basic and leave the full suite to the local run. Actual GitHub-enforced checks still apply.
+Hosted CI (`.github/workflows/ci.yml`) runs on pull requests and pushes to `main`: lockfile install, typecheck, tests, the web build and an Android debug build. It runs the full suite too, but the local run before a PR is opened is still required. Actual GitHub-enforced checks still apply.
 
 ## Review and merge
 
@@ -119,7 +119,7 @@ If a push fails, retain the local work and state that it is not backed up remote
 
 Skills are instructions, not access controls. Maintainers must configure GitHub separately:
 
-- Require PRs into the default branch. If basic CI checks are added, require them only after confirming they pass. Do not make a hosted full-suite run the routine gate; the full suite is run locally before a PR is opened.
+- Require PRs into the default branch. If basic CI checks are added, require them only after confirming they pass. The hosted run does not replace running the full suite locally before a PR is opened.
 - Require conversation resolution and block default-branch force pushes and deletion.
 - Set the review policy consistently with the routine/sensitive distinction above. A blanket one-review requirement will block routine merges during absences; sensitive-review requirements here remain procedural unless separately enforced in GitHub.
 - Enable automatic deletion of merged PR head branches. Do not automatically delete unmerged branches.
