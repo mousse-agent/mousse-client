@@ -161,7 +161,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     })
     if (focused) requestAnimationFrame(() => element.setSelectionRange(caret, caret))
   }
-  const dictation = useDictation({ speech, disabled, onTranscript: insertDictation })
+  const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
   const startDictation = () => {
     const element = field.current
     dictationRange.current = element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value: element.value } : null
@@ -411,7 +411,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const dictateShown = !!voice && !active && !voice.recording
   // Folded: the reader scrolled up and nothing here needs the footer (no text, focus, attachment or notice).
   const isFolded = folded && !!controls && !hasContent && !skill && !focused && !suggestions.length && !error && !dictation.error &&
-    !dictation.isRecording && !dictation.transcribing && !dictation.notice
+    !dictation.isRecording && !dictation.transcribing && !dictation.notice && !dictation.onlineConsent.open
 
   return (
     <div className="m-composer-wrap">
@@ -449,6 +449,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             <p>{dictation.error}</p>
             <button type="button" disabled={disabled || dictation.recordingPending || dictation.transcribing} onClick={dictation.start}>Retry microphone</button>
             <button type="button" onClick={dictation.dismissError}>Dismiss</button>
+          </div>
+        )}
+        {dictation.onlineConsent.open && (
+          <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
+            <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
+            <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
+            <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
           </div>
         )}
         {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}

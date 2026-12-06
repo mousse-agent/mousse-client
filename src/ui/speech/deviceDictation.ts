@@ -1,8 +1,8 @@
 // Dictation with the phone's own speech recognizer, as in the mobile app (OsDictationSource): the
-// OS recognizer through the Capacitor plugin on Android and iOS, the Web Speech API in a browser.
-// The words never go to the computer, so this works without a dictation model chosen there.
-import { Capacitor } from '@capacitor/core'
-import { SpeechRecognition as NativeRecognition } from '@capacitor-community/speech-recognition'
+// OS recognizer through the app's MousseSpeech plugin on Android and iOS, the Web Speech API in a
+// browser. On-device recognition keeps the audio on the phone; the online recognizers (Google's,
+// Apple's or the browser's service) send it to that service and are used only with consent.
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 
 export type DeviceDictationErrorCode = 'denied' | 'no_speech' | 'unavailable' | 'failed'
 
@@ -16,26 +16,80 @@ export class DeviceDictationError extends Error {
 export interface DeviceDictation {
   /** Stops listening; `done` then settles with what was heard. */
   stop(): void
-  /** Stops listening and throws the words away (`done` settles with ''). */
+  /** Stops listening and throws the words away: `done` settles with '' at once. */
   cancel(): void
   /** The words heard, trimmed; '' when cancelled. Rejects with a DeviceDictationError. */
   readonly done: Promise<string>
 }
 
 export interface DeviceDictationOptions {
+  /** Requires recognition on the phone; it fails rather than use an online service. */
+  onDevice: boolean
   lang?: string
   onPartial?(text: string): void
 }
 
-/** The OS recognizer (on the phone where the OS can), the browser's on the phone, or the browser's online one. */
-export type DeviceRecognizerKind = 'native' | 'onDevice' | 'online'
-
 export interface DeviceRecognizer {
-  kind: DeviceRecognizerKind
+  /** Recognition can run on the phone, with no audio leaving it. */
+  onDevice: boolean
+  /** An online recognition service is available (it receives the audio). */
+  online: boolean
   start(options: DeviceDictationOptions): Promise<DeviceDictation>
 }
 
+/** After stop(), how long the recognizer has to deliver its final text before the words heard so far count. */
+export const STOP_GRACE_MS = 4000
+
 const language = (): string => (typeof navigator !== 'undefined' && navigator.language) || 'en-US'
+
+const MESSAGES: Record<DeviceDictationErrorCode, string> = {
+  denied: 'Speech recognition was denied. Allow the microphone and speech recognition for Mousse in your phone settings, then retry.',
+  no_speech: 'No speech was recognized',
+  unavailable: 'Speech recognition is unavailable on this phone right now.',
+  failed: 'Speech recognition stopped unexpectedly. Retry.',
+}
+
+export const dictationError = (code: DeviceDictationErrorCode): DeviceDictationError => new DeviceDictationError(code, MESSAGES[code])
+
+/** Maps a Web Speech error code to the error the composer shows. */
+export function webSpeechError(code: string): DeviceDictationError {
+  if (code === 'not-allowed' || code === 'service-not-allowed') return dictationError('denied')
+  if (code === 'no-speech') return dictationError('no_speech')
+  if (code === 'language-not-supported' || code === 'audio-capture' || code === 'network') return dictationError('unavailable')
+  return dictationError('failed')
+}
+
+/**
+ * One recognition's ending: settles once, whichever of the final text, an error, a cancel or the
+ * stop timeout comes first; anything later is ignored.
+ */
+function ending(onSettle: () => void) {
+  let settled = false
+  let cancelled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let resolve!: (text: string) => void
+  let reject!: (error: unknown) => void
+  const done = new Promise<string>((res, rej) => { resolve = res; reject = rej })
+  const settle = (action: () => void) => {
+    if (settled) return
+    settled = true
+    if (timer) clearTimeout(timer)
+    onSettle()
+    action()
+  }
+  return {
+    done,
+    get cancelled() { return cancelled },
+    text: (text: string) => settle(() => resolve(cancelled ? '' : text.trim())),
+    fail: (error: DeviceDictationError) => settle(() => reject(error)),
+    cancel: () => { cancelled = true; settle(() => resolve('')) },
+    /** Settles with `heard()` if the recognizer has not ended a while after stop. */
+    armStopTimeout: (heard: () => string) => {
+      if (settled || timer) return
+      timer = setTimeout(() => settle(() => resolve(heard().trim())), STOP_GRACE_MS)
+    },
+  }
+}
 
 // ---- Web Speech API ----
 
@@ -64,121 +118,106 @@ function webRecognition(): WebRecognitionConstructor | undefined {
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition
 }
 
-/** Maps a Web Speech error code to the error the composer shows. */
-export function webSpeechError(code: string): DeviceDictationError {
-  if (code === 'not-allowed' || code === 'service-not-allowed')
-    return new DeviceDictationError('denied', 'Speech recognition was denied. Allow the microphone for Mousse, then retry.')
-  if (code === 'no-speech') return new DeviceDictationError('no_speech', 'No speech was recognized')
-  if (code === 'language-not-supported' || code === 'audio-capture' || code === 'network')
-    return new DeviceDictationError('unavailable', 'Speech recognition is unavailable on this phone right now.')
-  return new DeviceDictationError('failed', 'Speech recognition stopped unexpectedly. Retry.')
-}
-
-function startWeb(Recognition: WebRecognitionConstructor, onDevice: boolean, options: DeviceDictationOptions): DeviceDictation {
+function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictationOptions): DeviceDictation {
   const recognition = new Recognition()
   recognition.lang = options.lang ?? language()
   recognition.continuous = true
   recognition.interimResults = true
-  if (onDevice) recognition.processLocally = true
+  if (options.onDevice) recognition.processLocally = true
   let finalText = ''
   let interim = ''
-  let cancelled = false
   let failure: DeviceDictationError | null = null
-  const done = new Promise<string>((resolve, reject) => {
-    recognition.onresult = (event) => {
-      interim = ''
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const result = event.results[index]!
-        const text = result[0]?.transcript ?? ''
-        if (result.isFinal) finalText += text
-        else interim += text
-      }
-      options.onPartial?.((finalText + interim).trim())
-    }
-    recognition.onerror = (event) => {
-      if (event.error === 'aborted') return
-      failure = webSpeechError(event.error)
-    }
-    recognition.onend = () => {
-      if (cancelled) return resolve('')
-      const text = (finalText + interim).trim()
-      // A pause with nothing heard ends with no-speech; any words heard still count.
-      if (failure && !(failure.code === 'no_speech' && text)) return reject(failure)
-      resolve(text)
-    }
+  const heard = () => finalText + interim
+  const end = ending(() => {
+    recognition.onresult = null
+    recognition.onerror = null
+    recognition.onend = null
   })
+  recognition.onresult = (event) => {
+    interim = ''
+    for (let index = event.resultIndex; index < event.results.length; index += 1) {
+      const result = event.results[index]!
+      const text = result[0]?.transcript ?? ''
+      if (result.isFinal) finalText += text
+      else interim += text
+    }
+    options.onPartial?.(heard().trim())
+  }
+  recognition.onerror = (event) => {
+    if (event.error !== 'aborted') failure = webSpeechError(event.error)
+  }
+  recognition.onend = () => {
+    const text = heard().trim()
+    // A pause with nothing heard ends with no-speech; any words heard still count.
+    if (failure && !(failure.code === 'no_speech' && text)) end.fail(failure)
+    else end.text(text)
+  }
   recognition.start()
   return {
-    stop: () => recognition.stop(),
-    cancel: () => { cancelled = true; recognition.abort() },
-    done,
+    stop: () => { recognition.stop(); end.armStopTimeout(heard) },
+    cancel: () => { end.cancel(); recognition.abort() },
+    done: end.done,
   }
 }
 
-// ---- Capacitor plugin (Android SpeechRecognizer, iOS SFSpeechRecognizer) ----
+// ---- The app's MousseSpeech plugin (Android SpeechRecognizer, iOS SFSpeechRecognizer) ----
 
-async function startNative(options: DeviceDictationOptions): Promise<DeviceDictation> {
-  let permission = await NativeRecognition.checkPermissions()
-  if (permission.speechRecognition !== 'granted') permission = await NativeRecognition.requestPermissions()
-  if (permission.speechRecognition !== 'granted')
-    throw new DeviceDictationError('denied', 'Speech recognition was denied. Allow the microphone and speech recognition for Mousse in your phone settings, then retry.')
+interface MousseSpeechPlugin {
+  available(options: { language: string }): Promise<{ onDevice: boolean; online: boolean }>
+  /** Settles once: with the final text, `cancelled`, or a rejection whose code is the error. */
+  start(options: { language: string; onDevice: boolean }): Promise<{ text: string; cancelled?: boolean }>
+  stop(): Promise<void>
+  cancel(): Promise<void>
+  addListener(event: 'partial', listener: (data: { text: string }) => void): Promise<PluginListenerHandle>
+}
+
+let plugin: MousseSpeechPlugin | null = null
+const nativeSpeech = (): MousseSpeechPlugin => (plugin ??= registerPlugin<MousseSpeechPlugin>('MousseSpeech'))
+
+/** Maps the plugin's rejection to the error the composer shows. */
+export function nativeError(error: unknown): DeviceDictationError {
+  const code = error && typeof error === 'object' && 'code' in error ? String((error as { code: unknown }).code) : ''
+  if (code === 'denied' || code === 'no_speech' || code === 'unavailable') return dictationError(code)
+  if (code === 'busy') return dictationError('unavailable')
+  return dictationError('failed')
+}
+
+/** Exposed for tests: drives a plugin with the MousseSpeech contract. */
+export async function startNative(speech: MousseSpeechPlugin, options: DeviceDictationOptions): Promise<DeviceDictation> {
   let heard = ''
-  let cancelled = false
-  let settle: { resolve(text: string): void; reject(error: unknown): void } | null = null
-  const done = new Promise<string>((resolve, reject) => { settle = { resolve, reject } })
-  const partial = await NativeRecognition.addListener('partialResults', (data) => {
-    heard = data.matches?.[0] ?? heard
+  let partial: PluginListenerHandle | null = null
+  const end = ending(() => { void partial?.remove() })
+  partial = await speech.addListener('partial', (data) => {
+    heard = data.text
     options.onPartial?.(heard.trim())
   })
-  const listening = await NativeRecognition.addListener('listeningState', (data) => {
-    if (data.status === 'stopped') finish()
-  })
-  let finished = false
-  function finish(error?: unknown) {
-    if (finished) return
-    finished = true
-    void partial.remove()
-    void listening.remove()
-    if (cancelled) return settle!.resolve('')
-    const text = heard.trim()
-    if (error && !text) return settle!.reject(nativeError(error))
-    settle!.resolve(text)
-  }
-  // With partial results on, start() returns at once and the words arrive as partial results.
-  NativeRecognition.start({ language: options.lang ?? language(), maxResults: 1, partialResults: true, popup: false }).then(
-    (result) => { if (result?.matches?.[0]) heard = result.matches[0] },
-    (error: unknown) => finish(error),
+  speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
+    (result) => (result.cancelled ? end.cancel() : end.text(result.text || heard)),
+    (error: unknown) => end.fail(nativeError(error)),
   )
-  const end = () => { void NativeRecognition.stop().catch(() => undefined).finally(() => finish()) }
   return {
-    stop: end,
-    cancel: () => { cancelled = true; end() },
-    done,
+    stop: () => {
+      speech.stop().catch(() => undefined)
+      end.armStopTimeout(() => heard)
+    },
+    cancel: () => {
+      end.cancel()
+      speech.cancel().catch(() => undefined)
+    },
+    done: end.done,
   }
-}
-
-function nativeError(error: unknown): DeviceDictationError {
-  const message = error instanceof Error ? error.message : String(error)
-  if (/no match|no speech|didn't understand/i.test(message)) return new DeviceDictationError('no_speech', 'No speech was recognized')
-  if (/permission|denied|not authorized/i.test(message)) return webSpeechError('not-allowed')
-  if (/not available|unavailable|busy|network/i.test(message)) return webSpeechError('network')
-  return webSpeechError('')
 }
 
 let found: Promise<DeviceRecognizer | null> | null = null
 
-/**
- * The phone's recognizer, when it has one. On Android and iOS that is the OS recognizer (which
- * runs on the phone where the OS can, and may otherwise use the platform's online service). In a
- * browser it is the Web Speech API: `onDevice` when the browser can recognize this language
- * locally, else `online`.
- */
+/** The phone's recognizer and where it can run, when it has one. */
 export function findDeviceRecognizer(): Promise<DeviceRecognizer | null> {
   found ??= (async (): Promise<DeviceRecognizer | null> => {
     if (Capacitor.isNativePlatform()) {
       try {
-        const { available } = await NativeRecognition.available()
-        return available ? { kind: 'native', start: startNative } : null
+        const speech = nativeSpeech()
+        const { onDevice, online } = await speech.available({ language: language() })
+        return onDevice || online ? { onDevice, online, start: (options) => startNative(speech, options) } : null
       } catch {
         return null
       }
@@ -191,7 +230,7 @@ export function findDeviceRecognizer(): Promise<DeviceRecognizer | null> {
     } catch {
       onDevice = false
     }
-    return { kind: onDevice ? 'onDevice' : 'online', start: async (options) => startWeb(Recognition, onDevice, options) }
+    return { onDevice, online: true, start: async (options) => startWeb(Recognition, options) }
   })()
   return found
 }
@@ -199,4 +238,15 @@ export function findDeviceRecognizer(): Promise<DeviceRecognizer | null> {
 /** Forgets the recognizer found, for tests. */
 export function resetDeviceRecognizer(): void {
   found = null
+}
+
+const CONSENT_KEY = 'mousse.dictation.onlineRecognizer'
+
+/** True once the person agreed to send dictation audio to the phone's online recognition service. */
+export function onlineConsentGiven(): boolean {
+  try { return localStorage.getItem(CONSENT_KEY) === '1' } catch { return false }
+}
+
+export function giveOnlineConsent(): void {
+  try { localStorage.setItem(CONSENT_KEY, '1') } catch { /* asked again next time */ }
 }
