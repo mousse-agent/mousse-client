@@ -4,6 +4,7 @@ import { installMatchMedia } from './helpers'
 import {
   botActionRefusal,
   botActionRefusalText,
+  BotsNotSharedError,
   parseBot,
   parseBotMessage,
   parseDetail,
@@ -15,6 +16,8 @@ import {
   type ListBot,
 } from '../../src/connection/bots'
 import type { ComputerLists } from '../../src/connection/types'
+import { botChatCache } from '../../src/connection/botChatCache'
+import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
 import { BotActionCard } from '../../src/ui/bots/BotActionCard'
 import { BotAskReplies } from '../../src/ui/bots/BotAskReplies'
@@ -756,5 +759,35 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     // BotThreadHeader navigates back to the bot.
     fireEvent.click(screen.getByRole('button', { name: /Back to Pip/i }))
     expect(onBackToBot).toHaveBeenCalled()
+  })
+})
+
+describe('BotChat saved copy', () => {
+  it('shows the saved chat after a restart while the computer answers, then saves what it answered', async () => {
+    const backend = memoryThreadCacheBackend()
+    const before = botChatCache(backend)
+    before.scope('acct', 'studio').write('bot-1', { messages: [stubMessage({ seq: 1, id: 'm1', text: 'Saved hello' })], hasMore: false, savedAt: 1 })
+    await before.settle()
+    // The app restarted: nothing in memory, the copy is in storage.
+    const cache = botChatCache(backend)
+    const saved = cache.scope('acct', 'studio')
+    let answer!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
+    render(<BotChat bot={stubBot({ last: { text: 'Fresh', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={{ ...stubBots({ chat }), saved }} />)
+    expect(await screen.findByText('Saved hello')).toBeInTheDocument()
+    answer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Saved hello' }), stubMessage({ seq: 2, id: 'm2', text: 'Fresh' })] })
+    expect(await screen.findByText('Fresh')).toBeInTheDocument()
+    await waitFor(() => expect(saved.peek('bot-1')?.messages.map((message) => message.text)).toEqual(['Saved hello', 'Fresh']), { timeout: 3000 })
+    expect(saved.peek('bot-1')?.lastAt).toBe('2026-11-12T10:01:00.000Z')
+  })
+
+  it('forgets the saved chat when the computer no longer shares its bots', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const saved = cache.scope('acct', 'studio')
+    saved.write('bot-1', { messages: [stubMessage({ text: 'Saved hello' })], hasMore: false, savedAt: 1 })
+    const chat = vi.fn(async () => { throw new BotsNotSharedError() })
+    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+    await waitFor(() => expect(screen.queryByText('Saved hello')).not.toBeInTheDocument())
+    expect(saved.peek('bot-1')).toBeUndefined()
   })
 })

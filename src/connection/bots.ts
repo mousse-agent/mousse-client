@@ -10,6 +10,8 @@ import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
 import type { AppletSubmission } from './types'
 
+import type { BotChatCacheScope } from './botChatCache'
+
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
 
@@ -480,6 +482,8 @@ export class BotsNotSharedError extends Error {
 
 /** The bot methods of one computer. Every call fails with a plain message when the computer is older and has none. */
 export interface ComputerBots {
+  /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
+  readonly saved?: BotChatCacheScope
   chat(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotChatPage>
   /**
    * `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds
@@ -1118,7 +1122,7 @@ export function plainBotError(method: string, error: unknown): unknown {
 
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
-  constructor(private readonly rpc: Rpc) {}
+  constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope) {}
 
   private async call(method: string, params: Record<string, unknown>, mutating: boolean): Promise<unknown> {
     try {

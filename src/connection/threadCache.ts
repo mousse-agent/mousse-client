@@ -44,16 +44,27 @@ export interface ThreadCacheBackend {
 }
 
 /** One computer's threads for one account, as a session uses them. */
-export interface ThreadCacheScope {
+export interface ThreadCacheScope<T = CachedThread> {
   /** The thread from memory, without waiting. */
-  peek(threadId: string): CachedThread | undefined
+  peek(threadId: string): T | undefined
   /** The thread from memory or from the phone's storage. */
-  read(threadId: string): Promise<CachedThread | undefined>
-  write(threadId: string, entry: CachedThread): void
+  read(threadId: string): Promise<T | undefined>
+  write(threadId: string, entry: T): void
   remove(threadId: string): void
 }
 
-export interface ThreadCacheOptions {
+/**
+ * How another kind of entry is kept in the same bounded store (bot chats use it): its own format
+ * number, and how an entry is checked when read back. Rows name the entry in `threadId`.
+ */
+export interface CacheEntryKind<T extends { savedAt: number }> {
+  format: number
+  /** The entry from its saved JSON (`format` already checked), or undefined to drop it. */
+  parse(value: Record<string, unknown>): T | undefined
+}
+
+export interface ThreadCacheOptions<T extends { savedAt: number } = CachedThread> {
+  kind?: CacheEntryKind<T>
   maxThreads?: number
   maxBytes?: number
   maxThreadBytes?: number
@@ -70,20 +81,17 @@ function isHead(value: unknown): value is StreamHead {
   return isObject(value) && Number.isSafeInteger(value.epoch) && Number.isSafeInteger(value.seq)
 }
 
-function parseEntry(text: string): CachedThread | undefined {
-  try {
-    const value: unknown = JSON.parse(text)
-    if (!isObject(value) || value.format !== THREAD_CACHE_FORMAT) return undefined
+const THREAD_KIND: CacheEntryKind<CachedThread> = {
+  format: THREAD_CACHE_FORMAT,
+  parse(value) {
     if (typeof value.stream !== 'string' || !value.stream || !isHead(value.head) || !isObject(value.state)) return undefined
     if (!Array.isArray(value.state.messages) || typeof value.savedAt !== 'number') return undefined
     return { stream: value.stream, head: { epoch: value.head.epoch, seq: value.head.seq }, state: value.state as unknown as SettledThreadState, savedAt: value.savedAt }
-  } catch {
-    return undefined
-  }
+  },
 }
 
-export class ThreadCache {
-  private readonly memory = new Map<string, CachedThread>()
+export class ThreadCache<T extends { savedAt: number } = CachedThread> {
+  private readonly memory = new Map<string, T>()
   private index?: Promise<Map<string, ThreadCacheRow>>
   /** Persistent writes and deletions run one at a time, in order. */
   private queue: Promise<void> = Promise.resolve()
@@ -94,11 +102,13 @@ export class ThreadCache {
   private readonly maxThreadBytes: number
   private readonly memoryThreads: number
   private readonly now: () => number
+  private readonly kind: CacheEntryKind<T>
 
   constructor(
     private readonly backend: ThreadCacheBackend | undefined,
-    options: ThreadCacheOptions = {},
+    options: ThreadCacheOptions<T> = {},
   ) {
+    this.kind = options.kind ?? (THREAD_KIND as unknown as CacheEntryKind<T>)
     this.maxThreads = options.maxThreads ?? THREAD_CACHE_MAX_THREADS
     this.maxBytes = options.maxBytes ?? THREAD_CACHE_MAX_BYTES
     this.maxThreadBytes = options.maxThreadBytes ?? THREAD_CACHE_MAX_THREAD_BYTES
@@ -106,7 +116,7 @@ export class ThreadCache {
     this.now = options.now ?? Date.now
   }
 
-  scope(accountId: string, nodeId: string): ThreadCacheScope {
+  scope(accountId: string, nodeId: string): ThreadCacheScope<T> {
     const revision = this.revision(accountId, nodeId)
     const current = () => this.revision(accountId, nodeId) === revision
     return {
@@ -158,7 +168,7 @@ export class ThreadCache {
     this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1)
   }
 
-  private peek(key: string): CachedThread | undefined {
+  private peek(key: string): T | undefined {
     const entry = this.memory.get(key)
     if (!entry) return undefined
     this.remember(key, entry)
@@ -166,14 +176,14 @@ export class ThreadCache {
     return entry
   }
 
-  private async read(key: string, current: () => boolean): Promise<CachedThread | undefined> {
+  private async read(key: string, current: () => boolean): Promise<T | undefined> {
     const held = this.peek(key)
     if (held || !this.backend) return held
     try {
       const row = (await this.rows()).get(key)
       if (!row) return undefined
       const text = await this.backend.get(key)
-      const entry = text === undefined ? undefined : parseEntry(text)
+      const entry = text === undefined ? undefined : this.parse(text)
       if (!entry) {
         this.remove([key])
         return undefined
@@ -190,7 +200,7 @@ export class ThreadCache {
     }
   }
 
-  private write(id: { accountId: string; nodeId: string; threadId: string }, entry: CachedThread): void {
+  private write(id: { accountId: string; nodeId: string; threadId: string }, entry: T): void {
     const key = keyOf(id.accountId, id.nodeId, id.threadId)
     this.remember(key, entry)
     if (!this.backend) return
@@ -199,7 +209,7 @@ export class ThreadCache {
       // A later write of the same thread replaces this one before it reaches the disk.
       if (this.memory.get(key) !== entry && this.memory.has(key)) return
       const rows = await this.rows()
-      const data = JSON.stringify({ format: THREAD_CACHE_FORMAT, stream: entry.stream, head: entry.head, savedAt: entry.savedAt, state: entry.state })
+      const data = JSON.stringify({ ...entry, format: this.kind.format })
       if (data.length > this.maxThreadBytes) {
         if (rows.has(key)) {
           rows.delete(key)
@@ -207,7 +217,7 @@ export class ThreadCache {
         }
         return
       }
-      const row: ThreadCacheRow = { key, format: THREAD_CACHE_FORMAT, ...id, bytes: data.length, usedAt: this.now(), savedAt: entry.savedAt }
+      const row: ThreadCacheRow = { key, format: this.kind.format, ...id, bytes: data.length, usedAt: this.now(), savedAt: entry.savedAt }
       rows.set(key, row)
       await backend.put(row, data)
       await this.evict(rows, key)
@@ -267,7 +277,7 @@ export class ThreadCache {
   }
 
   /** Keeps the entry in memory as the most recent, dropping the oldest beyond the limit. */
-  private remember(key: string, entry: CachedThread): void {
+  private remember(key: string, entry: T): void {
     this.memory.delete(key)
     this.memory.set(key, entry)
     while (this.memory.size > this.memoryThreads) this.memory.delete(this.memory.keys().next().value!)
@@ -282,7 +292,7 @@ export class ThreadCache {
         try {
           const stale: string[] = []
           for (const row of await backend.rows()) {
-            if (row.format === THREAD_CACHE_FORMAT && typeof row.key === 'string') rows.set(row.key, row)
+            if (row.format === this.kind.format && typeof row.key === 'string') rows.set(row.key, row)
             else if (typeof row.key === 'string') stale.push(row.key)
           }
           if (stale.length) await backend.delete(stale)
@@ -293,6 +303,15 @@ export class ThreadCache {
       })()
     }
     return this.index
+  }
+
+  private parse(text: string): T | undefined {
+    try {
+      const value: unknown = JSON.parse(text)
+      return isObject(value) && value.format === this.kind.format ? this.kind.parse(value) : undefined
+    } catch {
+      return undefined
+    }
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
@@ -327,7 +346,7 @@ export function memoryThreadCacheBackend(): ThreadCacheBackend & { data: Map<str
   }
 }
 
-const DB_NAME = 'mousse-thread-cache'
+export const THREAD_CACHE_DB = 'mousse-thread-cache'
 /** Raising it drops every store on the next open. */
 const DB_VERSION = 1
 const ROWS = 'rows'
@@ -348,12 +367,12 @@ function done(tx: IDBTransaction): Promise<void> {
 }
 
 /** The webview's IndexedDB, or undefined when it has none. */
-export function indexedDbThreadCacheBackend(factory: IDBFactory | undefined = safeIndexedDb()): ThreadCacheBackend | undefined {
+export function indexedDbThreadCacheBackend(factory: IDBFactory | undefined = safeIndexedDb(), name = THREAD_CACHE_DB): ThreadCacheBackend | undefined {
   if (!factory) return undefined
   let opened: Promise<IDBDatabase> | undefined
   const db = () => {
     opened ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const req = factory.open(DB_NAME, DB_VERSION)
+      const req = factory.open(name, DB_VERSION)
       req.onupgradeneeded = () => {
         const database = req.result
         for (const name of [...database.objectStoreNames]) database.deleteObjectStore(name)

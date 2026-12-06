@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { appletSourceHash, extractAppletParts, publishedAppletParts, streamingAppletParts, validateAppletSubmission } from '../../src/connection/applets'
+import { APPLET_SOURCES_MAX, appletSourceHash, clearKeptAppletSources, extractAppletParts, keptAppletSource, publishedAppletParts, streamingAppletParts, validateAppletSubmission } from '../../src/connection/applets'
 import { toChatItem } from '../../src/connection/timelineItems'
 import type { DesktopMessage } from '../../src/connection/threadProjection'
 import { appletReply } from './helpers'
@@ -49,6 +49,29 @@ describe('applet fences', () => {
     expect(changed?.[0]).toMatchObject({ type: 'applet', applet: { appletId: 'applet_a' } })
     expect((changed?.[0] as { applet: { source?: unknown } }).applet.source).toBeUndefined()
     expect(publishedAppletParts(content, [{ type: 'applet', reference: { ...reference, appletId: '../x' } }])).toEqual([])
+  })
+
+  it('shows a revision from its kept source when the reply no longer carries the fence', () => {
+    clearKeptAppletSources()
+    const submission = validateAppletSubmission(source)
+    const reference = { appletId: 'applet_k', revisionId: 'rev_k', sourceHash: appletSourceHash(submission), title: 'Kept' }
+    const bare = () => (publishedAppletParts('Text only', [{ type: 'applet', reference }])?.[0] as { applet: { source?: unknown } }).applet.source
+    expect(bare()).toBeUndefined()
+    publishedAppletParts(fence(source), [{ type: 'applet', reference }])
+    expect(bare()).toEqual(submission)
+    // Another revision or hash is another source.
+    expect(keptAppletSource('applet_k', 'rev_other', reference.sourceHash)).toBeUndefined()
+    expect(keptAppletSource('applet_k', 'rev_k', 'other')).toBeUndefined()
+  })
+
+  it('keeps a bounded number of sources', () => {
+    clearKeptAppletSources()
+    const submission = validateAppletSubmission(source)
+    const hash = appletSourceHash(submission)
+    for (let index = 0; index <= APPLET_SOURCES_MAX; index += 1)
+      publishedAppletParts(fence(source), [{ type: 'applet', reference: { appletId: 'a', revisionId: `r${index}`, sourceHash: hash } }])
+    expect(keptAppletSource('a', 'r0', hash)).toBeUndefined()
+    expect(keptAppletSource('a', `r${APPLET_SOURCES_MAX}`, hash)).toEqual(submission)
   })
 })
 

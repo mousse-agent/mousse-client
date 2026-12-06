@@ -1,7 +1,7 @@
 // A ComputerSession over a LeafSession: the phone's view of one computer, through the desktop's
 // bridge RPCs (projects.list, threads.*, orchestrator.*, bridge.thread.open) and its signed thread
 // display stream.
-import { SessionBots, type ComputerBots } from './bots'
+import { SessionBots, type ComputerBots, type ListBot } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
@@ -11,6 +11,7 @@ import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { ListsWatch } from './lists'
 import { ThreadProjection } from './threadProjection'
 import type { CachedThread, ThreadCacheScope } from './threadCache'
+import { savedChat, withLatestPage, type BotChatCacheScope } from './botChatCache'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
 import type {
   ChatItem,
@@ -203,6 +204,14 @@ export const PREFETCH_THREADS = 3
 /** When to look for a direct path again, after the lists arrive over the relay. */
 const PREFETCH_CHECKS_MS = [5_000, 15_000]
 const PREFETCH_TIMEOUT_MS = 10_000
+/** A thread is read ahead at most this often; a newer `updatedAt` than its saved copy is what makes it due. */
+export const PREFETCH_AGAIN_MS = 180_000
+/** This many recent bot chats (by their last message) are read ahead into the saved copies. */
+export const PREFETCH_BOT_CHATS = 2
+/** A bot chat is read ahead at most this often; a newer `last.at` than its saved copy is what makes it due. */
+export const PREFETCH_BOT_AGAIN_MS = 600_000
+/** The page a read-ahead asks for: what the bot chat itself asks for first. */
+const PREFETCH_BOT_PAGE = 50
 
 /** The longest an open waits for the phone's storage before asking the computer instead. */
 const SAVED_READ_TIMEOUT_MS = 400
@@ -542,6 +551,8 @@ export interface RealSessionOptions {
   endReason?: (error?: Error) => SessionEndReason
   /** Saved thread contents for this account and computer; without it every thread opens from the computer. */
   threadCache?: ThreadCacheScope
+  /** Saved bot chats for this account and computer; without it every bot chat opens from the computer. */
+  botChatCache?: BotChatCacheScope
 }
 
 /** The desktop's default name for a new thread (mousse/src/shared/threadTitle.ts). */
@@ -563,8 +574,10 @@ export class RealComputerSession implements ComputerSession {
   private lists?: ListsWatch
   private readonly cache?: ThreadCacheScope
   private warmed = false
+  private readonly botCache?: BotChatCacheScope
   private prefetching = false
-  private prefetched = false
+  /** When each thread (`thread:`) or bot chat (`bot:`) was last read ahead, ms. */
+  private readonly readAhead = new Map<string, number>()
   private prefetchChecks = 0
   private prefetchTimer?: ReturnType<typeof setTimeout>
   private prefetchList: ListThread[] = []
@@ -573,8 +586,9 @@ export class RealComputerSession implements ComputerSession {
     this.nodeId = options.nodeId
     this.leaf = options.leaf
     this.cache = options.threadCache
+    this.botCache = options.botChatCache
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
-    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
+    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache)
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
@@ -810,7 +824,7 @@ export class RealComputerSession implements ComputerSession {
     if (!this.lists) {
       this.lists = new ListsWatch(this.leaf)
       this.lists.start()
-      if (this.cache) this.lists.add({ lists: (lists) => this.prefetch(lists), state: () => undefined })
+      if (this.cache || this.botCache) this.lists.add({ lists: (lists) => this.prefetch(lists), state: () => undefined })
     }
     return this.lists.add({ lists: handlers.lists, state: (state, error) => handlers.state?.(state, error) })
   }
@@ -947,51 +961,86 @@ export class RealComputerSession implements ComputerSession {
   }
 
   /**
-   * Gets the most recent threads ready to open at once: saved copies are read into memory, and on a
-   * direct path the newest few are brought up to date from the computer, one at a time.
+   * Gets the most recent threads and bot chats ready to open at once: saved copies of threads are read
+   * into memory; on a direct path the newest few threads are brought up to date from the computer, one at
+   * a time; and the newest few bot chats are read into their saved copies. Each is read ahead only when
+   * the lists show it changed since its saved copy, and at most once in a while.
    */
   private prefetch(lists: ComputerLists): void {
     const recent = [...lists.threads].filter((thread) => thread.started).sort((a, b) => b.updatedAt - a.updatedAt)
-    if (!this.warmed) {
+    if (!this.warmed && this.cache) {
       this.warmed = true
-      const cache = this.cache!
+      const cache = this.cache
       void (async () => {
         for (const thread of recent.slice(0, WARM_THREADS)) await cache.read(thread.id)
       })()
     }
     this.prefetchList = recent.slice(0, PREFETCH_THREADS)
-    if (this.prefetching || this.prefetched || this.leaf.state !== 'open') return
+    if (this.prefetching || this.leaf.state !== 'open') return
     // The path moves to direct a few seconds after opening, when it can; look again then.
-    if ((this.leaf as { path?: string }).path !== 'direct') {
-      if (this.prefetchChecks < PREFETCH_CHECKS_MS.length && this.prefetchTimer === undefined) {
-        this.prefetchTimer = setTimeout(() => {
-          this.prefetchTimer = undefined
-          if (this.lists?.current) this.prefetch(this.lists.current)
-        }, PREFETCH_CHECKS_MS[this.prefetchChecks++])
-      }
-      return
+    const direct = (this.leaf as { path?: string }).path === 'direct'
+    if (this.cache && !direct && this.prefetchChecks < PREFETCH_CHECKS_MS.length && this.prefetchTimer === undefined) {
+      this.prefetchTimer = setTimeout(() => {
+        this.prefetchTimer = undefined
+        if (this.lists?.current) this.prefetch(this.lists.current)
+      }, PREFETCH_CHECKS_MS[this.prefetchChecks++])
     }
+    const bots = [...lists.bots].filter((bot) => bot.last?.at).sort((a, b) => Date.parse(b.last!.at) - Date.parse(a.last!.at)).slice(0, PREFETCH_BOT_CHATS)
     this.prefetching = true
     void (async () => {
-      for (const thread of this.prefetchList) {
-        if (this.leaf.state !== 'open') break
-        if (this.watches.has(thread.id)) continue
-        const saved = await this.cache!.read(thread.id)
-        if (saved && saved.savedAt >= thread.updatedAt) continue
-        try {
-          const stop = await this.openThread(thread.id, () => undefined)
-          const watch = this.watches.get(thread.id)?.watch
-          let timer: ReturnType<typeof setTimeout> | undefined
-          await Promise.race([watch?.ready, new Promise<void>((resolve) => (timer = setTimeout(resolve, PREFETCH_TIMEOUT_MS)))])
-          clearTimeout(timer)
-          stop()
-        } catch {
-          // Prefetching is a convenience; opening the thread tries again.
-        }
+      try {
+        if (this.cache && direct) await this.prefetchThreads()
+        if (this.botCache) await this.prefetchBots(this.botCache, bots)
+      } finally {
+        this.prefetching = false
       }
-      this.prefetched = true
-      this.prefetching = false
     })()
+  }
+
+  /** Whether `key` was not read ahead within `again` ms; marks it as read now when it is due. */
+  private dueForReadAhead(key: string, again: number): boolean {
+    const now = Date.now()
+    const last = this.readAhead.get(key)
+    if (last !== undefined && now - last < again) return false
+    this.readAhead.set(key, now)
+    return true
+  }
+
+  private async prefetchThreads(): Promise<void> {
+    for (const thread of this.prefetchList) {
+      if (this.leaf.state !== 'open') break
+      if (this.watches.has(thread.id)) continue
+      const saved = await this.cache!.read(thread.id)
+      if (saved && saved.savedAt >= thread.updatedAt) continue
+      if (!this.dueForReadAhead(`thread:${thread.id}`, PREFETCH_AGAIN_MS)) continue
+      try {
+        const stop = await this.openThread(thread.id, () => undefined)
+        const watch = this.watches.get(thread.id)?.watch
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([watch?.ready, new Promise<void>((resolve) => (timer = setTimeout(resolve, PREFETCH_TIMEOUT_MS)))])
+        clearTimeout(timer)
+        stop()
+      } catch {
+        // Prefetching is a convenience; opening the thread tries again.
+      }
+    }
+  }
+
+  private async prefetchBots(cache: BotChatCacheScope, bots: readonly ListBot[]): Promise<void> {
+    for (const bot of bots) {
+      if (this.leaf.state !== 'open') break
+      const saved = await cache.read(bot.id)
+      if (saved && saved.lastAt === bot.last?.at) continue
+      if (!this.dueForReadAhead(`bot:${bot.id}`, PREFETCH_BOT_AGAIN_MS)) continue
+      try {
+        const page = await this.bots.chat(bot.id, { limit: PREFETCH_BOT_PAGE })
+        // An open chat may have saved a newer copy meanwhile; add to that one.
+        const held = cache.peek(bot.id) ?? saved
+        cache.write(bot.id, savedChat(withLatestPage(held, page.messages), bot.last?.at))
+      } catch {
+        // Reading ahead is a convenience; opening the chat asks again.
+      }
+    }
   }
 
   /** The agent chat a thread belongs to: its messages are sent and stopped through the chat. */

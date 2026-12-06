@@ -6,6 +6,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   botFileRefusal,
+  BotsNotSharedError,
   isBotsUnsupported,
   MAX_BOT_FILES,
   type BotActionRefusal,
@@ -20,6 +21,7 @@ import {
   type ComputerBots,
   type ListBot,
 } from '../../connection/bots'
+import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
 import type { ComposerCommand } from '../../connection/types'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
@@ -152,13 +154,7 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<ListBot,
   return pinned
 }
 
-/** Messages by seq, each once: a newer copy of a message replaces the older. */
-export function upsertMessages(held: readonly BotChatMessage[], incoming: readonly BotChatMessage[]): BotChatMessage[] {
-  if (!incoming.length) return held as BotChatMessage[]
-  const byId = new Map(held.map((message) => [message.id, message]))
-  for (const message of incoming) byId.set(message.id, message)
-  return [...byId.values()].sort((a, b) => a.seq - b.seq)
-}
+export { upsertMessages }
 
 export function BotChipView({ chip }: { chip: BotChip }) {
   const Icon = chip.live ? Loader2 : CHIP_ICONS[chip.icon] ?? Sparkles
@@ -577,6 +573,13 @@ const NO_BOTS: ListBot[] = []
 
 interface ChatCache { messages: BotChatMessage[]; hasMore: boolean; loadingOlder: boolean }
 
+/** The chat shown from the copy saved on this phone, until the computer answers. */
+const fromSaved = (saved: CachedBotChat | undefined): ChatCache | undefined =>
+  saved?.messages.length ? { messages: saved.messages, hasMore: saved.hasMore, loadingOlder: false } : undefined
+
+/** How long after the last change a chat the computer answered is saved. */
+const CHAT_SAVE_DELAY_MS = 1_000
+
 export interface BotChatProps {
   bot: ListBot
   allBots?: readonly ListBot[]
@@ -617,7 +620,9 @@ export function BotChat({
     [],
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
-  const [chat, setChat] = useState<ChatCache>()
+  const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
+  /** The bot whose chat the computer answered in this view: only such a chat is saved. */
+  const [liveFor, setLiveFor] = useState<string>()
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
@@ -656,8 +661,17 @@ export function BotChat({
       const first = page.messages[0]?.seq
       const gap = first !== undefined && held.length > 0 && held.at(-1)!.seq < first && !held.some((message) => message.seq === first)
       put(page.messages, { replace: gap || !chatRef.current, hasMore: gap || !chatRef.current ? page.messages.length > 0 : undefined })
+      setLiveFor(bot.id)
     } catch (failure) {
       if (run !== reads.current) return
+      // A computer that no longer shares its bots keeps nothing on this phone.
+      if (failure instanceof BotsNotSharedError) {
+        bots.saved?.remove(bot.id)
+        setLiveFor(undefined)
+        setChat(undefined)
+        setLoad('failed')
+        return
+      }
       if (chatRef.current) setError(errorText(failure))
       else setLoad('failed')
     }
@@ -715,9 +729,29 @@ export function BotChat({
   }, [loadOlder])
 
   useEffect(() => {
-    setChat(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
+    setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
     failedSend.current = undefined
-  }, [bot.id])
+    // After the app restarts the saved copy is on the phone's storage: show it while the computer answers.
+    const botId = bot.id
+    let live = true
+    if (!bots.saved?.peek(botId)) {
+      void bots.saved?.read(botId).then((saved) => {
+        const shown = fromSaved(saved)
+        if (live && shown) setChat((current) => current ?? shown)
+      })
+    }
+    return () => { live = false }
+  }, [bot.id, bots])
+
+  // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
+  const lastAt = bot.last?.at
+  useEffect(() => {
+    const saved = bots.saved
+    if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
+    const botId = bot.id
+    const timer = window.setTimeout(() => saved.write(botId, savedChat(chat, lastAt)), CHAT_SAVE_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [chat, liveFor, bot.id, bots, lastAt])
 
   const messages = chat?.messages ?? NO_MESSAGES
   const lastSeq = messages.at(-1)?.seq
