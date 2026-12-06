@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
+import { readAloud } from './readAloud'
+import { DeviceDictationError, findDeviceRecognizer, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
 
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 const NOTICE_VISIBLE_MS = 4000
@@ -56,11 +58,24 @@ interface Capture {
 }
 
 /**
- * The composer's microphone, as on the desktop (useDictation): records, then turns the recording
- * into text with the computer's dictation model. The audio goes to the computer while recording.
- * The first use asks which model the computer should use, then records.
+ * Uses the phone's recognizer rather than the computer's model: always for the OS recognizer, for
+ * the browser's when it runs on the phone, and for the browser's online one only when the computer
+ * offers no dictation.
+ */
+export function prefersDevice(recognizer: DeviceRecognizer | null, speech: ComputerSpeech | undefined): boolean {
+  return !!recognizer && (recognizer.kind !== 'online' || !speech)
+}
+
+/**
+ * The composer's microphone. With a speech recognizer on the phone (prefersDevice), the phone turns
+ * speech into text itself, as in the mobile app. Otherwise, as on the desktop (useDictation), it
+ * records and the computer's dictation model turns the recording into text; the audio goes to the
+ * computer while recording, and the first use asks which model the computer should use. When the
+ * phone's recognizer fails for a reason other than a denied permission, the computer's path takes over.
  */
 export function useDictation({ speech, disabled, onTranscript }: { speech?: ComputerSpeech; disabled: boolean; onTranscript(text: string): void }) {
+  const [recognizer, setRecognizer] = useState<DeviceRecognizer | null>(null)
+  const listening = useRef<DeviceDictation | null>(null)
   const [isRecording, setIsRecording] = useState(false)
   const [recordingPending, setRecordingPending] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
@@ -79,9 +94,17 @@ export function useDictation({ speech, disabled, onTranscript }: { speech?: Comp
   onTranscriptRef.current = onTranscript
 
   useEffect(() => {
+    let live = true
+    void findDeviceRecognizer().then((found) => { if (live) setRecognizer(found) }, () => undefined)
+    return () => { live = false }
+  }, [])
+
+  useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
+      listening.current?.cancel()
+      listening.current = null
       if (timer.current) clearInterval(timer.current)
       if (noticeTimer.current) clearTimeout(noticeTimer.current)
       transcription.current?.abort()
@@ -203,9 +226,68 @@ export function useDictation({ speech, disabled, onTranscript }: { speech?: Comp
     }
   }
 
-  /** Starts recording; with no dictation model chosen on the computer yet, asks for one first. */
+  /** Listens with the phone's recognizer; falls back to the computer's model when it cannot. */
+  const listen = async (device: DeviceRecognizer) => {
+    setRecordingPending(true)
+    setError(undefined)
+    setNotice(null)
+    setPartial('')
+    let session: DeviceDictation
+    try {
+      session = await device.start({ onPartial: (text) => mounted.current && setPartial(text) })
+    } catch (cause) {
+      if (mounted.current) setRecordingPending(false)
+      return deviceFailed(cause)
+    }
+    if (!mounted.current) return session.cancel()
+    listening.current = session
+    const startedAt = Date.now()
+    setRecordingDuration(0)
+    setRecordingPending(false)
+    setIsRecording(true)
+    timer.current = setInterval(() => {
+      const seconds = Math.floor((Date.now() - startedAt) / 1000)
+      setRecordingDuration(seconds)
+      if (seconds >= MAX_RECORDING_SECONDS) session.stop()
+    }, 200)
+    const finish = () => {
+      if (timer.current) clearInterval(timer.current)
+      timer.current = null
+      if (listening.current === session) listening.current = null
+      if (mounted.current) {
+        setIsRecording(false)
+        setPartial('')
+      }
+    }
+    try {
+      const text = await session.done
+      finish()
+      if (!mounted.current) return
+      if (text) onTranscriptRef.current(text)
+    } catch (cause) {
+      finish()
+      if (mounted.current) deviceFailed(cause)
+    }
+  }
+
+  const deviceFailed = (cause: unknown) => {
+    const code = cause instanceof DeviceDictationError ? cause.code : 'failed'
+    if (code === 'no_speech') return showNotice(NO_SPEECH_MESSAGE)
+    if (code !== 'denied' && speech) return void startComputer()
+    setError(cause instanceof Error ? cause.message : microphoneError(cause))
+  }
+
   const start = async () => {
-    if (!speech || disabled || isRecording || transcribing || recordingPending || capture.current) return
+    if (disabled || isRecording || transcribing || recordingPending || capture.current || listening.current) return
+    // The microphone should not hear a message being read aloud.
+    readAloud.pause()
+    if (prefersDevice(recognizer, speech)) return listen(recognizer!)
+    await startComputer()
+  }
+
+  /** Starts recording; with no dictation model chosen on the computer yet, asks for one first. */
+  const startComputer = async () => {
+    if (!speech || capture.current) return
     setError(undefined)
     if (!modelKnown.get(speech)) {
       setRecordingPending(true)
@@ -228,12 +310,17 @@ export function useDictation({ speech, disabled, onTranscript }: { speech?: Comp
   }
 
   const stop = () => {
+    listening.current?.stop()
     const current = capture.current
     if (current?.recorder.state === 'recording') current.recorder.stop()
   }
 
   /** Throws the recording away, or stops waiting for its text. */
   const cancel = () => {
+    if (listening.current) {
+      listening.current.cancel()
+      return
+    }
     const current = capture.current
     if (current) {
       current.discard = true
@@ -250,11 +337,11 @@ export function useDictation({ speech, disabled, onTranscript }: { speech?: Comp
   }
 
   return {
-    available: !!speech,
+    available: !!speech || !!recognizer,
     isRecording,
     recordingPending,
     transcribing,
-    /** Text of the part transcribed so far, when the computer's model reports it. */
+    /** Text recognized so far: while the phone listens, or while the computer's model transcribes. */
     partial,
     recordingDuration,
     levels,

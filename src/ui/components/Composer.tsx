@@ -457,7 +457,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             {dictation.isRecording && (
               <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
                 <Mic size={13} strokeWidth={2} />
-                <SpeechWave levels={dictation.levels} />
+                {dictation.partial ? <span className="m-attachment__heard">{dictation.partial}</span> : <SpeechWave levels={dictation.levels} />}
                 <span>{formatDuration(dictation.recordingDuration)}</span>
                 <button type="button" aria-label="Discard recording" onClick={dictation.cancel}><X size={13} /></button>
               </span>
