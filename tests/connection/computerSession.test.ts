@@ -421,25 +421,6 @@ describe('composer controls', () => {
     const refused = session.setThreadModel('t1', { llmProvider: 'gone', model: 'x' })
     await remote.answer('threads.setModel', { ok: false, error: 'Unknown provider instance' })
     await expect(refused).rejects.toThrow('Unknown provider instance')
-
-    // A newer computer sends the thread's settings revision; changes carry it back and answer the thread.
-    const revised = session.getThread('t1')
-    await remote.answer('threads.get', { thread: { id: 't1', permissionMode: 'ask', settingsRevision: 4 } })
-    expect(await revised).toEqual({ id: 't1', permissionMode: 'ask', settingsRevision: 4 })
-    const modelSet = session.setThreadModel('t1', { llmProvider: 'openai', model: 'gpt-5.5' }, 4)
-    const modelCall = await remote.answer('threads.setModel', { thread: { id: 't1', modelOverride: { llmProvider: 'openai', model: 'gpt-5.5' }, settingsRevision: 5 } })
-    expect(modelCall.params).toEqual({ threadId: 't1', model: { llmProvider: 'openai', model: 'gpt-5.5' }, ifRevision: 4 })
-    expect(await modelSet).toEqual({ id: 't1', model: { llmProvider: 'openai', model: 'gpt-5.5' }, settingsRevision: 5 })
-    const access = session.setThreadPermissionMode('t1', 'full', 5)
-    const accessCall = await remote.answer('threads.setPermissionMode', { thread: { id: 't1', permissionMode: 'full', settingsRevision: 6 } })
-    expect(accessCall.params).toEqual({ threadId: 't1', mode: 'full', ifRevision: 5 })
-    expect(accessCall.idem).toBeTruthy()
-    expect(await access).toEqual({ id: 't1', permissionMode: 'full', settingsRevision: 6 })
-    // An older computer has no revision: none is sent.
-    const plain = session.setThreadPermissionMode('t1', 'ask')
-    const plainCall = await remote.answer('threads.setPermissionMode', { ok: true })
-    expect(plainCall.params).toEqual({ threadId: 't1', mode: 'ask' })
-    expect(await plain).toBeUndefined()
     session.close()
   })
 

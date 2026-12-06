@@ -2,8 +2,6 @@
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
 import { FakeBots, demoQuotesOf } from './fakeBots'
-import { NetError } from '../../net/errors'
-import { PERMISSION_ORDER } from '../components/ComposerSheets'
 import type {
   AccountState,
   ChatItem,
@@ -13,7 +11,6 @@ import type {
   ComputerSession,
   ContextUsage,
   ModelSelection,
-  PermissionMode,
   QueuedMessage,
   QueueEditResult,
   SendOptions,
@@ -160,7 +157,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   ],
   defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
   modes: ['plan', 'agent', 'build'],
-  permission: { defaultMode: 'accept_edits', limit: 'auto' },
+  permission: { defaultMode: 'accept_edits' },
   skills: [
     { id: 'skill-review', name: 'Code review', description: 'Review the current diff for bugs' },
     { id: 'skill-release', name: 'Release notes', description: 'Write release notes from merged PRs' }
@@ -202,9 +199,6 @@ export class FakeSession implements ComputerSession {
   private done = new Set<string>(['t-relay'])
   private waiting = new Set<string>(['t-voices'])
   private models = new Map<string, ModelSelection>()
-  private modes = new Map<string, PermissionMode>()
-  /** Each thread's settings revision, raised by every model or permission change. */
-  private revisions = new Map<string, number>()
   private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()]])
   /** The computer's speech models (dictation and read aloud). */
   readonly speech = new FakeComputerSpeech()
@@ -381,46 +375,12 @@ export class FakeSession implements ComputerSession {
     await sleep(this.opts.latencyMs)
     const thread = this.threads.find((entry) => entry.id === threadId)
     const model = this.models.get(threadId)
-    const mode = this.modes.get(threadId)
-    return {
-      id: threadId,
-      ...(thread?.projectId ? { projectId: thread.projectId } : {}),
-      ...(model ? { model: { ...model } } : {}),
-      ...(mode ? { permissionMode: mode } : {}),
-      settingsRevision: this.revisions.get(threadId) ?? 0,
-    }
+    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}) }
   }
 
-  async setThreadModel(threadId: string, selection: ModelSelection, ifRevision?: number): Promise<ThreadDetails> {
+  async setThreadModel(threadId: string, selection: ModelSelection): Promise<void> {
     await sleep(this.opts.latencyMs)
-    this.refuseChangedSettings(threadId, ifRevision)
     this.models.set(threadId, { ...selection })
-    return this.changedSettings(threadId)
-  }
-
-  async setThreadPermissionMode(threadId: string, mode: PermissionMode, ifRevision?: number): Promise<ThreadDetails> {
-    await sleep(this.opts.latencyMs)
-    this.refuseChangedSettings(threadId, ifRevision)
-    const limit = FAKE_COMPOSER_OPTIONS.permission?.limit
-    if (limit && PERMISSION_ORDER.indexOf(mode) > PERMISSION_ORDER.indexOf(limit)) throw new Error(`This phone may set this thread to ${limit} at most.`)
-    this.modes.set(threadId, mode)
-    return this.changedSettings(threadId)
-  }
-
-  /** Another device changing the thread's settings, for tests. */
-  changeSettingsElsewhere(threadId: string, mode: PermissionMode): void {
-    this.modes.set(threadId, mode)
-    this.revisions.set(threadId, (this.revisions.get(threadId) ?? 0) + 1)
-  }
-
-  private refuseChangedSettings(threadId: string, ifRevision: number | undefined): void {
-    if (ifRevision !== undefined && ifRevision !== (this.revisions.get(threadId) ?? 0))
-      throw new NetError('thread_settings_changed', "This thread's model or permissions changed since it was read.")
-  }
-
-  private changedSettings(threadId: string): Promise<ThreadDetails> {
-    this.revisions.set(threadId, (this.revisions.get(threadId) ?? 0) + 1)
-    return this.getThread(threadId)
   }
 
   async steer(threadId: string, text: string): Promise<void> {

@@ -70,7 +70,6 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const alive = useRef(true)
   /** Questions the computer is waiting on now, and those this phone already sent an answer to. */
   const waiting = useRef<ThreadDisplayState['questions']>([])
-  waiting.current = display.questions
   const answeredHere = useRef(new Set<string>())
 
   const askActive = useCallback((delay: number) => {
@@ -91,11 +90,12 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setError(undefined)
     setOpenError(undefined)
     setItems([])
+    waiting.current = []
     setDisplay(NO_DISPLAY)
     session.openThread(threadId, (next, state) => {
       if (cancelled) return
       setItems(next)
-      if (state) setDisplay(state)
+      if (state) { waiting.current = state.questions; setDisplay(state) }
       setLoading(false)
       // The optimistic flag ends once the computer answers with anything.
       if (baseline.current !== null && next.slice(baseline.current).some((item) => item.role !== 'user')) {

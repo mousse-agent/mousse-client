@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComposerOptions, ComputerSession, ContextUsage, ModelSelection, PermissionMode, SendOptions, ThreadDetails } from '../../connection/types'
+import type { ComposerOptions, ComputerSession, ContextUsage, ModelSelection, PermissionMode, SendOptions } from '../../connection/types'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import { errorMessage } from '../hooks/useAsync'
@@ -26,13 +26,6 @@ function composerOptions(session: ComputerSession, threadId: string, fresh = fal
   return pending
 }
 
-const code = (cause: unknown) => (cause as { code?: unknown } | undefined)?.code
-
-/** A computer without the permission route (an older Mousse) refuses it as unknown. */
-const unsupported = (cause: unknown) => code(cause) === 'unknown_method' || code(cause) === 'not_found'
-
-const SETTINGS_CHANGED = "This thread's model or permissions changed on another device. Check them and try again."
-
 /**
  * The thread's composer with the computer's controls: model and effort (stored on the thread, so
  * every device sees the same choice), mode, skills, slash commands, images, the queue and context.
@@ -45,10 +38,9 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   const [model, setModel] = useState<ModelSelection>()
   const [projectId, setProjectId] = useState<string>()
   const [permissionMode, setPermissionMode] = useState<PermissionMode>()
-  /** The thread's settings revision, sent with a change so a newer one made elsewhere is not overwritten. */
-  const [revision, setRevision] = useState<number>()
-  /** False once the computer refused the permission route: the mode is then shown, not offered. */
-  const [canSetAccess, setCanSetAccess] = useState(true)
+  /** The thread whose settings were last read in full; changes wait until the current one is. */
+  const [settingsFor, setSettingsFor] = useState<string>()
+  const settingsReady = useRef<string>()
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
   const [usage, setUsage] = useState<ContextUsage>()
   const [error, setError] = useState<string>()
@@ -67,7 +59,8 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
     let cancelled = false
     setModel(undefined)
     setPermissionMode(undefined)
-    setRevision(undefined)
+    setSettingsFor(undefined)
+    settingsReady.current = undefined
     setUsage(undefined)
     setError(undefined)
     composerOptions(session, threadId).then((value) => { if (!cancelled) setOptions(value) }, () => undefined)
@@ -76,38 +69,31 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
       setModel(details.model)
       setProjectId(details.projectId)
       setPermissionMode(details.permissionMode)
-      setRevision(details.settingsRevision)
+      settingsReady.current = threadId
+      setSettingsFor(threadId)
     }, () => undefined)
     return () => { cancelled = true; alive.current = false }
   }, [session, threadId])
 
-  /** Takes the thread's settings as the computer answered them. */
-  const applyDetails = useCallback((details: ThreadDetails | undefined) => {
-    if (!details || !alive.current) return
-    setModel(details.model)
-    setPermissionMode(details.permissionMode)
-    setRevision(details.settingsRevision)
-  }, [])
-
-  const reloadSettings = useCallback(() => {
-    session.getThread(threadId).then(applyDetails, () => undefined)
-  }, [session, threadId, applyDetails])
-
-  // Opening the model sheet reads the models and the thread's settings again: another device may have changed them.
+  // Opening the model sheet reads the models and the thread's settings again (another device may have changed them);
+  // changes wait until both are in.
   const refreshSettings = useCallback(() => {
-    composerOptions(session, threadId, true).then((value) => { if (alive.current) setOptions(value) }, () => undefined)
-    reloadSettings()
-  }, [session, threadId, reloadSettings])
-
-  /** A refused change: undo it on screen and say why, reading the thread again when it changed elsewhere. */
-  const refused = useCallback((cause: unknown, undo: () => void) => {
-    if (!alive.current) return
-    undo()
-    if (code(cause) === 'thread_settings_changed') {
-      setError(SETTINGS_CHANGED)
-      reloadSettings()
-    } else setError(errorMessage(cause))
-  }, [reloadSettings])
+    settingsReady.current = undefined
+    setSettingsFor(undefined)
+    Promise.all([composerOptions(session, threadId, true), session.getThread(threadId)]).then(([value, details]) => {
+      if (!alive.current || details.id !== threadId) return
+      setOptions(value)
+      setModel(details.model)
+      setPermissionMode(details.permissionMode)
+      settingsReady.current = threadId
+      setSettingsFor(threadId)
+    }, () => {
+      // Unread: keep what was shown and let it be changed, as before the sheet opened.
+      if (!alive.current) return
+      settingsReady.current = threadId
+      setSettingsFor(threadId)
+    })
+  }, [session, threadId])
 
   const refreshUsage = useCallback(() => {
     session.contextUsage(threadId).then((value) => { if (alive.current && value) setUsage(value) }, () => undefined)
@@ -131,40 +117,26 @@ export function ThreadComposer({ session, threadId, thread, queue, addition, com
   }, [selection, options])
 
   const selectModel = useCallback((nextProvider: string, modelId: string) => {
+    // Checked again at the tap: the sheet may still be reading this thread's settings.
+    if (settingsReady.current !== threadId) return
     const provider = options?.providers.find((entry) => entry.id === nextProvider)
     const next: ModelSelection = { ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId }
     const previous = model
     setModel(next)
-    setError(undefined)
-    session.setThreadModel(threadId, next, revision).then((details) => {
-      applyDetails(details)
-      refreshUsage()
-    }, (cause) => refused(cause, () => setModel(previous)))
-  }, [options, model, revision, session, threadId, refreshUsage, applyDetails, refused])
-
-  const selectPermission = useCallback((mode: PermissionMode) => {
-    if (!session.setThreadPermissionMode) return
-    const previous = permissionMode
-    setPermissionMode(mode)
-    setError(undefined)
-    session.setThreadPermissionMode(threadId, mode, revision).then(applyDetails, (cause) => {
-      if (!unsupported(cause)) return refused(cause, () => setPermissionMode(previous))
+    session.setThreadModel(threadId, next).then(() => refreshUsage(), (cause) => {
       if (!alive.current) return
-      setPermissionMode(previous)
-      setCanSetAccess(false)
-      setError(`Change the permissions in Mousse on ${computerName ?? 'the computer'}.`)
+      setModel(previous)
+      setError(errorMessage(cause))
     })
-  }, [permissionMode, revision, session, threadId, computerName, applyDetails, refused])
-
-  const permission = options && shownPermission(options.permission, permissionMode, computerName)
-  const accessEditable = permission && canSetAccess && session.setThreadPermissionMode
+  }, [options, model, session, threadId, refreshUsage])
 
   const controls: ComposerControls | undefined = options && {
     providers: options.providers,
     providerId,
     modelId: selection?.model,
     onSelectModel: selectModel,
-    permission: permission && (accessEditable ? { ...permission, onSelect: selectPermission } : permission),
+    permission: shownPermission(options.permission, permissionMode, computerName),
+    settingsLoading: settingsFor !== threadId,
     onOpenSettings: refreshSettings,
     skills: options.skills,
     commands: options.commands,

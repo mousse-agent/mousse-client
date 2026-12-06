@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -52,44 +52,32 @@ describe('composer controls', () => {
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toBe('gpt-5.5:xhigh'))
   })
 
-  it("changes the thread's permission mode up to the computer's limit, with its settings revision", async () => {
+  it('reads the models and the thread again when the model sheet opens, and takes no pick until they are in', async () => {
     const { session } = await open()
+    const options = vi.spyOn(session(), 'composerOptions')
+    let release: () => void = () => undefined
+    const read = session().getThread.bind(session())
+    vi.spyOn(session(), 'getThread').mockImplementation((id) => new Promise((resolve) => { release = () => resolve(read(id)) }))
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    const access = await screen.findByRole('radiogroup', { name: 'Permissions' })
-    expect(within(access).getByRole('radio', { name: 'Auto-accept edits' })).toHaveAttribute('aria-checked', 'true')
-    // The computer lets this phone go up to Auto.
-    expect(within(access).getByRole('radio', { name: 'Full access' })).toBeDisabled()
-    fireEvent.click(within(access).getByRole('radio', { name: 'Auto' }))
-    await waitFor(async () => expect((await session().getThread('t-voices')).permissionMode).toBe('auto'))
-
-    // Changed on another device meanwhile: refused, and the sheet shows the thread as it is now.
+    const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
+    expect(options).toHaveBeenCalled()
+    expect(row).toBeDisabled()
+    // A tap that gets through anyway is checked again when it is sent, and changes nothing.
+    fireEvent.click(row)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByRole('button', { name: /^Model: Opus 4.8/ })).toBeInTheDocument()
+    expect((await read('t-voices')).model).toBeUndefined()
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    const stale = await screen.findByRole('radiogroup', { name: 'Permissions' })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    session().changeSettingsElsewhere('t-voices', 'ask')
-    fireEvent.click(within(stale).getByRole('radio', { name: 'Auto-accept edits' }))
-    expect(await screen.findByText(/changed on another device/)).toBeInTheDocument()
-    expect((await session().getThread('t-voices')).permissionMode).toBe('ask')
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    await waitFor(() => expect(within(screen.getByRole('radiogroup', { name: 'Permissions' })).getByRole('radio', { name: 'Ask before acting' })).toHaveAttribute('aria-checked', 'true'))
-  })
-
-  it('shows the permission mode only, when the computer cannot change it from the phone', async () => {
-    const { session } = await open()
-    session().setThreadPermissionMode = () => Promise.reject(Object.assign(new Error('unknown_method'), { code: 'unknown_method' }))
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Permissions' })).getByRole('radio', { name: 'Ask before acting' }))
-    expect(await screen.findByText(/Change the permissions in Mousse on/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    expect(await screen.findByRole('note', { name: 'Permission mode: Auto-accept edits' })).toBeInTheDocument()
-    expect(screen.queryByRole('radiogroup', { name: 'Permissions' })).not.toBeInTheDocument()
+    release()
+    await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
   })
 
   it('offers Fast and long-context variants, shows the permission mode, and filters by search and favorites', async () => {
     await open()
     fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    // Under the list: the thread's permission mode, then the speed.
-    expect(within(await screen.findByRole('radiogroup', { name: 'Permissions' })).getByRole('radio', { name: 'Auto-accept edits' })).toHaveAttribute('aria-checked', 'true')
+    // Under the list, as in the desktop picker's footer: the speed, then the thread's permission mode.
+    expect(await screen.findByRole('note', { name: 'Permission mode: Auto-accept edits' })).toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Speed' })).getByRole('radio', { name: 'Fast' }))
     expect(await screen.findByRole('button', { name: 'Model: Opus 4.8 Fast High' })).toBeInTheDocument()
 

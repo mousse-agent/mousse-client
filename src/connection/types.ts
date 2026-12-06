@@ -404,11 +404,6 @@ export interface ThreadDetails {
   model?: ModelSelection
   /** The thread's own permission mode; without one it follows the computer's default. */
   permissionMode?: PermissionMode
-  /**
-   * Raised by the computer on every change of the thread's model or permission mode. Sent back with a
-   * change so it applies only while nobody changed them meanwhile; absent from an older Mousse.
-   */
-  settingsRevision?: number
 }
 
 export interface ContextUsage {
@@ -484,16 +479,8 @@ export interface ComputerSession {
   /** Models, modes, skills and commands for the composer; skills follow the thread's project. */
   composerOptions(threadId?: string): Promise<ComposerOptions>
   getThread(threadId: string): Promise<ThreadDetails>
-  /**
-   * Stores the thread's model and effort on the computer. With `ifRevision` (the thread's `settingsRevision`)
-   * it applies only while that is still current. Answers the thread as it is now, when the computer says.
-   */
-  setThreadModel(threadId: string, selection: ModelSelection, ifRevision?: number): Promise<ThreadDetails | undefined>
-  /**
-   * Sets the thread's permission mode from its next turn, like `setThreadModel`. The computer refuses a
-   * mode above the limit it set for this phone. Absent when the session cannot.
-   */
-  setThreadPermissionMode?(threadId: string, mode: PermissionMode, ifRevision?: number): Promise<ThreadDetails | undefined>
+  /** Stores the thread's model and effort on the computer. */
+  setThreadModel(threadId: string, selection: ModelSelection): Promise<void>
   /** Sends guidance into the running turn. */
   steer(threadId: string, text: string): Promise<void>
   /** Queues a message to run after the current turn. */
