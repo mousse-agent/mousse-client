@@ -24,7 +24,6 @@
   },
   "dependencies": {
     "@aparajita/capacitor-secure-storage": "^7.1.6",
-    "@capacitor-community/speech-recognition": "^7.0.1",
     "@capacitor/android": "^7.4.3",
     "@capacitor/app": "^7.1.0",
     "@capacitor/barcode-scanner": "^2.2.6",
