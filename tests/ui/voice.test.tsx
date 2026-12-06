@@ -220,6 +220,8 @@ describe('voice chat on the phone', () => {
     expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
     expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled()
+    // Interrupt by voice is a setting (Settings › Voice), not a control on the bar.
+    expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
 
     // Speech, then the desktop's pause: the words go to the thread as a message.
     micLevel = 0.5

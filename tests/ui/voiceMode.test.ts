@@ -105,7 +105,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean } = {}) {
+function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean; replyTimeoutMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   if (options.models !== false) {
     speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }
@@ -135,7 +135,7 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: 
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
     settleMs: 10,
     emptyGraceMs: 500,
-    replyTimeoutMs: 60,
+    replyTimeoutMs: options.replyTimeoutMs ?? 60,
     interruptByVoice: options.interruptByVoice ?? false,
   })
   voice.update(conversation)
@@ -204,7 +204,7 @@ describe('voice chat', () => {
   })
 
   it('reads only the replies to its own message, not an earlier turn it was queued behind or older history', async () => {
-    const ctx = setup({ admit: false })
+    const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
     await ctx.voice.start()
     // Another turn is running when the spoken message goes out: the message waits in the queue.
     ctx.change({ working: true })
