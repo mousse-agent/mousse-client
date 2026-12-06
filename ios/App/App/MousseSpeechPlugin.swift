@@ -1,6 +1,7 @@
 import AVFoundation
 import Capacitor
 import Foundation
+import UIKit
 import Speech
 
 /// Dictation with Apple's speech recognizer. One recognition at a time; its start() call settles
@@ -23,9 +24,19 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    /// The start() call waiting for its result, from the permission prompts until it settles.
     private var active: CAPPluginCall?
+    /// Bumped by every start, cancel and settle: a permission answer for an older attempt is dropped.
+    private var attempt = 0
+    /// Set only while this plugin has the input tap installed and the audio session activated.
+    private var ownsTap = false
+    private var ownsSession = false
     private var heard = ""
     private var stopTimer: Timer?
+
+    override public func load() {
+        NotificationCenter.default.addObserver(self, selector: #selector(appHidden), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
 
     private func recognizer(_ language: String?) -> SFSpeechRecognizer? {
         if let language { return SFSpeechRecognizer(locale: Locale(identifier: language)) }
@@ -41,48 +52,55 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func start(_ call: CAPPluginCall) {
-        SFSpeechRecognizer.requestAuthorization { status in
-            guard status == .authorized else {
-                DispatchQueue.main.async { call.reject("Speech recognition was denied", "denied") }
-                return
-            }
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
+        DispatchQueue.main.async {
+            guard self.active == nil else { return call.reject("Already listening", "busy") }
+            self.attempt += 1
+            let mine = self.attempt
+            self.active = call
+            SFSpeechRecognizer.requestAuthorization { status in
                 DispatchQueue.main.async {
-                    guard granted else { return call.reject("Microphone permission denied", "denied") }
-                    self.begin(call)
+                    guard self.attempt == mine else { return }
+                    guard status == .authorized else { return self.settle(error: "denied") }
+                    AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                        DispatchQueue.main.async {
+                            // Cancelled, or the app left, while the prompt was open: never open the microphone.
+                            guard self.attempt == mine else { return }
+                            guard granted else { return self.settle(error: "denied") }
+                            self.begin(call)
+                        }
+                    }
                 }
             }
         }
     }
 
     private func begin(_ call: CAPPluginCall) {
-        guard active == nil else { return call.reject("Already listening", "busy") }
         let onDevice = call.getBool("onDevice") ?? false
         guard let recognizer = recognizer(call.getString("language")), recognizer.isAvailable else {
-            return call.reject("Speech recognition is unavailable", "unavailable")
+            return settle(error: "unavailable")
         }
         if onDevice && !recognizer.supportsOnDeviceRecognition {
-            return call.reject("On-device recognition is unavailable", "unavailable")
+            return settle(error: "unavailable")
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = onDevice
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            try session.setCategory(.record, mode: .measurement, options: [])
+            try session.setActive(true)
+            ownsSession = true
             let input = engine.inputNode
-            input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
                 request.append(buffer)
             }
+            ownsTap = true
             engine.prepare()
             try engine.start()
         } catch {
-            engine.inputNode.removeTap(onBus: 0)
-            return call.reject("The microphone could not start", "unavailable")
+            // settle() takes back the tap and the session this attempt set up.
+            return settle(error: "unavailable")
         }
-        active = call
         heard = ""
         self.request = request
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -104,9 +122,8 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func stop(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            if self.active != nil {
-                self.engine.stop()
-                self.engine.inputNode.removeTap(onBus: 0)
+            if self.active != nil, self.request != nil {
+                self.releaseAudio()
                 self.request?.endAudio()
                 if self.stopTimer == nil {
                     self.stopTimer = Timer.scheduledTimer(withTimeInterval: self.stopGrace, repeats: false) { [weak self] _ in
@@ -126,16 +143,32 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    @objc private func appHidden() {
+        DispatchQueue.main.async { self.settle(cancelled: true) }
+    }
+
+    /// Stops the microphone, touching only the tap and session this plugin set up.
+    private func releaseAudio() {
+        if ownsTap {
+            if engine.isRunning { engine.stop() }
+            engine.inputNode.removeTap(onBus: 0)
+            ownsTap = false
+        }
+        if ownsSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            ownsSession = false
+        }
+    }
+
     /// Settles the start() call once and releases the microphone and the recognizer.
     private func settle(text: String = "", error: String? = nil, cancelled: Bool = false) {
+        attempt += 1
         stopTimer?.invalidate()
         stopTimer = nil
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        releaseAudio()
         task?.cancel()
         task = nil
         request = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         guard let call = active else { return }
         active = nil
         if let error { return call.reject(error, error) }
