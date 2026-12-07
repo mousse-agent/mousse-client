@@ -169,6 +169,8 @@ export class RoutedSessionLink implements SessionLink {
   private readonly leases = new Map<string, Lease>()
   /** Streams a bot open named: they ride the bot lane. */
   private readonly botStreams = new Set<string>()
+  /** Each opened stream's epoch, from its open reply: a snapshot read starts there. */
+  private readonly epochs = new Map<string, number>()
   private readonly warmLeaseMs: number
 
   constructor(
@@ -204,10 +206,15 @@ export class RoutedSessionLink implements SessionLink {
     const call = routedCall(method, params, options)
     const value = await this.client.rpc(call.method, call.params, options)
     if (!call.routed) {
-      if (method === 'bridge.bots.open' || method === 'bridge.bot.open') this.noteBotStream(value)
+      if (method === 'bridge.bots.open' || method === 'bridge.bot.open') {
+        this.noteBotStream(value)
+        this.noteEpoch(value)
+      }
       return value
     }
-    return this.unwrap(value, options.signal)
+    const result = await this.unwrap(value, options.signal)
+    if (call.method === 'routed.stream.open') this.noteEpoch(result)
+    return result
   }
 
   /** A routed reply's result: a paged one is fetched and checked, a refusal thrown. */
@@ -289,7 +296,8 @@ export class RoutedSessionLink implements SessionLink {
 
   snapshot(stream: string): Promise<StreamSnapshot> {
     if (this.stateValue !== 'open') return Promise.reject(this.closeError ?? new NetError('peer_offline'))
-    return this.client.snapshot(stream, this.botStreams.has(stream) ? { lane: 'bot' } : {})
+    const epoch = this.epochs.get(stream)
+    return this.client.snapshot(stream, { ...(this.botStreams.has(stream) ? { lane: 'bot' as const } : {}), ...(epoch === undefined ? {} : { epoch }) })
   }
 
   /** Whether `stream` is held warm (nobody on screen, still following). */
@@ -323,6 +331,13 @@ export class RoutedSessionLink implements SessionLink {
     this.forget(lease)
     lease.handlers = undefined
     lease.unsubscribe()
+  }
+
+  private noteEpoch(value: unknown): void {
+    const reply = obj(value)
+    const id = obj(reply.descriptor).id ?? reply.stream
+    const epoch = obj(reply.head).epoch
+    if (typeof id === 'string' && id && Number.isSafeInteger(epoch) && (epoch as number) >= 1) this.epochs.set(id, epoch as number)
   }
 
   private noteBotStream(value: unknown): void {
