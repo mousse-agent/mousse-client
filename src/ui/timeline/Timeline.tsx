@@ -556,6 +556,17 @@ const TurnView = memo(function TurnView({
     [segments, live, recovered, turn.user],
   )
   const hasFold = folded.some(Boolean)
+  // What the fold hides that is not plain work: replies with text, and subagents.
+  const foldedCounts = useMemo(() => {
+    let replies = 0
+    const subagents = new Set<string>()
+    segments.forEach((segment, index) => {
+      if (!folded[index]) return
+      if (segment.kind === 'cards') segment.items.forEach((item) => subagents.add(item.id))
+      else if (segment.kind === 'item' && segment.item.role === 'assistant' && segment.item.kind === 'message' && segment.item.text.trim()) replies += 1
+    })
+    return { replies, subagents: subagents.size }
+  }, [segments, folded])
   const [workOpen, setWorkOpen] = useState(false)
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
@@ -601,6 +612,8 @@ const TurnView = memo(function TurnView({
             durationMs={durationMs}
             fold={hasFold ? { open: workOpen, onToggle: () => setWorkOpen((open) => !open) } : undefined}
             end={hideEnd ? undefined : end}
+            foldedReplies={foldedCounts.replies}
+            foldedSubagents={foldedCounts.subagents}
           />
         )}
         <div className="m-tl-answer">

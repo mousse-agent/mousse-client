@@ -259,6 +259,8 @@ describe('timeline', () => {
     const { container } = render(<Timeline items={turn} display={idle} active={false} />)
     // The model switch marker and the answer stay; the narration and reads fold.
     expect(screen.getByText('gpt')).toBeInTheDocument()
+    // The line says the fold hides a reply.
+    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveTextContent('1 reply inside')
     expect(screen.queryByText('Looking at the relay first.')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
