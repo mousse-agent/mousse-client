@@ -582,6 +582,20 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-jump { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .bot-chat .bot-jump { color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); }
 .bot-jump > svg { color: var(--accent); }
+/* The checklist pill (BotTasksSheet.tsx) floats at the composer's top-right edge, beside the centered
+   jump pill, so the header stays symmetrical; it wears the header's glass (see the BotHeader section). */
+.bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 8px); right: 12px; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
+.bot-tasks-pill > svg { color: var(--accent); }
+.bot-tasks-pill:active { background-color: var(--ui-pressed); }
+/* At the end of the chat the last message stays clear of the pill (36px tall, 8px above the composer);
+   BotChat.tsx keeps a chat that was at its end pinned there when the pill appears. */
+.bot-transcript[data-tasks-pill] { padding-bottom: 64px; }
+/* Slash and mention suggestions open over the pill: hide it from sight, taps and keyboard focus meanwhile. */
+.bot-chat__composer:has(.m-command-suggestions) .bot-tasks-pill { visibility: hidden; }
+/* On a narrow phone the centered jump pill could reach the checklist pill: it moves to the left edge. */
+@media (max-width: 400px) {
+  .bot-chat__composer:has(.bot-tasks-pill) .bot-jump { left: 12px; transform: none; }
+}
 .bot-notice { display: flex; align-items: center; gap: 9px; padding: 6px 6px 6px 12px; border-radius: 12px; font-size: 13px; line-height: 1.4; color: var(--error, #e79090); background: color-mix(in srgb, var(--error, #e79090) 12%, transparent); }
 .bot-notice > svg { flex: none; }
 .bot-notice > span { flex: 1; min-width: 0; }
@@ -882,7 +896,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header__side .m-icon-button,
 .bot-header__glass,
 .bot-header__name,
-.bot-header-tasks {
+.bot-tasks-pill {
   border: 1px solid var(--ui-line-strong);
   background-color: var(--ui-raised);
   background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
@@ -893,18 +907,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   box-shadow: var(--ui-raised-shadow);
 }
 .bot-header__side .m-icon-button { width: 40px; height: 40px; border-radius: 50%; }
-.bot-header-tasks {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-}
 .bot-header__who { display: flex; flex-direction: column; align-items: center; min-width: 0; }
 .bot-header__identity { display: flex; flex-direction: column; align-items: center; max-width: 100%; padding: 0; }
 .bot-header__glass {

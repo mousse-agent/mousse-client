@@ -1,12 +1,12 @@
 // The top of a bot's chat: the bot's own face in a glass circle with its activity sticker, its name
-// in a pill under it, its presence line (tapping opens work/threads when active), checklist pill,
-// and Back and Menu as round glass buttons at the sides.
+// in a pill under it, its presence line (tapping opens work/threads when active), and Back and Menu
+// as round glass buttons at the sides. The checklist pill floats above the composer (BotChat.tsx)
+// so the header stays symmetrical around the bot.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ListBot } from '../../connection/bots'
 import { ChevronDown } from '../components/icons'
 import { BotBoundary } from './BotBoundary'
 import { BotActivitySticker } from './BotPresenceSheet'
-import { BotTasksButton } from './BotTasksSheet'
 import { launchedGroups, presenceOf } from './botChatShape'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import './bots.css'
@@ -67,7 +67,6 @@ export function BotHeader({
   trailing,
   onAbout,
   onPresence,
-  onTasks,
 }: {
   bot?: ListBot
   name: string
@@ -76,7 +75,6 @@ export function BotHeader({
   trailing?: ReactNode
   onAbout?(): void
   onPresence?(): void
-  onTasks?(): void
 }) {
   const pose = useBotPose(bot)
   const legacy = bot ? bot.chat === undefined && bot.work === undefined && bot.threads === undefined : false
@@ -134,7 +132,6 @@ export function BotHeader({
         {computer && <p className="bot-header__computer">{computer}</p>}
       </div>
       <div className="bot-header__side bot-header__side--end">
-        {bot && onTasks && <BotTasksButton botId={bot.id} tasks={bot.tasks} onOpen={onTasks} />}
         {trailing}
       </div>
     </header>
