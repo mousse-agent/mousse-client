@@ -261,7 +261,8 @@ function imagesOf(value: unknown): ChatImage[] {
     if (!isObject(entry)) continue
     const mimeType = str(entry.mimeType)
     if (!/^image\/(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(mimeType)) continue
-    const data = str(entry.data)
+    // An image sent from a phone is kept as its data URL; the timeline keeps the bytes alone.
+    const data = str(entry.data).replace(/^data:[^,]*;base64,/i, '')
     out.push({ name: str(entry.name) || 'image', mimeType, ...(data && /^[A-Za-z0-9+/=_-]+$/.test(data) ? { data } : {}) })
   }
   return out
