@@ -1,13 +1,13 @@
 // The top of a bot's chat: the bot's own face in a glass circle with its activity sticker, its name
-// in a pill under it, its presence line (tapping opens work/threads when active), and Back and Menu
-// as round glass buttons at the sides. The checklist pill floats above the composer (BotChat.tsx)
-// so the header stays symmetrical around the bot.
+// in a pill under it with a small status icon at the pill's start (tapping it opens work/threads
+// when active), and Back and Menu as round glass buttons at the sides. The checklist pill floats
+// above the composer (BotChat.tsx) so the header stays symmetrical around the bot.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ListBot } from '../../connection/bots'
-import { ChevronDown } from '../components/icons'
+import { Activity, CircleAlert, Loader2, Pause, Pencil, Plug, WifiOff, type IconComponent } from '../components/icons'
 import { BotBoundary } from './BotBoundary'
 import { BotActivitySticker } from './BotPresenceSheet'
-import { launchedGroups, presenceOf } from './botChatShape'
+import { botHeaderStatus, launchedGroups, type BotHeaderLink, type BotHeaderStatusKind } from './botChatShape'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import './bots.css'
 
@@ -36,8 +36,8 @@ export function useBotPose(bot: ListBot | undefined): BotFaceState {
 
 /**
  * The header floats over the chat with no band behind it, so the screen under it needs its height:
- * this keeps `--bot-header-h` on the parent in step with the header's own height, which grows with
- * the presence and computer lines.
+ * this keeps `--bot-header-h` on the parent in step with the header's own height (the safe-area
+ * inset and the name's font size change it).
  */
 function useFloatingHeaderHeight() {
   const ref = useRef<HTMLElement>(null)
@@ -59,10 +59,40 @@ function useFloatingHeaderHeight() {
   return ref
 }
 
+/** The glyph of each status; "free" is a plain dot. */
+const STATUS_ICONS: Record<BotHeaderStatusKind, IconComponent | undefined> = {
+  free: undefined,
+  busy: Activity,
+  typing: Pencil,
+  needs: CircleAlert,
+  paused: Pause,
+  offline: WifiOff,
+  connecting: Loader2,
+  disconnected: Plug,
+}
+
+/**
+ * The status icon at the start of the name pill. It sits beside the About button rather than in it,
+ * so that with work or threads to show it can be its own Activity button; otherwise a tap on it opens
+ * About like the rest of the name. Screen readers get the status from the header's live line instead.
+ */
+function BotHeaderStatus({ kind, label, onActivity, onAbout }: { kind: BotHeaderStatusKind; label: string; onActivity?(): void; onAbout?(): void }) {
+  const Icon = STATUS_ICONS[kind]
+  const glyph = Icon ? <Icon size={11} strokeWidth={2.2} aria-hidden /> : <span className="bot-header__status-dot" aria-hidden="true" />
+  if (onActivity) {
+    return (
+      <button type="button" className="bot-header__status is-button" data-kind={kind} aria-label={`Activity: ${label}`} title={label} onClick={onActivity}>
+        {glyph}
+      </button>
+    )
+  }
+  return <span className="bot-header__status" data-kind={kind} aria-hidden="true" title={label} onClick={onAbout}>{glyph}</span>
+}
+
 export function BotHeader({
   bot,
   name,
-  computer,
+  link,
   leading,
   trailing,
   onAbout,
@@ -70,7 +100,8 @@ export function BotHeader({
 }: {
   bot?: ListBot
   name: string
-  computer?: string
+  /** Whether the bot's computer is reachable; a bot on a lost computer never shows as free. */
+  link?: BotHeaderLink
   leading?: ReactNode
   trailing?: ReactNode
   onAbout?(): void
@@ -81,13 +112,14 @@ export function BotHeader({
   const working = bot ? Boolean(bot.chat) || (legacy && bot.state === 'working') : false
   const offline = bot ? (bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet') : false
   const typing = working && !offline
-  const presence = bot ? presenceOf(bot, { typing, offline }) : undefined
+  const status = botHeaderStatus(bot, { typing, offline }, link)
+  const launched = launchedGroups(bot?.threads ?? [], Date.now())
   const hasActivity = Boolean(
     bot &&
       ((bot.work?.length ?? 0) > 0 ||
         (bot.watchers?.length ?? 0) > 0 ||
-        launchedGroups(bot.threads ?? [], Date.now()).going.length > 0 ||
-        launchedGroups(bot.threads ?? [], Date.now()).ended.length > 0),
+        launched.going.length > 0 ||
+        launched.ended.length > 0),
   )
 
   const headerRef = useFloatingHeaderHeight()
@@ -96,40 +128,34 @@ export function BotHeader({
     <header ref={headerRef} className="bot-header">
       <div className="bot-header__side">{leading}</div>
       <div className="bot-header__who">
-        <button
-          type="button"
-          className="bot-header__identity"
-          aria-label={bot ? `About ${name}` : name}
-          disabled={!onAbout}
-          onClick={onAbout}
-        >
-          <span className="bot-header__glass" aria-hidden="true">
-            {bot && (
-              <BotBoundary resetKey={bot.id} fallback={null}>
-                <BotFace look={bot.look} state={pose} size={FACE} view="head" />
-              </BotBoundary>
-            )}
-            {bot && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
-          </span>
-          <h1 className="bot-header__name">{name}</h1>
-        </button>
-        {presence && (
-          hasActivity && onPresence ? (
-            <button
-              type="button"
-              className="bot-header__presence is-button"
-              data-kind={presence.kind}
-              onClick={onPresence}
-              aria-label={`Activity: ${presence.text}`}
-            >
-              <span role="status">{presence.text}</span>
-              <ChevronDown size={12} aria-hidden />
-            </button>
-          ) : (
-            <span className="bot-header__presence" data-kind={presence.kind} role="status">{presence.text}</span>
-          )
-        )}
-        {computer && <p className="bot-header__computer">{computer}</p>}
+        <div className="bot-header__plate" data-status={status?.kind}>
+          <button
+            type="button"
+            className="bot-header__identity"
+            aria-label={bot ? `About ${name}` : name}
+            disabled={!onAbout}
+            onClick={onAbout}
+          >
+            <span className="bot-header__glass" aria-hidden="true">
+              {bot && (
+                <BotBoundary resetKey={bot.id} fallback={null}>
+                  <BotFace look={bot.look} state={pose} size={FACE} view="head" />
+                </BotBoundary>
+              )}
+              {bot && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
+            </span>
+            <h1 className="bot-header__name">{name}</h1>
+          </button>
+          {status && (
+            <BotHeaderStatus
+              kind={status.kind}
+              label={status.label}
+              {...(hasActivity && onPresence ? { onActivity: onPresence } : {})}
+              {...(onAbout ? { onAbout } : {})}
+            />
+          )}
+        </div>
+        {status && <span className="m-sr-only" role="status">{`${name}: ${status.label}`}</span>}
       </div>
       <div className="bot-header__side bot-header__side--end">
         {trailing}
