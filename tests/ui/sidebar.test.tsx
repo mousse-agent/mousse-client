@@ -96,6 +96,21 @@ describe('sidebar model', () => {
     expect(sidebarModel(lists, 'sec').threads.map((thread) => thread.id)).toEqual(['b'])
   })
 
+  it('leaves out subagents under a listed parent and side chats, like the desktop', () => {
+    const thread = { createdAt: 0, updatedAt: 0, pinned: false, settled: false, started: true }
+    const model = sidebarModel({
+      ...lists,
+      threads: [
+        ...lists.threads,
+        { ...thread, id: 'sub', title: 'API reviewer', projectId: 'p', order: 4, parentId: 'a' },
+        { ...thread, id: 'orphan', title: 'Orphan', order: 5, parentId: 'gone' },
+        { ...thread, id: 'side', title: 'Side chat', order: 6, sideChat: true },
+      ],
+    })
+    expect(model.threads.map((entry) => entry.id)).toEqual(['a', 'b', 'loose', 'orphan'])
+    expect(model.byProject.get('p')!.map((entry) => entry.id)).toEqual(['a', 'b'])
+  })
+
   it('formats like the desktop', () => {
     const now = 10 * 86_400_000
     expect(threadAge(now - 10_000, now)).toBe('now')

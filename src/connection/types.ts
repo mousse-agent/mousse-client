@@ -107,6 +107,13 @@ export interface ListThread {
   /** False for empty drafts, which the sidebar hides. */
   started: boolean
   worktree?: boolean
+  /**
+   * The thread this one sits under: a subagent's (or a runtime helper mirror's) parent, from its lineage. Lists leave
+   * it out while that parent is listed, like the desktop sidebar (shared/threadLineage.ts visibleThreads).
+   */
+  parentId?: string
+  /** A side chat, opened from its parent's side panel only: never listed. */
+  sideChat?: boolean
   /** When the thread deletes itself (ISO time), from computers that list it. */
   expiresAt?: string
   /** At that time a running turn is stopped too; kept when the time changes. */

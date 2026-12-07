@@ -63,6 +63,20 @@ describe('lists from the desktop', () => {
     expect(parseLists({ kind: 'thread' })).toBeUndefined()
   })
 
+  it('reads where a thread sits in its family', () => {
+    const base = desktopLists()
+    const row = (base.threads as Array<Record<string, unknown>>)[0]
+    const lists = parseLists({
+      ...base,
+      threads: [
+        { ...row, id: 's1', lineage: { relationship: 'subagent', parentThreadId: 't1', rootThreadId: 't1' } },
+        { ...row, id: 's2', lineage: { relationship: 'side', parentThreadId: 't1' } },
+        { ...row, id: 's3', lineage: { relationship: 'fork', parentThreadId: 't1' } },
+      ],
+    }, 5)!
+    expect(lists.threads.map((thread) => [thread.parentId, thread.sideChat])).toEqual([['t1', undefined], [undefined, true], [undefined, undefined]])
+  })
+
   it('follows the live lists stream: snapshot, live replacements, and a full read when asked', async () => {
     const { session, remote, leaf } = await setup()
     const seen: ComputerLists[] = []

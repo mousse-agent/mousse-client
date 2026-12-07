@@ -45,7 +45,10 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   const projectNames = new Map(lists.projects.map((project) => [project.id, project.name]))
   const matches = (thread: ListThread) =>
     !needle || thread.title.toLowerCase().includes(needle) || (projectNames.get(thread.projectId ?? '') ?? '').toLowerCase().includes(needle)
-  const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && matches(thread)).sort(compareThreads)
+  // Subagents sit under their parent, not beside it, while that parent is listed; a side chat opens from its parent only.
+  const known = new Set(lists.threads.map((thread) => thread.id))
+  const listed = (thread: ListThread) => !thread.sideChat && !(thread.parentId && known.has(thread.parentId))
+  const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && listed(thread) && matches(thread)).sort(compareThreads)
   const unsettled = visible.filter((thread) => !thread.settled)
   const byProject = new Map<string, ListThread[]>()
   const standalone: ListThread[] = []
@@ -167,7 +170,12 @@ export function mergeLists(sources: readonly ListsSource[]): ComputerLists {
   sources.forEach(({ nodeId, lists }, index) => {
     const key = (id: string) => mergedKey(nodeId, id)
     for (const project of lists.projects) merged.projects.push({ ...project, id: key(project.id), order: index * PROJECT_ORDER_SPAN + project.order })
-    for (const thread of lists.threads) merged.threads.push({ ...thread, id: key(thread.id), ...(thread.projectId ? { projectId: key(thread.projectId) } : {}) })
+    for (const thread of lists.threads) merged.threads.push({
+      ...thread,
+      id: key(thread.id),
+      ...(thread.projectId ? { projectId: key(thread.projectId) } : {}),
+      ...(thread.parentId ? { parentId: key(thread.parentId) } : {}),
+    })
     for (const chat of lists.chats)
       merged.chats.push({
         ...chat,
