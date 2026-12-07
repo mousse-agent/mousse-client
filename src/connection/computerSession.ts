@@ -3,6 +3,7 @@
 // display stream.
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
+import { SessionTerminals, type ThreadTerminals } from './terminals'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
@@ -556,6 +557,7 @@ export class RealComputerSession implements ComputerSession {
   readonly speech: ComputerSpeech
   readonly bots: ComputerBots
   readonly threadMenu: ThreadActions
+  readonly terminals: ThreadTerminals
   private readonly leaf: SessionLink
   private readonly watches = new Map<string, WatchEntry>()
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
@@ -580,6 +582,7 @@ export class RealComputerSession implements ComputerSession {
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache)
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
+    this.terminals = new SessionTerminals(this.leaf)
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
       this.endedWith ??= shortMessage(error)

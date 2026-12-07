@@ -12,6 +12,8 @@ export type Route =
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
   | { name: 'settings' }
+  /** The terminals of a thread on its computer. */
+  | { name: 'terminal'; nodeId: string; threadId: string }
 
 interface RouterValue {
   route: Route

@@ -294,7 +294,12 @@ describe('bots on the phone', () => {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const input = await screen.findByPlaceholderText('Message Juno')
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
+    // A bot takes documents too: Files beside Camera and Photos.
+    const sheet = await screen.findByRole('dialog', { name: 'Attach' })
+    for (const name of [/Camera/, /Photos/, /Files/]) expect(within(sheet).getByRole('button', { name })).toBeInTheDocument()
+    fireEvent.click(within(sheet).getByRole('button', { name: /Files/ }))
+    expect(screen.queryByRole('dialog', { name: 'Attach' })).not.toBeInTheDocument()
     const picker = screen.getByTestId('composer-file-input')
     // Any type of file, not only images.
     expect(picker).not.toHaveAttribute('accept')
