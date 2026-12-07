@@ -187,9 +187,17 @@ describe('lists from the desktop', () => {
     expect(states).not.toContain('live')
     expect(states).not.toContain('error')
 
-    // The next retry reads the stream it already has, and follows it once its snapshot holds the lists.
+    // The next retry reads the stream it already has, but the computer turns its subscription down: back to polling,
+    // without reading the stream again until the next retry is due.
     expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
     const bot = { id: 'bot-1', name: 'Server keeper', state: 'idle', stateText: '', unread: 0, createdAt: at }
+    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
+    await remote.next('subscribe')
+    await remote.send({ t: 'error', re: 'str_lists', error: { code: 'forbidden', message: 'forbidden', retryable: false } })
+    await poll(4_000)
+
+    // The retry after that follows the stream once its subscription holds.
+    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
     await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
     await remote.next('subscribe')
     await until(() => states.at(-1) === 'live')

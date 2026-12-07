@@ -329,12 +329,23 @@ export class ListsWatch {
     const before = this.current
     this.accept(snapshot.records)
     if (this.current === before) throw new NetError('bad_request', 'The computer sent no lists.')
+    // A retry from polling that the computer turns down before it confirms the subscription goes back to polling
+    // until the next retry is due, instead of reading the stream again at once.
+    const fromPoll = this.stateValue === 'polling'
+    let confirmed = false
     this.unsubscribe = this.leaf.subscribe(stream, snapshot.target, {
+      subscribed: () => {
+        confirmed = true
+      },
       records: (records) => this.accept(records),
       snapshotRequired: () => this.reload(),
       ended: () => {
         this.unsubscribe = undefined
-        if (this.leaf.state === 'open') this.reload()
+        if (this.closed || this.leaf.state !== 'open') return
+        if (!fromPoll || confirmed) return this.reload()
+        this.setState('polling')
+        clearTimeout(this.poll)
+        this.poll = setTimeout(() => this.reload(), this.pollMs)
       },
     })
     this.setState('live')
