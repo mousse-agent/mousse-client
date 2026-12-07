@@ -95,19 +95,43 @@ describe('lightbox loading state', () => {
     expect(screen.getByRole('status')).toBeEmptyDOMElement()
   })
 
-  it('never lets a late decode of a picture stepped away from show the next one', async () => {
+  it('never lets a late decode of a picture stepped away from show or hide the next one', async () => {
     const decodes: Array<() => void> = []
     Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: () => new Promise<void>((resolve) => { decodes.push(resolve) }) })
     try {
       renderGallery()
       fireEvent.load(picture()!)
       fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+      // A's decode ends while B is still loading: B keeps its spinner.
       await act(async () => decodes[0]())
       expect(screen.getByRole('status')).toHaveTextContent('Loading image')
       expect(picture()).toHaveAttribute('data-loading')
+      // Back to A, which starts decoding again, then on to B: B finishes first, then A's late decode ends.
+      fireEvent.click(screen.getByRole('button', { name: 'Previous image' }))
+      fireEvent.load(picture()!)
+      fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+      fireEvent.load(picture()!)
+      await act(async () => decodes[2]())
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      await act(async () => decodes[1]())
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      expect(picture()).not.toHaveAttribute('data-loading')
     } finally {
       delete (HTMLImageElement.prototype as { decode?: unknown }).decode
     }
+  })
+
+  it('loads afresh when the picture it shows changes and changes back', () => {
+    const view = render(<ImageLightbox src="blob:a" name="Shot" onClose={() => {}} />)
+    fireEvent.load(picture()!)
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    view.rerender(<ImageLightbox src="blob:b" name="Shot" onClose={() => {}} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading image')
+    view.rerender(<ImageLightbox src="blob:a" name="Shot" onClose={() => {}} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading image')
+    expect(picture()).toHaveAttribute('data-loading')
+    fireEvent.load(picture()!)
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
   })
 
   it('keeps focus on Zoom when stepping to a picture that is still loading', () => {
