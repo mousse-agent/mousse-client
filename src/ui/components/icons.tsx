@@ -8,6 +8,7 @@ import Clock01Icon from '@hugeicons/core-free-icons/Clock01Icon'
 import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import PinOffIcon from '@hugeicons/core-free-icons/PinOffIcon'
+import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
@@ -173,6 +174,7 @@ export const RefreshCw = /* @__PURE__ */ createIcon('RefreshCw', RefreshIcon)
 export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 export const Settings = /* @__PURE__ */ createIcon('Settings', Settings01Icon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
+export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const User = /* @__PURE__ */ createIcon('User', UserCircleIcon)
 export const Wrench = /* @__PURE__ */ createIcon('Wrench', Wrench01Icon)

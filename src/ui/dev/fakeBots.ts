@@ -111,6 +111,8 @@ function initialBots(): FakeBot[] {
         { seq: 1, id: 'r1', at: minutesAgo(5), author: 'owner', kind: 'text', text: 'Did the nightly pass?', chips: [] },
         { seq: 2, id: 'r2', at: minutesAgo(3), author: 'bot', kind: 'text', text: 'Checking the nightly now. I’ll tell you here when I know.', chips: [{ icon: 'think', text: 'Started work', highlight: 'Check tonight’s nightly' }] },
         { seq: 3, id: 'r0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: '**Nightly 20261110 passed.** 2,814 tests, 0 failures. The Windows build took 4 minutes longer than usual.\n\n_Applet: Nightly test times. It opens on the computer._', plainFrom: 105, applets: [DEMO_APPLET_REF], chips: [{ icon: 'web', text: 'Read', highlight: 'github.com' }] },
+        { seq: 4, id: 'r0b', at: minutesAgo(60 * 19), author: 'bot', kind: 'text', text: 'I drafted a note for Pip about the slow Windows build.', chips: [], reaction: '👍', cards: [{ type: 'offer', message: 'The Windows nightly build took 4 minutes longer than usual. Worth a look tomorrow.', to: 'Pip', computer: 'Studio Mac', state: 'queued' }] },
+        { seq: 5, id: 'r0c', at: minutesAgo(60 * 18), author: 'bot', kind: 'notice', text: 'I couldn’t run the test command.', chips: [], cards: [{ type: 'sandbox', computer: 'Studio Mac', text: 'The sandbox needs Docker, and Docker isn’t running.' }] },
       ].sort((a, b) => a.at.localeCompare(b.at)).map((message, index) => ({ ...message, seq: index + 1 })) as BotChatMessage[],
     },
   ]
@@ -324,6 +326,19 @@ export class FakeBots implements ComputerBots {
     const entry = this.find(botId)
     entry.permissions = entry.permissions.map((item) => (item.id === permissionId ? { ...item, enabled } : item))
     return this.get(botId)
+  }
+
+  async canReact(): Promise<boolean> {
+    return true
+  }
+
+  async react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage> {
+    const entry = this.find(botId)
+    const index = entry.messages.findIndex((message) => message.id === messageId)
+    if (index < 0 || entry.messages[index]!.author !== 'bot') throw new Error('This message is gone.')
+    const { reaction: _reaction, ...rest } = entry.messages[index]!
+    entry.messages[index] = { ...rest, ...(emoji ? { reaction: emoji } : {}) }
+    return entry.messages[index]!
   }
 
   async revokePermission(botId: string, permissionId: string): Promise<BotDetail> {

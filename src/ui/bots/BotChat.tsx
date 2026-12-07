@@ -3,11 +3,12 @@
 // failed-turn Retry (#1630), held tool action cards (#1390/#1556/#1545), quick-reply asks/questions/
 // reminders, structured cards, expandable steps, memory tag, slash commands (#1266), find in chat,
 // pinned open ask/error, work summary above composer, and pill composer.
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   botFileRefusal,
   BotGoneError,
   BotsNotSharedError,
+  BotReactionUncertainError,
   isBotsUnsupported,
   MAX_BOT_FILES,
   type BotActionRefusal,
@@ -59,6 +60,8 @@ import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotCards, galleryIndices } from './BotCards'
+import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
+import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
 import { BotImageFiles, BotOtherFiles, isImageAttachment, renderBotImage } from './BotImages'
 import { workDoing, workElapsed } from './BotPresenceSheet'
 import { BotQuestionReplies } from './BotQuestionReplies'
@@ -283,6 +286,11 @@ interface MessageProps {
   onOpenMemory?(focus?: string): void
   onOpenAbout?(): void
   onOpenThread?(threadId: string): void
+  /** The reaction shown: the computer's, or a pick still waiting for it. */
+  reaction?: string
+  reactionPhase?: PendingPhase
+  /** The computer takes reactions: the owner may react to this bot message. */
+  onReact?(messageId: string, emoji: string | null): void
 }
 
 /** Tells computers apart for the applet sources kept after a read: one tag per computer's bot methods. */
@@ -294,6 +302,9 @@ function computerTag(bots: ComputerBots): number {
   return tag
 }
 
+/** A pick still waiting for the computer dims the badge; a confirmed one shows as the computer's. */
+const waitingPhase = (phase: PendingPhase | undefined) => (phase === 'confirmed' ? undefined : phase)
+
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
@@ -302,6 +313,7 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.onSnoozeReminder === b.onSnoozeReminder && a.onStopWatcher === b.onStopWatcher &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
   a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread &&
+  a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
   a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs && a.bot.watchers === b.bot.watchers &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name &&
   a.bot.look.colour === b.bot.look.colour && a.bot.look.accessory === b.bot.look.accessory &&
@@ -332,8 +344,18 @@ const Message = memo(function Message({
   onOpenMemory,
   onOpenAbout,
   onOpenThread,
+  reaction,
+  reactionPhase,
+  onReact,
 }: MessageProps) {
   const [stepsOpen, setStepsOpen] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const reactButton = useRef<HTMLButtonElement>(null)
+  // Closing the picker (a pick, Escape) gives the focus back to "Add reaction".
+  const closePicker = useCallback(() => {
+    setPicking(false)
+    requestAnimationFrame(() => reactButton.current?.focus())
+  }, [])
   const cards = row.cards?.length ? row.cards : undefined
   const question = row.question
   const applets = row.applets?.length ? row.applets : undefined
@@ -400,6 +422,7 @@ const Message = memo(function Message({
   const copySource = from ? from.message : cards ? row.text : message.text
   const faceLook = from ? (sender?.look ?? DEFAULT_BOT_LOOK) : bot.look
   const displayName = from ? senderName(from, sender) : bot.name
+  const react = onReact && !message.systemLine ? (emoji: string | null) => onReact(message.id, emoji) : undefined
 
   return (
     <article
@@ -416,21 +439,23 @@ const Message = memo(function Message({
           <div className="bot-msg__meta">
             <strong className={from ? 'bot-from-name' : undefined}>{displayName}</strong>
             {label && <span className="bot-message-label">{label}</span>}
-            {onReply && (
+            {(onReply || react) && (
               <span className="bot-msg__tools">
                 {copySource && <CopyTextButton text={copySource} />}
-                <ReplyButton onReply={() => onReply(row)} />
+                {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
+                {onReply && <ReplyButton onReply={() => onReply(row)} />}
               </span>
             )}
           </div>
         )}
-        {!starts && (label || onReply) && (
+        {!starts && (label || onReply || react) && (
           <div className="bot-msg__meta bot-msg__meta--later">
             {label && <span className="bot-message-label">{label}</span>}
-            {onReply && (
+            {(onReply || react) && (
               <span className="bot-msg__tools">
                 {copySource && <CopyTextButton text={copySource} />}
-                <ReplyButton onReply={() => onReply(row)} />
+                {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
+                {onReply && <ReplyButton onReply={() => onReply(row)} />}
               </span>
             )}
           </div>
@@ -499,9 +524,11 @@ const Message = memo(function Message({
             </button>
           </div>
         )}
-        {message.reaction && (
-          <span className="bot-reaction is-mine" role="img" aria-label={`Reaction ${message.reaction}`}>{message.reaction}</span>
+        {reaction && (
+          <BotReactionBadge emoji={reaction} phase={reactionPhase} disabled={reactionPhase === 'sending'}
+            {...(react ? { onRemove: () => react(null) } : {})} />
         )}
+        {react && picking && <BotReactionPicker current={reaction} onReact={react} onClose={closePicker} />}
         {saved && onOpenMemory && (
           <button
             type="button"
@@ -680,6 +707,7 @@ export function BotChat({
     const request = bots.saved?.begin()
     // The bot's last-message time when asking: the saved copy carries the time of the page that made it.
     const askedAt = lastAtRef.current
+    const readAt = reactionJournal.stamp()
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
       // Asked before a refusal (or an empty answer) that came back since: it holds withdrawn messages.
@@ -695,7 +723,9 @@ export function BotChat({
       const replace = gap || !chatRef.current || page.messages.length === 0
       // Older pages asked for before a replacement belong to what was replaced.
       if (replace) generation.current += 1
-      put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
+      put(reactionJournal.guard(bot.id, page.messages, readAt), { replace, hasMore: replace ? page.messages.length > 0 : undefined })
+      // The chat says how each lost or confirmed reaction ended.
+      reactionJournal.settleFromChat(bot.id, page.messages, readAt)
       if (page.messages.length === 0) setLiveFor(undefined)
       else if (!valid || valid()) {
         access.current = { valid, request, lastAt: askedAt }
@@ -721,6 +751,52 @@ export function BotChat({
   // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])
 
+  // Reactions: only when the computer takes them; a pick shows at once and waits in the journal for its answer.
+  useSyncExternalStore(reactionJournal.subscribe, reactionJournal.snapshot)
+  const [canReact, setCanReact] = useState(false)
+  // The live region's words. The same words twice differ by an invisible mark, so a reader says them again.
+  const [announcement, setAnnouncement] = useState({ text: '', count: 0 })
+  const announce = useCallback((text: string) => setAnnouncement((was) => nextAnnouncement(was, text)), [])
+  useEffect(() => {
+    const timer = window.setInterval(() => reactionJournal.prune(), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    let live = true
+    setCanReact(false)
+    if (bots.react && bots.canReact) void bots.canReact().then((value) => { if (live) setCanReact(value) }, () => undefined)
+    return () => { live = false }
+  }, [bots])
+  const react = useCallback(async (messageId: string, emoji: string | null) => {
+    if (!bots.react) return
+    if (!reactionJournal.begin(bot.id, messageId, emoji)) {
+      // One already on its way for this message is answered first; otherwise too many wait.
+      if (reactionJournal.get(bot.id, messageId)?.phase !== 'sending') setError('Too many reactions are waiting to be sent. Try again when the computer is back.')
+      return
+    }
+    const botId = bot.id
+    announce(emoji ? `Sending reaction ${emoji}` : 'Removing reaction')
+    try {
+      const message = await bots.react(botId, messageId, emoji)
+      // Held until a page read after now shows it, so an older page still on its way can't undo it.
+      reactionJournal.confirm(botId, messageId, message.reaction ?? null)
+      // The owner may have opened another bot meanwhile: its transcript doesn't take this row.
+      if (isView(bots, botId)) put([message])
+      announce(message.reaction ? `Reacted ${message.reaction}` : 'Reaction removed')
+    } catch (failure) {
+      if (failure instanceof BotReactionUncertainError) {
+        reactionJournal.lose(botId, messageId)
+        announce('Reaction not confirmed yet')
+        // The chat says how it ended, even when nothing else about the bot changed.
+        if (isView(bots, botId)) void loadLatest()
+      } else {
+        reactionJournal.settle(botId, messageId)
+        announce('Reaction not saved')
+      }
+      setError(errorText(failure))
+    }
+  }, [bot.id, bots, put, announce, loadLatest])
+
   // Load detail when any automation card is visible so it shows live status.
   const hasAutomationCard = Boolean(chat?.messages.some((message) => message.cards?.some((card) => card.type === 'automation')))
   useEffect(() => {
@@ -744,13 +820,16 @@ export function BotChat({
     const request = bots.saved?.begin()
     const operation = (async () => {
       try {
+        const readAt = reactionJournal.stamp()
         const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
         if (!isView(bots, botId)) return false
         if (!current()) {
           setChat((held) => held && { ...held, loadingOlder: false })
           return false
         }
-        setChat((current) => current && { messages: upsertMessages(current.messages, page.messages), hasMore: page.messages.length > 0, loadingOlder: false })
+        const fresh = reactionJournal.guard(botId, page.messages, readAt)
+        setChat((current) => current && { messages: upsertMessages(current.messages, fresh), hasMore: page.messages.length > 0, loadingOlder: false })
+        reactionJournal.settleFromChat(botId, page.messages, readAt)
         return page.messages.length > 0 && page.messages[0]!.seq < oldestSeq
       } catch (failure) {
         // Losing access while paging ends the saved copy too, unless a newer one was saved meanwhile.
@@ -1164,6 +1243,7 @@ export function BotChat({
               if (element.scrollTop < 80 && chatRef.current?.hasMore) void loadOlder()
             }}
           >
+            <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
             <div className="bot-transcript" role="log" aria-label={`${bot.name} messages`}>
               {!chat && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
               {!chat && load === 'failed' && (
@@ -1197,6 +1277,7 @@ export function BotChat({
                               allBots={allBots}
                               bots={bots}
                               message={review}
+                              reaction={review.reaction}
                               runs={detail?.runs}
                               quote={false}
                               starts={true}
@@ -1252,6 +1333,9 @@ export function BotChat({
                       onOpenMemory={onOpenMemory}
                       onOpenAbout={onOpenAbout}
                       onOpenThread={onOpenThread}
+                      reaction={message.author === 'bot' ? reactionJournal.shown(bot.id, message) : undefined}
+                      reactionPhase={message.author === 'bot' ? waitingPhase(reactionJournal.get(bot.id, message.id)?.phase) : undefined}
+                      onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
                     {place.ends && <GroupTime message={message} pending={sending} />}
                   </Fragment>

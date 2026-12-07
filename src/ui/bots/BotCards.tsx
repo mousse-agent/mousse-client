@@ -1,10 +1,12 @@
-// Structured cards on a bot's message (facts, checklist, progress, gallery, automation, watcher),
+// Structured cards on a bot's message (facts, checklist, progress, gallery, automation, watcher, offer, sandbox),
 // ported from mousse/src/renderer/components/bots/BotCards.tsx and BotStartedCards.tsx.
 import { useEffect, useState, type ReactNode } from 'react'
 import type {
   BotAutomationCard,
   BotChecklistCard,
   BotChecklistState,
+  BotOfferCard,
+  BotSandboxCard,
   BotFactsCard,
   BotProgressCard,
   BotRemoteGalleryCard,
@@ -14,9 +16,9 @@ import type {
   ComputerBots,
   RemoteBotCard,
 } from '../../connection/bots'
-import { Circle, CircleCheck, CircleDotDashed, CircleMinus, Clock, Paperclip, Terminal, X } from '../components/icons'
+import { Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleMinus, Clock, Paperclip, ArrowTurnForward, Terminal, X } from '../components/icons'
 import { openLink } from '../timeline/actions'
-import { runningFor } from './botChatShape'
+import { offerStateText, runningFor, sandboxTitle } from './botChatShape'
 import { BotImageFiles } from './BotImages'
 
 /** A fact's value: plain words with inline `code`, **bold**, and [links](url). */
@@ -193,6 +195,35 @@ export function BotAutomationRow({ card, runs, onOpenAbout }: {
   )
 }
 
+/** A read-only notice Mousse made in the chat (an offer, a sandbox failure): what happened, and what to do on the computer. */
+function NoticeCard({ kind, icon, title, lines, footnote }: { kind: string; icon: ReactNode; title: string; lines: readonly string[]; footnote: string }) {
+  return (
+    <section className="bot-started-card bot-notice-card" data-testid={`bot-${kind}-card`} aria-label={title}>
+      <span className={`bot-started-card__icon bot-notice-card__icon--${kind}`} aria-hidden>{icon}</span>
+      <span className="bot-started-card__body">
+        <span className="bot-started-card__title bot-notice-card__title">{title}</span>
+        {lines.map((line, index) => <span key={index} className="bot-notice-card__line">{line}</span>)}
+        <span className="bot-notice-card__foot">{footnote}</span>
+      </span>
+    </section>
+  )
+}
+
+function OfferCard({ card }: { card: BotOfferCard }) {
+  const state = offerStateText(card)
+  return (
+    <NoticeCard kind="offer" icon={<ArrowTurnForward size={14} />} title={card.to ? `Offer for ${card.to}` : 'Offer'}
+      lines={[card.message, ...(state ? [state] : [])]} footnote="Send it from your computer" />
+  )
+}
+
+function SandboxCard({ card }: { card: BotSandboxCard }) {
+  return (
+    <NoticeCard kind="sandbox" icon={<CircleAlert size={14} />} title={sandboxTitle(card)}
+      lines={[card.text]} footnote="Fix it or turn it off on your computer" />
+  )
+}
+
 /** Attachment indices already displayed inside a message's gallery cards, so the strip above the text skips them. */
 export function galleryIndices(cards: readonly RemoteBotCard[] | undefined): ReadonlySet<number> {
   const indices = new Set<number>()
@@ -226,6 +257,8 @@ export function BotCards({ cards, bots, botId, messageId, watchers, runs, onStop
           const running = watchers?.find((item) => item.id === card.watcherId)
           return <BotWatcherRow key={index} card={card} watcher={running} {...(onStopWatcher ? { onStop: () => onStopWatcher(card.watcherId) } : {})} />
         }
+        if (card.type === 'offer') return <OfferCard key={index} card={card} />
+        if (card.type === 'sandbox') return <SandboxCard key={index} card={card} />
         if (card.type === 'automation') return <BotAutomationRow key={index} card={card} runs={runs} onOpenAbout={onOpenAbout} />
         return null
       })}

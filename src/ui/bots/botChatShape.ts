@@ -43,9 +43,25 @@ export function compareLaunched(a: BotLaunchedThread, b: BotLaunchedThread): num
 
 const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~]', todo: '[ ]', skipped: '[-]' }
 
+/** A sandbox notice's heading, as mobile's card says it. */
+export const sandboxTitle = (card: { computer?: string }) =>
+  card.computer ? `Command sandbox can’t start on ${card.computer}` : 'Command sandbox can’t start'
+
+/** An offer's state in plain words, as mobile's card says it. */
+export function offerStateText(card: { state?: string; sentTo?: string }): string | undefined {
+  if (card.state === 'delivered') return card.sentTo ? `Sent to ${card.sentTo}` : 'Sent'
+  if (card.state === 'busy') return 'That computer was busy'
+  if (card.state === 'expired') return 'Expired'
+  if (card.state === 'queued') return 'Waiting to be sent'
+  if (card.state === 'unsupported') return 'That computer can’t say whether it was sent'
+  return undefined
+}
+
 export function plainCard(card: RemoteBotCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
   if (card.type === 'watcher') return `Background: ${card.title} · ${card.command}`
+  if (card.type === 'offer') return [card.to ? `Offer for ${card.to}` : 'Offer', card.message].join('\n')
+  if (card.type === 'sandbox') return [sandboxTitle(card), card.text].join('\n')
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')
