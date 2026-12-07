@@ -1,10 +1,21 @@
 package com.ryspa.mousse.client
 
 import android.content.Context
+import android.os.Build
 import java.io.File
+import org.json.JSONArray
 import org.json.JSONObject
-import uniffi.mousse_phone_net.EngineEvents
+import uniffi.mousse_phone_net.BytePathEndpoint
+import uniffi.mousse_phone_net.EngineComputersChanged
+import uniffi.mousse_phone_net.EngineConnectionInfo
+import uniffi.mousse_phone_net.EnginePerfSpan
+import uniffi.mousse_phone_net.EngineProtocol
+import uniffi.mousse_phone_net.EngineStart
+import uniffi.mousse_phone_net.MobileReach
+import uniffi.mousse_phone_net.PairingUpdate
+import uniffi.mousse_phone_net.ParsedPairingInput
 import uniffi.mousse_phone_net.PhoneNetEngine
+import uniffi.mousse_phone_net.PhoneNetEvents
 
 /** Loads the Rust library and hands rustls-platform-verifier the Android context it needs. */
 internal object MousseNetTls {
@@ -17,12 +28,9 @@ internal object MousseNetTls {
 }
 
 /**
- * The engine over its UniFFI bindings (crate `native/mousse-phone-net`, package `uniffi.mousse_phone_net`).
- * Expected binding surface:
- *  - `PhoneNetEngine(signer, browser, dataDir, webOrigin, events)` with suspend methods named as in
- *    `MousseNetPluginInterface`, each returning the contract result as a JSON string (Unit for void calls);
- *  - `PlatformIdentitySigner { publicKeySec1(); signRaw(record) }`, `LocalNetworkBrowser`, `EngineEvents`.
- * Loaded by reflection from [MousseNetEngine], so this file must keep its (Context, MousseNetEvents) constructor.
+ * Bridges Capacitor's JSON control plane to the generated UniFFI bindings of `native/mousse-phone-net`
+ * (`uniffi.mousse_phone_net.PhoneNetEngine`). Loaded by reflection from [MousseNetEngine], so this
+ * class must keep its `(Context, MousseNetEvents)` constructor.
  */
 internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents) : MousseNetBackend {
     private val engine: PhoneNetEngine
@@ -31,45 +39,142 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
         MousseNetTls.initAndroidTls(context)
         val directory = File(context.noBackupFilesDir, "mousse-net")
         check(directory.mkdirs() || directory.isDirectory)
+        val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         engine = PhoneNetEngine(
             MousseNetKeys(),
-            MousseNetLanBrowser(context),
             directory.absolutePath,
+            deviceName,
             "https://localhost",
-            object : EngineEvents {
-                override fun computersChanged(json: String) = events.computersChanged(json)
-                override fun pairingUpdate(json: String) = events.pairingUpdate(json)
+            object : PhoneNetEvents {
+                override fun computersChanged(event: EngineComputersChanged) {
+                    events.computersChanged(event.toJson().toString())
+                }
+
+                override fun pairingUpdate(event: PairingUpdate) {
+                    events.pairingUpdate(event.toJson().toString())
+                }
             },
         )
+        engine.setLocalNetworkBrowser(MousseNetLanBrowser(context))
     }
 
     override suspend fun call(method: String, options: JSONObject): String? {
         fun text(key: String): String = options.getString(key)
         fun optional(key: String): String? = if (options.isNull(key)) null else options.optString(key)
         return when (method) {
-            "start" -> engine.start()
+            "start" -> engine.start().toJson().toString()
             "stop" -> { engine.stop(); null }
-            "engineProtocol" -> engine.engineProtocol()
-            "bytePathEndpoint" -> engine.bytePathEndpoint()
-            "listComputers" -> engine.listComputers()
-            "connectionInfo" -> engine.connectionInfo(text("identity"))
-            "reaches" -> engine.reaches(text("identity"))
+            "engineProtocol" -> engine.engineProtocol().toJson().toString()
+            "bytePathEndpoint" -> engine.bytePathEndpoint().toJson().toString()
+            "listComputers" -> engine.listComputers().toJson().toString()
+            "connectionInfo" -> engine.connectionInfo(text("identity")).toJson().toString()
+            "reaches" -> JSONObject().put(
+                "reaches",
+                JSONArray(engine.reaches(text("identity")).map(MobileReach::toJson)),
+            ).toString()
             "forgetComputer" -> { engine.forgetComputer(text("identity")); null }
             "probeDirectNow" -> { engine.probeDirectNow(text("identity")); null }
-            "parsePairingInput" -> engine.parsePairingInput(text("raw"))
-            "startPairing" -> engine.startPairing(text("raw"), optional("code"), optional("deviceName"))
-            "pairWithIp" -> engine.pairWithIp(
-                text("host"),
-                if (options.has("port") && !options.isNull("port")) options.getInt("port").toUShort() else null,
-                text("code"),
-                optional("deviceName"),
-            )
+            "parsePairingInput" -> engine.parsePairingInput(text("raw")).toJson().toString()
+            "startPairing" -> {
+                val scanned = options.optBoolean("scanned", false)
+                val attemptId = engine.startPairing(text("raw"), optional("code"), optional("deviceName"), scanned)
+                JSONObject().put("attemptId", attemptId).toString()
+            }
+            "pairWithIp" -> {
+                val port = if (options.has("port") && !options.isNull("port")) options.getInt("port").toUShort() else null
+                val attemptId = engine.pairWithIp(text("host"), port, text("code"), optional("deviceName"))
+                JSONObject().put("attemptId", attemptId).toString()
+            }
             "cancelPairing" -> { engine.cancelPairing(text("attemptId")); null }
             "onForeground" -> { engine.onForeground(); null }
             "onBackground" -> { engine.onBackground(); null }
             "onNetworkChange" -> { engine.onNetworkChange(); null }
-            "perfSpans" -> engine.perfSpans()
+            "perfSpans" -> JSONObject().put(
+                "spans",
+                JSONArray(engine.perfSpans().map(EnginePerfSpan::toJson)),
+            ).toString()
             else -> throw IllegalArgumentException("unknown method $method")
         }
     }
 }
+
+private fun BytePathEndpoint.toJson() = JSONObject()
+    .put("url", url)
+    .put("token", token)
+    .put("port", port.toInt())
+
+private fun EngineProtocol.toJson() = JSONObject()
+    .put("protocol", protocol)
+    .put("minor", minor.toLong())
+
+private fun EngineStart.toJson() = JSONObject()
+    .put("protocol", protocol)
+    .put("minor", minor.toLong())
+    .put("bytePath", bytePath.toJson())
+
+private fun EngineComputersChanged.toJson() = JSONObject()
+    .put("revision", revision.toLong())
+    .put(
+        "computers",
+        JSONArray(
+            computers.map { c ->
+                JSONObject()
+                    .put("identity", c.identity)
+                    .put("name", c.name)
+                    .put("kind", c.kind)
+                    .apply { c.reason?.let { put("reason", it) } }
+            },
+        ),
+    )
+
+private fun EngineConnectionInfo.toJson() = JSONObject()
+    .put("identity", identity)
+    .put("kind", kind)
+    .put("directFailed", directFailed)
+    .apply {
+        path?.let { put("path", it) }
+        connectMs?.let { put("connectMs", it.toLong()) }
+        directKind?.let { put("directKind", it) }
+        changedAtMs?.let { put("changedAtMs", it.toLong()) }
+        change?.let { put("change", it) }
+        directProblem?.let { put("directProblem", it) }
+    }
+
+private fun MobileReach.toJson() = JSONObject()
+    .put("kind", kind)
+    .put("host", host)
+    .put("last", last)
+
+private fun ParsedPairingInput.toJson() = JSONObject()
+    .put("kind", kind)
+    .put("requiresCode", requiresCode)
+    .apply {
+        computerName?.let { put("computerName", it) }
+        host?.let { put("host", it) }
+        port?.let { put("port", it.toInt()) }
+        error?.let { put("error", it) }
+    }
+
+private fun PairingUpdate.toJson() = JSONObject()
+    .put("attemptId", attemptId)
+    .put("phase", phase)
+    .apply {
+        identity?.let { put("identity", it) }
+        computerName?.let { put("computerName", it) }
+        attemptsRemaining?.let { put("attemptsRemaining", it.toInt()) }
+        errorCode?.let { put("errorCode", it) }
+        message?.let { put("message", it) }
+    }
+
+private fun EnginePerfSpan.toJson() = JSONObject()
+    .put("name", name)
+    .put("subject", subject)
+    .put("startedAtMs", startedAtMs.toLong())
+    .put(
+        "marks",
+        JSONArray(marks.map { JSONObject().put("label", it.label).put("elapsedMs", it.elapsedMs.toLong()) }),
+    )
+    .put("calls", calls.toLong())
+    .put("bytesIn", bytesIn.toLong())
+    .put("bytesOut", bytesOut.toLong())
+    .put("notes", JSONArray(notes))
