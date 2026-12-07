@@ -175,7 +175,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 }
 .m-sb-card__worktree { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .m-sb-card__prs { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
-/* The computer a row runs on: a monitor and its name, shown when several computers are paired. */
+/* The computer a row runs on: a monitor and its name. */
 .m-sb-computer { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 1; color: var(--m-text-muted); font-size: 13px; font-weight: 400; }
 .m-sb-computer > .mousse-icon { flex: none; }
 .m-sb-computer__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { chatPreview, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
 import type { ComputerLists } from '../../src/connection/types'
+import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 
 beforeEach(() => installMatchMedia())
 
@@ -122,6 +123,25 @@ describe('sidebar model', () => {
     expect(chatPreview({ ...lists.chats[0], run: { id: 'r', state: 'running', startedAt: 0 } })).toBe('Working…')
     expect(chatPreview({ ...lists.chats[0], network: true })).toBe('Space conversation')
     expect(chatPreview(lists.chats[0])).toBe('1 agent')
+  })
+
+  it('names the computer on a thread card even with one computer paired, and leaves chat rows alone', () => {
+    const one: ComputerLists = {
+      projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
+      threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, prCount: 2 }],
+      chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: 0 }],
+      bots: [],
+      status: {},
+      receivedAt: 0,
+    }
+    const where = () => ({ name: 'animatrix-k', offline: false })
+    const { unmount } = render(<Sidebar lists={one} tab="threads" order="recent" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+    const row = screen.getByText('Only thread').closest('button')!
+    expect(within(row).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
+    expect(within(row).getByLabelText('2 pull requests')).toHaveTextContent('2')
+    unmount()
+    render(<Sidebar lists={one} tab="chats" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+    expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()
   })
 
   it('merges several computers into one list ordered by recent activity, pinned first', () => {
