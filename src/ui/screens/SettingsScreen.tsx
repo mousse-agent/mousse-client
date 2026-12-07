@@ -5,7 +5,7 @@ import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useCo
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, User, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, User, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
@@ -168,9 +168,9 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
           engine && device.kind === 'computer' ? (
             !device.online ? (
               <Button variant="danger" busy={forgetting === device.nodeId} onClick={() => void forget(device.nodeId)}>Forget</Button>
-            ) : <Button variant="ghost" onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
-              Connection
-            </Button>
+            ) : <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+              <CircleGauge size={20} />
+            </IconButton>
           ) : undefined
         }
       />
@@ -265,17 +265,17 @@ export function SettingsScreen() {
 
         {(signedIn || engine) && <DevicesSection computers={devices} />}
 
-        <SettingsGroup title="Colors" icon={Palette}>
-          <SettingsRow title="Color theme">
+        <SettingsGroup title="Appearance" icon={Palette}>
+          <SettingsRow title="Theme">
             <Segmented<ThemePreference>
-              label="Color theme"
+              label="Theme"
               value={appearance.theme}
               onChange={(theme) => setAppearance({ theme })}
-              options={[{ value: 'mousse-dark', label: 'Mousse dark' }, { value: 'light', label: 'Light' }, { value: 'system', label: 'System' }]}
+              options={[{ value: 'mousse-dark', label: 'Dark' }, { value: 'light', label: 'Light' }, { value: 'system', label: 'System' }]}
             />
           </SettingsRow>
-          <SettingsRow title="Accent color">
-            <div className="m-swatches" role="radiogroup" aria-label="Accent color">
+          <SettingsRow title="Accent">
+            <div className="m-swatches" role="radiogroup" aria-label="Accent">
               {ACCENT_COLORS.map((color) => {
                 const selected = color.value.toLowerCase() === appearance.accentColor.toLowerCase()
                 return (
