@@ -140,8 +140,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     [enrolled, views],
   )
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
-  // Polled lists carry no bots: while every computer's lists are polled, an empty Bots section can't say none are shared.
-  const botsUnknown = sources.length > 0 && sources.every((source) => views.get(source.nodeId)?.listsState === 'polling')
+  // Polled lists carry no bots: while any computer's lists are polled, an empty Bots section can't say none are shared.
+  const botsUnknown = sources.some((source) => views.get(source.nodeId)?.listsState === 'polling')
   const labelled = enrolled.length > 1
   const computerOf = useCallback((key: string): RowComputer | undefined => {
     const nodeId = splitKey(key)?.nodeId
