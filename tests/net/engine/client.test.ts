@@ -120,7 +120,7 @@ describe('EngineClient', () => {
       // The desktop's EngineHost refuses anything but `subscribe` first on mousse.sub.
       if (seen.length === 1 && message.header.t !== 'subscribe') throw new Error('bad_request')
       if (message.header.t === 'subscribe') {
-        expect(message.header).toMatchObject({ stream: 's1', after: { epoch: 0, seq: 0 } })
+        expect(message.header).toMatchObject({ stream: 's1', after: { epoch: 1, seq: 0 } })
         stream.send({ t: 'snapshotRequired', head: { epoch: 1, seq: 2 } })
       }
       if (message.header.t !== 'snapshot.get') return

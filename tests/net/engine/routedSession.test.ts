@@ -134,6 +134,21 @@ describe('RoutedSessionLink', () => {
     expect(connection.opened).toHaveLength(2)
   })
 
+  it('reads a snapshot from the epoch the stream open gave', async () => {
+    const subscribes: unknown[] = []
+    const { link } = make((stream, message) => {
+      if (message.header.t === 'call')
+        stream.send({ t: 'result', result: { ok: true, result: { descriptor: { id: 'str_l' }, head: { epoch: 3, seq: 0 }, kind: 'lists', subject: 'mousse:lists' } } })
+      if (message.header.t === 'subscribe') {
+        subscribes.push(message.header.after)
+        stream.send({ t: 'subscribed', head: { epoch: 3, seq: 0 }, replayThrough: 0 })
+      }
+    })
+    await link.rpc('bridge.lists.open', {})
+    expect(await link.snapshot('str_l')).toEqual({ target: { epoch: 3, seq: 0 }, records: [] })
+    expect(subscribes).toEqual([{ epoch: 3, seq: 0 }])
+  })
+
   it('subscribes to bot streams on the bot lane', async () => {
     const { connection, link } = make((stream, message) => {
       if (message.header.t === 'call') stream.send({ t: 'result', result: { descriptor: { id: 'bot-stream' } } })

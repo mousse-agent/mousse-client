@@ -105,6 +105,8 @@ export interface EngineRpcOptions {
 export interface EngineSubscribeOptions {
   /** A bot stream (the bots feed, a bot's chat) rides on `mousse.botsub`. */
   lane?: 'bot'
+  /** The stream's epoch, as its open reply gave it. A read starts there; without it, at the first epoch (1). */
+  epoch?: number
 }
 
 export interface StagedBytes {
@@ -326,7 +328,8 @@ export class EngineClient {
     }
     return this.exchange(
       options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub',
-      { t: 'subscribe', stream, after: { epoch: 0, seq: 0 } },
+      // Epochs start at 1 and a computer refuses 0. A stream on a later epoch answers `snapshotRequired`.
+      { t: 'subscribe', stream, after: { epoch: Number.isSafeInteger(options.epoch) && options.epoch! >= 1 ? options.epoch! : 1, seq: 0 } },
       [],
       {
         deadlineMs: ENGINE_LIMITS.snapshotIdleMs,
