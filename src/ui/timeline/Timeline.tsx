@@ -20,6 +20,7 @@ import {
   isActivity,
   isLiveThought,
   isRunningCall,
+  isSteered,
   recoveredFailures,
   segmentReplies,
   settleFinishedTurn,
@@ -33,7 +34,7 @@ import {
   type Segment,
   type Turn,
 } from './format'
-import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, X } from './icons'
+import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
 import { AppletCard, AppletPending } from './AppletCard'
@@ -133,8 +134,15 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
   const images = item.images ?? []
   const row = useMessageRow(item.id)
   return (
-    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id}>
+    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined}>
       <SwipeReplyMark />
+      {item.steered && (
+        <div className="m-tl-steer" title="Sent into the reply while it ran">
+          <SteerIcon size={12} />
+          <span>Steer</span>
+          <span className="m-sr-only">: sent into the reply while it ran</span>
+        </div>
+      )}
       {images.length > 0 && (
         <div className="m-tl-user__images">
           {images.map((image, index) =>
@@ -314,6 +322,7 @@ function withTool(item: ChatItem): ChatItem {
 }
 
 function ReplyItem({ item: raw, live, nested }: { item: ChatItem; live: boolean; nested?: ChatItem[] }) {
+  if (raw.role === 'user') return <UserMessage item={raw} />
   const item = withTool(raw)
   if (item.kind === 'plan' && item.plan)
     return <PlanCard id={item.id} title={item.plan.title} markdown={item.plan.markdown} running={item.status === 'streaming' && live} />
@@ -475,6 +484,7 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   // Subagents still working stay in view.
   if (segment.kind === 'cards') return { kind: 'cards', running: segment.items.some((item) => item.status === 'streaming') }
   const item = segment.item
+  if (isSteered(item)) return { kind: 'steer' }
   if (isActivity(item)) return { kind: 'message', toolsOnly: true, keep: unrecovered(item) }
   // Errors, questions, plans, quick actions, notices, Mousse's own markers and applets stay in view.
   if (item.role !== 'assistant' || item.kind !== 'message' || item.error || item.parts) return { kind: 'message', keep: true }

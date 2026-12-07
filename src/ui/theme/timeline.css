@@ -498,14 +498,15 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
 
-/* ---------- User messages (user-message.tsx, global.css .chat-user-bubble) ---------- */
+/* ---------- User messages (the native app's SentBubble, ThreadNotices.kt) ----------
+   No border: a filled 16px bubble, at most 86% of the row (520px), 14px by 10px inside. The native bubble colour:
+   #1c1b1d on dark themes (about the transcript's raised grey), #e8e6eb on light. */
 .m-tl-user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .m-tl-user__bubble {
-  max-width: calc(100% - 24px);
-  padding: 7px 14px;
-  border-radius: var(--an-message-border-radius);
+  max-width: min(86%, 520px);
+  padding: 10px 14px;
+  border-radius: 16px;
   background: var(--an-user-message-bg);
-  border: 1px solid var(--ui-line);
   color: var(--text-primary);
   font-size: var(--chat-font-size);
   line-height: var(--chat-line-height);
@@ -516,6 +517,11 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-user__text--folded { max-height: 176px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); }
 .m-tl-user__fold { display: block; min-height: 32px; margin: 2px 0 -4px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13.5px; line-height: 1.3; -webkit-tap-highlight-color: transparent; }
 .m-tl-user__fold:active { color: var(--text-primary); }
+html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
+/* Over a message sent into a running reply: the native app's SteerLabel, a 12px mark and "Steer" in muted footnote. */
+.m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
+.m-tl-steer .mousse-icon { flex: none; }
+.m-tl-answer > .m-tl-user { margin-block: 6px; }
 .m-tl-user__images { display: flex; gap: 6px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .m-tl-user__image { flex: none; padding: 0; border: 1px solid var(--ui-line); border-radius: 10px; overflow: hidden; background: transparent; }
 .m-tl-user__image img { display: block; max-width: 184px; max-height: 120px; object-fit: cover; }

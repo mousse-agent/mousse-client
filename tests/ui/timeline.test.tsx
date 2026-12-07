@@ -339,6 +339,31 @@ describe('timeline', () => {
     expect(rows[1]).toContain('Interrupted')
   })
 
+  it('shows a steered message inside its turn with a Steer mark, keeping each answer in view', () => {
+    const steered = toChatItem({ id: 's1', role: 'user', content: 'Use three retries', timestamp: '2026-10-21T10:00:30Z', steered: true })
+    expect(steered?.steered).toBe(true)
+    expect(toChatItem({ id: 'p', role: 'user', content: 'Plain', timestamp: '2026-10-21T10:00:30Z' })?.steered).toBeUndefined()
+    const turn: ChatItem[] = [
+      items[0],
+      { ...items[2], id: 'b1', createdAt: at + 2000 },
+      { id: 'n1', role: 'assistant', kind: 'message', text: 'First pass done.', createdAt: at + 3000, status: 'done' },
+      steered!,
+      { ...items[2], id: 'b2', createdAt: at + 40_000 },
+      { id: 'n2', role: 'assistant', kind: 'message', text: 'Now with three retries.', createdAt: at + 50_000, status: 'done' },
+    ]
+    const { container } = render(<Timeline items={turn} display={idle} active={false} />)
+    // One turn: one Worked line, and the steered message sits in its answer with its mark.
+    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
+    const message = container.querySelector('[data-steered]')!
+    expect(message.closest('.m-tl-answer')).not.toBeNull()
+    expect(within(message as HTMLElement).getByText('Steer')).toBeInTheDocument()
+    expect(within(message as HTMLElement).getByText('Use three retries')).toBeInTheDocument()
+    // The answers on both sides stay in view; the commands fold.
+    expect(screen.getByText('First pass done.')).toBeInTheDocument()
+    expect(screen.getByText('Now with three retries.')).toBeInTheDocument()
+    expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+  })
+
   it('reads why a turn was cut off from the transcript line', () => {
     const stop = toChatItem({ id: 's', role: 'system', content: 'Turn stopped.', timestamp: '2026-11-13T10:00:00Z' })
     expect(stop?.turnEnd).toEqual({ cause: 'user' })

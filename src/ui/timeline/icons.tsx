@@ -117,3 +117,16 @@ export function ThinkingIcon({ size = 18, active = false, className = '' }: Time
     </svg>
   )
 }
+
+/**
+ * The steer mark (the native app's `steer` icon, design/mobile-icons.json): an arrow that turns into the reply, over a
+ * message sent into a reply while it ran.
+ */
+export function SteerIcon({ size = 12, className = '' }: TimelineIconProps) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden className={`mousse-icon ${className}`.trim()}>
+      <path d="M5 19.5V15C5 10.6 8.6 7 13 7H19" />
+      <path d="M15.5 3.5L19 7L15.5 10.5" />
+    </svg>
+  )
+}
