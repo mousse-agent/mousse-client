@@ -714,9 +714,15 @@ fn reconcile(
 }
 
 /// Whether a saved record still describes the same computer. `last_route` is left
-/// out: the session itself notes there the direct route that worked.
-fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
-    a.name == b.name && a.routes == b.routes && a.addresses == b.addresses
+/// out: the session itself notes there the direct route that worked. A new pairing
+/// (`paired_at`, `role`) is a new grant: a worker the computer refused before (it
+/// removed this phone) starts over instead of staying refused.
+pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
+    a.name == b.name
+        && a.routes == b.routes
+        && a.addresses == b.addresses
+        && a.paired_at == b.paired_at
+        && a.role == b.role
 }
 
 /// The computer's saved direct candidates, in order: the direct route that worked
@@ -1489,5 +1495,24 @@ mod reach_tests {
                 "{hint}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod same_record_tests {
+    use super::*;
+
+    fn record(paired_at: u64) -> PeerRecord {
+        serde_json::from_value(serde_json::json!({
+            "name": "Desktop", "identity": "04ab", "role": "owner",
+            "routes": ["tcp://10.0.0.2:1"], "last_route": null, "paired_at": paired_at
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_new_pairing_of_the_same_computer_restarts_its_worker() {
+        assert!(same_record(&record(1), &record(1)));
+        assert!(!same_record(&record(1), &record(2)));
     }
 }

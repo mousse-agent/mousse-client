@@ -83,6 +83,9 @@ export class EngineMousseConnection implements MousseConnection {
       await this.plugin.start()
       this.handles.push(await this.plugin.addListener('computersChanged', (event) => this.applyComputers(event.revision, event.computers)))
       this.handles.push(await this.plugin.addListener('pairingUpdate', (event) => {
+        // A new pairing of a computer this phone knew (one that removed it, say) is a new grant: a session opened
+        // under the old one is refused or stale, so the next open starts fresh.
+        if (event.phase === 'paired' && event.identity) this.dropSession(event.identity)
         for (const listener of this.pairingListeners) listener(event)
       }))
       const listed = await this.plugin.listComputers()
