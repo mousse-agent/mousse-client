@@ -746,6 +746,23 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(onAskAbout).toHaveBeenCalledWith('Bank emails arrive on Fridays.')
   })
 
+  it('floats the checklist pill above the composer instead of in the header', async () => {
+    const onOpenTasks = vi.fn()
+    const busyBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'pending' }] })
+    const { container } = render(
+      <>
+        <BotHeader bot={busyBot} name={busyBot.name} trailing={<button type="button">Menu</button>} />
+        <BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />
+      </>,
+    )
+    const pill = await screen.findByRole('button', { name: 'Checklist, 1 of 2 done' })
+    expect(pill).toHaveTextContent('1/2')
+    expect(pill.closest('.bot-chat__composer')).not.toBeNull()
+    expect(container.querySelector('.bot-header')?.contains(pill)).toBe(false)
+    fireEvent.click(pill)
+    expect(onOpenTasks).toHaveBeenCalledTimes(1)
+  })
+
   it('renders Presence, Tasks, Menu, Header and ThreadHeader sheets/controls', async () => {
     const onOpenThread = vi.fn()
     const onStopWork = vi.fn()
@@ -766,7 +783,6 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
           name={busyBot.name}
           onAbout={vi.fn()}
           onPresence={vi.fn()}
-          onTasks={vi.fn()}
           trailing={<button type="button">Menu</button>}
         />
         <BotTasksButton botId={busyBot.id} tasks={busyBot.tasks} onOpen={vi.fn()} />
@@ -777,7 +793,8 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       </>,
     )
 
-    expect(screen.getAllByRole('button', { name: 'Checklist, 1 of 2 done' }).length).toBeGreaterThan(0)
+    // The header leaves the checklist to the pill above the composer, so only the standalone button shows.
+    expect(screen.getAllByRole('button', { name: 'Checklist, 1 of 2 done' })).toHaveLength(1)
     expect(screen.getByText('Reply to Sam')).toBeInTheDocument()
 
     // Presence sheet opens thread and stops running work.
