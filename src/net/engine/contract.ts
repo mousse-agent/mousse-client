@@ -160,7 +160,7 @@ export interface MousseNetPluginInterface {
   forgetComputer(options: { identity: string }): Promise<void>
   probeDirectNow(options: { identity: string }): Promise<void>
   parsePairingInput(options: { raw: string }): Promise<ParsedPairingInput>
-  startPairing(options: { raw: string; code?: string; deviceName?: string }): Promise<{ attemptId: string }>
+  startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean }): Promise<{ attemptId: string }>
   pairWithIp(options: { host: string; port?: number; code: string; deviceName?: string }): Promise<{ attemptId: string }>
   cancelPairing(options: { attemptId: string }): Promise<void>
   onForeground(): Promise<void>

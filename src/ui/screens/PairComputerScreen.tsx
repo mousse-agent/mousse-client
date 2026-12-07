@@ -56,6 +56,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
   const [mode, setMode] = useState<Mode>(canScan ? 'choose' : 'link')
   const [link, setLink] = useState('')
   const [pendingRaw, setPendingRaw] = useState<string>()
+  const [pendingScanned, setPendingScanned] = useState(false)
   const [needsCode, setNeedsCode] = useState(false)
   const [code, setCode] = useState('')
   const [attemptsRemaining, setAttemptsRemaining] = useState<number>()
@@ -107,7 +108,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
     }
   }
 
-  async function useRaw(raw: string) {
+  async function useRaw(raw: string, scanned = false) {
     const trimmed = raw.trim()
     if (!trimmed) return
     setError(undefined)
@@ -126,18 +127,19 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
       return
     }
     setPendingRaw(trimmed)
+    setPendingScanned(scanned)
     if (parsed.requiresCode) {
       setNeedsCode(true)
       setCode('')
       return
     }
-    await begin(() => connection.startPairing(trimmed))
+    await begin(() => connection.startPairing(trimmed, undefined, scanned))
   }
 
   async function onScan() {
     setError(undefined)
     try {
-      await useRaw(await scanQr())
+      await useRaw(await scanQr(), true)
     } catch (cause) {
       setError(errorMessage(cause))
       setMode('link')
@@ -154,7 +156,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
     // Never send the code before all six digits are in.
     if (!pendingRaw || !SIX_DIGITS.test(code)) return
     setNeedsCode(false)
-    void begin(() => connection.startPairing(pendingRaw, code))
+    void begin(() => connection.startPairing(pendingRaw, code, pendingScanned))
   }
 
   function onSubmitIp(event: FormEvent) {
