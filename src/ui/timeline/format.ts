@@ -546,7 +546,9 @@ export interface Turn {
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
   for (const item of items) {
-    if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
+    // A message steered into a running reply joins that reply where it entered it (message-list.tsx groupMessagesIntoTurns).
+    if (item.role === 'user' && item.steered && turns.length) turns[turns.length - 1].replies.push(item)
+    else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
   }
@@ -731,6 +733,16 @@ const isReplyText = (item: ChatItem): boolean => item.role === 'assistant' && it
  * last text, that text was written before the work and the turn keeps the order it ran in.
  */
 export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatItem[] {
+  // A steered message splits the turn: each part settles on its own answer, and the message stays where it entered.
+  const steer = replies.findIndex(isSteered)
+  if (steer !== -1) return [...settlePart(replies.slice(0, steer), cutOff), replies[steer], ...settleFinishedTurn(replies.slice(steer + 1), cutOff)]
+  return settlePart(replies, cutOff)
+}
+
+/** A message of the person's steered into the turn's reply. */
+export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered
+
+function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   let answer = -1
   for (let index = replies.length - 1; index >= 0; index--) {
     if (isReplyText(replies[index])) {
@@ -747,7 +759,8 @@ export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatIte
 
 /** What `foldTurnWork` knows of one segment of a finished turn. */
 export type FoldRow = {
-  kind: 'message' | 'tools' | 'cards'
+  /** `steer`: a message steered into the turn; the work on each side of it folds apart, each keeping its answer. */
+  kind: 'message' | 'tools' | 'cards' | 'steer'
   /** Tool calls and thoughts only. */
   toolsOnly?: boolean
   /** A reply with text (narration, or the answer). */
@@ -764,6 +777,12 @@ export type FoldRow = {
  * before it wrote one folds all of its work. What needs the person stays in view.
  */
 export function foldTurnWork(rows: FoldRow[]): boolean[] {
+  const steer = rows.findIndex((row) => row.kind === 'steer')
+  if (steer !== -1) return [...foldPart(rows.slice(0, steer)), false, ...foldTurnWork(rows.slice(steer + 1))]
+  return foldPart(rows)
+}
+
+function foldPart(rows: FoldRow[]): boolean[] {
   let answer = -1
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index]

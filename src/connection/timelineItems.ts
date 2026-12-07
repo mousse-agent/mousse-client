@@ -417,6 +417,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     ...(error ? { error } : {}),
     ...(meta ? { meta } : {}),
     ...(parts ? { parts } : {}),
+    ...(message.role === 'user' && message.steered === true ? { steered: true } : {}),
   }
 }
 

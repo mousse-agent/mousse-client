@@ -256,6 +256,8 @@ export interface ChatItem {
   parts?: ChatPart[]
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
+  /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
+  steered?: boolean
 }
 
 /**
