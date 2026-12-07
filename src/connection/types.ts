@@ -115,6 +115,10 @@ export interface ListThread {
   parentId?: string
   /** A side chat, opened from its parent's side panel only: never listed. */
   sideChat?: boolean
+  /** How many pull requests the thread is linked to (`threadPullRequestsOf` on the desktop), for its row. */
+  prCount?: number
+  /** The provider instance its model was picked from (`modelOverride`), for its row's provider mark. */
+  provider?: string
   /** When the thread deletes itself (ISO time), from computers that list it. */
   expiresAt?: string
   /** At that time a running turn is stopped too; kept when the time changes. */
@@ -467,6 +471,11 @@ export interface ComputerSession {
   /** The error code the session closed with (such as `quota_exceeded`), when one is known. */
   endCode?(): string | undefined
   listProjects(): Promise<Project[]>
+  /**
+   * A project's icon as the computer finds or was given it (`projects.icon`): an image data URL, or null when it shows
+   * the folder glyph. Computers that do not answer it, or refuse this phone, give null too.
+   */
+  projectIcon?(projectId: string): Promise<string | null>
   listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
   createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary>
   /**

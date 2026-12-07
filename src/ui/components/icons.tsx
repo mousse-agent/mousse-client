@@ -20,6 +20,7 @@ import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon'
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon'
+import ArrowDataTransferHorizontalIcon from '@hugeicons/core-free-icons/ArrowDataTransferHorizontalIcon'
 import Layers01Icon from '@hugeicons/core-free-icons/Layers01Icon'
 import ShuffleIcon from '@hugeicons/core-free-icons/ShuffleIcon'
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon'
@@ -138,6 +139,8 @@ export const ChevronUp = /* @__PURE__ */ createIcon('ChevronUp', ArrowUp01Icon)
 export const ClipboardList = /* @__PURE__ */ createIcon('ClipboardList', Task01Icon)
 export const Copy = /* @__PURE__ */ createIcon('Copy', Copy01Icon)
 export const Hammer = /* @__PURE__ */ createIcon('Hammer', HammerIcon)
+/** Two arrows passing each other (⇄): swaps between two views. */
+export const ArrowLeftRight = /* @__PURE__ */ createIcon('ArrowLeftRight', ArrowDataTransferHorizontalIcon)
 export const InfinityIcon = /* @__PURE__ */ createIcon('Infinity', Infinity01Icon)
 export const Image = /* @__PURE__ */ createIcon('Image', Image01Icon)
 export const MoreHorizontal = /* @__PURE__ */ createIcon('MoreHorizontal', MoreHorizontalIcon)

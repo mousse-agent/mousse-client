@@ -9,28 +9,36 @@ beforeEach(() => installMatchMedia())
 const dock = () => screen.getByRole('navigation', { name: 'Home' })
 
 describe('home dock', () => {
-  it('holds the tabs and a button that makes what the open tab lists', async () => {
+  it('holds three icon tabs and a button that makes what the open tab lists', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Phone app redesign')
     const nav = dock()
-    const tabs = within(nav).getByRole('tablist', { name: 'Sidebar view' })
+    const tabs = within(nav).getByRole('tablist', { name: 'Home' })
+    expect(within(tabs).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual(['Threads', 'Bots', 'Usage'])
     expect(within(tabs).getByRole('tab', { name: 'Threads' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'm-sidebar-tab-threads')
-    // The top bar names the tab and keeps only Settings; there is one New thread button, in the dock.
-    expect(screen.getByRole('heading', { level: 1, name: 'Threads' })).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'New thread' })).toEqual([within(nav).getByRole('button', { name: 'New thread' })])
+    // No tab name is shown: the top bar's heading is read only, and the tabs are icons.
+    expect(screen.getByRole('heading', { level: 1, name: 'Threads' }).querySelector('.m-sr-only')).not.toBeNull()
+    expect(nav).not.toHaveTextContent(/\S/)
+    // One New thread button, the square one over the bar.
+    expect(screen.getAllByRole('button', { name: 'New thread' })).toHaveLength(1)
 
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Projects' }))
+    // Projects is the Threads tab grouped by project, from the search row's swap button; the tab stays Threads.
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
-    expect(within(nav).getByRole('button', { name: 'New project' })).toBeEnabled()
+    expect(within(tabs).getByRole('tab', { name: 'Threads' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: 'New project' })).toBeEnabled()
 
-    // Arrow keys still move between tabs.
-    fireEvent.keyDown(within(tabs).getByRole('tab', { name: 'Projects' }), { key: 'ArrowRight' })
+    // Arrow keys move between tabs.
     fireEvent.keyDown(within(tabs).getByRole('tab', { name: 'Threads' }), { key: 'ArrowRight' })
-    expect(within(tabs).getByRole('tab', { name: 'Chats' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('heading', { level: 1, name: 'Chats' })).toBeInTheDocument()
-    // New bot is the dock's button now, not a + beside the Bots heading.
-    expect(screen.getAllByRole('button', { name: 'New bot' })).toEqual([within(nav).getByRole('button', { name: 'New bot' })])
+    expect(within(tabs).getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('heading', { level: 1, name: 'Bots' })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'New bot' })).toHaveLength(1)
+    // Usage has no create button; back on Threads, the projects view it showed last comes back.
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Usage' }))
+    expect(screen.queryByRole('button', { name: /^New / })).not.toBeInTheDocument()
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Threads' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
   })
 
   it('is not on a thread', async () => {
@@ -45,8 +53,8 @@ describe('new project', () => {
   it('opens a folder on the computer as a project, and shows its refusal', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Phone app redesign')
-    fireEvent.click(screen.getByRole('tab', { name: 'Projects' }))
-    fireEvent.click(within(dock()).getByRole('button', { name: 'New project' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New project' }))
     const sheet = await screen.findByRole('dialog', { name: 'New project on Studio Mac' })
     const field = within(sheet).getByLabelText('Folder on Studio Mac')
     const open = within(sheet).getByRole('button', { name: 'Open folder' })

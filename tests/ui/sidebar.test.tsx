@@ -9,34 +9,34 @@ beforeEach(() => installMatchMedia())
 const computer = [{ name: 'home' as const }]
 
 describe('thread list', () => {
-  it('has Projects, Threads and Chats tabs that all work', async () => {
+  it('has Threads (as a list or by project) and Bots tabs that all work', async () => {
     renderApp({ signedIn: true, routes: computer })
-    const tabs = await screen.findByRole('tablist', { name: 'Sidebar view' })
+    const tabs = await screen.findByRole('tablist', { name: 'Home' })
     const threadsTab = within(tabs).getByRole('tab', { name: 'Threads' })
     expect(threadsTab).toHaveAttribute('aria-selected', 'true')
-    // Only the active tab shows its label, as on the desktop.
-    expect(threadsTab).toHaveTextContent('Threads')
-    expect(within(tabs).getByRole('tab', { name: 'Projects' })).toHaveTextContent('')
+    // The tabs are icons: their names are read, not shown.
+    expect(threadsTab).toHaveTextContent('')
 
     // Threads: flat cards with the desktop's statuses; settled threads are folded away.
     const working = (await screen.findByText('Phone app redesign')).closest('button')!
-    expect(working).toHaveTextContent(/Working/)
-    expect(screen.getByText('Relay reconnect backoff').closest('button')).toHaveTextContent('Done')
-    expect(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')).toHaveTextContent('Waiting')
+    expect(within(working).getByLabelText('Working')).toBeInTheDocument()
+    expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
+    expect(within(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!).getByLabelText('Needs you')).toBeInTheDocument()
     expect(screen.queryByText('Swap lucide for Hugeicons')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
     expect(screen.getByText('Swap lucide for Hugeicons')).toBeInTheDocument()
 
-    // Projects: tap a project to see its threads.
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Projects' }))
+    // Projects: the search row's swap button groups the threads by project; tap a project to see its threads.
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+    expect(threadsTab).toHaveAttribute('aria-selected', 'true')
     const project = screen.getByRole('button', { name: /^mousse Studio Mac( \d+)?$/ })
     expect(project).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(project)
     expect(project).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Relay reconnect backoff')).toBeInTheDocument()
 
-    // Chats: groups and direct chats; a chat opens in the thread view.
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Chats' }))
+    // Bots: bots, groups and direct chats; a chat opens in the thread view.
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Bots' }))
     expect(screen.getByText('Release crew')).toBeInTheDocument()
     expect(screen.getByText('Space conversation')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Team space'))
@@ -67,8 +67,8 @@ describe('thread list', () => {
     await screen.findByText('Tighten the hero copy')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     const card = () => screen.getByText('Landing page copy').closest('button')!
-    await waitFor(() => expect(card()).toHaveTextContent('Working'))
-    await waitFor(() => expect(card()).toHaveTextContent('Done'), { timeout: 4000 })
+    await waitFor(() => expect(within(card()).getByLabelText('Working')).toBeInTheDocument())
+    await waitFor(() => expect(within(card()).getByLabelText('Done')).toBeInTheDocument(), { timeout: 4000 })
   })
 })
 

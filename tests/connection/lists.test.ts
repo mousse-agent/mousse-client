@@ -77,6 +77,21 @@ describe('lists from the desktop', () => {
     expect(lists.threads.map((thread) => [thread.parentId, thread.sideChat])).toEqual([['t1', undefined], [undefined, true], [undefined, undefined]])
   })
 
+  it("reads a thread's pull request count and its model's provider", () => {
+    const base = desktopLists()
+    const row = (base.threads as Array<Record<string, unknown>>)[0]
+    const pr = (number: number) => ({ number, url: `https://github.com/o/r/pull/${number}`, nameWithOwner: 'o/r' })
+    const lists = parseLists({
+      ...base,
+      threads: [
+        { ...row, id: 'a', pullRequests: [pr(1), pr(2)], pullRequest: { url: pr(3).url }, modelOverride: { instanceId: 'claude', name: 'Opus' } },
+        { ...row, id: 'b', pullRequests: [pr(1)], pullRequest: { url: pr(1).url }, modelOverride: { llmProvider: 'codex' } },
+        { ...row, id: 'c' },
+      ],
+    }, 5)!
+    expect(lists.threads.map((thread) => [thread.prCount, thread.provider])).toEqual([[3, 'claude'], [1, 'codex'], [undefined, undefined]])
+  })
+
   it('follows the live lists stream: snapshot, live replacements, and a full read when asked', async () => {
     const { session, remote, leaf } = await setup()
     const seen: ComputerLists[] = []
