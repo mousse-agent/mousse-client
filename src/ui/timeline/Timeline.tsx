@@ -140,9 +140,8 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
       <SwipeReplyMark />
       {item.steered && (
         <div className="m-tl-steer" title="Sent into the reply while it ran">
-          <SteerIcon size={12} />
-          <span>Steer</span>
-          <span className="m-sr-only">: sent into the reply while it ran</span>
+          <SteerIcon size={14} aria-hidden="true" />
+          <span className="m-sr-only">Steered: sent into the reply while it ran</span>
         </div>
       )}
       {images.length > 0 && (
