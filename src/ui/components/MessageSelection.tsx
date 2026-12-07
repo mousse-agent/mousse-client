@@ -187,7 +187,8 @@ export function useMessageRow(id: string): MessageRowProps {
         latest.current.context?.selection.toggle(latest.current.id)
       }, LONG_PRESS_MS)
       const current = latest.current.context
-      swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE && !scrollsSideways(target, element)
+      swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE && !scrollsSideways(target, element) &&
+        !(target as Element | null)?.closest?.('button, a, input, textarea, select')
     }
     const onMove = (event: TouchEvent) => {
       if (!start) return
@@ -245,6 +246,11 @@ export function useMessageRow(id: string): MessageRowProps {
       if (swallowClick || latest.current.context?.selection.selecting) event.preventDefault()
     }
     element.addEventListener('touchstart', onStart, { passive: true })
+    // A second finger anywhere on the screen (not only on this row) ends a pending press or swipe.
+    const onAnyTouch = (event: TouchEvent) => {
+      if (start && event.touches.length > 1) reset()
+    }
+    document.addEventListener('touchstart', onAnyTouch, { capture: true, passive: true })
     element.addEventListener('touchmove', onMove, { passive: false })
     element.addEventListener('touchend', onEnd)
     element.addEventListener('touchcancel', reset)
@@ -253,6 +259,7 @@ export function useMessageRow(id: string): MessageRowProps {
     return () => {
       stopTimer()
       element.removeEventListener('touchstart', onStart)
+      document.removeEventListener('touchstart', onAnyTouch, true)
       element.removeEventListener('touchmove', onMove)
       element.removeEventListener('touchend', onEnd)
       element.removeEventListener('touchcancel', reset)

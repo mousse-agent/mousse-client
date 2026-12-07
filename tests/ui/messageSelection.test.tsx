@@ -299,3 +299,32 @@ describe('message selection: CodeRabbit fixes', () => {
     }
   })
 })
+
+describe('message selection: touches beyond the row', () => {
+  it('a second finger elsewhere on the screen cancels the long press', () => {
+    vi.useFakeTimers()
+    renderThread()
+    fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 50, clientY: 50 }] })
+    fireEvent.touchStart(row('u2'), { touches: [{ identifier: 0, clientX: 50, clientY: 50 }, { identifier: 1, clientX: 90, clientY: 400 }] })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+  })
+
+  it('a swipe that starts on a message control does not reply', () => {
+    const quotes: unknown[] = []
+    const listen = (event: Event) => quotes.push((event as CustomEvent).detail)
+    window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
+    try {
+      renderThread()
+      const copy = within(row('a1')).getByRole('button', { name: 'Copy' })
+      fireEvent.touchStart(copy, { touches: [{ identifier: 0, clientX: 40, clientY: 50 }] })
+      fireEvent.touchMove(copy, { touches: [{ identifier: 0, clientX: 80, clientY: 51 }] })
+      fireEvent.touchMove(copy, { touches: [{ identifier: 0, clientX: 140, clientY: 51 }] })
+      expect(row('a1')).not.toHaveClass('is-swiping')
+      fireEvent.touchEnd(copy, { touches: [], changedTouches: [{ identifier: 0 }] })
+      expect(quotes).toHaveLength(0)
+    } finally {
+      window.removeEventListener(COMPOSER_QUOTE_EVENT, listen)
+    }
+  })
+})
