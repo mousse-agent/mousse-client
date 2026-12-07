@@ -36,6 +36,7 @@ import { BotBoundary } from '../bots/BotBoundary'
 import { BotThreadHeader } from '../bots/BotThreadHeader'
 import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
+import type { BotHeaderLink } from '../bots/botChatShape'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -345,7 +346,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
     ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
-    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} labelled={labelled} wide={wide} /></ErrorBoundary> : null
+    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
       <ThreadOptionsHost
@@ -574,7 +575,7 @@ function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: str
 }
 
 /** One bot's chat on its computer, or why it cannot open. */
-function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botId: string; name: string; labelled: boolean; wide: boolean }) {
+function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
@@ -715,12 +716,12 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
     )
   }
   const title = bot?.name ?? 'Bot'
-  const subtitle = !bot || labelled ? name : undefined
+  const headerLink: BotHeaderLink = link === 'open' ? 'open' : link === 'connecting' || link === 'idle' ? 'connecting' : 'lost'
   const header = (
     <BotHeader
       bot={bot}
       name={title}
-      {...(subtitle ? { computer: subtitle } : {})}
+      link={headerLink}
       leading={back}
       trailing={more}
       onAbout={bot && session?.bots ? () => setAbout(true) : undefined}
