@@ -358,7 +358,7 @@ describe('timeline', () => {
     expect(screen.getAllByTestId('work-status')).toHaveLength(1)
     const message = container.querySelector('[data-steered]')!
     expect(message.closest('.m-tl-answer')).not.toBeNull()
-    expect(within(message as HTMLElement).getByText('Steer')).toBeInTheDocument()
+    expect(within(message as HTMLElement).getByText(/^Steered/)).toBeInTheDocument()
     expect(within(message as HTMLElement).getByText('Use three retries')).toBeInTheDocument()
     // The answers on both sides stay in view; the commands fold.
     expect(screen.getByText('First pass done.')).toBeInTheDocument()
