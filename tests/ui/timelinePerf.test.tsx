@@ -47,7 +47,7 @@ const settled: ChatItem[] = [
   { id: 'u3', role: 'user', kind: 'message', text: 'Third', createdAt: at + 60_000, status: 'done' },
 ]
 const withTail = (text: string): ChatItem[] => [...settled, { id: 'a3', role: 'assistant', kind: 'message', text, createdAt: at + 61_000, status: 'streaming' }]
-const display: ThreadDisplayState = { questions: [], phase: 'running', turnStartedAt: at + 60_000 }
+const display: ThreadDisplayState = { questions: [], phase: 'streaming', turnStartedAt: at + 60_000 }
 
 describe('timeline streaming', () => {
   it('re-renders only the live tail, with stable contexts, while a reply streams', () => {
