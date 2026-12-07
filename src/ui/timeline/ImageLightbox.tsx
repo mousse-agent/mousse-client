@@ -84,23 +84,30 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
    * loads afresh (the browser may have let it go, or it failed for a moment) and a late result from an earlier visit
    * never touches the one shown.
    */
-  const [visit, setVisit] = useState({ index, count: 0 })
-  if (visit.index !== index) setVisit({ index, count: visit.count + 1 })
+  const [visit, setVisit] = useState({ index, src: current.src, count: 0 })
+  if (visit.index !== index || visit.src !== current.src) setVisit({ index, src: current.src, count: visit.count + 1 })
+  /** The visit on screen: a result from any other is dropped, so it can never overwrite the shown picture's. */
+  const shown = useRef(visit.count)
+  useLayoutEffect(() => {
+    shown.current = visit.count
+  }, [visit.count])
   /** How this visit's load ended; none yet means it is still loading. */
-  const [settled, setSettled] = useState<{ visit: number; src: string; state: Exclude<LightboxImageStatus, 'loading'> }>()
-  const settle = (at: number, src: string, state: Exclude<LightboxImageStatus, 'loading'>) => setSettled({ visit: at, src, state })
-  const outcome = settled && settled.visit === visit.count && settled.src === current.src ? settled.state : undefined
+  const [settled, setSettled] = useState<{ visit: number; state: Exclude<LightboxImageStatus, 'loading'> }>()
+  const settle = (at: number, state: Exclude<LightboxImageStatus, 'loading'>) => {
+    if (at === shown.current) setSettled({ visit: at, state })
+  }
+  const outcome = settled?.visit === visit.count ? settled.state : undefined
   const status: LightboxImageStatus = failed ? 'error' : (current.src && outcome) || 'loading'
   const ready = status === 'loaded'
   /** A loaded picture shows once decoded, so it never appears half drawn; a decode that fails still shows what loaded. */
-  const loaded = (element: HTMLImageElement, at: number, src: string) => {
-    if (typeof element.decode !== 'function') return settle(at, src, 'loaded')
-    void element.decode().catch(() => undefined).then(() => settle(at, src, 'loaded'))
+  const loaded = (element: HTMLImageElement, at: number) => {
+    if (typeof element.decode !== 'function') return settle(at, 'loaded')
+    void element.decode().catch(() => undefined).then(() => settle(at, 'loaded'))
   }
   // A picture already in the cache may be complete before its load event is heard: it shows at once, never stuck.
   useLayoutEffect(() => {
     const element = image.current
-    if (current.src && element?.complete && element.naturalWidth > 0) settle(visit.count, current.src, 'loaded')
+    if (current.src && element?.complete && element.naturalWidth > 0) settle(visit.count, 'loaded')
   }, [visit.count, current.src])
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED)
   const [gesturing, setGesturing] = useState(false)
@@ -288,8 +295,8 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
           draggable={false}
           data-gesturing={gesturing || undefined}
           data-loading={!ready || undefined}
-          onLoad={(event) => loaded(event.currentTarget, visit.count, current.src)}
-          onError={() => settle(visit.count, current.src, 'error')}
+          onLoad={(event) => loaded(event.currentTarget, visit.count)}
+          onError={() => settle(visit.count, 'error')}
           style={zoomed ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` } : undefined}
         />
       )}
