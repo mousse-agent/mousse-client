@@ -2,7 +2,7 @@ use jni::{errors::ThrowRuntimeExAndDefault, objects::JObject, EnvUnowned};
 
 // Called on the Android application thread, before constructing a caller.
 #[no_mangle]
-extern "system" fn Java_com_ryspa_mousse_client_MousseNetTls_initialize<'local>(
+extern "system" fn Java_com_ryspa_mousse_client_MousseNetTls_initAndroidTls<'local>(
     mut env: EnvUnowned<'local>,
     _receiver: JObject<'local>,
     context: JObject<'local>,

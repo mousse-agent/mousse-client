@@ -27,13 +27,12 @@ internal class MousseNetKeys(alias: String = "com.ryspa.mousse.client.identity.v
         return byteArrayOf(4) + coordinate(point.affineX) + coordinate(point.affineY)
     }
 
-    override fun signRaw(record: ByteArray): ByteArray = try {
-        val der = Signature.getInstance("SHA256withECDSA").run {
+    override fun signDer(record: ByteArray): ByteArray = try {
+        Signature.getInstance("SHA256withECDSA").run {
             initSign(entry.privateKey)
             update(record)
             sign()
         }
-        derToRaw(der)
     } catch (_: GeneralSecurityException) {
         throw IdentityException.PlatformKey()
     } catch (_: ProviderException) {

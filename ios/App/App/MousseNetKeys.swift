@@ -53,9 +53,9 @@ final class MousseNetKeys: PlatformIdentitySigner {
         key.publicKey.x963Representation
     }
 
-    func signRaw(record: Data) throws -> Data {
+    func signDer(record: Data) throws -> Data {
         do {
-            return try key.signature(for: record).rawRepresentation
+            return try key.signature(for: record).derRepresentation
         } catch {
             throw IdentityError.PlatformKey
         }

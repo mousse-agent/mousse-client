@@ -6,15 +6,15 @@
 # cargo-ndk (`cargo install cargo-ndk`), and ANDROID_NDK_HOME (or an NDK that
 # cargo-ndk can find). minSdk follows android/variables.gradle (24 at least).
 #
-# Output:
-#   android/app/src/main/jniLibs/<abi>/libmousse_phone_net.so
-#   android/app/src/main/java/uniffi/mousse_phone_net/mousse_phone_net.kt
+# Output (matches android/app/build.gradle):
+#   android/app/build/rust/jniLibs/<abi>/libmousse_phone_net.so
+#   android/app/build/rust/kotlin/uniffi/mousse_phone_net/mousse_phone_net.kt
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/native/mousse-phone-net"
-JNI_LIBS="$ROOT/android/app/src/main/jniLibs"
-KOTLIN_OUT="${KOTLIN_OUT:-$ROOT/android/app/src/main/java}"
+JNI_LIBS="${JNI_LIBS:-$ROOT/android/app/build/rust/jniLibs}"
+KOTLIN_OUT="${KOTLIN_OUT:-$ROOT/android/app/build/rust/kotlin}"
 PROFILE="${PROFILE:-release}"
 API_LEVEL="${ANDROID_API_LEVEL:-24}"
 LIB=libmousse_phone_net.so

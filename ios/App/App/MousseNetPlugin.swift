@@ -125,9 +125,43 @@ final class MousseNetHost: @unchecked Sendable {
     static let available = true
     private var engine: PhoneNetEngine?
 
-    private final class Events: EngineEvents, @unchecked Sendable {
-        func computersChanged(json: String) { MousseNetHost.shared.onEvent?("computersChanged", json) }
-        func pairingUpdate(json: String) { MousseNetHost.shared.onEvent?("pairingUpdate", json) }
+    private final class Events: PhoneNetEvents, @unchecked Sendable {
+        func computersChanged(event: EngineComputersChanged) {
+            if let json = Self.encode(Self.computersDict(event)) {
+                MousseNetHost.shared.onEvent?("computersChanged", json)
+            }
+        }
+        func pairingUpdate(event: PairingUpdate) {
+            if let json = Self.encode(Self.pairingDict(event)) {
+                MousseNetHost.shared.onEvent?("pairingUpdate", json)
+            }
+        }
+        static func encode(_ object: [String: Any]) -> String? {
+            guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        static func bytePathDict(_ ep: BytePathEndpoint) -> [String: Any] {
+            ["url": ep.url, "token": ep.token, "port": Int(ep.port)]
+        }
+        static func computersDict(_ event: EngineComputersChanged) -> [String: Any] {
+            [
+                "revision": Int(event.revision),
+                "computers": event.computers.map { c -> [String: Any] in
+                    var d: [String: Any] = ["identity": c.identity, "name": c.name, "kind": c.kind]
+                    if let reason = c.reason { d["reason"] = reason }
+                    return d
+                },
+            ]
+        }
+        static func pairingDict(_ event: PairingUpdate) -> [String: Any] {
+            var d: [String: Any] = ["attemptId": event.attemptId, "phase": event.phase]
+            if let v = event.identity { d["identity"] = v }
+            if let v = event.computerName { d["computerName"] = v }
+            if let v = event.attemptsRemaining { d["attemptsRemaining"] = Int(v) }
+            if let v = event.errorCode { d["errorCode"] = v }
+            if let v = event.message { d["message"] = v }
+            return d
+        }
     }
 
     private func current() throws -> PhoneNetEngine {
@@ -136,12 +170,13 @@ final class MousseNetHost: @unchecked Sendable {
         if let engine { return engine }
         let directory = try mousseNetDirectory()
         let made = try PhoneNetEngine(
-            signer: MousseNetKeys(directory: directory),
-            browser: MousseNetLanBrowser.shared,
-            dataDir: directory.path,
-            webOrigin: "capacitor://localhost",
+            signer: try MousseNetKeys(directory: directory),
+            sandbox: directory.path,
+            deviceName: UIDevice.current.name,
+            webviewOrigin: "capacitor://localhost",
             events: Events()
         )
+        made.setLocalNetworkBrowser(browser: MousseNetLanBrowser.shared)
         engine = made
         return made
     }
@@ -154,37 +189,113 @@ final class MousseNetHost: @unchecked Sendable {
         return try await invoke(method, options)
     }
 
-    /// Cancelling the calling Swift task cancels the Rust future too.
+    /// Runs a typed UniFFI control-plane call off the main actor, honouring Swift task cancellation.
     private func invoke(_ method: String, _ options: [String: Any]) async throws -> String? {
         let engine = try current()
         func text(_ key: String) -> String { options[key] as? String ?? "" }
         func optional(_ key: String) -> String? { options[key] as? String }
         let work = Task<String?, Error> {
             switch method {
-            case "start": return try await engine.start()
-            case "stop": try await engine.stop(); return nil
-            case "engineProtocol": return try await engine.engineProtocol()
-            case "bytePathEndpoint": return try await engine.bytePathEndpoint()
-            case "listComputers": return try await engine.listComputers()
-            case "connectionInfo": return try await engine.connectionInfo(identity: text("identity"))
-            case "reaches": return try await engine.reaches(identity: text("identity"))
-            case "forgetComputer": try await engine.forgetComputer(identity: text("identity")); return nil
-            case "probeDirectNow": try await engine.probeDirectNow(identity: text("identity")); return nil
-            case "parsePairingInput": return try await engine.parsePairingInput(raw: text("raw"))
+            case "start":
+                let res = try engine.start()
+                return Events.encode([
+                    "protocol": res.`protocol`,
+                    "minor": Int(res.minor),
+                    "bytePath": Events.bytePathDict(res.bytePath),
+                ])
+            case "stop":
+                engine.stop()
+                return nil
+            case "engineProtocol":
+                let res = engine.engineProtocol()
+                return Events.encode(["protocol": res.`protocol`, "minor": Int(res.minor)])
+            case "bytePathEndpoint":
+                return Events.encode(Events.bytePathDict(try engine.bytePathEndpoint()))
+            case "listComputers":
+                return Events.encode(Events.computersDict(try engine.listComputers()))
+            case "connectionInfo":
+                let info = try engine.connectionInfo(identity: text("identity"))
+                var d: [String: Any] = [
+                    "identity": info.identity,
+                    "kind": info.kind,
+                    "directFailed": info.directFailed,
+                ]
+                if let v = info.path { d["path"] = v }
+                if let v = info.connectMs { d["connectMs"] = Int(v) }
+                if let v = info.directKind { d["directKind"] = v }
+                if let v = info.changedAtMs { d["changedAtMs"] = Int(v) }
+                if let v = info.change { d["change"] = v }
+                if let v = info.directProblem { d["directProblem"] = v }
+                return Events.encode(d)
+            case "reaches":
+                let list = try engine.reaches(identity: text("identity"))
+                return Events.encode([
+                    "reaches": list.map { ["kind": $0.kind, "host": $0.host, "last": $0.last] },
+                ])
+            case "forgetComputer":
+                try engine.forgetComputer(identity: text("identity"))
+                return nil
+            case "probeDirectNow":
+                try engine.probeDirectNow(identity: text("identity"))
+                return nil
+            case "parsePairingInput":
+                let p = engine.parsePairingInput(raw: text("raw"))
+                var d: [String: Any] = ["kind": p.kind, "requiresCode": p.requiresCode]
+                if let v = p.computerName { d["computerName"] = v }
+                if let v = p.host { d["host"] = v }
+                if let v = p.port { d["port"] = Int(v) }
+                if let v = p.error { d["error"] = v }
+                return Events.encode(d)
             case "startPairing":
-                // Pairing is the moment the person expects the Local Network prompt.
                 MousseNetLanBrowser.asked = true
-                return try await engine.startPairing(raw: text("raw"), code: optional("code"), deviceName: optional("deviceName"))
+                let scanned = (options["scanned"] as? Bool) ?? false
+                let id = try engine.startPairing(
+                    raw: text("raw"),
+                    code: optional("code"),
+                    deviceName: optional("deviceName"),
+                    scanned: scanned
+                )
+                return Events.encode(["attemptId": id])
             case "pairWithIp":
                 MousseNetLanBrowser.asked = true
                 let port = (options["port"] as? NSNumber).map { UInt16(truncating: $0) }
-                return try await engine.pairWithIp(host: text("host"), port: port, code: text("code"), deviceName: optional("deviceName"))
-            case "cancelPairing": try await engine.cancelPairing(attemptId: text("attemptId")); return nil
-            case "onForeground": try await engine.onForeground(); return nil
-            case "onBackground": try await engine.onBackground(); return nil
-            case "onNetworkChange": try await engine.onNetworkChange(); return nil
-            case "perfSpans": return try await engine.perfSpans()
-            default: throw NSError(domain: "MousseNet", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown method \(method)"])
+                let id = try engine.pairWithIp(
+                    host: text("host"),
+                    port: port,
+                    code: text("code"),
+                    deviceName: optional("deviceName")
+                )
+                return Events.encode(["attemptId": id])
+            case "cancelPairing":
+                engine.cancelPairing(attemptId: text("attemptId"))
+                return nil
+            case "onForeground":
+                try engine.onForeground()
+                return nil
+            case "onBackground":
+                try engine.onBackground()
+                return nil
+            case "onNetworkChange":
+                engine.onNetworkChange()
+                return nil
+            case "perfSpans":
+                let spans = engine.perfSpans()
+                return Events.encode([
+                    "spans": spans.map { s -> [String: Any] in
+                        [
+                            "name": s.name,
+                            "subject": s.subject,
+                            "startedAtMs": Int(s.startedAtMs),
+                            "marks": s.marks.map { ["label": $0.label, "elapsedMs": Int($0.elapsedMs)] },
+                            "calls": Int(s.calls),
+                            "bytesIn": Int(s.bytesIn),
+                            "bytesOut": Int(s.bytesOut),
+                            "notes": s.notes,
+                        ]
+                    },
+                ])
+            default:
+                throw NSError(domain: "MousseNet", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown method \(method)"])
             }
         }
         return try await withTaskCancellationHandler {
