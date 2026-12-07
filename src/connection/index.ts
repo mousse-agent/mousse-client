@@ -513,10 +513,17 @@ class RealConnection implements MousseConnection {
       })
     }
     /** After the relay failed: the computer may still be here, and advertises within a few seconds. */
-    const lanFallback = async (): Promise<SecureChannel | undefined> => ((await this.lan?.waitFor(nodeId)) ? lanChannel() : undefined)
+    // A channel from the fallback is direct too: marking it relay would make the session redial the LAN
+    // at once and retire the direct path it already has.
+    let firstKind: 'direct' | 'relay' = 'relay'
+    const lanFallback = async (): Promise<SecureChannel | undefined> => {
+      const fallback = (await this.lan?.waitFor(nodeId)) ? await lanChannel() : undefined
+      if (fallback) firstKind = 'direct'
+      return fallback
+    }
     let grant: RegistrationGrant | undefined
     let channel = await lanChannel()
-    const firstKind = channel ? 'direct' : 'relay'
+    if (channel) firstKind = 'direct'
     if (!channel) {
       try {
         grant = await this.ensureGrant(entry, identity, accountId)
