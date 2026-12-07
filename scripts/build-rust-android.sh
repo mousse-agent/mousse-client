@@ -61,17 +61,20 @@ build_abi() {
   cargo build --locked --profile "$cargo_profile" --lib --target "$target"
   mkdir -p "$JNI_LIBS/$abi"
   cp "$CARGO_TARGET_DIR/$target/$rust_profile/$LIB" "$JNI_LIBS/$abi/"
-  if [[ "$PROFILE" == "release" ]]; then
-    "$toolchain/llvm-strip" --strip-unneeded "$JNI_LIBS/$abi/$LIB"
-  fi
 }
 
 build_abi aarch64-linux-android arm64-v8a
 build_abi x86_64-linux-android x86_64
 
+# Generate Kotlin bindings BEFORE stripping, since llvm-strip removes UniFFI metadata symbols.
 "$CARGO_TARGET_DIR/release/uniffi-bindgen" generate \
   --library "$JNI_LIBS/arm64-v8a/$LIB" \
   --language kotlin --no-format --out-dir "$KOTLIN_OUT"
+
+if [[ "$PROFILE" == "release" ]]; then
+  "$toolchain/llvm-strip" --strip-unneeded "$JNI_LIBS/arm64-v8a/$LIB"
+  "$toolchain/llvm-strip" --strip-unneeded "$JNI_LIBS/x86_64/$LIB"
+fi
 
 echo "Android libraries: $JNI_LIBS/{arm64-v8a,x86_64}/$LIB"
 echo "Kotlin bindings:   $KOTLIN_OUT/uniffi/mousse_phone_net/"

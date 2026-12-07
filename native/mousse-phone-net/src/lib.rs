@@ -64,7 +64,7 @@ pub enum EngineError {
     /// A missing or unknown attempt or computer.
     NotFound,
     /// The loopback pipe could not start.
-    Io { message: String },
+    Io { detail: String },
 }
 
 impl std::fmt::Display for EngineError {
@@ -466,7 +466,7 @@ impl PhoneNetEngine {
                 self.origin.clone(),
             )
             .map_err(|error| EngineError::Io {
-                message: error.to_string(),
+                detail: error.to_string(),
             })?;
             let mut statuses = sessions.status_receiver();
             let events = self.events.clone();
