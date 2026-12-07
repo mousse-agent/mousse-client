@@ -153,7 +153,8 @@
 .bot-msg__meta { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-bottom: 3px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); }
 .bot-msg__meta strong { font-weight: 600; color: var(--text-primary); }
 /* A follow-on message's icons get their own row above the words: laid over the first line, they covered its text. */
-.bot-msg__meta--later { justify-content: flex-end; margin-bottom: 4px; }
+/* The 32px buttons stand 5px past the 22px row each way; 6px keeps their tap area off a quote or picture below. */
+.bot-msg__meta--later { justify-content: flex-end; margin-bottom: 6px; }
 .bot-msg__tools { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
 .bot-msg--bot { position: relative; }
 .bot-msg.is-report .bot-msg__body { padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
