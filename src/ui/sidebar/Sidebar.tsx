@@ -50,7 +50,6 @@ import {
   type TriageFilter,
 } from './model'
 import { Sheet } from '../components/Sheet'
-import { SheetOption } from '../components/ComposerSheets'
 import './sidebar.css'
 
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
@@ -491,6 +490,17 @@ function ScopeChips({ chips }: { chips: { key: string; label: string; clear(): v
         </button>
       ))}
     </div>
+  )
+}
+
+/** One choice in the filter sheet, in the sheets' option row (ComposerSheets.tsx). */
+function SheetOption({ selected, onClick, leading, title }: { selected: boolean; onClick(): void; leading?: ReactNode; title: string }) {
+  return (
+    <button type="button" role="menuitemradio" aria-checked={selected} className={`m-option${selected ? ' m-option--selected' : ''}`} onClick={onClick}>
+      {leading && <span className="m-option__leading">{leading}</span>}
+      <span className="m-option__body"><span className="m-option__title">{title}</span></span>
+      {selected && <Check size={20} className="m-option__check" />}
+    </button>
   )
 }
 
