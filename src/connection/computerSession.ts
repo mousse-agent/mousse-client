@@ -566,6 +566,7 @@ export class RealComputerSession implements ComputerSession {
   private queueEditRefused = false
   private ended?: SessionEndReason
   private endedWith?: string
+  private endedCode?: string
   private lists?: ListsWatch
   private readonly cache?: ThreadCacheScope
   private warmed = false
@@ -586,6 +587,7 @@ export class RealComputerSession implements ComputerSession {
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
       this.endedWith ??= shortMessage(error)
+      if (this.endedCode === undefined && error instanceof NetError) this.endedCode = error.code
     }
     // State listeners run before close listeners, so the reason is set on the closing state change.
     this.leaf.onStateChange((state) => {
@@ -614,6 +616,10 @@ export class RealComputerSession implements ComputerSession {
 
   endMessage(): string | undefined {
     return this.endedWith
+  }
+
+  endCode(): string | undefined {
+    return this.endedCode
   }
 
   async listProjects(): Promise<Project[]> {

@@ -450,6 +450,8 @@ export interface ComputerSession {
   endReason(): SessionEndReason | undefined
   /** A short, plain-text description of why the session closed, when one is known. */
   endMessage?(): string | undefined
+  /** The error code the session closed with (such as `quota_exceeded`), when one is known. */
+  endCode?(): string | undefined
   listProjects(): Promise<Project[]>
   listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
   createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary>

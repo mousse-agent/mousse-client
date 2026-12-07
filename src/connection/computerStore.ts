@@ -199,6 +199,11 @@ export const QUOTA_RETRY_MS = 60_000
  * that is not about reaching the computer, or one still there after this time, is shown.
  */
 export const QUIET_RECONNECT_MS = 30_000
+/**
+ * How long a link must stay open before the reconnect waits start again from the shortest one. A
+ * link that opens and drops again at once keeps backing off instead of redialling every second.
+ */
+export const STABLE_OPEN_MS = 30_000
 const SAVE_DELAY_MS = 500
 /** Routine saves are at least this far apart: a busy computer changes its lists every second. */
 export const SAVE_EVERY_MS = 5_000
@@ -213,6 +218,7 @@ export interface ComputerStoreOptions {
   drop(): void
   reconnectDelaysMs?: number[]
   quietReconnectMs?: number
+  stableOpenMs?: number
   /** Network changes and app resumes, which reconnect a dropped link at once. */
   network?: NetworkSignals
 }
@@ -224,6 +230,10 @@ export class ComputerStore {
   private readonly watchers = new Set<() => void>()
   private attached?: { session: ComputerSession; stop: () => void }
   private retryTimer?: ReturnType<typeof setTimeout>
+  /** Runs once an open link has stayed up for `STABLE_OPEN_MS`; until then a drop keeps backing off. */
+  private stableTimer?: ReturnType<typeof setTimeout>
+  /** No automatic attempt starts before this time: Mousse ID refused one for the account's hourly budget. */
+  private notBefore = 0
   private saveTimer?: ReturnType<typeof setTimeout>
   private lastSaveAt = -Infinity
   /** The latest lists from the computer: what is saved. */
@@ -248,10 +258,13 @@ export class ComputerStore {
     return this.current
   }
 
-  /** The first listener connects; the link and lists then stay up while the app runs. */
+  /**
+   * The first listener connects; the link and lists then stay up while the app runs. A screen that
+   * mounts while a reconnect is waiting leaves that wait alone: mounting is not a request to retry.
+   */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
-    this.connect()
+    if (this.retryTimer === undefined) this.connect()
     return () => {
       this.listeners.delete(listener)
     }
@@ -296,6 +309,7 @@ export class ComputerStore {
   retry(): void {
     if (this.disposed) return
     this.quietUntil = undefined
+    this.notBefore = 0
     this.inFlight = false
     this.detach()
     this.options.drop()
@@ -306,6 +320,8 @@ export class ComputerStore {
 
   /** Called when the app returns to the foreground or the network changes: reconnect at once if the link dropped. */
   resume(): void {
+    // A refusal for the account's budget is not healed by a network change; each early dial would use more of it.
+    if (Date.now() < this.notBefore) return
     const waiting = this.current.link === 'connecting' && !this.inFlight && this.retryTimer !== undefined
     if (this.current.link === 'closed' || this.current.link === 'error' || waiting) {
       this.attempts = 0
@@ -357,6 +373,7 @@ export class ComputerStore {
     this.disposed = true
     this.offNetwork?.()
     clearTimeout(this.retryTimer)
+    clearTimeout(this.stableTimer)
     this.flushSave()
     this.detach()
     this.listeners.clear()
@@ -366,7 +383,7 @@ export class ComputerStore {
   private attach(session: ComputerSession): void {
     this.detach()
     if (session.state() === 'closed') {
-      this.closed(session.endReason() ?? 'ended', session.endMessage?.())
+      this.closed(session.endReason() ?? 'ended', session.endMessage?.(), session.endCode?.())
       return
     }
     const stopLists = session.watchLists({
@@ -384,22 +401,30 @@ export class ComputerStore {
       },
     })
     const stopState = session.onStateChange((state) => {
-      if (state === 'closed' && this.attached?.session === session) this.closed(session.endReason() ?? 'ended', session.endMessage?.())
+      if (state === 'closed' && this.attached?.session === session) this.closed(session.endReason() ?? 'ended', session.endMessage?.(), session.endCode?.())
     })
     this.attached = { session, stop: () => { stopLists(); stopState() } }
-    this.attempts = 0
-    this.quietUntil = undefined
+    // The waits and the quiet window start over only once the link has proven it stays up: one that
+    // drops right after opening (a relay or computer closing it again) would otherwise loop every second.
+    this.stableTimer = setTimeout(() => {
+      this.stableTimer = undefined
+      this.attempts = 0
+      this.quietUntil = undefined
+      this.notBefore = 0
+    }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
     this.set({ link: 'open', session, error: undefined })
   }
 
   private detach(): void {
+    clearTimeout(this.stableTimer)
+    this.stableTimer = undefined
     const attached = this.attached
     this.attached = undefined
     attached?.stop()
   }
 
-  /** `message` says why the link dropped, when the session knows. */
-  private closed(reason: SessionEndReason, message?: string): void {
+  /** `message` says why the link dropped, when the session knows; `code` is the error code it closed with. */
+  private closed(reason: SessionEndReason, message?: string, code?: string): void {
     const wasOpen = this.current.link === 'open'
     this.detach()
     if (reason === 'removed') {
@@ -414,14 +439,16 @@ export class ComputerStore {
     }
     const listsState = this.current.lists ? 'saved' : 'none'
     // A link that was up and only lost its path reconnects without a banner: the lists stay on
-    // screen and the computer reads "Connecting…" until it is back.
+    // screen and the computer reads "Connectingâ€¦" until it is back.
+    // A link that keeps dropping right after it opens stays inside the window its first drop started,
+    // so a flapping link is reported once that window is over instead of reconnecting quietly forever.
     if (reason === 'lost' && wasOpen) {
-      this.quietUntil = Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
+      this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
       if (this.quietRetry({ session: undefined, listsState })) return
     }
     this.quietUntil = undefined
     this.set({ link: 'closed', session: undefined, error: message, listsState })
-    this.scheduleRetry()
+    this.scheduleRetry(code === 'quota_exceeded' ? QUOTA_RETRY_MS : 0)
   }
 
   /**
@@ -446,6 +473,7 @@ export class ComputerStore {
     const next = this.nextDelay()
     if (next === undefined) return
     const delay = Math.max(next, atLeastMs)
+    if (atLeastMs > 0) this.notBefore = Date.now() + delay
     this.attempts++
     clearTimeout(this.retryTimer)
     this.retryTimer = setTimeout(() => {
