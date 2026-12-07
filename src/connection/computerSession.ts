@@ -753,14 +753,15 @@ export class RealComputerSession implements ComputerSession {
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
     const id = newId('rpc')
     this.runs.set(threadId, id)
+    const idem = crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
-      extras = await this.chatExtras(options)
+      extras = await this.chatExtras(options, 'orchestrator.send', idem)
     } catch (error) {
       if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       throw error
     }
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem: crypto.randomUUID(), deadlineMs: SEND_DEADLINE_MS })
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS })
     let early = true
     const settled = call.then(
       (value) => {
@@ -1028,17 +1029,25 @@ export class RealComputerSession implements ComputerSession {
   }
 
   private async enqueueItem(threadId: string, content: string, options: SendOptions): Promise<string | undefined> {
-    const extras = await this.chatExtras(options)
-    const value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem: crypto.randomUUID() })
+    const idem = crypto.randomUUID()
+    const extras = await this.chatExtras(options, 'queue.enqueue', idem)
+    const value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem })
     refusal(value)
     return isObject(value) && isObject(value.item) && typeof value.item.id === 'string' ? value.item.id : undefined
   }
 
-  /** The mode and staged image ids a send or queued message carries. */
-  private async chatExtras(options: SendOptions): Promise<Record<string, unknown>> {
+  /**
+   * The mode and images a send or queued message carries. An engine link sends the images ahead as one staged value
+   * (`images`, named in `stagedValues`); the older link stages each with `attachments.stage` and names its ids.
+   */
+  private async chatExtras(options: SendOptions, method: string, idem: string): Promise<Record<string, unknown>> {
     const extras: Record<string, unknown> = {}
     if (options.mode !== undefined) extras.mode = options.mode
-    if (options.images?.length) {
+    if (options.images?.length && this.leaf.stageValues) {
+      for (const image of options.images) if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
+      const images = options.images.map((image) => ({ name: image.name.slice(0, 512) || 'image', mimeType: image.mimeType, data: image.data }))
+      extras.stagedValues = await this.leaf.stageValues(method, { images }, idem)
+    } else if (options.images?.length) {
       const ids: string[] = []
       for (const image of options.images) ids.push(await this.stageImage(image))
       extras.attachments = ids

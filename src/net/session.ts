@@ -122,7 +122,13 @@ type Pending = {
 export type LeafSessionState = 'connecting' | 'open' | 'closed'
 
 /** What the phone's computer view needs from a session: a LeafSession, or a session that moves between paths. */
-export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateChange' | 'onClose' | 'rpc' | 'subscribe' | 'snapshot' | 'close'>
+export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateChange' | 'onClose' | 'rpc' | 'subscribe' | 'snapshot' | 'close'> & {
+  /**
+   * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
+   * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
+   */
+  stageValues?(method: string, values: Record<string, unknown>, idem: string): Promise<Record<string, string>>
+}
 
 export class LeafSession {
   private readonly mux: StreamMux
