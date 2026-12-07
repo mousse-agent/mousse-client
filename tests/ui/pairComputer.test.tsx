@@ -63,7 +63,7 @@ describe('PairComputerScreen', () => {
     const onPaired = vi.fn()
     render(<PairComputerScreen connection={conn} canScan scanQr={async () => 'mousse://pair#abc'} onPaired={onPaired} />)
     fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }))
-    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#abc' }))
+    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#abc', scanned: true }))
     expect(screen.getByText('Connecting…')).toBeInTheDocument()
     act(() => emitPairing({ attemptId: 'a1', phase: 'awaiting_approval', computerName: 'Studio' }))
     expect(screen.getByText('Waiting for Allow on Studio')).toBeInTheDocument()
@@ -87,7 +87,7 @@ describe('PairComputerScreen', () => {
     expect(plugin.startPairing).not.toHaveBeenCalled()
     fireEvent.change(code, { target: { value: '123456' } })
     fireEvent.click(screen.getByRole('button', { name: 'Pair' }))
-    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#code1', code: '123456' }))
+    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#code1', code: '123456', scanned: false }))
     // A wrong code comes back as code_required with attempts left.
     act(() => emitPairing({ attemptId: 'a1', phase: 'code_required', attemptsRemaining: 2 }))
     expect(await screen.findByText(/2 attempts left/)).toBeInTheDocument()

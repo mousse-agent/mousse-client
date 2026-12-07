@@ -141,7 +141,7 @@ describe('EngineMousseConnection', () => {
     emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-x', computerName: 'X' })
     await done
     expect(stages).toEqual(['connecting', 'done'])
-    expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#abc', deviceName: 'Pixel' })
+    expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#abc', scanned: true, deviceName: 'Pixel' })
   })
 
   it('passes pairing, IP pairing, cancel and probes to the engine and records JS spans', async () => {
@@ -151,7 +151,7 @@ describe('EngineMousseConnection', () => {
     await conn.pairWithIp('10.0.0.2', '654321', 47100)
     await conn.cancelPairing('a2')
     await conn.probeDirectNow('id-studio')
-    expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#code', code: '123456' })
+    expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#code', code: '123456', scanned: false })
     expect(plugin.pairWithIp).toHaveBeenCalledWith({ host: '10.0.0.2', code: '654321', port: 47100 })
     expect(plugin.cancelPairing).toHaveBeenCalledWith({ attemptId: 'a2' })
     const spans = await conn.perfSpans()

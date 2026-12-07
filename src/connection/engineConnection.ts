@@ -236,7 +236,7 @@ export class EngineMousseConnection implements MousseConnection {
   async enrollFromQr(payload: string, onProgress: (progress: EnrollmentProgress) => void): Promise<void> {
     if (this.legacy && /^mousse:\/\/net\/join/i.test(payload.trim())) return this.legacy.enrollFromQr(payload, onProgress)
     onProgress({ stage: 'connecting' })
-    const result = await this.pairAndWait(() => this.startPairing(payload))
+    const result = await this.pairAndWait(() => this.startPairing(payload, undefined, true))
     if (result.phase !== 'paired') {
       onProgress({ stage: result.phase === 'cancelled' ? 'denied' : 'error', message: result.message })
       throw new Error(result.message ?? 'Pairing did not finish.')
@@ -294,8 +294,8 @@ export class EngineMousseConnection implements MousseConnection {
     return this.plugin.parsePairingInput({ raw })
   }
 
-  startPairing(raw: string, code?: string): Promise<{ attemptId: string }> {
-    return this.span('pair.start', '', () => this.plugin.startPairing({ raw, ...(code ? { code } : {}), ...(this.deviceName ? { deviceName: this.deviceName } : {}) }))
+  startPairing(raw: string, code?: string, scanned = false): Promise<{ attemptId: string }> {
+    return this.span('pair.start', '', () => this.plugin.startPairing({ raw, ...(code ? { code } : {}), scanned, ...(this.deviceName ? { deviceName: this.deviceName } : {}) }))
   }
 
   pairWithIp(host: string, code: string, port?: number): Promise<{ attemptId: string }> {
