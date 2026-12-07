@@ -859,6 +859,11 @@ export class RealComputerSession implements ComputerSession {
     refusal(await this.leaf.rpc('threads.setModel', params, { idem: crypto.randomUUID() }))
   }
 
+  /** The thread's access, as the desktop's `threads.setPermissionMode` (its param is `mode`). */
+  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
+  }
+
   async steer(threadId: string, text: string): Promise<void> {
     const content = text.trim()
     if (!content) throw new Error('Write the guidance first.')
