@@ -819,6 +819,29 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-command__args { font-weight: 400; color: var(--ui-faint); }
 .m-command__detail { font-size: 12.5px; color: var(--text-secondary); }
 
+.m-command__head { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.m-command__head > svg { flex: none; color: var(--text-secondary); }
+.m-command__path { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.m-command-suggestions__label { margin: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--ui-faint); }
+.m-command-suggestions__note { margin: 6px 10px; font-size: 12.5px; color: var(--text-secondary); }
+
+/* Emoji sheet (EmojiSheet). */
+.m-emoji__groups { margin: 10px 0 2px; }
+.m-emoji__section { margin-top: 10px; }
+.m-emoji__title { margin: 0 2px 4px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.m-emoji__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+.m-emoji__item { min-width: var(--touch-target); height: var(--touch-target); padding: 0; border: 0; border-radius: 10px; background: transparent; font-size: 26px; line-height: 1; }
+.m-emoji__item:active { background: var(--ui-pressed); }
+.m-emoji__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* An empty thread's welcome mark fills with the draft (ThreadWelcome). */
+.m-welcome-mark { position: relative; }
+.m-welcome-mark > div { width: 100%; height: 100%; }
+.m-welcome-mark__fill { position: absolute; inset: 0; clip-path: inset(calc(100% - var(--mark-fill, 0) * 100%) 0 0 0); transition: clip-path 240ms ease; }
+.m-welcome-mark__fill svg { display: block; width: 100%; height: 100%; }
+.m-welcome-mark__fill svg path { fill: currentColor; }
+@media (prefers-reduced-motion: reduce) { .m-welcome-mark__fill { transition: none; } }
+
 /* Queued messages at the end of the conversation (QueuedMessages, queued-messages.css): each one a sent
    prompt's bubble, dimmed until it sends, with a line of actions under it. A phone has no hover, so the
    line's buttons always show, at half strength. */

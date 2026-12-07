@@ -5,6 +5,7 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { defaultComputer, defaultProject, offersModel } from '../../src/ui/lib/newThread'
 import { loadProjectChoice } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
+import { welcomeLine } from '../../src/ui/lib/composerText'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
 function memoryStorage(): Storage {
@@ -112,8 +113,8 @@ describe('new thread', () => {
 
   it('looks like the desktop start page and starts the thread with the picked model and a worktree', async () => {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio' }] })
-    // The desktop's start page: the outline logo and its title over the composer, no orb.
-    expect(await screen.findByRole('heading', { name: 'What should we build?' })).toBeInTheDocument()
+    // The desktop's start page: the outline logo and the welcome line for the hour over the composer, no orb.
+    expect(await screen.findByRole('heading', { name: welcomeLine(new Date().getHours(), 'node-studio') })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Mousse' })).toBeInTheDocument()
     expect(document.querySelector('.liquid-orb')).toBeNull()
     expect(screen.getByRole('group', { name: 'New thread workspace' })).toBeInTheDocument()

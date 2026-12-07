@@ -1,4 +1,5 @@
 import type { ModelSelection } from '../../connection/types'
+import { remapBotTokens, type BotToken } from './composerText'
 // Composer choices kept on this phone, like the desktop keeps them per profile: unsent drafts per
 // thread, and favourite models per computer. The thread's model and
 // effort live on the computer (the thread record), not here.
@@ -133,4 +134,38 @@ function isModelSelection(value: unknown): value is ModelSelection {
   if (typeof value !== 'object' || value === null) return false
   const entry = value as Record<string, unknown>
   return typeof entry.llmProvider === 'string' && typeof entry.model === 'string' && (entry.instanceId === undefined || typeof entry.instanceId === 'string')
+}
+
+const RECENT_COMMANDS_KEY = 'mousse.composer.recentCommands'
+const MAX_RECENT_COMMANDS = 8
+
+/** The slash commands run lately on this phone, newest first; the `/` list shows the computer's ones first. */
+export function loadRecentCommands(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(read(RECENT_COMMANDS_KEY) ?? '[]')
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string').slice(0, MAX_RECENT_COMMANDS) : []
+  } catch {
+    return []
+  }
+}
+
+export function rememberCommand(name: string): void {
+  write(RECENT_COMMANDS_KEY, JSON.stringify([name, ...loadRecentCommands().filter((entry) => entry !== name)].slice(0, MAX_RECENT_COMMANDS)))
+}
+
+/** The bots picked in a draft (composerText.ts BotToken), kept beside it; tokens that no longer match the text go. */
+export function loadBotTokens(key: string, text: string): BotToken[] {
+  try {
+    const parsed: unknown = JSON.parse(read(`mousse.composer.botTags.${key}`) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    const tokens = parsed.filter((entry): entry is BotToken => typeof entry === 'object' && entry !== null
+      && typeof entry.id === 'string' && typeof entry.name === 'string' && Number.isInteger(entry.start) && Number.isInteger(entry.end))
+    return remapBotTokens(text, text, tokens)
+  } catch {
+    return []
+  }
+}
+
+export function saveBotTokens(key: string, tokens: readonly BotToken[]): void {
+  write(`mousse.composer.botTags.${key}`, tokens.length ? JSON.stringify(tokens) : null)
 }

@@ -5,7 +5,7 @@ import { errorMessage } from '../hooks/useAsync'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
 import { shownPermission } from '../components/ComposerSheets'
-import { MousseLogoOutline } from '../components/MousseLogoOutline'
+import { ThreadWelcome } from '../components/ThreadWelcome'
 import { EmptyState } from '../components/EmptyState'
 import { Check, ChevronDown, ChevronLeft, Folder, GitBranch, Monitor } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
@@ -167,6 +167,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
   const [worktreePick, setWorktreePick] = useState<boolean>()
   const [error, setError] = useState<string>()
+  const [draftLength, setDraftLength] = useState(0)
 
   // Until the user picks one: the project asked for, the last used, or the computer's first.
   const byName = askedGroup ? projects.find((entry) => projectGroupKey(entry.name) === askedGroup)?.id : undefined
@@ -222,8 +223,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     <div className="m-thread m-new-thread">
       <div className="m-new-thread__stage">
         <div className="m-new-thread__center">
-          <MousseLogoOutline className="m-new-thread__logo" />
-          <h2 className="m-new-thread__title">What should we build?</h2>
+          <ThreadWelcome key={computer.nodeId} seed={computer.nodeId} draftLength={draftLength} />
           {(status || error) && (
             <div className="m-new-thread__notices">
               {status && <Notice tone="info">{status}</Notice>}
@@ -262,6 +262,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
               speech={session?.speech}
               onSend={send}
               onStop={() => undefined}
+              onDraftLength={setDraftLength}
             />
           </div>
         </div>

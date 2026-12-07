@@ -696,6 +696,8 @@ export function BotChat({
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
   const [replying, setReplying] = useState<BotChatQuote>()
+  // The owner's other bots, for the composer's `@` list; a pick goes as the desktop's bot tag.
+  const otherBots = useMemo(() => allBots.filter((entry) => entry.id !== bot.id).map(({ id, name }) => ({ id, name })), [allBots, bot.id])
   const scroller = useRef<HTMLDivElement>(null)
   const reads = useRef(0)
   const chatRef = useRef(chat)
@@ -1436,6 +1438,7 @@ export function BotChat({
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}
               files={BOT_COMPOSER_FILES}
+              taggableBots={otherBots}
               onSend={send}
               onVoiceChat={voice.available ? voice.start : undefined}
               onStop={stop}
