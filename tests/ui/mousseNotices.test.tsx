@@ -84,8 +84,8 @@ describe('notice rows', () => {
     const rows = noticeRows(notice === 'answers' ? undefined : notice, WAKE)
     expect(rows.map((row) => [row.icon, row.name, row.detail, row.tone])).toEqual([
       ['note', 'Parent “Port app”', 'sent a note', 'done'],
-      ['wake', 'Wake-up', 'acme/app#12 · comment', 'done'],
-      ['command', 'Command “Build”', 'exited with code 1', 'failed'],
+      ['wake', 'acme/app#12 · comment', '', 'done'],
+      ['command', 'Build', 'exited with code 1', 'failed'],
       ['thread', 'Untitled thread', 'failed', 'failed'],
     ])
     expect(rows[0]!.body).toEqual([{ type: 'quoted', from: 'note', text: 'Also check X' }])
@@ -99,7 +99,7 @@ describe('notice rows', () => {
     const notice = noticeOf({ subagentNotice: [item, item, item] })
     const rows = foldRepeats(noticeRows(notice === 'answers' ? undefined : notice, ''))
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ name: 'Monitor “Watch”', detail: '1 new line', repeats: 3 })
+    expect(rows[0]).toMatchObject({ name: 'Watch', detail: '1 new line', repeats: 3 })
   })
 
   it('reads a notice from its text alone when nothing structured came with it', () => {

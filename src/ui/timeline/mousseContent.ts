@@ -145,12 +145,13 @@ export function monitorEndWords(end: MonitorEnd): { words: string; tone: NoticeT
 const MONITOR_WORDS = { command: 'Monitor', url: 'Monitor', background: 'Command', keep_working: 'Waiting' } as const
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
 
-/** A monitor's row: "Command “Build”" and "3 new lines · finished". */
+/**
+ * A monitor's row: its description ("Build") and "3 new lines · finished". Its icon says whether it is a monitor, a
+ * command or a hold, so the name says that only when there is no description.
+ */
 export function monitorLine(item: Pick<SubagentNoticeItem, 'title' | 'monitor'>): { name: string; detail: string; tone: NoticeTone } {
   const monitor = item.monitor
-  const kind = monitor ? MONITOR_WORDS[monitor.kind] : 'Monitor'
-  const title = clean(item.title)
-  const name = title ? `${kind} “${title}”` : kind
+  const name = clean(item.title) || (monitor ? MONITOR_WORDS[monitor.kind] : 'Monitor')
   const count = (monitor?.lines.length ?? 0) + (monitor?.dropped ?? 0)
   const lines = count ? plural(count, 'new line', 'new lines') : ''
   if (!monitor?.end) return { name, detail: lines || 'reported', tone: 'done' }
@@ -239,7 +240,8 @@ function subagentRow(item: SubagentNoticeItem, notice: ParsedNotice | undefined,
   if (item.event === 'wake') {
     const what = clean(item.title).replace(/^Following up(?: · )?/, '')
     const brief = item.wake?.brief.trim()
-    return row({ key, icon: 'wake', tone: 'done', name: 'Wake-up', detail: what || 'due', body: [...(brief ? [{ type: 'text' as const, text: brief }] : []), ...quotedOnly(notice)] })
+    // The bell says it is a wake-up; the row names what happened.
+    return row({ key, icon: 'wake', tone: 'done', name: what || 'Wake-up', detail: what ? '' : 'due', body: [...(brief ? [{ type: 'text' as const, text: brief }] : []), ...quotedOnly(notice)] })
   }
   if (item.event === 'monitor') {
     const line = monitorLine(item)

@@ -14,8 +14,13 @@
 .m-notice__icon { flex: none; display: inline-flex; color: var(--text-secondary); }
 .m-notice__icon[data-tone='failed'] { color: var(--danger); }
 .m-notice__icon[data-tone='asking'] { color: var(--warning); }
-.m-notice__name { min-width: 0; overflow: hidden; color: var(--text-primary); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.m-notice__detail { flex: none; max-width: 50%; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+/* The name, then what happened, in one run of text that wraps to a second line rather than cutting the outcome off. */
+.m-notice__text {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.m-notice__name { color: var(--text-primary); font-weight: 500; }
+.m-notice__detail { font-size: 13px; }
 .m-notice__chevron { flex: none; margin-left: auto; color: var(--text-secondary); transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1); }
 .m-notice__item[data-open] .m-notice__chevron { transform: rotate(180deg); }
 
