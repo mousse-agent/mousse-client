@@ -22,4 +22,21 @@ describe('lost connection', () => {
     act(() => (opened[0] as ComputerSession & { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
     expect(await screen.findByText(/^Lost the connection to .+: The relay closed the connection \(code 1008\)\.$/)).toBeInTheDocument()
   })
+
+  it('does not redial a computer that failed just because Try again appeared', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0, stageDelayMs: 15, tickMs: 5 })
+    const calls = new Map<string, number>()
+    connection.openComputer = async (nodeId) => {
+      calls.set(nodeId, (calls.get(nodeId) ?? 0) + 1)
+      throw new Error('Studio Mac is offline.')
+    }
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }]} />)
+    expect((await screen.findAllByRole('button', { name: 'Try again' })).length).toBeGreaterThan(0)
+    const settled = [...calls.values()]
+    // The first automatic retry waits a second; nothing may dial before it.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+    expect([...calls.values()]).toEqual(settled)
+    expect(Math.max(...settled)).toBe(1)
+    expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0)
+  })
 })
