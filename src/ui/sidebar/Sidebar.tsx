@@ -623,9 +623,11 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                     ) : (
                       <div className="bot-empty-page">
                         <Mascot size={88} />
-                        <p className="bot-empty-page__title">{model.groups.length + recent.length === 0 ? 'Make your first bot' : 'Talk to your bots'}</p>
+                        {/* A computer lists only the bots this phone reaches: each bot's About → Devices there must include it. */}
+                        <p className="bot-empty-page__title">No bots shared with this phone</p>
                         <p className="bot-empty-page__body">
-                          {canMakeBots ? 'Pick a look and say what it should do. It asks for anything else it needs as it goes.' : 'No bots yet.'}
+                          {'A bot on your computer shows here once this phone is turned on in that bot’s About → Devices.'}
+                          {canMakeBots ? ' Or make a new bot from here.' : ''}
                         </p>
                         {canMakeBots && onNewBot && (
                           <Button variant="primary" onClick={onNewBot}>New bot</Button>

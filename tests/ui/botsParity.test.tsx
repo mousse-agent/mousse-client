@@ -301,8 +301,26 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
         canMakeBots
       />,
     )
-    expect(screen.getByText('Make your first bot')).toBeInTheDocument()
+    expect(screen.getByText('No bots shared with this phone')).toBeInTheDocument()
+    expect(screen.getByText(/turned on in that bot’s About → Devices\. Or make a new bot from here\./)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New bot' })).toBeInTheDocument()
     expect(document.querySelector('.bot-mascot')).not.toBeNull()
+  })
+
+  it('says how to share a bot with this phone when it cannot make one', () => {
+    render(
+      <Sidebar
+        lists={EMPTY_LISTS}
+        tab="chats"
+        order="recent"
+        onOpenThread={vi.fn()}
+        onOpenChat={vi.fn()}
+        onOpenBot={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('No bots shared with this phone')).toBeInTheDocument()
+    expect(screen.getByText('A bot on your computer shows here once this phone is turned on in that bot’s About → Devices.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New bot' })).toBeNull()
   })
 
   it('lists bots as rows with sleeping idle faces, active tint, unread dot, and foldable sections', () => {
