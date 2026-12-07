@@ -189,7 +189,7 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
 /* A Mousse tool call cut off by a Stop: one quiet line, no icon (mcp-tool.tsx). */
 .m-tl-row__interrupted { padding: 4px 2px; color: var(--an-tool-color-muted); font-size: var(--chat-font-size); line-height: 22px; }
 /* A web search's sites: each one's title, and where it is. */
-.m-tl-site { display: flex; align-items: baseline; gap: 8px; font-family: inherit; }
+.m-tl-results__item.m-tl-site { display: flex; align-items: baseline; gap: 8px; font-family: inherit; }
 .m-tl-site__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-size: 14px; }
 .m-tl-site__host { flex: none; color: var(--text-secondary); font-size: 12.5px; }
 
