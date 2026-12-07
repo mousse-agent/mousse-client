@@ -33,11 +33,11 @@ import {
   type Segment,
   type Turn,
 } from './format'
-import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, VolumeHigh, X } from './icons'
+import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, X } from './icons'
 import { Markdown } from './Markdown'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
 import { AppletCard, AppletPending } from './AppletCard'
-import { ReadAloudButton as ComputerReadAloudButton, useComputerSpeech } from '../speech/readAloud'
+import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
 import { WithSentQuotes } from '../components/SentQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
@@ -61,61 +61,6 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
       }}
     >
       {copied ? <Check size={14} /> : <Copy size={14} />}
-    </button>
-  )
-}
-
-const canSpeak = (): boolean => typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
-
-function plainText(markdown: string): string {
-  return markdown
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/[#*_>~|-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-/**
- * Reads a reply aloud with the computer's read aloud model and voice. Without a computer that
- * offers speech (an older Mousse, the demo), the phone's own voice reads it instead.
- */
-function ReadAloudButton({ text, speechKey }: { text: string; speechKey: string }) {
-  const speech = useComputerSpeech()
-  if (speech) return <ComputerReadAloudButton speechKey={speechKey} text={text} toolbar />
-  return <DeviceReadAloudButton text={text} />
-}
-
-function DeviceReadAloudButton({ text }: { text: string }) {
-  const [speaking, setSpeaking] = useState(false)
-  useEffect(() => () => {
-    if (speaking) window.speechSynthesis.cancel()
-  }, [speaking])
-  if (!canSpeak()) return null
-  return (
-    <button
-      type="button"
-      className="m-tl-action"
-      aria-label={speaking ? 'Stop reading' : 'Read aloud'}
-      data-pinned={speaking || undefined}
-      onClick={() => {
-        const synth = window.speechSynthesis
-        if (speaking) {
-          synth.cancel()
-          setSpeaking(false)
-          return
-        }
-        synth.cancel()
-        const utterance = new SpeechSynthesisUtterance(plainText(text))
-        utterance.onend = () => setSpeaking(false)
-        utterance.onerror = () => setSpeaking(false)
-        setSpeaking(true)
-        synth.speak(utterance)
-      }}
-    >
-      {speaking ? <X size={14} /> : <VolumeHigh size={14} />}
     </button>
   )
 }
@@ -284,13 +229,13 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
             <AppletPending key={`p${index}`} />
           ) : part.text.trim() ? (
             <div key={`t${index}`} className="m-tl-assistant__text">
-              <Markdown text={part.text} streaming={streaming} />
+              <Markdown text={part.text} streaming={streaming} shorten />
             </div>
           ) : null,
         )
       ) : item.text.trim() && (
         <div className="m-tl-assistant__text">
-          <Markdown text={item.text} streaming={streaming} />
+          <Markdown text={item.text} streaming={streaming} shorten />
         </div>
       )}
       {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}
@@ -298,7 +243,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
       {showActions && (
         <div className="m-tl-toolbar">
           <CopyButton text={item.text} />
-          <ReadAloudButton text={item.text} speechKey={item.id} />
+          <ReadAloudButton text={item.text} speechKey={item.id} toolbar />
           <MetadataButton item={item} />
         </div>
       )}

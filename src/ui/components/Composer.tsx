@@ -28,6 +28,10 @@ export interface ComposerControls {
   onSelectModel(providerId: string, modelId: string): void
   /** The thread's permission mode, shown in the model sheet; it is changed on the computer. */
   permission?: PermissionView
+  /** The model sheet opened: read the computer's models and the thread's settings again. */
+  onOpenSettings?(): void
+  /** The thread's settings are being read: the model sheet takes no change until they are in. */
+  settingsLoading?: boolean
   skills: ComposerSkill[]
   commands: ComposerCommand[]
   usage?: ContextUsage
@@ -168,7 +172,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     })
     if (focused) requestAnimationFrame(() => element.setSelectionRange(caret, caret))
   }
-  const dictation = useDictation({ speech, disabled, onTranscript: insertDictation })
+  const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
   const startDictation = () => {
     const element = field.current
     dictationRange.current = element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value: element.value } : null
@@ -448,7 +452,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const dictateShown = !!voice && !active && !voice.recording
   // Folded: the reader scrolled up and nothing here needs the footer (no text, focus, attachment or notice).
   const isFolded = folded && !!controls && !hasContent && !skill && !focused && !suggestions.length && !error && !dictation.error &&
-    !dictation.isRecording && !dictation.transcribing && !dictation.notice
+    !dictation.isRecording && !dictation.transcribing && !dictation.notice && !dictation.onlineConsent.open
 
   return (
     <div className="m-composer-wrap">
@@ -488,13 +492,20 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             <button type="button" onClick={dictation.dismissError}>Dismiss</button>
           </div>
         )}
+        {dictation.onlineConsent.open && (
+          <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
+            <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
+            <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
+            <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
+          </div>
+        )}
         {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
         {(images.length > 0 || files.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
           <div className="m-composer__attachments">
             {dictation.isRecording && (
               <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
                 <Mic size={13} strokeWidth={2} />
-                <SpeechWave levels={dictation.levels} />
+                {dictation.partial ? <span className="m-attachment__heard">{dictation.partial}</span> : <SpeechWave levels={dictation.levels} />}
                 <span>{formatDuration(dictation.recordingDuration)}</span>
                 <button type="button" aria-label="Discard recording" onClick={dictation.cancel}><X size={13} /></button>
               </span>
@@ -565,7 +576,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           <div className="m-composer__fold" aria-hidden={isFolded || undefined} {...(isFolded ? { inert: '' } as Record<string, string> : {})}>
           <div className="m-composer__footer">
             <div className="m-composer__pills">
-              <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => setSheet('model')}>
+              <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => { setSheet('model'); controls.onOpenSettings?.() }}>
                 {controls.providerId && <ProviderIcon providerId={controls.providerId} size={14} />}
                 <span className="m-pill__model">{label?.title ?? 'Select model'}</span>
                 {label?.context && <span className="m-pill__context">· {label.context}</span>}
@@ -664,6 +675,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             onToggleFavorite={controls.onToggleFavorite}
             onSelect={controls.onSelectModel}
             permission={controls.permission}
+            disabled={controls.settingsLoading}
           />
           <SkillSheet key={sheetKey} open={sheet === 'skills'} onClose={() => setSheet(undefined)} skills={controls.skills} initialQuery={skillQuery} onSelect={(picked) => { setSkill(picked); field.current?.focus() }} />
           <ContextSheet open={sheet === 'context'} onClose={() => setSheet(undefined)} usage={controls.usage} />

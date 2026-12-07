@@ -4,7 +4,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ListThread } from '../../connection/types'
 import { THREAD_NAME_MAX, type ThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
-import { Archive, ArchiveRestore, ChevronLeft, ChevronRight, Clock, Pencil, Pin, PinOff, RefreshCw, Trash2 } from '../components/icons'
+import { Archive, ArchiveRestore, Check, ChevronLeft, ChevronRight, Clock, Pencil, Pin, PinOff, RefreshCw, Trash2 } from '../components/icons'
 import { Button, Field, Notice, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 
@@ -32,6 +32,8 @@ export function expiresIn(expiresAt: string, now = Date.now()): string {
 export interface ThreadOptionsResult {
   message: string
   undo?: () => void
+  /** Some of the change was refused: the message says which, and shows as an error. */
+  failed?: boolean
 }
 
 export interface ThreadOptionsSheetProps {
@@ -50,6 +52,10 @@ export interface ThreadOptionsSheetProps {
   /** A change made after the sheet closed: the result to show, or the error. */
   onResult(result: ThreadOptionsResult | { error: string }): void
   onClose(): void
+  /** Starts selecting several threads, this one first. */
+  onSelect?(): void
+  /** Archives or unarchives the thread, asking first where that would stop it; without it the sheet archives itself. */
+  onArchive?(): void
 }
 
 type View = 'menu' | 'rename' | 'expiry'
@@ -86,7 +92,7 @@ function OptionRow({ icon, title, detail, onClick, disabled, busy, danger, subme
 
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
-export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose }: ThreadOptionsSheetProps) {
+export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onArchive }: ThreadOptionsSheetProps) {
   const [view, setView] = useState<View>('menu')
   const [support, setSupport] = useState<ThreadActionSupport>()
   const [busy, setBusy] = useState<string>()
@@ -140,11 +146,16 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
 
   const togglePin = () => quick({ pinned: !thread.pinned }, (a) => a.pin(thread.id, !thread.pinned))
   const toggleArchive = () => {
+    if (onArchive) {
+      onClose()
+      onArchive()
+      return
+    }
     const settled = !thread.settled
     quick(
       { settled },
-      (a) => a.settle(thread.id, settled),
-      settled ? { message: `Archived “${thread.title}”.`, undo: () => void actions?.settle(thread.id, false).catch((failure: unknown) => onResult({ error: message(failure) })) } : undefined,
+      (a) => a.archive(thread.id, settled),
+      settled ? { message: `Archived “${thread.title}”.`, undo: () => void actions?.archive(thread.id, false).catch((failure: unknown) => onResult({ error: message(failure) })) } : undefined,
     )
   }
   const submitRename = () => {
@@ -215,6 +226,7 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
             onClick={() => void inSheet('title', (a) => a.regenerateTitle(thread.id))}
           />
         )}
+        {onSelect && <OptionRow icon={<Check size={16} />} title="Select" detail="Pick more threads to change together" disabled={off || !!busy} onClick={onSelect} />}
         <OptionRow icon={<Pencil size={16} />} title="Rename" disabled={off || !!busy} onClick={() => { setName(thread.title); setError(undefined); setView('rename') }} />
         {support?.expiry && !thread.settled && (
           <OptionRow

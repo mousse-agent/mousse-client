@@ -39,3 +39,61 @@ export function offersModel(providers: readonly LlmProviderOption[], model: Mode
   const base = parseThinkingSuffixFromModelId(model.model).baseId
   return provider.models.some((entry) => entry.id === model.model || parseThinkingSuffixFromModelId(entry.id).baseId === base)
 }
+
+/** One project as it lives on one computer. */
+export interface ProjectPlace {
+  nodeId: string
+  projectId: string
+}
+
+/** Projects of the same name on several computers, offered as one choice. Names match case-insensitively. */
+export interface ProjectGroup {
+  /** The lowercased, trimmed name the group is matched by. */
+  key: string
+  /** The name as the first computer lists it. */
+  name: string
+  places: ProjectPlace[]
+}
+
+export const projectGroupKey = (name: string) => name.trim().toLowerCase()
+
+/**
+ * Every computer's projects grouped by name, in the order of the computers and then each computer's own order, so the
+ * same repository on a laptop and a desktop is one choice. Distinct projects that share a name group together too;
+ * the computer picker still names where the thread runs.
+ */
+export function projectGroups(sources: ReadonlyArray<{ nodeId: string; projects: readonly ListProject[] }>): ProjectGroup[] {
+  const groups = new Map<string, ProjectGroup>()
+  for (const { nodeId, projects } of sources) {
+    for (const project of sortedProjects(projects)) {
+      const key = projectGroupKey(project.name)
+      if (!key) continue
+      const group = groups.get(key) ?? { key, name: project.name.trim(), places: [] }
+      if (!group.places.some((place) => place.nodeId === nodeId)) {
+        group.places.push({ nodeId, projectId: project.id })
+        groups.set(key, group)
+      } else {
+        // One computer with two projects of one name: the second stays its own choice, shown with its folder.
+        groups.set(`${key}\u0000${nodeId}\u0000${project.id}`, { key: `${key}\u0000${nodeId}\u0000${project.id}`, name: project.name.trim(), places: [{ nodeId, projectId: project.id }] })
+      }
+    }
+  }
+  return [...groups.values()]
+}
+
+/**
+ * Where a thread in a project group starts. Online computers come first: the one last used for that project, else
+ * the one the screen is on, else the first online one. With none online: the last used, the current, then the
+ * first. `online` lists the computers that can be reached now.
+ */
+export function placeFor(group: ProjectGroup, options: { lastUsed?: string; current?: string; online: ReadonlySet<string> }): ProjectPlace | undefined {
+  const usable = (nodeId: string | undefined) => (nodeId ? group.places.find((place) => place.nodeId === nodeId && options.online.has(nodeId)) : undefined)
+  return (
+    usable(options.lastUsed) ??
+    usable(options.current) ??
+    group.places.find((place) => options.online.has(place.nodeId)) ??
+    group.places.find((place) => place.nodeId === options.lastUsed) ??
+    group.places.find((place) => place.nodeId === options.current) ??
+    group.places[0]
+  )
+}

@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ClipPlayer, DevicePlayer, paragraphs, readAloud } from '../../src/ui/speech/readAloud'
+import { dictationPath } from '../../src/ui/speech/useDictation'
+import { STOP_GRACE_MS, nativeError, startNative, webSpeechError } from '../../src/ui/speech/deviceDictation'
+import type { ComputerSpeech, SpeechClip } from '../../src/connection/speech'
+
+class Utterance {
+  onstart: (() => void) | null = null
+  onend: (() => void) | null = null
+  onerror: ((event: { error: string }) => void) | null = null
+  constructor(readonly text: string) {}
+}
+
+function installSynth() {
+  const spoken: Utterance[] = []
+  const synth = {
+    speak: vi.fn((utterance: Utterance) => { spoken.push(utterance); utterance.onstart?.() }),
+    cancel: vi.fn(() => { spoken.at(-1)?.onerror?.({ error: 'interrupted' }) }),
+  }
+  vi.stubGlobal('speechSynthesis', synth)
+  vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+  return { spoken, synth }
+}
+
+afterEach(() => {
+  readAloud.setBlocked(false)
+  readAloud.stop()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('the phone voice', () => {
+  it('splits a reply into plain paragraphs and skips code', () => {
+    expect(paragraphs('# Title\n\nSee [the docs](https://x).\n\n```ts\nconst a = 1\n```\n\n**Done**')).toEqual(['Title', 'See the docs.', 'Done'])
+  })
+
+  it('reads paragraph by paragraph and restarts the paragraph it paused in', () => {
+    const { spoken } = installSynth()
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new DevicePlayer(['One.', 'Two.', 'Three.'], events)
+    player.play()
+    spoken.at(-1)!.onend?.()
+    expect(spoken.at(-1)!.text).toBe('Two.')
+    player.pause()
+    // A late end from the cancelled paragraph does not move on.
+    spoken.at(-1)!.onend?.()
+    player.resume()
+    expect(spoken.at(-1)!.text).toBe('Two.')
+    spoken.at(-1)!.onend?.()
+    spoken.at(-1)!.onend?.()
+    expect(events.done).toHaveBeenCalledTimes(1)
+    expect(events.failed).not.toHaveBeenCalled()
+  })
+
+  it('reports a voice that fails', () => {
+    const { spoken } = installSynth()
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    new DevicePlayer(['One.'], events).play()
+    spoken.at(-1)!.onerror?.({ error: 'synthesis-failed' })
+    expect(events.failed).toHaveBeenCalled()
+  })
+})
+
+describe('the computer voice when paused', () => {
+  const clip = (): SpeechClip => ({ bytes: new Uint8Array(4), mimeType: 'audio/mpeg', rate: 1 }) as SpeechClip
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  it('does not start a clip whose play was queued before Pause', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    player.pause()
+    await flush()
+    expect(play).not.toHaveBeenCalled()
+    expect(events.playing).not.toHaveBeenCalled()
+    player.resume()
+    await flush()
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(events.playing).toHaveBeenCalled()
+  })
+
+  it('holds a clip paused while its play() was settling, and keeps the next clip waiting', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    let started!: () => void
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => new Promise<void>((resolve) => { started = resolve }))
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    player.push(clip())
+    await flush()
+    expect(play).toHaveBeenCalledTimes(1)
+    player.pause()
+    pause.mockClear()
+    started()
+    await flush()
+    expect(pause).toHaveBeenCalled()
+    expect(events.playing).not.toHaveBeenCalled()
+  })
+
+
+  it('keeps the clip when Pause interrupts a pending play()', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    let reject!: (error: unknown) => void
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementationOnce(() => new Promise<void>((_resolve, rej) => { reject = rej }))
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    await flush()
+    player.pause()
+    reject(new DOMException('The play() request was interrupted by a call to pause().', 'AbortError'))
+    await flush()
+    expect(events.failed).not.toHaveBeenCalled()
+    play.mockImplementation(() => Promise.resolve())
+    player.resume()
+    await flush()
+    expect(events.playing).toHaveBeenCalled()
+  })
+})
+
+describe('read aloud during voice chat', () => {
+  it('stops what is being read and ignores taps until voice chat ends', () => {
+    const { spoken } = installSynth()
+    readAloud.toggle(undefined, 'a', 'Hello.')
+    expect(readAloud.get().activeKey).toBe('a')
+    readAloud.setBlocked(true)
+    expect(readAloud.get().activeKey).toBeNull()
+    readAloud.toggle(undefined, 'b', 'Hi.')
+    expect(readAloud.get().activeKey).toBeNull()
+    expect(spoken).toHaveLength(1)
+    readAloud.setBlocked(false)
+    readAloud.toggle(undefined, 'b', 'Hi.')
+    expect(readAloud.get().activeKey).toBe('b')
+  })
+})
+
+/** A MousseSpeech plugin whose callbacks the test fires in the order the OS sends them. */
+function fakePlugin() {
+  let partial: ((data: { text: string }) => void) | null = null
+  let settle!: { resolve(value: { text: string; cancelled?: boolean }): void; reject(error: unknown): void }
+  const plugin = {
+    available: vi.fn(),
+    start: vi.fn(() => new Promise<{ text: string; cancelled?: boolean }>((resolve, reject) => { settle = { resolve, reject } })),
+    // Like a bridge whose stop() never answers.
+    stop: vi.fn(() => new Promise<void>(() => undefined)),
+    cancel: vi.fn(() => Promise.resolve()),
+    addListener: vi.fn(async (_event: 'partial', listener: (data: { text: string }) => void) => {
+      partial = listener
+      return { remove: vi.fn(async () => { partial = null }) }
+    }),
+  }
+  return { plugin, partial: (text: string) => partial?.({ text }), get settle() { return settle } }
+}
+
+describe('dictation through the phone recognizer plugin', () => {
+  it('keeps the final text that arrives after the end of speech', async () => {
+    const fake = fakePlugin()
+    const onPartial = vi.fn()
+    const session = await startNative(fake.plugin, { onDevice: true, onPartial })
+    expect(fake.plugin.start).toHaveBeenCalledWith(expect.objectContaining({ onDevice: true }))
+    fake.partial('turn on')
+    session.stop()
+    // The recognizer reports the end of speech, then delivers its final result.
+    fake.settle.resolve({ text: 'Turn on dark mode.' })
+    await expect(session.done).resolves.toBe('Turn on dark mode.')
+    expect(onPartial).toHaveBeenCalledWith('turn on')
+  })
+
+  it('settles with the words heard when stop never gets an answer', async () => {
+    vi.useFakeTimers()
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    fake.partial('almost there')
+    session.stop()
+    vi.advanceTimersByTime(STOP_GRACE_MS)
+    await expect(session.done).resolves.toBe('almost there')
+  })
+
+  it('turns an error after partial results into a failure the composer can fall back from', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    fake.partial('hel')
+    fake.settle.reject(Object.assign(new Error('Speech recognition is unavailable'), { code: 'unavailable' }))
+    await expect(session.done).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('cancels at once and drops anything the recognizer sends later', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    fake.partial('secret')
+    session.cancel()
+    fake.settle.resolve({ text: 'secret words' })
+    await expect(session.done).resolves.toBe('')
+    expect(fake.plugin.cancel).toHaveBeenCalled()
+  })
+
+  it('cancels while the permission prompt is still open', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    session.cancel()
+    await expect(session.done).resolves.toBe('')
+    // The person allows the permission later: the late start result is ignored.
+    fake.settle.resolve({ text: 'late' })
+    await expect(session.done).resolves.toBe('')
+  })
+})
+
+describe('where dictation turns speech into text', () => {
+  const speech = {} as ComputerSpeech
+  const recognizer = (onDevice: boolean, online: boolean) => ({ onDevice, online, start: vi.fn() })
+  it('prefers the phone on its own, then the computer, and an online service only without the computer', () => {
+    expect(dictationPath(recognizer(true, true), speech)).toBe('onDevice')
+    expect(dictationPath(recognizer(false, true), speech)).toBe('computer')
+    expect(dictationPath(recognizer(false, true), undefined)).toBe('online')
+    expect(dictationPath(null, speech)).toBe('computer')
+    expect(dictationPath(null, undefined)).toBe('none')
+  })
+
+  it('maps recognizer errors', () => {
+    expect(webSpeechError('not-allowed').code).toBe('denied')
+    expect(webSpeechError('no-speech').code).toBe('no_speech')
+    expect(webSpeechError('network').code).toBe('unavailable')
+    expect(webSpeechError('weird').code).toBe('failed')
+    expect(nativeError({ code: 'denied' }).code).toBe('denied')
+    expect(nativeError({ code: 'busy' }).code).toBe('unavailable')
+    expect(nativeError(new Error('x')).code).toBe('failed')
+  })
+})

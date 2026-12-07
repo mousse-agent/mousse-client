@@ -125,6 +125,48 @@ export function appletSourceHash(submission: AppletSubmission): string {
   return hex(sha256(utf8(JSON.stringify(submission))))
 }
 
+/** Applet sources this app run has read, by applet, revision and source hash, newest last. */
+const keptSources = new Map<string, { submission: AppletSubmission; bytes: number }>()
+export const APPLET_SOURCES_MAX = 32
+export const APPLET_SOURCES_MAX_BYTES = 4 * 1024 * 1024
+let keptBytes = 0
+
+const sourceKey = (appletId: string, revisionId: string, sourceHash: string) => `${appletId}/${revisionId}/${sourceHash.toLowerCase()}`
+
+/** Keeps a checked source: a revision never changes, so its copy is the applet. Bounded by count and size. */
+function keepSource(key: string, submission: AppletSubmission): void {
+  const held = keptSources.get(key)
+  keptSources.delete(key)
+  if (held) {
+    keptSources.set(key, held)
+    return
+  }
+  const bytes = utf8(JSON.stringify(submission)).length
+  keptSources.set(key, { submission, bytes })
+  keptBytes += bytes
+  while (keptSources.size > APPLET_SOURCES_MAX || keptBytes > APPLET_SOURCES_MAX_BYTES) {
+    const [oldest, entry] = keptSources.entries().next().value!
+    keptSources.delete(oldest)
+    keptBytes -= entry.bytes
+  }
+}
+
+/** The kept source of this applet revision with this hash, if this app run has read it. */
+export function keptAppletSource(appletId: string, revisionId: string, sourceHash: string): AppletSubmission | undefined {
+  const key = sourceKey(appletId, revisionId, sourceHash)
+  const held = keptSources.get(key)
+  if (!held) return undefined
+  keptSources.delete(key)
+  keptSources.set(key, held)
+  return held.submission
+}
+
+/** Forgets every kept source; for tests. */
+export function clearKeptAppletSources(): void {
+  keptSources.clear()
+  keptBytes = 0
+}
+
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -153,7 +195,11 @@ export function publishedAppletParts(content: string, presentation: unknown): Ch
       entry.type === 'submission' ? [{ hash: appletSourceHash(entry.submission), submission: entry.submission }] : [],
     )
     const index = sources.findIndex((entry) => entry.hash === sourceHash)
-    const found = index >= 0 ? sources.splice(index, 1)[0] : undefined
+    const matched = index >= 0 ? sources.splice(index, 1)[0] : undefined
+    // The reply's fence is checked against the published hash; without it, a copy kept under that hash is the same source.
+    if (matched && sourceHash) keepSource(sourceKey(appletId, revisionId, sourceHash), matched.submission)
+    const kept = matched || !sourceHash ? undefined : keptAppletSource(appletId, revisionId, sourceHash)
+    const found = matched ?? (kept ? { submission: kept } : undefined)
     const applet: ChatApplet = {
       appletId,
       revisionId,
