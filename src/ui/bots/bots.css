@@ -775,6 +775,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 
 /* ---------- Presence & Tasks sheets ---------- */
 .bot-presence-sheet, .bot-tasks-sheet { display: flex; flex-direction: column; gap: 14px; }
+.bot-presence-sheet__status { margin: 0; font-size: 13.5px; color: var(--text-secondary); }
 .bot-sheet-heading { margin: 0 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ui-faint); }
 .bot-presence-list, .bot-tasks-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .bot-presence-work {
@@ -858,7 +859,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* The header floats over the chat with no band of its own: only its glass bubbles and pills show.
    BotHeader.tsx keeps --bot-header-h on .bot-screen so the content starts below it and scrolls under
    it, fading out behind the status bar instead of behind a box. */
-.bot-screen { --bot-header-h: calc(var(--safe-top) + 120px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+.bot-screen { --bot-header-h: calc(var(--safe-top) + 104px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
 .bot-header {
   position: absolute;
   inset: 0 0 auto;
@@ -908,7 +909,10 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 .bot-header__side .m-icon-button { width: 40px; height: 40px; border-radius: 50%; }
 .bot-header__who { display: flex; flex-direction: column; align-items: center; min-width: 0; }
-.bot-header__identity { display: flex; flex-direction: column; align-items: center; max-width: 100%; padding: 0; }
+/* Holds the About button and the status icon beside it; as wide as the name pill, which is never
+   narrower than the face, so the icon lines up with the pill's start. */
+.bot-header__plate { position: relative; display: grid; max-width: 100%; min-width: 0; }
+.bot-header__identity { display: flex; flex-direction: column; align-items: center; max-width: 100%; min-width: 0; padding: 0; }
 .bot-header__glass {
   position: relative;
   display: grid; place-items: center;
@@ -934,32 +938,51 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header__name {
   position: relative; z-index: 2;
   margin: -12px 0 0;
+  box-sizing: border-box;
+  min-width: 76px;
   max-width: 100%;
-  padding: 4px 12px;
+  height: 26px;
+  padding: 0 12px;
+  line-height: 24px;
+  display: flex; align-items: center; justify-content: center; gap: 3px;
   border-radius: 999px;
   font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: var(--text-primary);
 }
-.bot-header__presence {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-top: 3px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
+.bot-header__name-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The dropdown arrow after the name: tapping the name opens About. It takes the pill's end padding
+   down so the name stays centred between the status icon and the arrow. */
+.bot-header__chevron { flex: none; color: var(--text-secondary); opacity: 0.85; margin-right: -2px; }
+.bot-header__plate[data-status] .bot-header__name { padding-left: 27px; }
+/* The status icon sits on the name pill's start, centred on its 26px height. */
+.bot-header__status {
+  position: absolute;
+  z-index: 3;
+  left: 6px;
+  bottom: 5px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
   color: var(--text-secondary);
-  max-width: 100%;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  pointer-events: auto;
 }
-.bot-header__presence > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-header__presence[data-kind='typing'],
-.bot-header__presence[data-kind='busy'] { color: var(--accent); }
-.bot-header__presence.is-button:active { background: var(--ui-pressed); }
-.bot-header__computer { margin: 2px 0 0; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; color: var(--text-secondary); }
-/* Messages scroll under the floating header: the small lines get a soft pill of the page colour. */
-.bot-header__presence,
-.bot-header__computer { background: color-mix(in srgb, var(--app-window-bg) 78%, transparent); }
+/* A roomier touch target than the 16px icon, without moving it. It stops 4px past the icon, short of
+   the name, which starts 5px after it: a tap on the name always opens About. */
+.bot-header__status.is-button::after { content: ''; position: absolute; inset: -10px -4px -10px -10px; }
+.bot-header__status.is-button:active { background: color-mix(in srgb, currentColor 28%, transparent); }
+.bot-header__status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+/* Mixed toward the text colour: darker on light pills, lighter on dark ones, for 3:1 contrast in both. */
+.bot-header__status[data-kind='free'] { color: color-mix(in srgb, var(--success) 72%, var(--text-primary)); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.bot-header__status[data-kind='busy'],
+.bot-header__status[data-kind='typing'] { color: color-mix(in srgb, var(--accent) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.bot-header__status[data-kind='needs'],
+.bot-header__status[data-kind='offline'] { color: var(--warning); }
+.bot-header__status[data-kind='disconnected'] { color: var(--danger); }
+.bot-header__status[data-kind='connecting'] > svg { animation: m-spin 900ms linear infinite; }
 
 /* Bot thread banner (BotThreadHeader.tsx). */
 .bot-thread-banner {
@@ -988,6 +1011,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   .bot-msg.is-shown { animation: none; }
   .bot-mascot__body { animation: none; }
   .bot-typing-dots > i { animation: none; }
+  .bot-header__status[data-kind='connecting'] > svg { animation: none; }
   .bot-section-chevron, .bot-about-fold__chevron, .bot-worked__chevron, .bot-switch, .bot-switch__thumb { transition: none; }
 }
 

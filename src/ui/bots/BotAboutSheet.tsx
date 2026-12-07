@@ -55,6 +55,7 @@ import { memorySplitText } from './BotMemorySheet'
 import { threadAge } from '../sidebar/model'
 import { UsageLimits } from '../usage/UsageBars'
 import { providerName } from '../usage/usage'
+import type { BotHeaderStatusKind } from './botChatShape'
 
 /** "Mon 09:00" for a run's next time; today's runs show the time alone. */
 export function nextRunText(at: string, now = new Date()): string {
@@ -296,9 +297,11 @@ function ModelsPanel({ read }: { read: BotModelsRead }) {
   )
 }
 
-export function BotAboutSheet({ open, bot, bots, onClose, onError, onOpenMemory, onOpenRename, onOpenLook }: {
+export function BotAboutSheet({ open, bot, bots, status, onClose, onError, onOpenMemory, onOpenRename, onOpenLook }: {
   open: boolean
   bot: ListBot
+  /** The chat header's status. A tap on its icon can open this sheet, so anything but Free says the same. */
+  status?: { kind: BotHeaderStatusKind; label: string }
   bots: ComputerBots
   onClose(): void
   onError(message: string): void
@@ -418,7 +421,7 @@ export function BotAboutSheet({ open, bot, bots, onClose, onError, onOpenMemory,
         <div className="bot-about__head">
           <BotFace look={bot.look} state={bot.state} size={84} view="full" label={bot.name} />
           <h2>{bot.name}</h2>
-          <p className="bot-about__doing">{doingText(bot, now)}</p>
+          <p className="bot-about__doing">{status && status.kind !== 'free' ? status.label : doingText(bot, now)}</p>
           {bot.description && <p className="bot-about__desc">{bot.description}</p>}
           {(onOpenRename || onOpenLook) && bots.update && (
             <div className="bot-about__quick">

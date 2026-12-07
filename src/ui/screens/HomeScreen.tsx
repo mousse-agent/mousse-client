@@ -36,6 +36,7 @@ import { BotBoundary } from '../bots/BotBoundary'
 import { BotThreadHeader } from '../bots/BotThreadHeader'
 import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
+import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -345,7 +346,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
     ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
-    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} labelled={labelled} wide={wide} /></ErrorBoundary> : null
+    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
       <ThreadOptionsHost
@@ -574,10 +575,10 @@ function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: str
 }
 
 /** One bot's chat on its computer, or why it cannot open. */
-function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botId: string; name: string; labelled: boolean; wide: boolean }) {
+function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
-  const { link, lists, session, store } = computer
+  const { link, lists, listsState, session, store } = computer
   const [about, setAbout] = useState(false)
   const [memory, setMemory] = useState<{ open: boolean; focus?: string }>({ open: false })
   const [presenceOpen, setPresenceOpen] = useState(false)
@@ -587,6 +588,10 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
   const [prefill, setPrefill] = useState<{ text: string; key: number; append?: boolean }>()
   const [error, setError] = useState<string>()
   const bot = lists?.bots?.find((entry) => entry.id === botId)
+  const headerLink = botHeaderLink(link, listsState)
+  const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
+  // Activity shows live work only: close it when the link drops, so it never reopens on old data.
+  useEffect(() => { if (headerLink !== 'open') setPresenceOpen(false) }, [headerLink])
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
   const more = bot && session?.bots
     ? <IconButton label="Bot menu" onClick={() => setMenu({ open: true, view: 'menu' })}><MoreHorizontal /></IconButton>
@@ -640,6 +645,7 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
             open={about}
             bot={bot}
             bots={botsApi}
+            {...(status ? { status } : {})}
             onClose={() => setAbout(false)}
             onError={setError}
             onOpenMemory={() => openMemory()}
@@ -662,12 +668,13 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
           </Suspense>
         </BotBoundary>
       )}
-      {presenceOpen && (
+      {presenceOpen && headerLink === 'open' && (
         <BotBoundary resetKey={presenceOpen}>
           <Suspense fallback={null}>
             <BotPresenceSheet
               open={presenceOpen}
               bot={bot}
+              {...(status ? { status: status.label } : {})}
               onClose={() => setPresenceOpen(false)}
               onStopWork={(workId) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))}
               onOpenThread={openThread}
@@ -715,16 +722,16 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
     )
   }
   const title = bot?.name ?? 'Bot'
-  const subtitle = !bot || labelled ? name : undefined
   const header = (
     <BotHeader
       bot={bot}
       name={title}
-      {...(subtitle ? { computer: subtitle } : {})}
+      link={headerLink}
       leading={back}
       trailing={more}
       onAbout={bot && session?.bots ? () => setAbout(true) : undefined}
-      onPresence={bot ? () => setPresenceOpen(true) : undefined}
+      // Saved activity from before a reconnect is old: Activity opens only on live lists.
+      onPresence={bot && session?.bots && headerLink === 'open' ? () => setPresenceOpen(true) : undefined}
     />
   )
   if (wide) return <div className="bot-screen">{header}{body}</div>

@@ -10,6 +10,8 @@ import type {
   ListBot,
   RemoteBotCard,
 } from '../../connection/bots'
+import type { LinkState } from '../../connection/computerStore'
+import type { ListsState } from '../../connection/types'
 import { botGroupTime } from './messageGroups'
 import { guardTextCharacters } from './textGuard'
 
@@ -295,6 +297,63 @@ export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'wa
   if (watchers.length === 1) return { kind: 'free', text: `Waiting on ${watchers[0]!.title}` }
   if (watchers.length) return { kind: 'free', text: `Waiting on ${watchers.length} things` }
   return { kind: 'free', text: 'free' }
+}
+
+/** Whether the phone can reach the computer the bot runs on, for the chat header's status icon. */
+export type BotHeaderLink = 'open' | 'connecting' | 'lost' | 'removed'
+
+/**
+ * The header's link from the computer's link and lists. Lists saved from before a reconnect can
+ * show while the link is already open: until live lists arrive the bot's state is old, so that
+ * still counts as connecting.
+ */
+export function botHeaderLink(link: LinkState, listsState: ListsState | 'none' | 'saved'): BotHeaderLink {
+  if (link === 'removed') return 'removed'
+  if (link === 'closed' || link === 'error') return 'lost'
+  if (link === 'open' && (listsState === 'live' || listsState === 'polling')) return 'open'
+  return 'connecting'
+}
+
+/**
+ * Whether a bot is writing a chat reply now, or held up waiting for the internet, as its header
+ * face and status show it. Older computers send no chat, work or threads: for them a working bot
+ * counts as typing.
+ */
+export function botChatActivity(bot: Pick<ListBot, 'state' | 'chat' | 'work' | 'threads' | 'waiting'> | undefined): { typing: boolean; offline: boolean } {
+  if (!bot) return { typing: false, offline: false }
+  const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
+  const working = Boolean(bot.chat) || (legacy && bot.state === 'working')
+  // Either flag: a reply can be queued (a chat record without offline) while all running work waits.
+  const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'
+  return { typing: working && !offline, offline }
+}
+
+export type BotHeaderStatusKind = 'free' | 'busy' | 'typing' | 'needs' | 'paused' | 'offline' | 'connecting' | 'disconnected'
+
+/**
+ * The small status icon beside a bot's name in its chat header, and the words read out and shown
+ * as its tooltip. The computer's link comes first: a bot on an unreachable computer is never "free".
+ * A removed phone shows no status: the screen says what happened.
+ */
+export function botHeaderStatus(
+  bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'work' | 'threads' | 'watchers'> | undefined,
+  chat: { typing: boolean; offline: boolean },
+  link: BotHeaderLink = 'open',
+): { kind: BotHeaderStatusKind; label: string } | undefined {
+  if (link === 'removed') return undefined
+  if (link === 'lost') return { kind: 'disconnected', label: 'Computer offline' }
+  if (link === 'connecting') return { kind: 'connecting', label: 'Connecting…' }
+  if (!bot) return undefined
+  if (bot.state === 'paused') return { kind: 'paused', label: 'Paused' }
+  // Only these states' text is about what the bot needs; with the flag alone it describes other work.
+  if (bot.state === 'needs_you' || bot.state === 'stuck') return { kind: 'needs', label: bot.stateText || (bot.state === 'stuck' ? 'Stuck' : 'Needs you') }
+  if (bot.needsOwner) return { kind: 'needs', label: 'Needs you' }
+  const presence = presenceOf(bot, chat)
+  if (presence.kind === 'offline') return { kind: 'offline', label: 'Waiting for internet' }
+  if (presence.kind === 'typing') return { kind: 'typing', label: 'Typing…' }
+  if (presence.kind === 'busy') return { kind: 'busy', label: `Busy: ${presence.text}` }
+  if (bot.state === 'working') return { kind: 'busy', label: bot.stateText ? `Busy: ${bot.stateText}` : 'Busy' }
+  return { kind: 'free', label: presence.text === 'free' ? 'Free' : `Free: ${presence.text}` }
 }
 
 export type BotRowTone = 'working' | 'needs' | 'idle'
