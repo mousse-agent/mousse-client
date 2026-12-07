@@ -11,6 +11,8 @@ import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { ListsWatch } from './lists'
 import { ThreadProjection } from './threadProjection'
 import type { CachedThread, ThreadCacheScope } from './threadCache'
+import type { BotChatCacheScope } from './botChatCache'
+import { BotReadAhead } from './botReadAhead'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
 import type {
   ChatItem,
@@ -542,6 +544,8 @@ export interface RealSessionOptions {
   endReason?: (error?: Error) => SessionEndReason
   /** Saved thread contents for this account and computer; without it every thread opens from the computer. */
   threadCache?: ThreadCacheScope
+  /** Saved bot chats for this account and computer; without it every bot chat opens from the computer. */
+  botChatCache?: BotChatCacheScope
 }
 
 /** The desktop's default name for a new thread (mousse/src/shared/threadTitle.ts). */
@@ -574,7 +578,7 @@ export class RealComputerSession implements ComputerSession {
     this.leaf = options.leaf
     this.cache = options.threadCache
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
-    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
+    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache)
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
@@ -811,6 +815,11 @@ export class RealComputerSession implements ComputerSession {
       this.lists = new ListsWatch(this.leaf)
       this.lists.start()
       if (this.cache) this.lists.add({ lists: (lists) => this.prefetch(lists), state: () => undefined })
+      const saved = this.bots.saved
+      if (saved) {
+        const lists = this.lists
+        this.lists.add(new BotReadAhead(this.bots, saved, () => this.leaf.state === 'open').listener(() => lists.state, () => lists.current))
+      }
     }
     return this.lists.add({ lists: handlers.lists, state: (state, error) => handlers.state?.(state, error) })
   }

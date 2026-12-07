@@ -4,6 +4,7 @@
 // records gave is saved: live reply text and pending questions never are.
 import type { StreamHead } from '../net/session'
 import type { SettledThreadState } from './threadProjection'
+import { utf8 } from '../net/bytes'
 
 /** Bump when the saved shape changes: entries of another format are dropped, never read. */
 export const THREAD_CACHE_FORMAT = 1
@@ -44,16 +45,49 @@ export interface ThreadCacheBackend {
 }
 
 /** One computer's threads for one account, as a session uses them. */
-export interface ThreadCacheScope {
+export interface ThreadCacheScope<T = CachedThread> {
   /** The thread from memory, without waiting. */
-  peek(threadId: string): CachedThread | undefined
+  peek(threadId: string): T | undefined
   /** The thread from memory or from the phone's storage. */
-  read(threadId: string): Promise<CachedThread | undefined>
-  write(threadId: string, entry: CachedThread): void
+  read(threadId: string): Promise<T | undefined>
+  /**
+   * Saves the entry, unless `since` (from `mark`) says a removal or clear came after the work that made it. `under` is the
+   * request (from `begin`) whose answer the entry holds, so a refusal to an older request leaves it.
+   */
+  write(threadId: string, entry: T, since?: () => boolean, under?: number): void
+  /** Whether no removal or clear of the entry (or the whole scope) has happened since this call: take it before asking the computer. */
+  mark(threadId: string): () => boolean
+  /** Numbers a request to the computer, in the order requests start: take it before asking. */
+  begin(): number
+  /**
+   * The computer refused request `request` for lost access: drops every entry (or, with an id, that entry) except those
+   * saved from an answer to a request that started after it. Nothing else (removals, unrelated writes) keeps one.
+   */
+  refused(request: number, threadId?: string): Promise<void>
+  /**
+   * Whether request `request` started before the latest refusal (or empty answer) for this computer or, with an id, for
+   * that entry: its answer belongs to what was withdrawn, so it is neither shown nor saved.
+   */
+  outdated(request: number, threadId?: string): boolean
   remove(threadId: string): void
+  /** Forgets every entry of this account and computer; the scope stays usable. */
+  clear(): Promise<void>
+  /** Forgets the entries of this account and computer that `keep` rejects. */
+  retain(keep: (threadId: string) => boolean): Promise<void>
 }
 
-export interface ThreadCacheOptions {
+/**
+ * How another kind of entry is kept in the same bounded store (bot chats use it): its own format
+ * number, and how an entry is checked when read back. Rows name the entry in `threadId`.
+ */
+export interface CacheEntryKind<T extends { savedAt: number }> {
+  format: number
+  /** The entry from its saved JSON (`format` already checked), or undefined to drop it. */
+  parse(value: Record<string, unknown>): T | undefined
+}
+
+export interface ThreadCacheOptions<T extends { savedAt: number } = CachedThread> {
+  kind?: CacheEntryKind<T>
   maxThreads?: number
   maxBytes?: number
   maxThreadBytes?: number
@@ -62,6 +96,7 @@ export interface ThreadCacheOptions {
 }
 
 const keyOf = (accountId: string, nodeId: string, threadId: string) => JSON.stringify([accountId, nodeId, threadId])
+const scopeOf = (accountId: string, nodeId: string) => JSON.stringify([accountId, nodeId])
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -70,20 +105,32 @@ function isHead(value: unknown): value is StreamHead {
   return isObject(value) && Number.isSafeInteger(value.epoch) && Number.isSafeInteger(value.seq)
 }
 
-function parseEntry(text: string): CachedThread | undefined {
-  try {
-    const value: unknown = JSON.parse(text)
-    if (!isObject(value) || value.format !== THREAD_CACHE_FORMAT) return undefined
+const THREAD_KIND: CacheEntryKind<CachedThread> = {
+  format: THREAD_CACHE_FORMAT,
+  parse(value) {
     if (typeof value.stream !== 'string' || !value.stream || !isHead(value.head) || !isObject(value.state)) return undefined
     if (!Array.isArray(value.state.messages) || typeof value.savedAt !== 'number') return undefined
     return { stream: value.stream, head: { epoch: value.head.epoch, seq: value.head.seq }, state: value.state as unknown as SettledThreadState, savedAt: value.savedAt }
-  } catch {
-    return undefined
-  }
+  },
 }
 
-export class ThreadCache {
-  private readonly memory = new Map<string, CachedThread>()
+export class ThreadCache<T extends { savedAt: number } = CachedThread> {
+  private readonly memory = new Map<string, T>()
+  /** The newest entry written per key and not yet on the phone's storage; a removal drops it. */
+  private readonly pending = new Map<string, T>()
+  /** Raised for a key by every removal, so a read that started before it brings nothing back. */
+  private readonly removals = new Map<string, number>()
+  /** The last request number given out per account and computer (`begin`). */
+  private readonly requests = new Map<string, number>()
+  /** The request whose answer each entry written in this app run holds; saved copies from before hold 0. */
+  private readonly savedUnder = new Map<string, number>()
+  /** The latest refused request per account and computer, and per entry. */
+  private readonly refusedAt = new Map<string, number>()
+  /** Removals and clears whose deletion has not run yet: their old rows are not read back. */
+  private readonly purging: Array<(key: string) => boolean> = []
+  /** The keys each recent clear matched, by clear number, so a read that started before one that matched it brings nothing back. */
+  private readonly clearLog: Array<(key: string) => boolean> = []
+  private clears = 0
   private index?: Promise<Map<string, ThreadCacheRow>>
   /** Persistent writes and deletions run one at a time, in order. */
   private queue: Promise<void> = Promise.resolve()
@@ -94,11 +141,13 @@ export class ThreadCache {
   private readonly maxThreadBytes: number
   private readonly memoryThreads: number
   private readonly now: () => number
+  private readonly kind: CacheEntryKind<T>
 
   constructor(
     private readonly backend: ThreadCacheBackend | undefined,
-    options: ThreadCacheOptions = {},
+    options: ThreadCacheOptions<T> = {},
   ) {
+    this.kind = options.kind ?? (THREAD_KIND as unknown as CacheEntryKind<T>)
     this.maxThreads = options.maxThreads ?? THREAD_CACHE_MAX_THREADS
     this.maxBytes = options.maxBytes ?? THREAD_CACHE_MAX_BYTES
     this.maxThreadBytes = options.maxThreadBytes ?? THREAD_CACHE_MAX_THREAD_BYTES
@@ -106,19 +155,70 @@ export class ThreadCache {
     this.now = options.now ?? Date.now
   }
 
-  scope(accountId: string, nodeId: string): ThreadCacheScope {
+  scope(accountId: string, nodeId: string): ThreadCacheScope<T> {
     const revision = this.revision(accountId, nodeId)
     const current = () => this.revision(accountId, nodeId) === revision
+    const outdated = (request: number, threadId?: string) =>
+      request < (this.refusedAt.get(scopeOf(accountId, nodeId)) ?? 0) ||
+      (threadId !== undefined && request < (this.refusedAt.get(keyOf(accountId, nodeId, threadId)) ?? 0))
     return {
       peek: (threadId) => (current() ? this.peek(keyOf(accountId, nodeId, threadId)) : undefined),
       read: async (threadId) => (current() ? this.read(keyOf(accountId, nodeId, threadId), current) : undefined),
-      write: (threadId, entry) => {
-        if (current()) this.write({ accountId, nodeId, threadId }, entry)
+      write: (threadId, entry, since, under) => {
+        if (!current() || (since && !since())) return
+        if (under !== undefined && outdated(under, threadId)) return
+        // A copy saved from a later request is fresher than this answer.
+        if (under !== undefined && (this.savedUnder.get(keyOf(accountId, nodeId, threadId)) ?? 0) > under) return
+        this.write({ accountId, nodeId, threadId }, entry)
+        this.savedUnder.set(keyOf(accountId, nodeId, threadId), under ?? 0)
+      },
+      mark: (threadId) => {
+        const valid = this.mark(keyOf(accountId, nodeId, threadId))
+        return () => current() && valid()
+      },
+      begin: () => {
+        const scopeKey = scopeOf(accountId, nodeId)
+        const next = (this.requests.get(scopeKey) ?? 0) + 1
+        this.requests.set(scopeKey, next)
+        return next
+      },
+      outdated: (request, threadId) => outdated(request, threadId),
+      refused: (request, threadId) => {
+        if (!current()) return Promise.resolve()
+        // Recorded even when a newer copy survives: answers to requests that started earlier are withdrawn.
+        const at = threadId === undefined ? scopeOf(accountId, nodeId) : keyOf(accountId, nodeId, threadId)
+        this.refusedAt.set(at, Math.max(this.refusedAt.get(at) ?? 0, request))
+        const newer = (id: string) => (this.savedUnder.get(keyOf(accountId, nodeId, id)) ?? 0) > request
+        if (threadId === undefined) {
+          // The copies kept are fixed now: a save made after the refusal changes nothing about what it drops.
+          const prefix = scopeOf(accountId, nodeId).slice(0, -1) + ','
+          const exempt = new Set<string>()
+          for (const key of this.savedUnder.keys()) {
+            if (!key.startsWith(prefix)) continue
+            const id = (JSON.parse(key) as string[])[2]!
+            if (newer(id)) exempt.add(id)
+          }
+          return this.clearScope(accountId, nodeId, (id) => exempt.has(id))
+        }
+        if (!newer(threadId)) this.remove([keyOf(accountId, nodeId, threadId)])
+        return Promise.resolve()
       },
       remove: (threadId) => {
         if (current()) this.remove([keyOf(accountId, nodeId, threadId)])
       },
+      clear: () => (current() ? this.clearScope(accountId, nodeId, () => false) : Promise.resolve()),
+      retain: (keep) => (current() ? this.clearScope(accountId, nodeId, keep) : Promise.resolve()),
     }
+  }
+
+  private clearScope(accountId: string, nodeId: string, keep: (threadId: string) => boolean): Promise<void> {
+    return this.clear(
+      (row) => row.accountId === accountId && row.nodeId === nodeId && !keep(row.threadId),
+      (key) => {
+        const [account, node, id] = JSON.parse(key) as string[]
+        return account === accountId && node === nodeId && !keep(id!)
+      },
+    )
   }
 
   /** Forgets every thread of the account, in memory and on the phone. */
@@ -158,7 +258,7 @@ export class ThreadCache {
     this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1)
   }
 
-  private peek(key: string): CachedThread | undefined {
+  private peek(key: string): T | undefined {
     const entry = this.memory.get(key)
     if (!entry) return undefined
     this.remember(key, entry)
@@ -166,19 +266,23 @@ export class ThreadCache {
     return entry
   }
 
-  private async read(key: string, current: () => boolean): Promise<CachedThread | undefined> {
+  private async read(key: string, current: () => boolean): Promise<T | undefined> {
     const held = this.peek(key)
     if (held || !this.backend) return held
+    // Being deleted: its old row must not come back into memory before the deletion runs.
+    if (this.purging.some((match) => match(key))) return undefined
+    const valid = this.mark(key)
+    const stale = () => !valid()
     try {
       const row = (await this.rows()).get(key)
       if (!row) return undefined
       const text = await this.backend.get(key)
-      const entry = text === undefined ? undefined : parseEntry(text)
+      const entry = text === undefined ? undefined : this.parse(text)
       if (!entry) {
         this.remove([key])
         return undefined
       }
-      if (!current()) return undefined
+      if (!current() || stale()) return undefined
       // A write that landed while reading is newer.
       const newer = this.memory.get(key)
       if (newer) return newer
@@ -190,24 +294,40 @@ export class ThreadCache {
     }
   }
 
-  private write(id: { accountId: string; nodeId: string; threadId: string }, entry: CachedThread): void {
+  /** Whether no removal or clear has reached `key` since now: what started before one must not land after it. */
+  private mark(key: string): () => boolean {
+    const removals = this.removals.get(key) ?? 0
+    const clears = this.clears
+    return () =>
+      (this.removals.get(key) ?? 0) === removals &&
+      this.clears - clears <= this.clearLog.length &&
+      !this.clearLog.slice(this.clearLog.length - (this.clears - clears)).some((match) => match(key))
+  }
+
+  private write(id: { accountId: string; nodeId: string; threadId: string }, entry: T): void {
     const key = keyOf(id.accountId, id.nodeId, id.threadId)
+    const valid = this.mark(key)
     this.remember(key, entry)
     if (!this.backend) return
     const backend = this.backend
+    this.pending.set(key, entry)
     this.enqueue(async () => {
-      // A later write of the same thread replaces this one before it reaches the disk.
-      if (this.memory.get(key) !== entry && this.memory.has(key)) return
+      // A later write of the same thread replaces this one before it reaches the disk; a removal drops it.
+      if (this.pending.get(key) !== entry) return
+      this.pending.delete(key)
       const rows = await this.rows()
-      const data = JSON.stringify({ format: THREAD_CACHE_FORMAT, stream: entry.stream, head: entry.head, savedAt: entry.savedAt, state: entry.state })
-      if (data.length > this.maxThreadBytes) {
+      // A removal or clear made while the index loaded wins over this write.
+      if (!valid()) return
+      const data = JSON.stringify({ ...entry, format: this.kind.format })
+      const bytes = utf8(data).length
+      if (bytes > this.maxThreadBytes) {
         if (rows.has(key)) {
           rows.delete(key)
           await backend.delete([key])
         }
         return
       }
-      const row: ThreadCacheRow = { key, format: THREAD_CACHE_FORMAT, ...id, bytes: data.length, usedAt: this.now(), savedAt: entry.savedAt }
+      const row: ThreadCacheRow = { key, format: this.kind.format, ...id, bytes, usedAt: this.now(), savedAt: entry.savedAt }
       rows.set(key, row)
       await backend.put(row, data)
       await this.evict(rows, key)
@@ -215,25 +335,50 @@ export class ThreadCache {
   }
 
   private remove(keys: string[]): void {
-    for (const key of keys) this.memory.delete(key)
+    for (const key of keys) {
+      this.memory.delete(key)
+      this.pending.delete(key)
+      this.removals.set(key, (this.removals.get(key) ?? 0) + 1)
+      this.savedUnder.delete(key)
+    }
     if (!this.backend) return
     const backend = this.backend
+    const removing = new Set(keys)
+    const match = (key: string) => removing.has(key)
+    this.purging.push(match)
     this.enqueue(async () => {
-      const rows = await this.rows()
-      for (const key of keys) rows.delete(key)
-      await backend.delete(keys)
+      try {
+        const rows = await this.rows()
+        for (const key of keys) rows.delete(key)
+        await backend.delete(keys)
+      } finally {
+        this.settled(match)
+      }
     })
   }
 
   private clear(matchRow: (row: ThreadCacheRow) => boolean, matchKey: (key: string) => boolean): Promise<void> {
+    this.clears += 1
+    this.purging.push(matchKey)
+    this.clearLog.push(matchKey)
+    if (this.clearLog.length > 64) this.clearLog.shift()
     for (const key of [...this.memory.keys()]) if (matchKey(key)) this.memory.delete(key)
-    if (!this.backend) return Promise.resolve()
+    for (const key of [...this.pending.keys()]) if (matchKey(key)) this.pending.delete(key)
+    for (const key of [...this.savedUnder.keys()]) if (matchKey(key)) this.savedUnder.delete(key)
+    if (!this.backend) {
+      this.settled(matchKey)
+      return Promise.resolve()
+    }
     const backend = this.backend
     return this.enqueue(async () => {
-      const rows = await this.rows()
-      const keys = [...rows.values()].filter(matchRow).map((row) => row.key)
-      for (const key of keys) rows.delete(key)
-      if (keys.length) await backend.delete(keys)
+      try {
+        const rows = await this.rows()
+        const keys = [...rows.values()].filter(matchRow).map((row) => row.key)
+        for (const key of keys) rows.delete(key)
+        if (keys.length) await backend.delete(keys)
+      } finally {
+        this.settled(matchKey)
+      }
     })
   }
 
@@ -267,7 +412,7 @@ export class ThreadCache {
   }
 
   /** Keeps the entry in memory as the most recent, dropping the oldest beyond the limit. */
-  private remember(key: string, entry: CachedThread): void {
+  private remember(key: string, entry: T): void {
     this.memory.delete(key)
     this.memory.set(key, entry)
     while (this.memory.size > this.memoryThreads) this.memory.delete(this.memory.keys().next().value!)
@@ -282,7 +427,7 @@ export class ThreadCache {
         try {
           const stale: string[] = []
           for (const row of await backend.rows()) {
-            if (row.format === THREAD_CACHE_FORMAT && typeof row.key === 'string') rows.set(row.key, row)
+            if (row.format === this.kind.format && typeof row.key === 'string') rows.set(row.key, row)
             else if (typeof row.key === 'string') stale.push(row.key)
           }
           if (stale.length) await backend.delete(stale)
@@ -293,6 +438,20 @@ export class ThreadCache {
       })()
     }
     return this.index
+  }
+
+  private parse(text: string): T | undefined {
+    try {
+      const value: unknown = JSON.parse(text)
+      return isObject(value) && value.format === this.kind.format ? this.kind.parse(value) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private settled(match: (key: string) => boolean): void {
+    const index = this.purging.indexOf(match)
+    if (index >= 0) this.purging.splice(index, 1)
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
@@ -327,7 +486,7 @@ export function memoryThreadCacheBackend(): ThreadCacheBackend & { data: Map<str
   }
 }
 
-const DB_NAME = 'mousse-thread-cache'
+export const THREAD_CACHE_DB = 'mousse-thread-cache'
 /** Raising it drops every store on the next open. */
 const DB_VERSION = 1
 const ROWS = 'rows'
@@ -348,12 +507,12 @@ function done(tx: IDBTransaction): Promise<void> {
 }
 
 /** The webview's IndexedDB, or undefined when it has none. */
-export function indexedDbThreadCacheBackend(factory: IDBFactory | undefined = safeIndexedDb()): ThreadCacheBackend | undefined {
+export function indexedDbThreadCacheBackend(factory: IDBFactory | undefined = safeIndexedDb(), name = THREAD_CACHE_DB): ThreadCacheBackend | undefined {
   if (!factory) return undefined
   let opened: Promise<IDBDatabase> | undefined
   const db = () => {
     opened ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const req = factory.open(DB_NAME, DB_VERSION)
+      const req = factory.open(name, DB_VERSION)
       req.onupgradeneeded = () => {
         const database = req.result
         for (const name of [...database.objectStoreNames]) database.deleteObjectStore(name)
