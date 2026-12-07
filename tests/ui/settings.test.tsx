@@ -27,10 +27,10 @@ describe('settings', () => {
   it('groups the page under headings, with the theme and accent under Colors', () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    for (const name of ['Account', 'Devices', 'Colors', 'About']) expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
-    const colors = screen.getByRole('region', { name: 'Colors' })
-    expect(within(colors).getByRole('tablist', { name: 'Color theme' })).toBeInTheDocument()
-    const accents = within(colors).getByRole('radiogroup', { name: 'Accent color' })
+    for (const name of ['Account', 'Devices', 'Appearance', 'About']) expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
+    const colors = screen.getByRole('region', { name: 'Appearance' })
+    expect(within(colors).getByRole('tablist', { name: 'Theme' })).toBeInTheDocument()
+    const accents = within(colors).getByRole('radiogroup', { name: 'Accent' })
     fireEvent.click(within(accents).getByRole('radio', { name: 'Teal' }))
     expect(within(accents).getByRole('radio', { name: 'Teal' })).toHaveAttribute('aria-checked', 'true')
   })
