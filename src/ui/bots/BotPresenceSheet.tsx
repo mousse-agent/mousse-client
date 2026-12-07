@@ -126,9 +126,11 @@ function ThreadRow({ thread, now, onOpen }: { thread: BotLaunchedThread; now: nu
   )
 }
 
-export function BotPresenceSheet({ open, bot, onClose, onStopWork, onOpenThread }: {
+export function BotPresenceSheet({ open, bot, status, onClose, onStopWork, onOpenThread }: {
   open: boolean
   bot: ListBot
+  /** The header's status in words: its icon opens this sheet, and a touch can't show its tooltip. */
+  status?: string
   onClose(): void
   onStopWork(workId: string): void
   onOpenThread?(threadId: string): void
@@ -153,6 +155,7 @@ export function BotPresenceSheet({ open, bot, onClose, onStopWork, onOpenThread 
   return (
     <Sheet open={open} title={`${bot.name}’s activity`} onClose={onClose}>
       <div className="bot-presence-sheet">
+        {status && <p className="bot-presence-sheet__status">{status}</p>}
         {ordered.length > 0 && (
           <section aria-label="Work">
             <h3 className="bot-sheet-heading">Work</h3>
