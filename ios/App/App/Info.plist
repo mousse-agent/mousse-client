@@ -37,9 +37,15 @@
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan a Mousse Desktop connection QR code.</string>
+	<string>Scan a Mousse Desktop connection QR code, and take photos to send in a message.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose photos to send in a message.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Mousse does not save photos to your library; the camera asks for this reason all the same.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate messages; your computer turns the recording into text.</string>
+	<string>Dictate messages and talk in voice chat.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turn what you dictate into text. Mousse uses on-device recognition when this iPhone supports it, and sends audio to Apple only if you agree to use online recognition.</string>
 	<key>UIMainStoryboardFile</key>
 	<string>Main</string>
 	<key>UIRequiredDeviceCapabilities</key>
