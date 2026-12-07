@@ -113,17 +113,51 @@ describe('EngineClient', () => {
     expect(ended.mock.calls[0]![0]).toMatchObject({ code: 'stream_unknown' })
   })
 
-  it('reads a snapshot in chunks', async () => {
+  it('reads a snapshot by subscribing first, then snapshot.get when the computer asks for it', async () => {
+    const seen: string[] = []
     const { client } = make((stream, message) => {
+      seen.push(message.header.t as string)
+      // The desktop's EngineHost refuses anything but `subscribe` first on mousse.sub.
+      if (seen.length === 1 && message.header.t !== 'subscribe') throw new Error('bad_request')
+      if (message.header.t === 'subscribe') {
+        expect(message.header).toMatchObject({ stream: 's1', after: { epoch: 0, seq: 0 } })
+        stream.send({ t: 'snapshotRequired', head: { epoch: 1, seq: 2 } })
+      }
       if (message.header.t !== 'snapshot.get') return
       const a = record('s1', 1)
       const b = record('s1', 2)
-      stream.send({ t: 'snapshot', target: { epoch: 1, seq: 2 }, records: [a.row] }, a.parts)
+      stream.send({ t: 'snapshot', target: { epoch: 1, seq: 2 }, done: false, records: [a.row] }, a.parts)
       stream.send({ t: 'snapshot', target: { epoch: 1, seq: 2 }, records: [b.row], done: true }, b.parts)
     })
     const snapshot = await client.snapshot('s1')
+    expect(seen.slice(0, 2)).toEqual(['subscribe', 'snapshot.get'])
     expect(snapshot.target).toEqual({ epoch: 1, seq: 2 })
     expect(snapshot.records.map((r) => r.seq)).toEqual([1, 2])
+  })
+
+  it('reads a snapshot from the replay when the computer keeps the whole stream', async () => {
+    const seen: string[] = []
+    const { client } = make((stream, message) => {
+      seen.push(message.header.t as string)
+      if (message.header.t !== 'subscribe') return
+      const a = record('s1', 1)
+      const b = record('s1', 2)
+      stream.send({ t: 'subscribed', head: { epoch: 1, seq: 2 }, replayThrough: 2 })
+      stream.send({ t: 'records', records: [a.row] }, a.parts)
+      stream.send({ t: 'records', records: [b.row] }, b.parts)
+      stream.send({ t: 'caughtUp' })
+    })
+    const snapshot = await client.snapshot('s1')
+    expect(seen).not.toContain('snapshot.get')
+    expect(snapshot.target).toEqual({ epoch: 1, seq: 2 })
+    expect(snapshot.records.map((r) => r.seq)).toEqual([1, 2])
+  })
+
+  it('reads an empty stream as an empty snapshot', async () => {
+    const { client } = make((stream, message) => {
+      if (message.header.t === 'subscribe') stream.send({ t: 'subscribed', head: { epoch: 1, seq: 0 }, replayThrough: 0 })
+    })
+    expect(await client.snapshot('s1')).toEqual({ target: { epoch: 1, seq: 0 }, records: [] })
   })
 
   it('puts staged bytes on the bulk lane in chunks and commits', async () => {
