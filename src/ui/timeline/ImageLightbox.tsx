@@ -56,7 +56,12 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   const current = images[Math.min(index, images.length - 1)]
   const hasPrevious = index > 0
   const hasNext = index < images.length - 1
-  const step = (by: number) => (window.clearTimeout(closing.current), setIndex((value) => Math.min(Math.max(value + by, 0), images.length - 1)))
+  /** Another picture cancels a pending close, and its first tap is a first tap again. */
+  const step = (by: number) => {
+    window.clearTimeout(closing.current)
+    lastTap.current = undefined
+    setIndex((value) => Math.min(Math.max(value + by, 0), images.length - 1))
+  }
   const image = useRef<HTMLImageElement>(null)
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED)
   const [gesturing, setGesturing] = useState(false)
@@ -165,7 +170,7 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
         if (begun.pinch && touches.length === 2) {
           const scale = Math.min(Math.max((begun.zoom.scale * distance(touches[0], touches[1])) / begun.pinch, 1), ZOOM_MAX)
           const ratio = scale / begun.zoom.scale
-          setZoom({ scale, x: begun.zoom.x * ratio, y: begun.zoom.y * ratio })
+          setZoom(bounded({ scale, x: begun.zoom.x * ratio, y: begun.zoom.y * ratio }))
         } else if (!begun.pinch && touches.length === 1) {
           const dx = touches[0].clientX - begun.x
           const dy = touches[0].clientY - begun.y
