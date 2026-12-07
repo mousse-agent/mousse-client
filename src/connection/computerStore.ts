@@ -281,6 +281,18 @@ export class ComputerStore {
   /** Connects unless connected, already opening, or removed from the computer. */
   connect(): void {
     if (this.disposed || this.inFlight || ['open', 'removed'].includes(this.current.link)) return
+    // Mousse ID refused a connection for the account's budget: no automatic attempt starts before the
+    // wait is over, also when the refusal came while no screen showed the computer.
+    const held = this.notBefore - Date.now()
+    if (held > 0) {
+      if (this.retryTimer === undefined && this.listeners.size) {
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = undefined
+          this.connect()
+        }, held)
+      }
+      return
+    }
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
     const attempt = ++this.opening
@@ -296,11 +308,12 @@ export class ComputerStore {
         if (this.disposed || attempt !== this.opening) return
         this.inFlight = false
         if (isUnreachable(error) && this.quietRetry()) return
-        this.quietUntil = undefined
-        this.set({ link: 'error', error: error instanceof Error && error.message ? error.message : 'Could not connect.' })
+        // An expired quiet window stays until a link proves stable or the user retries, so it is not renewed.
         // Each attempt uses one of the account's relay connections for the hour: after a refusal
         // for that, quick retries would only keep the account over its budget.
-        this.scheduleRetry((error as { code?: unknown } | null)?.code === 'quota_exceeded' ? QUOTA_RETRY_MS : 0)
+        const hold = this.holdForQuota((error as { code?: unknown } | null)?.code)
+        this.set({ link: 'error', error: error instanceof Error && error.message ? error.message : 'Could not connect.' })
+        this.scheduleRetry(hold)
       },
     )
   }
@@ -446,9 +459,21 @@ export class ComputerStore {
       this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
       if (this.quietRetry({ session: undefined, listsState })) return
     }
-    this.quietUntil = undefined
+    // The window, now over, is kept until a link stays up or the user retries: a link that keeps
+    // flapping stays reported instead of starting a fresh quiet window on its next short open.
+    const hold = this.holdForQuota(code)
     this.set({ link: 'closed', session: undefined, error: message, listsState })
-    this.scheduleRetry(code === 'quota_exceeded' ? QUOTA_RETRY_MS : 0)
+    this.scheduleRetry(hold)
+  }
+
+  /**
+   * Records the wait after a refusal for the account's budget before any listener hears of the failure,
+   * so a screen or app resume that reacts to it cannot dial early. Returns the wait, or 0.
+   */
+  private holdForQuota(code: unknown): number {
+    if (code !== 'quota_exceeded') return 0
+    this.notBefore = Math.max(this.notBefore, Date.now() + QUOTA_RETRY_MS)
+    return QUOTA_RETRY_MS
   }
 
   /**
@@ -473,7 +498,6 @@ export class ComputerStore {
     const next = this.nextDelay()
     if (next === undefined) return
     const delay = Math.max(next, atLeastMs)
-    if (atLeastMs > 0) this.notBefore = Date.now() + delay
     this.attempts++
     clearTimeout(this.retryTimer)
     this.retryTimer = setTimeout(() => {

@@ -487,6 +487,79 @@ describe('computer store', () => {
     }
   })
 
+  it('keeps reporting a link that flaps after its quiet window is over', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessions: StubSession[] = []
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000],
+        quietReconnectMs: 10_000,
+        drop: () => undefined,
+        open: async () => {
+          sessions.push(new StubSession())
+          return sessions.at(-1)!
+        },
+      })
+      store.subscribe(vi.fn())
+      const afterDrop: string[] = []
+      // Every reconnect opens and drops again at once, for 20 seconds.
+      for (let round = 0; round < 20; round++) {
+        await vi.advanceTimersByTimeAsync(0)
+        if (store.view().link === 'open') {
+          sessions.at(-1)!.close('lost', 'The relay closed the connection (code 1006).')
+          afterDrop.push(store.view().link)
+        }
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(afterDrop.slice(0, 9).every((link) => link === 'connecting')).toBe(true)
+      // Once the window is over, each further drop shows, instead of a fresh quiet window hiding it.
+      expect(afterDrop.slice(-8)).toEqual(Array(8).fill('closed'))
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('holds the budget wait when the session closed while no screen showed the computer', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessions: StubSession[] = []
+      const network = manualNetworkSignals()
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000],
+        network,
+        drop: () => undefined,
+        open: async () => {
+          sessions.push(new StubSession())
+          return sessions.at(-1)!
+        },
+      })
+      const leave = store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      leave()
+      const first = sessions[0] as StubSession & { endCode(): string | undefined }
+      first.endCode = () => 'quota_exceeded'
+      first.close('ended', 'Relay closed the connection (quota_exceeded).')
+      // The app comes back and a screen shows the computer again.
+      await vi.advanceTimersByTimeAsync(5_000)
+      network.fire()
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(54_000)
+      expect(sessions).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(sessions).toHaveLength(2)
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not redial when a screen mounts while a reconnect is waiting', async () => {
     vi.useFakeTimers()
     try {
