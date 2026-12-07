@@ -117,6 +117,18 @@ describe('EngineMousseConnection', () => {
     await expect(conn.signInWithGoogle()).rejects.toThrow(/not available/)
   })
 
+  it('opens a fresh session after the same computer is paired again', async () => {
+    const { plugin, emitPairing } = fakePlugin([studio])
+    const open = vi.fn(async () => fakeLink())
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: open, bootStorage: memoryStorage() })
+    await conn.start()
+    const before = await conn.openComputer('id-studio')
+    emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-studio', computerName: 'Studio' })
+    const after = await conn.openComputer('id-studio')
+    expect(after).not.toBe(before)
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
   it('opens a paired computer once over the injected session link', async () => {
     const { plugin } = fakePlugin([studio])
     const open = vi.fn(async () => fakeLink())
