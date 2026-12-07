@@ -292,7 +292,7 @@ function errorOf(value: unknown): { message: string; code?: string } | undefined
 /** The transcript lines of a turn a Stop or a restart cut off; lines older than `turnEnd` are read by them. */
 const TURN_STOPPED_TEXT = 'Turn stopped.'
 const RESTART_INTERRUPTED_TEXT = 'Turn interrupted by a Mousse restart.'
-const TURN_END_CAUSES = new Set(['user', 'agent', 'daemon_restart', 'crash'])
+const TURN_END_CAUSES = new Set(['user', 'agent', 'launcher', 'daemon_restart', 'crash'])
 
 /** Why a Mousse line says its turn was cut off, or undefined when it says nothing of the kind. */
 function turnEndOf(message: DesktopMessage): TurnEnd | undefined {

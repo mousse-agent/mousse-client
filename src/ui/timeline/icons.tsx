@@ -38,6 +38,13 @@ import Link01Icon from '@hugeicons/core-free-icons/Link01Icon'
 import ComputerIcon from '@hugeicons/core-free-icons/ComputerIcon'
 import Robot01Icon from '@hugeicons/core-free-icons/Robot01Icon'
 import BubbleChatIcon from '@hugeicons/core-free-icons/BubbleChatIcon'
+import PencilEdit01Icon from '@hugeicons/core-free-icons/PencilEdit01Icon'
+import Search02Icon from '@hugeicons/core-free-icons/Search02Icon'
+import GlobalSearchIcon from '@hugeicons/core-free-icons/GlobalSearchIcon'
+import BotIcon from '@hugeicons/core-free-icons/BotIcon'
+import CheckListIcon from '@hugeicons/core-free-icons/CheckListIcon'
+import Notification01Icon from '@hugeicons/core-free-icons/Notification01Icon'
+import logoOutlineSvg from '../assets/mousse_logo_icon_outline.svg?raw'
 
 export interface TimelineIconProps {
   size?: number
@@ -89,6 +96,36 @@ export const TextWrap = /* @__PURE__ */ icon('TextWrap', TextWrapIcon)
 export const VolumeHigh = /* @__PURE__ */ icon('VolumeHigh', VolumeHighIcon)
 export const Wrench = /* @__PURE__ */ icon('Wrench', Wrench01Icon)
 export const X = /* @__PURE__ */ icon('X', Cancel01Icon)
+export const Bell = /* @__PURE__ */ icon('Bell', Notification01Icon)
+
+// The work rows' own icons (desktop lib/icons.tsx `Row*`): an edit, a code search, a web search or fetch, a subagent
+// and a to-do list.
+export const RowEdit = /* @__PURE__ */ icon('RowEdit', PencilEdit01Icon)
+export const RowSearch = /* @__PURE__ */ icon('RowSearch', Search02Icon)
+export const RowWeb = /* @__PURE__ */ icon('RowWeb', GlobalSearchIcon)
+export const RowSubagent = /* @__PURE__ */ icon('RowSubagent', BotIcon)
+export const RowTodo = /* @__PURE__ */ icon('RowTodo', CheckListIcon)
+
+/**
+ * The outline Mousse logo's strokes, read once from the asset (desktop tools/mousse-tool-icon.tsx). Drawn at a row's
+ * 18px they are scaled up so the line is about as heavy as the other row icons' 1.5px-in-24 strokes.
+ */
+const LOGO_STROKE_SCALE = 2.6
+const LOGO_PATHS = [...logoOutlineSvg.matchAll(/<path d="([^"]+)"[^>]*stroke-width="([\d.]+)"/g)].map(([, d, width]) => ({
+  d,
+  width: Number(width) * LOGO_STROKE_SCALE,
+}))
+
+/** The icon of Mousse's own tools in a work row: the outline logo, in the row's colour. */
+export const MousseToolIcon = /* @__PURE__ */ forwardRef<SVGSVGElement, TimelineIconProps>(function MousseToolIcon({ size = 18, className = '' }, ref) {
+  return (
+    <svg ref={ref} width={size} height={size} viewBox="-24 -24 562 562" fill="none" aria-hidden data-icon="mousse" className={`mousse-icon ${className}`.trim()}>
+      {LOGO_PATHS.map((path, index) => (
+        <path key={index} d={path.d} stroke="currentColor" strokeWidth={path.width} strokeLinecap="round" strokeLinejoin="round" />
+      ))}
+    </svg>
+  )
+})
 
 /**
  * The thinking icon (Hugeicons Atom 01), as the desktop's ThinkingIcon: its own SVG so the centre
