@@ -58,8 +58,8 @@ describe('timeline', () => {
     const worked = screen.getByRole('button', { name: 'Worked for 1m' })
     expect(worked).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(worked)
-    // The thought and the two calls are one group that says what they did.
-    const group = screen.getByRole('button', { name: /Ran 1 command and edited 1 file/ })
+    // The thought and the two calls are one group, headed by the thought with a tag of what the calls did.
+    const group = screen.getByRole('button', { name: /Reading the relay code · 2 actions/ })
     expect(group).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(group)
     expect(screen.getByRole('button', { name: /npm test -- relay/ })).toBeInTheDocument()
@@ -139,7 +139,7 @@ describe('timeline', () => {
     const progress = screen.getByTestId('turn-progress')
     expect(progress).toHaveTextContent('Running Bash…make')
     expect(progress.querySelector('.m-tl-icon')).toHaveAttribute('data-state', 'running')
-    expect(screen.getByTestId('work-status')).toHaveTextContent(/Working for \d+ seconds?/)
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Working · \d+s$/)
     rerender(<Timeline items={live} display={{ questions: [], phase: 'stopped' }} active={false} />)
     expect(screen.getByTestId('run-interrupted')).toHaveTextContent('Run interrupted')
     rerender(<Timeline items={live} display={{ questions: [], phase: 'failed', turnError: 'Rate limited', connectionFailed: 'Provider unreachable.' }} active={false} />)
@@ -328,8 +328,8 @@ describe('timeline', () => {
     ]
     const { container } = render(<Timeline items={turn} display={idle} active={false} />)
     const [first, second] = screen.getAllByTestId('work-status')
-    expect(first).toHaveTextContent('Worked for 3s · Stopped: You stopped this turn before it finished.')
-    expect(second).toHaveTextContent('Worked for 2s · Interrupted')
+    expect(first).toHaveTextContent('Stopped after 3s: You stopped this turn before it finished.')
+    expect(second).toHaveTextContent('Interrupted after 2s')
     // The marker line itself shows nothing.
     expect(screen.queryByText('Turn stopped.')).not.toBeInTheDocument()
     // The text written before the command stays above it, and the cut-off command reads Interrupted.
@@ -362,6 +362,28 @@ describe('timeline', () => {
     expect(screen.getByText('First pass done.')).toBeInTheDocument()
     expect(screen.getByText('Now with three retries.')).toBeInTheDocument()
     expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+  })
+
+  it("shows Mousse's own tools with its logo and in words, and a web search's sites", () => {
+    const call = (id: string, rawName: string, input: Record<string, unknown>, output?: unknown): ChatItem => ({
+      id,
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt: at + 1000,
+      status: 'done',
+      tool: { name: 'Mcp', rawName, server: 'mousse', title: rawName, summary: '', details: [], input, ...(output ? { output } : {}) },
+    })
+    const turn: ChatItem[] = [{ ...items[0], files: undefined, references: undefined }, call('m1', 'web_search', { query: 'relay backoff' }, 'Title: Backoff\nURL: https://example.com/backoff')]
+    const { container } = render(<Timeline items={turn} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked/ }))
+    const row = screen.getByTestId('tool-mcp')
+    expect(row).toHaveTextContent('Searched the web')
+    expect(row).toHaveTextContent('relay backoff')
+    expect(row.querySelector('[data-icon="mousse"]')).not.toBeNull()
+    fireEvent.click(within(row).getByRole('button'))
+    expect(within(row).getByRole('list', { name: 'Sites' })).toHaveTextContent('Backoffexample.com')
+    expect(container.querySelector('.m-tl-work__rule')).toBeNull()
   })
 
   it('reads why a turn was cut off from the transcript line', () => {

@@ -14,6 +14,8 @@ import {
   formatTimestamp,
   formatTokens,
   formatTokensPerSecond,
+  formatDurationLong,
+  formatSpanShort,
   formatWorkedFor,
   formatWorkingFor,
   groupTurns,
@@ -28,13 +30,13 @@ import {
   threadImages,
   toolFailed,
   turnEdits,
+  workGroupHeading,
   workGroupIcon,
-  workGroupTitle,
   type FoldRow,
   type Segment,
   type Turn,
 } from './format'
-import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, SteerIcon, X } from './icons'
+import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
 import { AppletCard, AppletPending } from './AppletCard'
@@ -345,14 +347,20 @@ function WorkStatus({
   durationMs,
   fold,
   end,
+  foldedReplies = 0,
+  foldedSubagents = 0,
 }: {
   live: boolean
   startedAt?: number
   durationMs?: number
   /** A finished turn whose work folds behind this line: the line opens it in place ("Worked for 32s ›"). */
   fold?: { open: boolean; onToggle: () => void }
-  /** A finished turn that a Stop, a restart or a crash cut off: " · Stopped" after its time. */
+  /** A finished turn that a Stop, a restart or a crash cut off: "Stopped after 32s". */
   end?: TurnEnd
+  /** How many replies with text the fold hides, so an earlier answer is not missed. */
+  foldedReplies?: number
+  /** How many subagents the fold hides. */
+  foldedSubagents?: number
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -361,49 +369,71 @@ function WorkStatus({
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
-  const elapsed = live && startedAt ? Math.max(0, now - startedAt) : durationMs
+  if (live) {
+    const elapsed = startedAt ? Math.max(0, now - startedAt) : undefined
+    if (elapsed === undefined) return null
+    return (
+      <div className="m-tl-work" data-testid="work-status" data-live>
+        <span className="m-tl-work__label" title={`Working for ${formatDurationLong(elapsed)}`}>{formatWorkingFor(elapsed)}</span>
+      </div>
+    )
+  }
   // A turn with work to open always has its line, even with no time to show.
-  const label = elapsed !== undefined ? (live ? formatWorkingFor(elapsed) : formatWorkedFor(elapsed)) : fold && !live ? 'Worked' : undefined
-  const mark = !live && end ? <TurnEndLabel end={end} separate={label !== undefined} /> : null
-  if (label === undefined && !mark) return null
+  if (durationMs === undefined && !end && !fold) return null
+  const finished = <FinishedLabel durationMs={durationMs} end={end} />
   return (
-    <div className="m-tl-work" data-testid="work-status" data-live={live || undefined}>
-      {fold && !live ? (
+    <div className="m-tl-work" data-testid="work-status">
+      {fold ? (
         <button type="button" className="m-tl-work__label m-tl-work__toggle" aria-expanded={fold.open} onClick={fold.onToggle}>
-          {label}
-          {mark}
-          <ChevronRight size={14} className={`m-tl-work__chevron${fold.open ? ' m-tl-work__chevron--open' : ''}`} />
+          {finished}
+          {foldedReplies > 0 && <FoldedCount count={foldedReplies} one="reply" many="replies" Icon={MessageSquare} />}
+          {foldedSubagents > 0 && <FoldedCount count={foldedSubagents} one="subagent" many="subagents" Icon={RowSubagent} />}
+          <ChevronRight size={13} className={`m-tl-work__chevron${fold.open ? ' m-tl-work__chevron--open' : ''}`} />
         </button>
       ) : (
-        <Shimmer active={live} className="m-tl-work__label">
-          {label}
-          {mark}
-        </Shimmer>
+        <span className="m-tl-work__label">{finished}</span>
       )}
-      <div className="m-tl-work__rule" aria-hidden />
     </div>
+  )
+}
+
+/** " · (icon) 3" after a finished turn's time: how many replies or subagents its fold hides; words for screen readers. */
+function FoldedCount({ count, one, many, Icon }: { count: number; one: string; many: string; Icon: typeof MessageSquare }) {
+  const label = `${count} ${count === 1 ? one : many} inside`
+  return (
+    <span className="m-tl-work__count" title={label}>
+      <span aria-hidden>·</span>
+      <Icon size={13} />
+      <span aria-hidden>{count}</span>
+      <span className="m-sr-only">, {label}</span>
+    </span>
   )
 }
 
 const TURN_END_WORDS: Record<TurnEnd['cause'], { word: string; detail: string }> = {
   user: { word: 'Stopped', detail: 'You stopped this turn before it finished.' },
   agent: { word: 'Stopped', detail: 'An agent in another thread stopped this turn.' },
+  launcher: { word: 'Stopped', detail: 'The thread that started this one was stopped, which stopped this turn.' },
   daemon_restart: { word: 'Interrupted', detail: 'Mousse restarted during this turn.' },
   crash: { word: 'Interrupted', detail: 'Mousse quit during this turn.' },
 }
 
-/** " · Stopped" after a cut-off turn's time: one muted word; why goes to its tooltip and to screen readers. */
-function TurnEndLabel({ end, separate }: { end: TurnEnd; separate: boolean }) {
+/**
+ * A finished turn's line (message-list.tsx FinishedLabel): "Worked for 32s", or "Stopped after 32s" for a turn a Stop,
+ * a restart or a crash cut off, with why in its tooltip and for screen readers.
+ */
+function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd }) {
+  if (!end) {
+    if (durationMs === undefined) return <span>Worked</span>
+    return <span title={`Worked for ${formatDurationLong(durationMs)}`}>{formatWorkedFor(durationMs)}</span>
+  }
   const { word, detail } = TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user
-  const title = end.tools?.length ? `${detail} May have run: ${end.tools.join(', ')}` : detail
+  const why = end.tools?.length ? `${detail} May have run: ${end.tools.join(', ')}` : detail
   return (
-    <>
-      {separate ? ' · ' : null}
-      <span className="m-tl-work__end" data-turn-end={end.cause} title={title}>
-        {word}
-        <span className="m-sr-only">: {title}</span>
-      </span>
-    </>
+    <span className="m-tl-work__end" data-turn-end={end.cause} title={why}>
+      {durationMs === undefined ? word : `${word} after ${formatSpanShort(durationMs)}`}
+      <span className="m-sr-only">: {why}</span>
+    </span>
   )
 }
 
@@ -537,14 +567,16 @@ const TurnView = memo(function TurnView({
     // One finished call left beside the live thought is its own row: it says more than "Read 1 file".
     const single = grouped.length === 1 && !isRunningCall(grouped[0]) ? grouped[0] : undefined
     const icon = workGroupIcon(grouped)
+    const heading = workGroupHeading(grouped)
     return (
       <>
         {single ? (
           <ToolItem item={single} live={live} nested={nested.get(single.id)} />
         ) : grouped.length ? (
           <ToolGroup
-            title={workGroupTitle(grouped)}
-            icon={icon === 'Thinking' ? <ThinkingIcon size={18} /> : <ToolIcon name={icon} state="done" />}
+            title={heading.title}
+            summary={heading.summary}
+            icon={heading.thought || icon === 'Thinking' ? <ThinkingIcon size={18} /> : <ToolIcon name={icon} state="done" />}
             count={grouped.length}
             failed={unrecovered}
             live={live}

@@ -262,10 +262,10 @@ export interface ChatItem {
 
 /**
  * Why a turn was cut off before it finished (desktop shared/types.ts). `user`: a person's Stop; `agent`: an agent in
- * another thread stopped it; `daemon_restart`: Mousse restarted; `crash`: Mousse quit. `tools`: what may have run.
+ * another thread stopped it; `launcher`: the thread that started this one was stopped; `daemon_restart`: Mousse restarted; `crash`: Mousse quit. `tools`: what may have run.
  */
 export interface TurnEnd {
-  cause: 'user' | 'agent' | 'daemon_restart' | 'crash'
+  cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
   tools?: string[]
 }
 

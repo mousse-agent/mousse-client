@@ -2,6 +2,7 @@
 // agent-elements (mousse/src/renderer/chat/components/agent-elements): tool-registry.ts,
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
 import type { ChatItem, ChatToolCall } from '../../connection/types'
+import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -715,12 +716,35 @@ export function workGroupTitle(items: ChatItem[]): string {
   return phrases.length > 1 ? `${phrases.slice(0, -1).join(', ')} and ${phrases[phrases.length - 1]}` : phrases[0]
 }
 
+/**
+ * A group's header (assistant-blocks.ts workGroupHeading): the headline of the run's latest thought before its last
+ * call, with a short tag of what the calls did ("Ran 1 command", or "8 actions" for a mix); otherwise what the calls
+ * did (`workGroupTitle`). `thought` is set when a thought is the title, so the row shows the thinking icon beside it.
+ */
+export function workGroupHeading(items: ChatItem[]): { title: string; summary?: string; thought?: true } {
+  const title = workGroupTitle(items)
+  let lastCall = -1
+  items.forEach((item, index) => {
+    if (workKindOf(item) !== 'thought') lastCall = index
+  })
+  const thought = lastCall > 0 ? groupLabel(items.slice(0, lastCall)) : ''
+  if (!thought) return { title }
+  const kinds = tallyKinds(items).filter((tally) => tally.kind !== 'thought').length
+  const calls = items.filter((item) => workKindOf(item) !== 'thought').length
+  return { title: thought, summary: kinds === 1 ? title : plural(calls, 'action'), thought: true }
+}
+
+/** The icon key of a work row's tool: its normalized name, or `Mousse` for Mousse's own tools (their logo). */
+export function toolIconKey(tool: ChatToolCall | undefined): string | undefined {
+  return mousseToolOf(tool) ? 'Mousse' : tool?.name
+}
+
 /** The tool whose icon stands for a group: its calls' tool when all are one kind, 'Thinking' for thoughts alone. */
 export function workGroupIcon(items: ChatItem[]): string | undefined {
   const tallies = tallyKinds(items)
   const work = tallies.filter((tally) => tally.kind !== 'thought')
   if (work.length === 0) return tallies.length ? 'Thinking' : undefined
-  return work.length === 1 ? work[0].item.tool?.name : undefined
+  return work.length === 1 ? toolIconKey(work[0].item.tool) : undefined
 }
 
 // ---- Settling and folding a finished turn (assistant-blocks.ts) ----
@@ -859,6 +883,9 @@ function toolProgress(item: ChatItem): TurnProgress {
   if (isSubagentItem(item)) return { kind: 'running-tool', label: 'Running subagent…', detail }
   // A tool search loads tools for the model: the line says what its row says.
   if (tool.name === 'ToolSearch') return { kind: 'running-tool', label: 'Loading tools…', detail, tool: tool.name }
+  // Mousse's own tools say what they do ("Creating a thread in Mousse"), and what they work on.
+  const mousse = mousseToolOf(tool)
+  if (mousse) return { kind: 'running-tool', label: `${mousseToolLabels(mousse, tool.input).running}…`, detail: mousseToolSubject(mousse, tool.input) ?? '', tool: 'Mousse' }
   const name = tool.name === 'Mcp' ? mcpDisplayName(tool) : tool.name === 'Generic' ? tool.rawName || 'tool' : tool.name
   const noInput = !tool.input || Object.entries(tool.input).every(([key, value]) => PLACEHOLDER_INPUT_KEYS.has(key) || value === undefined || value === null || value === '')
   if (noInput) return { kind: 'preparing-tool', label: `Preparing ${name}…`, tool: tool.name }
@@ -930,19 +957,31 @@ function durationParts(ms: number): { hours: number; minutes: number; seconds: n
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-export function formatWorkingFor(ms: number): string {
+/** "12s", "4m 12s", "4m", "1h 2m", "1h": seconds only under an hour (utils/responseTimeline.ts). */
+export function formatDurationShort(ms: number): string {
   const { hours, minutes, seconds } = durationParts(ms)
-  if (hours) return `Working for ${plural(hours, 'hour')}, ${plural(minutes, 'minute')}, and ${plural(seconds, 'second')}`
-  if (minutes) return `Working for ${plural(minutes, 'minute')} and ${plural(seconds, 'second')}`
-  return `Working for ${plural(seconds, 'second')}`
+  if (hours) return minutes ? `${hours}h ${minutes}m` : `${hours}h`
+  if (minutes) return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`
+  return `${seconds}s`
 }
 
-export function formatWorkedFor(ms: number): string {
+/** A finished span: "<1s" under a second (work a steer followed at once is not "0s"), else the short form. */
+export const formatSpanShort = (ms: number): string => (ms < 1000 ? '<1s' : formatDurationShort(ms))
+
+/** "1 hour and 2 minutes", "4 minutes and 12 seconds": the short form spelled out, for screen readers and tooltips. */
+export function formatDurationLong(ms: number): string {
+  if (ms < 1000) return 'less than a second'
   const { hours, minutes, seconds } = durationParts(ms)
-  if (hours) return `Worked for ${[`${hours}h`, minutes ? `${minutes}m` : '', seconds ? `${seconds}s` : ''].filter(Boolean).join(' ')}`
-  if (minutes) return seconds ? `Worked for ${minutes}m ${seconds}s` : `Worked for ${minutes}m`
-  return `Worked for ${seconds}s`
+  if (hours) return minutes ? `${plural(hours, 'hour')} and ${plural(minutes, 'minute')}` : plural(hours, 'hour')
+  if (minutes) return seconds ? `${plural(minutes, 'minute')} and ${plural(seconds, 'second')}` : plural(minutes, 'minute')
+  return plural(seconds, 'second')
 }
+
+/** "Working · 4m 12s" while a turn runs. */
+export const formatWorkingFor = (ms: number): string => `Working · ${formatDurationShort(ms)}`
+
+/** "Worked for 4m 12s" under a finished turn. */
+export const formatWorkedFor = (ms: number): string => `Worked for ${formatSpanShort(ms)}`
 
 /** "12s" or "2m 5s", for subagent cards. */
 export function formatElapsed(ms: number): string {

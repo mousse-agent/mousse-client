@@ -27,6 +27,7 @@ import {
   hunks,
   liveThoughtLine,
   mcpArgs,
+  mcpDisplayName,
   mcpTitle,
   outputText,
   searchLabels,
@@ -45,24 +46,25 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CircleX,
   ClipboardList,
   Copy,
-  FileText,
-  FilePlus,
-  FolderSearch,
+  Eye,
   GitBranch,
-  Globe,
-  Logout,
   MessageQuestion,
-  Pencil,
-  Plug,
-  Search,
+  MousseToolIcon,
+  RowEdit,
+  RowSearch,
+  RowSubagent,
+  RowTodo,
+  RowWeb,
   Sparkles,
   Terminal,
   Wrench,
   X,
   type TimelineIcon,
 } from './icons'
+import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from './mousseTools'
 import { CodeBlock, Markdown } from './Markdown'
 import { RecoveredFailuresContext, useTimelineActions } from './context'
 import { copyText } from './actions'
@@ -82,31 +84,33 @@ export function Spinner({ size = 14 }: { size?: number }) {
 
 // ---- Tool icons (tool-icon.tsx) ----
 
-/** The icon of each tool the rows know by name; anything else takes a wrench. */
+/** The icon of each tool the rows know by name (tool-icon.tsx, tool-registry.ts); anything else takes a wrench. */
 const TOOL_ICONS: Record<string, TimelineIcon> = {
   Bash: Terminal,
-  Read: FileText,
-  Edit: Pencil,
-  NotebookEdit: Pencil,
-  Write: FilePlus,
-  Grep: Search,
-  Glob: FolderSearch,
-  WebFetch: Globe,
-  WebSearch: Globe,
-  TodoWrite: ClipboardList,
-  ToolSearch: Plug,
-  Mcp: Plug,
+  Read: Eye,
+  Edit: RowEdit,
+  NotebookEdit: RowEdit,
+  Write: RowEdit,
+  Grep: RowSearch,
+  Glob: RowSearch,
+  WebFetch: RowWeb,
+  WebSearch: RowWeb,
+  TodoWrite: RowTodo,
+  ToolSearch: Wrench,
+  Mcp: Wrench,
   Skill: Sparkles,
-  Task: Sparkles,
-  Agent: Sparkles,
-  ExitPlanMode: Logout,
-  PlanWrite: ClipboardList,
-  KillShell: X,
+  Task: RowSubagent,
+  Agent: RowSubagent,
+  ExitPlanMode: Sparkles,
+  PlanWrite: Sparkles,
+  KillShell: CircleX,
   cloning: GitBranch,
   Question: MessageQuestion,
   QuickAction: Wrench,
+  Mousse: MousseToolIcon,
 }
 
+/** The icon for a tool's normalized name, or `Mousse` (`toolIconKey`) for Mousse's own tools. */
 export function toolIconFor(name: string | undefined): TimelineIcon {
   return (name && TOOL_ICONS[name]) || Wrench
 }
@@ -213,7 +217,7 @@ export function ToolRow({
         ))}
       {quiet && <span className="m-tl-failed-mark" aria-label="failed">×</span>}
       {badge && <span className="m-tl-row__badge">{badge}</span>}
-      {expandable && <ChevronRight size={16} className="m-tl-row__chevron" />}
+      {expandable && <ChevronRight size={13} className="m-tl-row__chevron" />}
     </>
   )
   return (
@@ -418,7 +422,7 @@ function EditRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolSt
   const running = state === 'running'
   const failed = state === 'error'
   const verb = running ? (writing ? 'Creating' : 'Editing') : failed ? (writing ? 'Failed to create' : 'Failed to edit') : writing ? 'Created' : 'Edited'
-  const Icon = writing ? FilePlus : Pencil
+  const Icon = RowEdit
   return (
     <ToolRow
       testId="tool-edit"
@@ -492,7 +496,7 @@ function TodoRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolSt
   return (
     <ToolRow
       testId="tool-todo"
-      icon={<ClipboardList size={18} />}
+      icon={<RowTodo size={18} />}
       label={label}
       detail={todos.length ? `${done} of ${todos.length} done` : undefined}
       animating={running}
@@ -702,18 +706,40 @@ export function SubagentGroup({ items, live, nested }: { items: ChatItem[]; live
 // ---- MCP ----
 
 function McpRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolState; recovered: boolean }) {
+  const mousse = mousseToolOf(tool)
+  const labels = mousse ? mousseToolLabels(mousse, tool.input) : undefined
+  // A web search lists the sites it found, not the text it returned.
+  const sites = mousse === 'web_search' && state !== 'error' ? webSearchSites(tool.output) : []
   const result = outputText(tool.output)
+  if (state === 'interrupted')
+    return (
+      <div className="m-tl-chrome m-tl-row__interrupted" data-testid="tool-mcp">
+        {labels ? `Stopped ${labels.running.charAt(0).toLowerCase()}${labels.running.slice(1)}` : `${mcpDisplayName(tool)} interrupted`}
+      </div>
+    )
+  const label = labels ? (state === 'running' ? labels.running : state === 'error' ? labels.failed : labels.done) : mcpTitle(tool, state)
+  // A Mousse tool names what it works on (a query, a URL, a title), not its arguments' keys.
+  const detail = (mousse ? mousseToolSubject(mousse, tool.input) : undefined) ?? [mousse ? '' : tool.server, mcpArgs(tool.input)].filter(Boolean).join('  ')
   return (
     <ToolRow
       testId="tool-mcp"
-      icon={<Plug size={18} />}
-      label={mcpTitle(tool, state)}
-      detail={[tool.server, mcpArgs(tool.input)].filter(Boolean).join('  ')}
+      icon={mousse ? <MousseToolIcon size={18} /> : <Wrench size={18} />}
+      label={label}
+      detail={detail || undefined}
       animating={state === 'running'}
       failed={state === 'error'}
       recovered={recovered}
     >
-      {result.text ? <QuietOutput tool={tool} /> : undefined}
+      {sites.length ? (
+        <ul className="m-tl-out m-tl-results" aria-label="Sites">
+          {sites.map((site) => (
+            <li key={site.url} className="m-tl-results__item m-tl-site" title={site.url}>
+              <span className="m-tl-site__title">{site.title}</span>
+              <span className="m-tl-site__host">{site.host}</span>
+            </li>
+          ))}
+        </ul>
+      ) : result.text && state !== 'running' ? <QuietOutput tool={tool} /> : undefined}
     </ToolRow>
   )
 }
@@ -836,7 +862,16 @@ export const ToolItem = memo(function ToolItem({ item, live, nested = [] }: Tool
  * tapped (tool-calls-group.tsx). Open, the rows sit in a box capped at about 18rem that scrolls on its own, with soft
  * edges where more rows are; while the turn runs it keeps its newest row in view.
  */
-export function ToolGroup({ title, icon, count, failed = 0, live, children }: { title: string; icon: ReactNode; count: number; failed?: number; live: boolean; children: ReactNode }) {
+export function ToolGroup({ title, summary, icon, count, failed = 0, live, children }: {
+  title: string
+  /** What the calls did, after a thought title: a short dim tag that is never cut (workGroupHeading). */
+  summary?: string
+  icon: ReactNode
+  count: number
+  failed?: number
+  live: boolean
+  children: ReactNode
+}) {
   const [open, setOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
@@ -851,7 +886,14 @@ export function ToolGroup({ title, icon, count, failed = 0, live, children }: { 
       plainIcon
       label={title || 'Tool calls'}
       // Only failures the agent did not get past are named on the group line.
-      badge={failed > 0 ? <span className="m-tl-row__failed">· {failed} failed</span> : undefined}
+      badge={
+        summary || failed > 0 ? (
+          <>
+            {summary && <span className="m-tl-row__summary">· {summary}</span>}
+            {failed > 0 && <span className="m-tl-row__failed">{summary ? ' ' : ''}· {failed} failed</span>}
+          </>
+        ) : undefined
+      }
       open={open}
       onToggle={() => setOpen((value) => !value)}
     >
