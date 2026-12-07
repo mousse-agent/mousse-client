@@ -311,6 +311,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         banner={banner}
         order="recent"
         {...(labelled ? { computerOf } : {})}
+        threadComputerOf={computerOf}
         onThreadOptions={openOptions}
         {...(batch.selection ? { selection: batch.selection } : {})}
         onToggleSelect={batch.toggle}

@@ -567,6 +567,11 @@ export interface SidebarProps {
   banner?: ReactNode
   /** For lists merged from several computers: the computer of a row, by its id. Rows then name their computer. */
   computerOf?(id: string): RowComputer | undefined
+  /**
+   * The computer a thread card names on its third line, even with one computer paired (the native app's row).
+   * Falls back to `computerOf`.
+   */
+  threadComputerOf?(id: string): RowComputer | undefined
   /** `recent` orders the Threads tab by activity, for merged lists. */
   order?: 'desktop' | 'recent'
   /** Opens a thread's options (press and hold, right-click, or the context-menu key on a row). */
@@ -596,7 +601,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
+export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -661,7 +666,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       status={lists.status[thread.id]}
       active={thread.id === selectedId}
       now={now}
-      computer={computerOf?.(thread.id)}
+      computer={(threadComputerOf ?? computerOf)?.(thread.id)}
       {...(selection ? { selected: selection.has(thread.id) } : {})}
       onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
       {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})}
