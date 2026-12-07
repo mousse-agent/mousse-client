@@ -268,9 +268,9 @@ describe('bots on the phone', () => {
     expect(screen.getByText('Mail from the bank always needs me.')).toBeInTheDocument()
   })
 
-  it('lists the bots in the Chats tab and opens a bot’s chat', async () => {
+  it('lists the bots in the Bots tab and opens a bot’s chat', async () => {
     renderApp({ signedIn: true })
-    fireEvent.click(await screen.findByRole('tab', { name: 'Chats' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
     const roster = await screen.findByRole('region', { name: 'Bots' })
     expect(within(roster).getByRole('button', { name: 'Message Pip' })).toBeInTheDocument()
     expect(screen.getAllByLabelText('1 unread').length).toBeGreaterThan(0)
@@ -344,7 +344,7 @@ describe('bots on the phone', () => {
 
   it('makes a new bot and opens its chat', async () => {
     renderApp({ signedIn: true })
-    fireEvent.click(await screen.findByRole('tab', { name: 'Chats' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
     fireEvent.click(await screen.findByRole('button', { name: 'New bot' }))
     // The sheet loads the first time it opens, which can take a while when the whole suite runs.
     const create = await screen.findByRole('button', { name: 'Create bot' }, { timeout: 5000 })

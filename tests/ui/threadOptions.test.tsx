@@ -130,7 +130,7 @@ describe('pressing and holding a thread', () => {
   it('works the same on a thread under a project and in Recent chats', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
-    fireEvent.click(screen.getByRole('tab', { name: 'Projects' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     fireEvent.click(screen.getByRole('button', { name: /^website/ }))
     await hold(screen.getByText('Landing page copy').closest('button')!)
     expect(within(await screen.findByRole('dialog')).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()

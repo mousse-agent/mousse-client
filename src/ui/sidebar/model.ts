@@ -80,7 +80,7 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
 export const TRIAGE_FILTERS = ['all', 'unread', 'input', 'working'] as const
 export type TriageFilter = (typeof TRIAGE_FILTERS)[number]
 
-export const TRIAGE_LABELS: Record<TriageFilter, string> = { all: 'All', unread: 'Unread', input: 'Needs input', working: 'Working' }
+export const TRIAGE_LABELS: Record<TriageFilter, string> = { all: 'All', unread: 'Unread', input: 'Needs you', working: 'Working' }
 
 /** Whether a thread with this run state belongs under the filter. Unread is the desktop's Done: it clears once seen. */
 export function triageMatches(state: RunState | undefined, filter: TriageFilter): boolean {

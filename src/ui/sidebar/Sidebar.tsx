@@ -24,6 +24,7 @@ import {
   MessageSquarePlus,
   Monitor,
   Pin,
+  AlertTriangle,
   ArrowLeftRight,
   Archive,
   ArchiveRestore,
@@ -61,11 +62,11 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
     case 'processing':
       return <Loader2 size={15} className="m-sb-status m-sb-status--running m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label="Agent has a question" />
+      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label="Needs you" />
     case 'completed':
       return <CircleCheck size={15} className="m-sb-status m-sb-status--done" aria-label="Agent finished" />
     case 'failed':
-      return <CircleAlert size={15} className="m-sb-status m-sb-status--error" aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+      return <AlertTriangle size={15} className="m-sb-status m-sb-status--error" aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
     default:
       return null
   }
@@ -81,7 +82,7 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
     case 'completed':
       return <CircleCheck size={15} strokeWidth={1.75} aria-label="Done" />
     case 'failed':
-      return <CircleAlert size={15} strokeWidth={1.75} aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+      return <AlertTriangle size={15} strokeWidth={1.75} aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
     default:
       return null
   }
@@ -314,7 +315,7 @@ function ChatRow({ chat, active, computer, onOpen }: { chat: ListChat; active: b
         <span className="m-chat-row__preview">{computer && <span>{computer.name}{computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-offline" aria-label="Offline" />}{' · '}</span>}{chatPreview(chat)}</span>
       </span>
       {working && <span className="m-chat-working-dot" role="img" aria-label="Working" />}
-      {!working && chat.run?.state === 'failed' && <CircleAlert size={14} className="m-sb-status m-sb-status--error" aria-label="Failed" />}
+      {!working && chat.run?.state === 'failed' && <AlertTriangle size={14} className="m-sb-status m-sb-status--error" aria-label="Failed" />}
     </button>
   )
 }

@@ -30,6 +30,8 @@
   padding-bottom: var(--m-dock-inset);
   background: var(--m-chrome, var(--app-window-bg));
   box-shadow: inset 0 1px 0 var(--ui-line);
+  /* Drawn on its own: the Android WebView has left stale copies of the bar elsewhere on screen. */
+  contain: layout paint;
 }
 /* With the keyboard up (searching) the bar steps away, so results run to the keyboard. */
 html[data-keyboard='open'] .m-dock,
