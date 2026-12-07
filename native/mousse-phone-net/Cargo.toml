@@ -40,5 +40,8 @@ tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 jni = "=0.22.4"
 
 [profile.release]
+# Size-tuned; keep strip = "debuginfo" because uniffi-bindgen reads symbols before llvm-strip runs.
 strip = "debuginfo"
 lto = "thin"
+opt-level = "z"
+codegen-units = 1
