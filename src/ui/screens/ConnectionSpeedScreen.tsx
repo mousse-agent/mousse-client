@@ -135,11 +135,11 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
         subtitle={name}
         leading={onBack && <IconButton label="Back" onClick={onBack}><ChevronLeft size={20} /></IconButton>}
       />
-      <div className="m-speed">
+      <div className="m-conn">
         <section aria-label="Connection">
-          <p className="m-speed__line" data-testid="speed-status">{info ? STATUS_LABEL[info.kind] : 'Loading…'}</p>
-          <p className="m-speed__path" data-testid="speed-path">{lines[0]}</p>
-          {lines.slice(1).map((line) => <p key={line} className="m-speed__line">{line}</p>)}
+          <p className="m-conn__line" data-testid="speed-status">{info ? STATUS_LABEL[info.kind] : 'Loading…'}</p>
+          <p className="m-conn__path" data-testid="speed-path">{lines[0]}</p>
+          {lines.slice(1).map((line) => <p key={line} className="m-conn__line">{line}</p>)}
         </section>
 
         {info?.path !== 'direct' && (
@@ -149,17 +149,17 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
         <section aria-label="Saved reaches">
           <SectionHeading>Saved reaches</SectionHeading>
           {reaches.length ? (
-            <ul className="m-speed__list">
+            <ul className="m-conn__list">
               {reaches.map((r) => (
                 <li key={`${r.kind}:${r.host}`}><strong>{r.kind}</strong><span>{r.host}{r.last ? ' · last used' : ''}</span></li>
               ))}
             </ul>
-          ) : <p className="m-speed__line">None saved yet.</p>}
+          ) : <p className="m-conn__line">None saved yet.</p>}
         </section>
 
         <section aria-label="Speed log">
           <SectionHeading action={<Button variant="ghost" icon={<Copy size={16} />} onClick={() => void onCopy()}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>}>Speed log</SectionHeading>
-          <pre className="m-speed__report" data-testid="speed-report">{report || 'No timings yet.'}</pre>
+          <pre className="m-conn__report" data-testid="speed-report">{report || 'No timings yet.'}</pre>
         </section>
 
         {error && <Notice>{error}</Notice>}

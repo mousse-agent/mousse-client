@@ -151,8 +151,8 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
         description={detail}
         control={
           engine && device.kind === 'computer' ? (
-            <Button onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
-              Speed
+            <Button variant="ghost" onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+              Connection
             </Button>
           ) : undefined
         }
