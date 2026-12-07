@@ -11,6 +11,7 @@ import type {
   ComputerSession,
   ContextUsage,
   ModelSelection,
+  PermissionMode,
   QueuedMessage,
   QueueEditResult,
   SendOptions,
@@ -380,7 +381,15 @@ export class FakeSession implements ComputerSession {
     await sleep(this.opts.latencyMs)
     const thread = this.threads.find((entry) => entry.id === threadId)
     const model = this.models.get(threadId)
-    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}) }
+    const permissionMode = this.permissionModes.get(threadId)
+    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}), ...(permissionMode ? { permissionMode } : {}) }
+  }
+
+  private readonly permissionModes = new Map<string, PermissionMode>()
+
+  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    await sleep(this.opts.latencyMs)
+    this.permissionModes.set(threadId, mode)
   }
 
   async setThreadModel(threadId: string, selection: ModelSelection): Promise<void> {

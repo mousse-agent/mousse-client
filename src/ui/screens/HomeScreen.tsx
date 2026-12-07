@@ -476,6 +476,7 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
   const unseen = lists?.status[threadId]?.state === 'completed'
+  const runStatus = lists?.status[threadId]
   useEffect(() => {
     const menu = session?.threadMenu
     if (!menu || !unseen) return
@@ -538,7 +539,7 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
     )
   } else if (session) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
-    body = <ThreadView session={session} threadId={threadId} computerName={name} header={{ leading: back, title, subtitle, trailing: terminalButton, below: botBanner }} />
+    body = <ThreadView session={session} threadId={threadId} computerName={name} header={{ leading: back, title, subtitle, trailing: terminalButton, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
   } else {
     const failed = link === 'error' || link === 'closed'
     body = (

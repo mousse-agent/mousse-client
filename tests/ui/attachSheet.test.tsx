@@ -20,7 +20,7 @@ beforeEach(() => {
 
 async function openThread() {
   renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
-  await screen.findByRole('button', { name: /^Model: / })
+  await screen.findByRole('button', { name: /^Thread settings: / })
   fireEvent.click(screen.getByRole('button', { name: 'Attach images' }))
   return screen.findByRole('dialog', { name: 'Attach' })
 }

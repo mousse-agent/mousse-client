@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { QueuedMessage } from '../../connection/types'
 import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Image as ImageIcon, Loader2, Pencil, Trash2, X } from './icons'
+import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
 
 /** Send now on the first message a compaction holds: it stops the compaction and sends with the full history. */
@@ -69,7 +69,7 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
  * The thread's queued messages at the end of the conversation, as on the desktop: each one dimmed in the
  * place it will land, with its full text. The line under each bubble (always shown: a phone has no
  * hover) moves it up or down, sends it now, edits it in place or removes it; a long press opens the
- * same actions in a sheet. One quiet "Queued" on the last line speaks for the group.
+ * same actions in a sheet. One quiet clock on the last line speaks for the group.
  */
 export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   const { items, busyIds, hold, editDraft } = queue
@@ -95,9 +95,9 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const skipsCompaction = hold !== null && item.id === firstHeld
         const sendLabel = fixed ? 'Sent into the running reply' : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : 'Send now'
         const label = last && (
-          <span className="m-queued__state" data-held={hold ? '' : undefined}>
-            {hold && <Loader2 size={12} className="m-speech-spin" aria-hidden="true" />}
-            {hold ? 'Queued · after compacting' : 'Queued'}
+          // The state as one icon (rulebook §12): a clock, or a spinner while a compaction holds the queue.
+          <span className="m-queued__state" data-held={hold ? '' : undefined} role="img" aria-label={hold ? 'Queued until compacting ends' : 'Queued'} title={hold ? 'Queued until compacting ends' : 'Queued'}>
+            {hold ? <Loader2 size={14} className="m-speech-spin" aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
           </span>
         )
         return (

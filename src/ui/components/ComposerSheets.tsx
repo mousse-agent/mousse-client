@@ -25,7 +25,7 @@ import { Sheet } from './Sheet'
 /** Providers that cannot plan (the desktop hides Plan for them). */
 export const isPlanless = (providerId: string | undefined) => !!providerId && providerId.toLowerCase().includes('antigravity')
 
-function SheetOption({ selected, onClick, leading, title, detail, trailing, label }: {
+export function SheetOption({ selected, onClick, leading, title, detail, trailing, label }: {
   selected?: boolean
   onClick(): void
   leading?: ReactNode
@@ -271,6 +271,27 @@ export function runSettingsOf(providers: LlmProviderOption[], providerId?: strin
   return { ...(effort ? { level: reasoningLevelLabel(effort) } : {}), fast: !!fast?.active }
 }
 
+/** The selected model's reasoning levels, with Off first, and the one it runs at (the Effort row and the model sheet). */
+export function effortsOf(providers: LlmProviderOption[], providerId?: string, modelId?: string): { levels: string[]; current?: string } {
+  if (!providerId || !modelId) return { levels: [] }
+  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  const efforts = getEffortsForModel(providerId, modelId, models)
+  if (!efforts.length) return { levels: [] }
+  return { levels: ['off', ...efforts.filter((value) => value !== 'off')], current: getCurrentEffort(modelId, models, providerId) }
+}
+
+/** The model id that runs the same model at another reasoning level, keeping its context and speed. */
+export function modelWithEffort(providers: LlmProviderOption[], providerId: string, modelId: string, value: string): string {
+  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === parseThinkingSuffixFromModelId(modelId).baseId)
+  const family = findModelFamily(providerId, models, modelId)
+  const variant = model ? parseModelVariant(model) : undefined
+  const resolved = family && resolveModelVariant(family, { context: variant?.context, speed: variant?.speed, effort: value })
+  return value === 'off'
+    ? `${parseThinkingSuffixFromModelId(resolved?.id ?? modelId).baseId}:off`
+    : resolved?.id ?? applyEffortToModelId(modelId, value)
+}
+
 /**
  * The desktop model picker's run settings at phone size, under the model list: the selected model's
  * reasoning levels, then its speed toggle on the left and the thread's permission mode on the right.
@@ -294,12 +315,7 @@ function RunSettings({ providers, providerId, modelId, permission, onSelect, onC
   const select = (id: string) => { onClose(); if (providerId) onSelect(providerId, id) }
   const selectEffort = (value: string) => {
     if (!providerId || !modelId || value === effort) { onClose(); return }
-    const family = findModelFamily(providerId, models, modelId)
-    const variant = model ? parseModelVariant(model) : undefined
-    const resolved = family && resolveModelVariant(family, { context: variant?.context, speed: variant?.speed, effort: value })
-    select(value === 'off'
-      ? `${parseThinkingSuffixFromModelId(resolved?.id ?? modelId).baseId}:off`
-      : resolved?.id ?? applyEffortToModelId(modelId, value))
+    select(modelWithEffort(providers, providerId, modelId, value))
   }
   const permissionMeta = permission ? PERMISSION_META[permission.mode] : undefined
   return (
