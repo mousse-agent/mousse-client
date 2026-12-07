@@ -297,6 +297,33 @@ export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'wa
   return { kind: 'free', text: 'free' }
 }
 
+/** Whether the phone can reach the computer the bot runs on, for the chat header's status icon. */
+export type BotHeaderLink = 'open' | 'connecting' | 'lost'
+
+export type BotHeaderStatusKind = 'free' | 'busy' | 'typing' | 'needs' | 'paused' | 'offline' | 'connecting' | 'disconnected'
+
+/**
+ * The small status icon beside a bot's name in its chat header, and the words read out and shown
+ * as its tooltip. The computer's link comes first: a bot on an unreachable computer is never "free".
+ */
+export function botHeaderStatus(
+  bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'work' | 'threads' | 'watchers'> | undefined,
+  chat: { typing: boolean; offline: boolean },
+  link: BotHeaderLink = 'open',
+): { kind: BotHeaderStatusKind; label: string } | undefined {
+  if (link === 'lost') return { kind: 'disconnected', label: 'Computer offline' }
+  if (link === 'connecting') return { kind: 'connecting', label: 'Connecting…' }
+  if (!bot) return undefined
+  if (bot.state === 'paused') return { kind: 'paused', label: 'Paused' }
+  if (bot.needsOwner || bot.state === 'needs_you' || bot.state === 'stuck') return { kind: 'needs', label: bot.stateText || 'Needs you' }
+  const presence = presenceOf(bot, chat)
+  if (presence.kind === 'offline') return { kind: 'offline', label: 'Waiting for internet' }
+  if (presence.kind === 'typing') return { kind: 'typing', label: 'Typing…' }
+  if (presence.kind === 'busy') return { kind: 'busy', label: `Busy: ${presence.text}` }
+  if (bot.state === 'working') return { kind: 'busy', label: bot.stateText ? `Busy: ${bot.stateText}` : 'Busy' }
+  return { kind: 'free', label: presence.text === 'free' ? 'Free' : `Free: ${presence.text}` }
+}
+
 export type BotRowTone = 'working' | 'needs' | 'idle'
 
 /**
