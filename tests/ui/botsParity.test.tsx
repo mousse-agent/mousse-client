@@ -302,7 +302,7 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
       />,
     )
     expect(screen.getByText('No bots shared with this phone')).toBeInTheDocument()
-    expect(screen.getByText(/turned on in that bot’s About → Devices\. Or make a new bot from here\./)).toBeInTheDocument()
+    expect(screen.getByText(/allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices\. Or make a new bot from here\./)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New bot' })).toBeInTheDocument()
     expect(document.querySelector('.bot-mascot')).not.toBeNull()
   })
@@ -319,8 +319,25 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
       />,
     )
     expect(screen.getByText('No bots shared with this phone')).toBeInTheDocument()
-    expect(screen.getByText('A bot on your computer shows here once this phone is turned on in that bot’s About → Devices.')).toBeInTheDocument()
+    expect(screen.getByText('A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New bot' })).toBeNull()
+  })
+
+  it('does not say no bots are shared while the lists are polled, which carry no bots', () => {
+    render(
+      <Sidebar
+        lists={EMPTY_LISTS}
+        tab="chats"
+        order="recent"
+        onOpenThread={vi.fn()}
+        onOpenChat={vi.fn()}
+        onOpenBot={vi.fn()}
+        botsUnknown
+      />,
+    )
+    expect(screen.getByText('Bots aren’t listed right now')).toBeInTheDocument()
+    expect(screen.getByText('Your bots show here once the computer sends its live lists again.')).toBeInTheDocument()
+    expect(screen.queryByText('No bots shared with this phone')).toBeNull()
   })
 
   it('lists bots as rows with sleeping idle faces, active tint, unread dot, and foldable sections', () => {

@@ -140,6 +140,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     [enrolled, views],
   )
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
+  // Polled lists carry no bots: while every computer's lists are polled, an empty Bots section can't say none are shared.
+  const botsUnknown = sources.length > 0 && sources.every((source) => views.get(source.nodeId)?.listsState === 'polling')
   const labelled = enrolled.length > 1
   const computerOf = useCallback((key: string): RowComputer | undefined => {
     const nodeId = splitKey(key)?.nodeId
@@ -254,7 +256,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
           )
         }
         if (view.listsState === 'polling') {
-          return <div key={computer.nodeId} className="m-sb-banner" role="status"><span>{`Mousse on ${computer.name} is older: lists refresh every few seconds instead of instantly.`}</span></div>
+          return <div key={computer.nodeId} className="m-sb-banner" role="status"><span>{`${computer.name} isn’t sending live lists: they refresh every few seconds, without bots.`}</span></div>
         }
         return null
       })}
@@ -285,6 +287,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         onBotOptions={(bot) => setBotOptionsKey(bot.id)}
         onNewBot={() => setNewBotOpen(true)}
         canMakeBots={!!createComputer}
+        botsUnknown={botsUnknown}
         {...(selectedBot ? { selectedBotId: mergedKey(selectedBot.nodeId, selectedBot.botId) } : {})}
         banner={banner}
         order="recent"
