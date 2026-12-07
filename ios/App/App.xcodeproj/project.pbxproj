@@ -11,6 +11,9 @@
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
 		A1D5EC010000000000000004 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000003 /* MainViewController.swift */; };
+		A1D5EC010000000000000006 /* MousseNetPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000005 /* MousseNetPlugin.swift */; };
+		A1D5EC010000000000000008 /* MousseNetKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000007 /* MousseNetKeys.swift */; };
+		A1D5EC01000000000000000A /* MousseNetLanBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */; };
 		A1D5EC010000000000000002 /* MousseSpeechPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000001 /* MousseSpeechPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
@@ -25,6 +28,9 @@
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000003 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
+		A1D5EC010000000000000005 /* MousseNetPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetPlugin.swift; sourceTree = "<group>"; };
+		A1D5EC010000000000000007 /* MousseNetKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetKeys.swift; sourceTree = "<group>"; };
+		A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetLanBrowser.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000001 /* MousseSpeechPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseSpeechPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -81,6 +87,9 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				A1D5EC010000000000000003 /* MainViewController.swift */,
 				A1D5EC010000000000000001 /* MousseSpeechPlugin.swift */,
+				A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */,
+				A1D5EC010000000000000007 /* MousseNetKeys.swift */,
+				A1D5EC010000000000000005 /* MousseNetPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -218,6 +227,9 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				A1D5EC010000000000000004 /* MainViewController.swift in Sources */,
 				A1D5EC010000000000000002 /* MousseSpeechPlugin.swift in Sources */,
+				A1D5EC01000000000000000A /* MousseNetLanBrowser.swift in Sources */,
+				A1D5EC010000000000000008 /* MousseNetKeys.swift in Sources */,
+				A1D5EC010000000000000006 /* MousseNetPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -291,7 +303,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -342,7 +354,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-Owholemodule";
@@ -358,7 +370,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
@@ -378,7 +390,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ryspa.mousse.client;

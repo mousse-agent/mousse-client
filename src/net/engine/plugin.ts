@@ -1,0 +1,37 @@
+// The native MousseNet Capacitor plugin: the control plane of the embedded mousse-net engine
+// (lifecycle, pairing, computers, connection status, diagnostics). App traffic never goes through
+// it; it rides the loopback byte path the plugin's start() returns. Android and iOS ship the plugin;
+// the web has none, and there nativeMousseNet() returns undefined.
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import type { MousseNetPluginInterface } from './contract'
+
+export type {
+  BytePathEndpoint,
+  EngineComputerStatus,
+  EngineComputerStatusKind,
+  EngineComputersChangedEvent,
+  EngineConnectionInfo,
+  EngineConnectionPath,
+  EngineDirectKind,
+  EnginePathChange,
+  EnginePerfSpan,
+  EngineReach,
+  MousseNetListenerHandle,
+  MousseNetPluginInterface,
+  PairingInputKind,
+  PairingPhase,
+  PairingUpdateEvent,
+  ParsedPairingInput,
+} from './contract'
+
+const MousseNet = registerPlugin<MousseNetPluginInterface>('MousseNet')
+
+/** Whether this build has the native engine plugin (native platforms only). */
+export function isMousseNetAvailable(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('MousseNet')
+}
+
+/** The native engine plugin, or undefined where there is none (the web). */
+export function nativeMousseNet(): MousseNetPluginInterface | undefined {
+  return isMousseNetAvailable() ? MousseNet : undefined
+}

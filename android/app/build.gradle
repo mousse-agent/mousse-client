@@ -1,4 +1,10 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+// The Rust engine (native/mousse-phone-net) is built into these folders by its own build step.
+// Without them the app still builds: the engine sources are left out and MousseNet answers "unavailable".
+def mousseNetBindings = file("$buildDir/rust/kotlin")
+def mousseNetBuilt = mousseNetBindings.isDirectory()
 
 android {
     namespace "com.ryspa.mousse.client"
@@ -10,6 +16,10 @@ android {
         // Release builds set these from the release version (see .github/workflows/release.yml).
         versionCode((System.getenv("MOUSSE_VERSION_CODE") ?: "1").toInteger())
         versionName(System.getenv("MOUSSE_VERSION_NAME") ?: "1.0")
+        // mousse-net ships arm64 devices and x86_64 emulators (docs/mousse-net-bridge-contract.md).
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -25,6 +35,24 @@ android {
                 storePassword System.getenv("MOUSSE_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("MOUSSE_KEY_ALIAS")
                 keyPassword System.getenv("MOUSSE_KEY_PASSWORD")
+            }
+        }
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs += "$buildDir/rust/jniLibs"
+            if (mousseNetBuilt) {
+                java.srcDirs += ['src/mousseNet/kotlin', mousseNetBindings]
             }
         }
     }
@@ -51,6 +79,11 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:$kotlinxCoroutinesVersion"
+    // UniFFI bindings call into the Rust library through JNA.
+    implementation "net.java.dev.jna:jna:$jnaVersion@aar"
+    // Android half of rustls-platform-verifier, which the engine uses to check TLS certificates.
+    implementation "org.rustls:rustls-platform-verifier:$rustlsPlatformVerifierVersion"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
