@@ -944,12 +944,15 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   height: 26px;
   padding: 0 12px;
   line-height: 24px;
-  text-align: center;
+  display: flex; align-items: center; justify-content: center; gap: 3px;
   border-radius: 999px;
   font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: var(--text-primary);
 }
+.bot-header__name-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The dropdown arrow after the name: tapping the name opens About. It takes the pill's end padding
+   down so the name stays centred between the status icon and the arrow. */
+.bot-header__chevron { flex: none; color: var(--text-secondary); opacity: 0.85; margin-right: -2px; }
 .bot-header__plate[data-status] .bot-header__name { padding-left: 27px; }
 /* The status icon sits on the name pill's start, centred on its 26px height. */
 .bot-header__status {

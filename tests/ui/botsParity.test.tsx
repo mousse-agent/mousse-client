@@ -468,6 +468,16 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Pip: Computer offline')
     expect(container.querySelector('.bot-header__status')).toHaveAttribute('data-kind', 'disconnected')
   })
+
+  it('shows a dropdown arrow after the name only when tapping the name opens About', () => {
+    const idle = stubBot({ state: 'idle' })
+    const { container, rerender } = render(<BotHeader bot={idle} name="Pip" link="open" onAbout={vi.fn()} />)
+    const about = screen.getByRole('button', { name: 'About Pip' })
+    expect(about.querySelector('.bot-header__name .bot-header__chevron')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByRole('heading', { name: 'Pip' })).toBeInTheDocument()
+    rerender(<BotHeader bot={idle} name="Pip" link="open" />)
+    expect(container.querySelector('.bot-header__chevron')).toBeNull()
+  })
 })
 
 describe('held action cards (#1390, #1556, #1545), quick replies, cards and steps', () => {

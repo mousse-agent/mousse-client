@@ -1,10 +1,11 @@
 // The top of a bot's chat: the bot's own face in a glass circle with its activity sticker, its name
 // in a pill under it with a small status icon at the pill's start (tapping it opens work/threads
-// when active), and Back and Menu as round glass buttons at the sides. The checklist pill floats
-// above the composer (BotChat.tsx) so the header stays symmetrical around the bot.
+// when active) and a small dropdown arrow after the name when tapping it opens About, and Back and
+// Menu as round glass buttons at the sides. The checklist pill floats above the composer
+// (BotChat.tsx) so the header stays symmetrical around the bot.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ListBot } from '../../connection/bots'
-import { CircleAlert, Loader2, Plug, WifiOff, type IconComponent } from '../components/icons'
+import { ChevronDown, CircleAlert, Loader2, Plug, WifiOff, type IconComponent } from '../components/icons'
 import { BotBoundary } from './BotBoundary'
 import { BotActivitySticker } from './BotPresenceSheet'
 import { botChatActivity, botHeaderStatus, launchedGroups, type BotHeaderLink, type BotHeaderStatusKind } from './botChatShape'
@@ -144,7 +145,10 @@ export function BotHeader({
               )}
               {bot && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
             </span>
-            <h1 className="bot-header__name">{name}</h1>
+            <h1 className="bot-header__name">
+              <span className="bot-header__name-text">{name}</span>
+              {onAbout && <ChevronDown className="bot-header__chevron" size={12} strokeWidth={2.4} aria-hidden />}
+            </h1>
           </button>
           {status && (
             <BotHeaderStatus
