@@ -18,6 +18,7 @@ import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
 import { ThreadOptionsHost } from '../sidebar/ThreadOptionsHost'
+import { useThreadBatch } from '../sidebar/ThreadBatch'
 import type { ThreadOptionsResult } from '../sidebar/ThreadOptionsSheet'
 import { BotHeader } from '../bots/BotHeader'
 import { BotBoundary } from '../bots/BotBoundary'
@@ -85,7 +86,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const [optionsKey, setOptionsKey] = useState<string>()
   const [optionsNotice, setOptionsNotice] = useState<{ text: string; error?: boolean; undo?: () => void }>()
   const optionsResult = useCallback((result: ThreadOptionsResult | { error: string }) => {
-    setOptionsNotice('error' in result ? { text: result.error, error: true } : { text: result.message, ...(result.undo ? { undo: result.undo } : {}) })
+    setOptionsNotice('error' in result ? { text: result.error, error: true } : { text: result.message, ...(result.failed ? { error: true } : {}), ...(result.undo ? { undo: result.undo } : {}) })
   }, [])
   const closeOptions = useCallback(() => setOptionsKey(undefined), [])
   const openOptions = useCallback((thread: ListThread) => { setOptionsNotice(undefined); setOptionsKey(thread.id) }, [])
@@ -136,12 +137,15 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     return { name: computer.name, offline: isOffline(computer, views.get(computer.nodeId)) }
   }, [byNode, views])
 
+  const batch = useThreadBatch({ lists, views, computerOf, onResult: optionsResult })
+  const stopSelecting = batch.stop
   const changeTab = useCallback((next: SidebarTab) => {
+    stopSelecting()
     setTab(next)
     saveTab(next)
     setNotice(undefined)
     setOptionsNotice(undefined)
-  }, [])
+  }, [stopSelecting])
 
   const open = selected ?? selectedBot
   const show = useCallback((nodeId: string, threadId: string) => {
@@ -255,6 +259,10 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         order="recent"
         {...(labelled ? { computerOf } : {})}
         onThreadOptions={openOptions}
+        {...(batch.selection ? { selection: batch.selection } : {})}
+        onToggleSelect={batch.toggle}
+        onStartSelect={batch.start}
+        onSwipeArchive={batch.archiveThread}
       />
       </ErrorBoundary>
     )
@@ -304,7 +312,19 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
     : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} labelled={labelled} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
-    <ThreadOptionsHost threadKey={optionsKey} views={views} computerOf={computerOf} showComputer={labelled} onResult={optionsResult} onClose={closeOptions} />
+    <>
+      <ThreadOptionsHost
+        threadKey={optionsKey}
+        views={views}
+        computerOf={computerOf}
+        showComputer={labelled}
+        onResult={optionsResult}
+        onClose={closeOptions}
+        onArchive={batch.archiveThread}
+        {...(tab === 'threads' ? { onSelect: (thread: ListThread) => { closeOptions(); batch.start(); batch.toggle(thread) } } : {})}
+      />
+      {batch.confirm}
+    </>
   )
   const botOptions = botOptionsKey ? (() => {
     const key = splitKey(botOptionsKey)
@@ -335,7 +355,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const home = (
     <div className="m-home" data-dock={lists ? '' : undefined}>
       <div className="m-scroll m-home__scroll"><div className="m-content">{list}</div></div>
-      {lists && <HomeDock tab={tab} onTab={changeTab} action={actions[tab]} />}
+      {lists && (batch.bar ?? <HomeDock tab={tab} onTab={changeTab} action={actions[tab]} />)}
     </div>
   )
 
@@ -393,6 +413,16 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
+  const unseen = lists?.status[threadId]?.state === 'completed'
+  useEffect(() => {
+    const menu = session?.threadMenu
+    if (!menu || !unseen) return
+    let live = true
+    void menu.support().then((support) => {
+      if (live && support.markSeen) void menu.markSeen(threadId).catch(() => undefined)
+    })
+    return () => { live = false }
+  }, [session, threadId, unseen])
   const chat = lists?.chats.find((entry) => entry.threadId === threadId)
   const thread = lists?.threads.find((entry) => entry.id === threadId)
   const title = chat?.name ?? thread?.title ?? 'Thread'
@@ -529,6 +559,7 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
       )}>
         <Suspense fallback={<div className="m-scroll"><div className="m-content"><div className="m-loading"><Spinner label="Loading" /></div></div></div>}>
           <BotChat
+            key={`${nodeId}/${bot.id}`}
             bot={bot}
             allBots={lists?.bots ?? []}
             bots={botsApi}

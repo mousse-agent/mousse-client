@@ -36,6 +36,8 @@ function openErrorMessage(cause: unknown): string {
     return 'The computer could not read it. Updating Mousse on the computer may fix this.'
   return errorMessage(cause)
 }
+/** Why a card does not send an answer again: the first may have reached the computer. */
+const ANSWER_NOT_RESENT = 'The answer may already have reached the computer, so it is not sent again from here. Check it or answer on the computer.'
 const WORKING_PHASES = new Set(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
 
 /** An older computer refuses the answer methods; say where to answer instead. */
@@ -68,6 +70,9 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   /** Number of items present when the last message was sent. */
   const baseline = useRef<number | null>(null)
   const alive = useRef(true)
+  /** Questions the computer is waiting on now, and those this phone already sent an answer to. */
+  const waiting = useRef<ThreadDisplayState['questions']>([])
+  const answeredHere = useRef(new Set<string>())
 
   const askActive = useCallback((delay: number) => {
     if (!session) return
@@ -87,11 +92,12 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setError(undefined)
     setOpenError(undefined)
     setItems([])
+    waiting.current = []
     setDisplay(NO_DISPLAY)
     session.openThread(threadId, (next, state) => {
       if (cancelled) return
       setItems(next)
-      if (state) setDisplay(state)
+      if (state) { waiting.current = state.questions; setDisplay(state) }
       setLoading(false)
       // The optimistic flag ends once the computer answers with anything.
       if (baseline.current !== null && next.slice(baseline.current).some((item) => item.role !== 'user')) {
@@ -156,10 +162,22 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const answer = useCallback(async (requestId: string, answers: QuestionAnswers) => {
     if (!session?.answerQuestions) return
     setError(undefined)
+    // Like the phone apps: never answer a request the computer no longer waits on, nor one answered from here.
+    if (!waiting.current.some((entry) => entry.requestId === requestId)) {
+      setError('These questions were already answered or expired.')
+      return
+    }
+    if (answeredHere.current.has(requestId)) {
+      setError(ANSWER_NOT_RESENT)
+      return
+    }
+    answeredHere.current.add(requestId)
     try {
       if (!(await session.answerQuestions(threadId, requestId, answers))) setError('These questions were already answered or expired.')
     } catch (cause) {
-      setError(questionError(cause))
+      // It may have reached the computer, so this card never sends it again (a second answer could act twice).
+      const message = questionError(cause)
+      setError(message.includes('Answer on the computer') ? message : `${message} ${ANSWER_NOT_RESENT}`)
     }
   }, [session, threadId])
   const dismiss = useCallback(async (requestId: string) => {

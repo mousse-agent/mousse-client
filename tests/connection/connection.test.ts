@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { botChatCache, type CachedBotChat } from '../../src/connection/botChatCache'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMousseConnection, type ConnectionDeps } from '../../src/connection'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
@@ -741,6 +742,33 @@ describe('real connection', () => {
     await connection.signOut()
     await threadCache.settle()
     expect([...backend.index.values()].map((row) => row.accountId)).toEqual(['acct_other'])
+  })
+
+  it('finishes sign-out once saved bot chats are gone', async () => {
+    const backend = memoryThreadCacheBackend()
+    const chats = botChatCache(backend)
+    const { w, connection } = await enrolled(() => undefined, { botChatCache: chats })
+    const chat = { messages: [{ seq: 1, id: 'm1', at: '2026-01-01T00:00:00.000Z' }], hasMore: false, savedAt: 1 } as unknown as CachedBotChat
+    chats.scope('acct_1', w.computer.node).write('bot1', chat)
+    chats.scope('acct_other', w.computer.node).write('bot1', chat)
+    await chats.settle()
+    const purge = vi.spyOn(chats, 'clearAccount')
+    await connection.signOut()
+    expect([...backend.index.values()].map((row) => row.accountId)).toEqual(['acct_other'])
+    // Purged once, by the account change: a later sign-in's saves are never purged by a slow sign-out.
+    expect(purge).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets saved bot chats of a computer the inventory lists as revoked, with no session open', async () => {
+    const chats = botChatCache(memoryThreadCacheBackend())
+    const { w, connection } = await enrolled(() => undefined, { botChatCache: chats })
+    const chat = { messages: [{ seq: 1, id: 'm1', at: '2026-01-01T00:00:00.000Z' }], hasMore: false, savedAt: 1 } as unknown as CachedBotChat
+    chats.scope('acct_1', 'nod_gone').write('bot1', chat)
+    chats.scope('acct_1', w.computer.node).write('bot1', chat)
+    await connection.listComputers()
+    await chats.settle()
+    expect(await chats.scope('acct_1', 'nod_gone').read('bot1')).toBeUndefined()
+    expect(await chats.scope('acct_1', w.computer.node).read('bot1')).toBeDefined()
   })
 
   it('forgets relay credentials but keeps enrollments on sign-out', async () => {

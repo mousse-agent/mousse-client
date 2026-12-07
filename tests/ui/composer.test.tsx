@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 
 beforeEach(() => installMatchMedia())
 
@@ -50,6 +50,81 @@ describe('composer controls', () => {
     fireEvent.click(within(levels).getByRole('radio', { name: 'Extra high' }))
     expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 Extra high' })).toBeInTheDocument()
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toBe('gpt-5.5:xhigh'))
+  })
+
+  it('reads the models and the thread again when the model sheet opens, and takes no pick until they are in', async () => {
+    const { session } = await open()
+    const options = vi.spyOn(session(), 'composerOptions')
+    let release: () => void = () => undefined
+    const read = session().getThread.bind(session())
+    vi.spyOn(session(), 'getThread').mockImplementation((id) => new Promise((resolve) => { release = () => resolve(read(id)) }))
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
+    expect(options).toHaveBeenCalled()
+    expect(row).toBeDisabled()
+    // A tap that gets through anyway is checked again when it is sent, and changes nothing.
+    fireEvent.click(row)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByRole('button', { name: /^Model: Opus 4.8/ })).toBeInTheDocument()
+    expect((await read('t-voices')).model).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    release()
+    await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
+  })
+
+  it('keeps the newest sheet read when an older one ends later', async () => {
+    const { session } = await open()
+    const read = session().getThread.bind(session())
+    const held: Array<() => void> = []
+    vi.spyOn(session(), 'getThread').mockImplementation((id) => {
+      // Read now, answered later: what the thread was when this read began.
+      const answer = read(id)
+      return new Promise((resolve) => held.push(() => resolve(answer)))
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    await waitFor(() => expect(held).toHaveLength(1))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    await waitFor(() => expect(held).toHaveLength(2))
+    held[1]()
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    held[0]()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+  })
+
+  it('keeps the sheet waiting for its own read, even when an earlier read of the thread ends later', async () => {
+    const original = FakeSession.prototype.getThread
+    const held: Array<() => void> = []
+    const spy = vi.spyOn(FakeSession.prototype, 'getThread').mockImplementation(function (this: FakeSession, id: string) {
+      return new Promise((resolve) => held.push(() => resolve(original.call(this, id))))
+    })
+    try {
+      renderApp({ signedIn: true, routes: thread('t-voices') })
+      // The models are in before the thread: the sheet opens and starts its own read.
+      fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+      await waitFor(() => expect(held).toHaveLength(2))
+      held[0]()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const row = () => within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
+      expect(row()).toBeDisabled()
+      held[1]()
+      await waitFor(() => expect(row()).toBeEnabled())
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps the thread read when the model list cannot be read again', async () => {
+    const { session } = await open()
+    // Another device picks a model; then the computer's model list fails to load.
+    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    vi.spyOn(session(), 'composerOptions').mockRejectedValue(new Error('offline'))
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
   })
 
   it('offers Fast and long-context variants, shows the permission mode, and filters by search and favorites', async () => {

@@ -1231,3 +1231,5 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
 .m-error-boundary { display: flex; flex-direction: column; gap: 10px; margin: 16px; padding: 14px 16px; border-radius: 14px; background: color-mix(in srgb, var(--text-secondary) 8%, transparent); color: var(--text-primary); font-size: 14px; }
 .m-error-boundary code { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; white-space: pre-wrap; }
 .m-error-boundary__actions { display: flex; gap: 8px; }
+.m-sheet__fieldset { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
+.m-sheet__fieldset:disabled > * { opacity: 0.6; }
