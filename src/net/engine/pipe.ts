@@ -1,0 +1,582 @@
+// The loopback binary WebSocket between the native `mousse-net` transport and this app (data plane). One socket
+// multiplexes every engine stream of every paired computer; see `docs/mousse-net-bridge-contract.md` for the frames.
+import { NetError } from '../errors'
+import {
+  PIPE_CONN_STATE,
+  PIPE_OP,
+  PIPE_PATH_KIND,
+  PIPE_PRIORITY,
+  PIPE_PROTOCOL_VERSION,
+  type BytePathEndpoint,
+  type EngineConnection,
+  type EngineLabel,
+  type EngineStream,
+  type PipeConnState,
+  type PipePathKind,
+  type PipePriority,
+} from './contract'
+
+export type PipeFrame =
+  | { op: typeof PIPE_OP.OPEN_STREAM; streamId: number; priority: PipePriority; peer: string; label: string }
+  | { op: typeof PIPE_OP.STREAM_DATA; streamId: number; data: Uint8Array }
+  | { op: typeof PIPE_OP.STREAM_FIN; streamId: number }
+  | { op: typeof PIPE_OP.STREAM_RESET; streamId: number; reason: string }
+  | { op: typeof PIPE_OP.STREAM_OPENED; streamId: number; ok: boolean; error: string }
+  | { op: typeof PIPE_OP.CONN_STATE; state: PipeConnState; path: PipePathKind; peer: string; connId: string }
+  | { op: typeof PIPE_OP.PING; seq: bigint }
+  | { op: typeof PIPE_OP.PONG; seq: bigint }
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true })
+
+class Writer {
+  private readonly chunks: number[] = []
+  private readonly blobs: Array<[number, Uint8Array]> = []
+  private length = 0
+  u8(value: number): this {
+    this.chunks.push(value & 0xff)
+    this.length += 1
+    return this
+  }
+  u16(value: number): this {
+    if (value > 0xffff) throw new NetError('too_large')
+    return this.u8(value >>> 8).u8(value)
+  }
+  u32(value: number): this {
+    return this.u8(value >>> 24).u8(value >>> 16).u8(value >>> 8).u8(value)
+  }
+  u64(value: bigint): this {
+    for (let shift = 56n; shift >= 0n; shift -= 8n) this.u8(Number((value >> shift) & 0xffn))
+    return this
+  }
+  str16(value: string): this {
+    const bytes = encoder.encode(value)
+    this.u16(bytes.byteLength)
+    return this.raw(bytes)
+  }
+  raw(bytes: Uint8Array): this {
+    this.blobs.push([this.chunks.length, bytes])
+    this.length += bytes.byteLength
+    return this
+  }
+  done(): Uint8Array {
+    const out = new Uint8Array(this.length)
+    let at = 0
+    let blob = 0
+    for (let index = 0; index <= this.chunks.length; index++) {
+      while (blob < this.blobs.length && this.blobs[blob]![0] === index) {
+        const bytes = this.blobs[blob++]![1]
+        out.set(bytes, at)
+        at += bytes.byteLength
+      }
+      if (index < this.chunks.length) out[at++] = this.chunks[index]!
+    }
+    return out
+  }
+}
+
+class Reader {
+  private at = 0
+  private readonly view: DataView
+  constructor(private readonly bytes: Uint8Array) {
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  }
+  private need(count: number): void {
+    if (this.at + count > this.bytes.byteLength) throw new NetError('bad_request', 'Truncated pipe frame.')
+  }
+  u8(): number {
+    this.need(1)
+    return this.view.getUint8(this.at++)
+  }
+  u16(): number {
+    this.need(2)
+    const value = this.view.getUint16(this.at, false)
+    this.at += 2
+    return value
+  }
+  u32(): number {
+    this.need(4)
+    const value = this.view.getUint32(this.at, false)
+    this.at += 4
+    return value
+  }
+  u64(): bigint {
+    this.need(8)
+    const value = this.view.getBigUint64(this.at, false)
+    this.at += 8
+    return value
+  }
+  str16(): string {
+    const length = this.u16()
+    this.need(length)
+    const value = decoder.decode(this.bytes.subarray(this.at, this.at + length))
+    this.at += length
+    return value
+  }
+  rest(): Uint8Array {
+    const value = this.bytes.slice(this.at)
+    this.at = this.bytes.byteLength
+    return value
+  }
+  end(): void {
+    if (this.at !== this.bytes.byteLength) throw new NetError('bad_request', 'Trailing bytes in pipe frame.')
+  }
+}
+
+export function encodePipeFrame(frame: PipeFrame): Uint8Array {
+  const w = new Writer().u8(PIPE_PROTOCOL_VERSION).u8(frame.op)
+  switch (frame.op) {
+    case PIPE_OP.OPEN_STREAM:
+      return w.u32(frame.streamId).u8(frame.priority).str16(frame.peer).str16(frame.label).done()
+    case PIPE_OP.STREAM_DATA:
+      return w.u32(frame.streamId).raw(frame.data).done()
+    case PIPE_OP.STREAM_FIN:
+      return w.u32(frame.streamId).done()
+    case PIPE_OP.STREAM_RESET:
+      return w.u32(frame.streamId).str16(frame.reason).done()
+    case PIPE_OP.STREAM_OPENED:
+      return w.u32(frame.streamId).u8(frame.ok ? 1 : 0).str16(frame.error).done()
+    case PIPE_OP.CONN_STATE:
+      return w.u8(frame.state).u8(frame.path).str16(frame.peer).str16(frame.connId).done()
+    case PIPE_OP.PING:
+    case PIPE_OP.PONG:
+      return w.u64(frame.seq).done()
+  }
+}
+
+export function decodePipeFrame(bytes: Uint8Array): PipeFrame {
+  const r = new Reader(bytes)
+  if (r.u8() !== PIPE_PROTOCOL_VERSION) throw new NetError('incompatible_peer', 'Unknown pipe frame version.')
+  const op = r.u8()
+  let frame: PipeFrame
+  switch (op) {
+    case PIPE_OP.OPEN_STREAM: {
+      const streamId = r.u32()
+      const priority = r.u8()
+      if (priority !== PIPE_PRIORITY.INTERACTIVE && priority !== PIPE_PRIORITY.BULK) throw new NetError('bad_request')
+      frame = { op, streamId, priority, peer: r.str16(), label: r.str16() }
+      break
+    }
+    case PIPE_OP.STREAM_DATA:
+      return { op, streamId: r.u32(), data: r.rest() }
+    case PIPE_OP.STREAM_FIN:
+      frame = { op, streamId: r.u32() }
+      break
+    case PIPE_OP.STREAM_RESET:
+      frame = { op, streamId: r.u32(), reason: r.str16() }
+      break
+    case PIPE_OP.STREAM_OPENED:
+      frame = { op, streamId: r.u32(), ok: r.u8() === 1, error: r.str16() }
+      break
+    case PIPE_OP.CONN_STATE: {
+      const state = r.u8()
+      const path = r.u8()
+      if (state > PIPE_CONN_STATE.REMOVED || path > PIPE_PATH_KIND.RELAY) throw new NetError('bad_request')
+      frame = { op, state: state as PipeConnState, path: path as PipePathKind, peer: r.str16(), connId: r.str16() }
+      break
+    }
+    case PIPE_OP.PING:
+    case PIPE_OP.PONG:
+      frame = { op, seq: r.u64() }
+      break
+    default:
+      throw new NetError('bad_request', `Unknown pipe op ${op}.`)
+  }
+  r.end()
+  return frame
+}
+
+/** The part of a WebSocket the pipe uses, so tests can inject one. */
+export interface PipeSocket {
+  binaryType: string
+  readonly readyState: number
+  send(data: Uint8Array): void
+  close(code?: number, reason?: string): void
+  onopen: ((event: unknown) => void) | null
+  onmessage: ((event: { data: unknown }) => void) | null
+  onclose: ((event: { code?: number; reason?: string }) => void) | null
+  onerror: ((event: unknown) => void) | null
+}
+
+export type PipeSocketFactory = (url: string) => PipeSocket
+
+export interface ConnStateEvent {
+  peer: string
+  connId: string
+  state: PipeConnState
+  path: PipePathKind
+}
+
+export interface LoopbackPipeOptions {
+  webSocketFactory?: PipeSocketFactory
+}
+
+const WS_OPEN = 1
+
+/**
+ * The data-plane client: one loopback socket carrying every stream. `connection(peer)` hands out the current
+ * connection of a paired computer; a path switch (new `connId`) closes the old one and makes a new one.
+ */
+export class LoopbackPipeClient {
+  private socket?: PipeSocket
+  private readonly streams = new Map<number, PipeStream>()
+  private readonly connections = new Map<string, PipeConnection>()
+  private readonly states = new Map<string, ConnStateEvent>()
+  private readonly stateListeners = new Set<(event: ConnStateEvent) => void>()
+  private readonly closeListeners = new Set<(reason: string) => void>()
+  private readonly pings = new Map<bigint, () => void>()
+  private nextStream = 1
+  private nextPing = 1n
+  private closed = false
+
+  constructor(
+    private readonly endpoint: BytePathEndpoint,
+    private readonly options: LoopbackPipeOptions = {},
+  ) {}
+
+  /** Opens the loopback socket; resolves once it is open. */
+  connect(): Promise<void> {
+    if (this.socket) return Promise.reject(new NetError('conflict', 'Already connected.'))
+    const factory = this.options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as PipeSocket)
+    const separator = this.endpoint.url.includes('?') ? '&' : '?'
+    const socket = factory(`${this.endpoint.url}${separator}t=${encodeURIComponent(this.endpoint.token)}`)
+    socket.binaryType = 'arraybuffer'
+    this.socket = socket
+    return new Promise<void>((resolve, reject) => {
+      let opened = false
+      socket.onopen = () => {
+        opened = true
+        resolve()
+      }
+      socket.onerror = () => {
+        if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
+      }
+      socket.onclose = (event) => {
+        if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
+        this.teardown(event.reason || 'pipe_closed')
+      }
+      socket.onmessage = (event) => {
+        const data = event.data
+        const bytes = data instanceof Uint8Array ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : undefined
+        if (!bytes) return
+        try {
+          this.receive(decodePipeFrame(bytes))
+        } catch {
+          this.close('bad_frame')
+        }
+      }
+    })
+  }
+
+  isOpen(): boolean {
+    return !this.closed && this.socket?.readyState === WS_OPEN
+  }
+
+  /** The current connection to `peer`, while the engine says it is connected. */
+  connection(peer: string): EngineConnection | undefined {
+    return this.connections.get(peer)
+  }
+
+  /** The last `CONN_STATE` the engine sent for `peer`. */
+  connState(peer: string): ConnStateEvent | undefined {
+    return this.states.get(peer)
+  }
+
+  onConnState(listener: (event: ConnStateEvent) => void): () => void {
+    this.stateListeners.add(listener)
+    return () => this.stateListeners.delete(listener)
+  }
+
+  onClose(listener: (reason: string) => void): () => void {
+    this.closeListeners.add(listener)
+    return () => this.closeListeners.delete(listener)
+  }
+
+  /** Round trip over the pipe in milliseconds. */
+  ping(timeoutMs = 5_000): Promise<number> {
+    if (!this.isOpen()) return Promise.reject(new NetError('peer_offline'))
+    const seq = this.nextPing++
+    const started = performance.now()
+    return new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pings.delete(seq)
+        reject(new NetError('deadline_exceeded'))
+      }, timeoutMs)
+      this.pings.set(seq, () => {
+        clearTimeout(timer)
+        resolve(performance.now() - started)
+      })
+      this.send({ op: PIPE_OP.PING, seq })
+    })
+  }
+
+  close(reason = 'closed'): void {
+    if (this.closed) return
+    try {
+      this.socket?.close(1000, reason)
+    } catch {
+      /* Already closing. */
+    }
+    this.teardown(reason)
+  }
+
+  /** @internal */
+  send(frame: PipeFrame): void {
+    if (!this.isOpen()) throw new NetError('peer_offline')
+    this.socket!.send(encodePipeFrame(frame))
+  }
+
+  /** @internal */
+  openStream(connection: PipeConnection, label: EngineLabel, priority: PipePriority): PipeStream {
+    if (!this.isOpen()) throw new NetError('peer_offline')
+    const id = this.nextStream
+    this.nextStream = this.nextStream >= 0xffffffff ? 1 : this.nextStream + 1
+    const stream = new PipeStream(this, connection, id, label)
+    this.streams.set(id, stream)
+    this.send({ op: PIPE_OP.OPEN_STREAM, streamId: id, priority, peer: connection.peer, label })
+    return stream
+  }
+
+  /** @internal */
+  forget(id: number): void {
+    this.streams.delete(id)
+  }
+
+  private receive(frame: PipeFrame): void {
+    switch (frame.op) {
+      case PIPE_OP.STREAM_DATA:
+        return this.streams.get(frame.streamId)?.remoteData(frame.data)
+      case PIPE_OP.STREAM_FIN:
+        return this.streams.get(frame.streamId)?.remoteEnd(undefined)
+      case PIPE_OP.STREAM_RESET:
+        return this.streams.get(frame.streamId)?.remoteEnd(frame.reason || 'reset')
+      case PIPE_OP.STREAM_OPENED:
+        return this.streams.get(frame.streamId)?.opened(frame.ok, frame.error)
+      case PIPE_OP.CONN_STATE:
+        return this.connState_(frame)
+      case PIPE_OP.PING:
+        return this.send({ op: PIPE_OP.PONG, seq: frame.seq })
+      case PIPE_OP.PONG: {
+        const done = this.pings.get(frame.seq)
+        this.pings.delete(frame.seq)
+        return done?.()
+      }
+      case PIPE_OP.OPEN_STREAM:
+        // The phone serves no streams; refuse one the engine opens toward it.
+        return this.send({ op: PIPE_OP.STREAM_RESET, streamId: frame.streamId, reason: 'refused' })
+    }
+  }
+
+  private connState_(frame: Extract<PipeFrame, { op: typeof PIPE_OP.CONN_STATE }>): void {
+    const event: ConnStateEvent = { peer: frame.peer, connId: frame.connId, state: frame.state, path: frame.path }
+    const existing = this.connections.get(frame.peer)
+    if (frame.state === PIPE_CONN_STATE.CONNECTED) {
+      if (!existing || existing.id !== frame.connId) {
+        if (existing) {
+          this.connections.delete(frame.peer)
+          existing.closeWith('path_switch')
+        }
+        this.connections.set(frame.peer, new PipeConnection(this, frame.peer, frame.connId))
+      }
+    } else if (existing) {
+      this.connections.delete(frame.peer)
+      existing.closeWith(frame.state === PIPE_CONN_STATE.REMOVED ? 'removed' : 'offline')
+    }
+    if (frame.state === PIPE_CONN_STATE.REMOVED) this.states.delete(frame.peer)
+    else this.states.set(frame.peer, event)
+    for (const listener of [...this.stateListeners]) {
+      try {
+        listener(event)
+      } catch {
+        /* Independent listeners. */
+      }
+    }
+  }
+
+  private teardown(reason: string): void {
+    if (this.closed) return
+    this.closed = true
+    for (const connection of [...this.connections.values()]) connection.closeWith(reason)
+    this.connections.clear()
+    for (const stream of [...this.streams.values()]) stream.remoteEnd(reason)
+    this.streams.clear()
+    this.pings.clear()
+    for (const listener of [...this.closeListeners]) listener(reason)
+  }
+}
+
+/** One computer's connection as the engine reported it (`CONN_STATE` connected with this `connId`). */
+export class PipeConnection implements EngineConnection {
+  private readonly streams = new Set<PipeStream>()
+  private readonly closeListeners = new Set<(reason: string) => void>()
+  private closedReason?: string
+  constructor(
+    private readonly pipe: LoopbackPipeClient,
+    readonly peer: string,
+    readonly id: string,
+  ) {}
+
+  open(label: EngineLabel, options: { priority?: PipePriority } = {}): EngineStream {
+    if (!this.isOpen()) throw new NetError('peer_offline')
+    const stream = this.pipe.openStream(this, label, options.priority ?? PIPE_PRIORITY.INTERACTIVE)
+    this.streams.add(stream)
+    return stream
+  }
+
+  onClose(listener: (reason: string) => void): void {
+    if (this.closedReason !== undefined) {
+      const reason = this.closedReason
+      queueMicrotask(() => listener(reason))
+    } else this.closeListeners.add(listener)
+  }
+
+  /** Ends this app's use of the connection: its streams are reset. The engine keeps the connection itself. */
+  close(reason: string): void {
+    for (const stream of [...this.streams]) stream.reset(reason)
+    this.closeWith(reason)
+  }
+
+  isOpen(): boolean {
+    return this.closedReason === undefined && this.pipe.isOpen()
+  }
+
+  /** @internal */
+  dropStream(stream: PipeStream): void {
+    this.streams.delete(stream)
+  }
+
+  /** @internal */
+  closeWith(reason: string): void {
+    if (this.closedReason !== undefined) return
+    this.closedReason = reason
+    for (const stream of [...this.streams]) stream.remoteEnd(reason)
+    this.streams.clear()
+    for (const listener of [...this.closeListeners]) {
+      try {
+        listener(reason)
+      } catch {
+        /* Independent listeners. */
+      }
+    }
+    this.closeListeners.clear()
+  }
+}
+
+/** One stream over the pipe. Writes made before the engine answers `STREAM_OPENED` wait for it. */
+export class PipeStream implements EngineStream {
+  private readonly dataListeners = new Set<(bytes: Uint8Array) => void>()
+  private readonly endListeners = new Set<(reason?: string) => void>()
+  private state: 'opening' | 'open' | 'failed' = 'opening'
+  private readonly queued: PipeFrame[] = []
+  private localDone = false
+  private remoteDone = false
+  private readonly readyPromise: Promise<void>
+  private resolveReady!: () => void
+  private rejectReady!: (error: Error) => void
+
+  constructor(
+    private readonly pipe: LoopbackPipeClient,
+    private readonly connection: PipeConnection,
+    readonly id: number,
+    readonly label: EngineLabel,
+  ) {
+    this.readyPromise = new Promise<void>((resolve, reject) => {
+      this.resolveReady = resolve
+      this.rejectReady = reject
+    })
+    this.readyPromise.catch(() => {})
+  }
+
+  ready(): Promise<void> {
+    return this.readyPromise
+  }
+
+  write(bytes: Uint8Array): void {
+    if (this.localDone) throw new NetError('peer_offline')
+    this.emit({ op: PIPE_OP.STREAM_DATA, streamId: this.id, data: bytes })
+  }
+
+  end(): void {
+    if (this.localDone) return
+    this.localDone = true
+    this.emit({ op: PIPE_OP.STREAM_FIN, streamId: this.id })
+    this.maybeForget()
+  }
+
+  reset(reason = 'cancelled'): void {
+    const wasDone = this.localDone && this.remoteDone
+    this.localDone = true
+    if (!wasDone && this.state !== 'failed') {
+      try {
+        this.pipe.send({ op: PIPE_OP.STREAM_RESET, streamId: this.id, reason })
+      } catch {
+        /* The pipe is gone; nothing to tell. */
+      }
+    }
+    this.queued.length = 0
+    this.remoteEnd(reason)
+  }
+
+  onData(listener: (bytes: Uint8Array) => void): void {
+    this.dataListeners.add(listener)
+  }
+
+  onEnd(listener: (reason?: string) => void): void {
+    this.endListeners.add(listener)
+  }
+
+  /** @internal */
+  opened(ok: boolean, error: string): void {
+    if (this.state !== 'opening') return
+    if (!ok) {
+      this.state = 'failed'
+      this.queued.length = 0
+      this.rejectReady(new NetError('peer_offline', error || 'refused'))
+      this.localDone = true
+      this.remoteEnd(error || 'refused')
+      return
+    }
+    this.state = 'open'
+    for (const frame of this.queued.splice(0)) this.pipe.send(frame)
+    this.resolveReady()
+  }
+
+  /** @internal */
+  remoteData(bytes: Uint8Array): void {
+    if (this.remoteDone) return
+    for (const listener of [...this.dataListeners]) listener(bytes)
+  }
+
+  /** @internal FIN (no reason) or reset (a reason). */
+  remoteEnd(reason: string | undefined): void {
+    if (this.remoteDone) return
+    this.remoteDone = true
+    if (reason !== undefined) {
+      this.localDone = true
+      this.queued.length = 0
+      if (this.state === 'opening') {
+        this.state = 'failed'
+        this.rejectReady(new NetError('peer_offline', reason))
+      }
+    }
+    for (const listener of [...this.endListeners]) {
+      try {
+        listener(reason)
+      } catch {
+        /* Independent listeners. */
+      }
+    }
+    this.maybeForget()
+  }
+
+  private emit(frame: PipeFrame): void {
+    if (this.state === 'opening') this.queued.push(frame)
+    else if (this.state === 'open') this.pipe.send(frame)
+  }
+
+  private maybeForget(): void {
+    if (!this.localDone || !this.remoteDone) return
+    this.pipe.forget(this.id)
+    this.connection.dropStream(this)
+  }
+}
