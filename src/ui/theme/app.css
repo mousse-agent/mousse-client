@@ -178,7 +178,7 @@ h1, h2, h3, p { margin: 0; }
 
 /* The Thread sheet (ThreadSettings.kt): Model, Effort and Access rows, at least 56 tall, with a 24 icon, the name, the
    value (15, secondary) and a 20 chevron; inset dividers start at the text. */
-.m-settings { display: flex; flex-direction: column; margin: 0 -16px; }
+.m-thread-settings { display: flex; flex-direction: column; margin: 0 -16px; }
 .m-setting-row {
   position: relative;
   display: flex;

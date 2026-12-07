@@ -134,7 +134,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
       {options && (
         <>
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
-            <div className="m-settings">
+            <div className="m-thread-settings">
               <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
               {efforts.levels.length > 0 && (
                 <SettingRow label="Effort" value={effortName} icon={<EffortIcon level={efforts.current} />} onClick={() => setOpen('effort')} />
