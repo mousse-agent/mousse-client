@@ -574,7 +574,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const modelText = [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run?.fast ? 'Fast' : '', run?.level].filter(Boolean).join(' ')
   const steersText = steers && !images.length && !files.length && !skill
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
-  const shownPlaceholder = placeholder ?? (active ? (steers ? 'Running… send steers the reply' : 'Running… send queues next') : 'Message')
+  const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
   const modeShown = !!sendMode && !!onSteer && active && !dictation.isRecording
   // As the desktop's ComposerFooter: the microphone sits left of send whenever no reply runs, with or without
   // text, so dictation can add to a message already started. Recording puts Stop recording in send's place.
