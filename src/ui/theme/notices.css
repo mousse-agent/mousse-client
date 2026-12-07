@@ -2,7 +2,7 @@
    a 48 tall tap target that opens in place on what the notice quoted. */
 .m-notice { display: flex; flex-direction: column; align-items: stretch; gap: 0; margin: 0 -8px; }
 .m-notice__steer { align-self: flex-start; display: inline-flex; margin: 0 8px; color: var(--text-secondary); }
-.m-notice__item { display: flex; flex-direction: column; min-width: 0; }
+.m-notice__item { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
 .m-notice__row {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 4px 8px;
   border: 0; border-radius: 12px; background: none; color: var(--text-secondary);
@@ -25,7 +25,8 @@
 .m-notice__item[data-open] .m-notice__chevron { transform: rotate(180deg); }
 
 /* The open row: the quoted words under a rule, set apart from the agent's reply. */
-.m-notice__body { display: flex; flex-direction: column; gap: 8px; margin: 0 8px 8px 32px; min-width: 0; }
+/* Never wider than the row: a long line or a code span wraps or scrolls inside it. */
+.m-notice__body { display: flex; flex-direction: column; gap: 8px; max-width: calc(100% - 40px); margin: 0 8px 8px 32px; min-width: 0; }
 .m-notice__content { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .m-notice__content--folded {
   max-height: 320px; overflow: hidden;
