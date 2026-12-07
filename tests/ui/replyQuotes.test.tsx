@@ -97,7 +97,7 @@ describe('replying to selected text in a thread', () => {
   async function open() {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     await screen.findByLabelText('Message')
-    await screen.findByRole('button', { name: /^Model: / })
+    await screen.findByRole('button', { name: /^Thread settings: / })
     return () => (connection as FakeMousseConnection).lastSession!
   }
 

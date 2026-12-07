@@ -84,6 +84,10 @@ import FlashIcon from '@hugeicons/core-free-icons/FlashIcon'
 import MagicWand01Icon from '@hugeicons/core-free-icons/MagicWand01Icon'
 import ShieldCheckIcon from '@hugeicons/core-free-icons/ShieldCheckIcon'
 import ShieldOffIcon from '@hugeicons/core-free-icons/ShieldOffIcon'
+import SignalNo01Icon from '@hugeicons/core-free-icons/SignalNo01Icon'
+import SignalLow01Icon from '@hugeicons/core-free-icons/SignalLow01Icon'
+import SignalMedium01Icon from '@hugeicons/core-free-icons/SignalMedium01Icon'
+import SignalFull01Icon from '@hugeicons/core-free-icons/SignalFull01Icon'
 import Activity01Icon from '@hugeicons/core-free-icons/Activity01Icon'
 import AppWindowIcon from '@hugeicons/core-free-icons/AppWindowIcon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
@@ -135,12 +139,12 @@ function createIcon(name: string, icon: IconSvgElement): IconComponent {
 }
 
 export const ArrowDown = /* @__PURE__ */ createIcon('ArrowDown', ArrowDown02Icon)
+/** Two arrows passing each other (⇄): swaps between two views. */
+export const ArrowLeftRight = /* @__PURE__ */ createIcon('ArrowLeftRight', ArrowDataTransferHorizontalIcon)
 export const ChevronUp = /* @__PURE__ */ createIcon('ChevronUp', ArrowUp01Icon)
 export const ClipboardList = /* @__PURE__ */ createIcon('ClipboardList', Task01Icon)
 export const Copy = /* @__PURE__ */ createIcon('Copy', Copy01Icon)
 export const Hammer = /* @__PURE__ */ createIcon('Hammer', HammerIcon)
-/** Two arrows passing each other (⇄): swaps between two views. */
-export const ArrowLeftRight = /* @__PURE__ */ createIcon('ArrowLeftRight', ArrowDataTransferHorizontalIcon)
 export const InfinityIcon = /* @__PURE__ */ createIcon('Infinity', Infinity01Icon)
 export const Image = /* @__PURE__ */ createIcon('Image', Image01Icon)
 export const MoreHorizontal = /* @__PURE__ */ createIcon('MoreHorizontal', MoreHorizontalIcon)
@@ -209,6 +213,11 @@ export const Zap = /* @__PURE__ */ createIcon('Zap', FlashIcon)
 export const Wand2 = /* @__PURE__ */ createIcon('Wand2', MagicWand01Icon)
 export const ShieldCheck = /* @__PURE__ */ createIcon('ShieldCheck', ShieldCheckIcon)
 export const ShieldOff = /* @__PURE__ */ createIcon('ShieldOff', ShieldOffIcon)
+/** Reasoning effort as signal bars (the phone app's effort icon): none, low, medium, high. */
+export const SignalNone = /* @__PURE__ */ createIcon('SignalNone', SignalNo01Icon)
+export const SignalLow = /* @__PURE__ */ createIcon('SignalLow', SignalLow01Icon)
+export const SignalMedium = /* @__PURE__ */ createIcon('SignalMedium', SignalMedium01Icon)
+export const SignalFull = /* @__PURE__ */ createIcon('SignalFull', SignalFull01Icon)
 
 // Bots (the desktop names, from mousse/src/renderer/lib/icons.tsx).
 export const AlertTriangle = /* @__PURE__ */ createIcon('AlertTriangle', Alert02Icon)

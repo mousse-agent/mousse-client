@@ -5,6 +5,7 @@ import { loadFavorites, loadThreadSettings, saveFavorites, saveThreadSettings } 
 import { shownPermission, type PermissionView } from '../components/ComposerSheets'
 
 const USAGE_POLL_MS = 5_000
+const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 
 /** Options are per computer; reuse them across threads of one session. */
 const optionsCache = new WeakMap<ComputerSession, Promise<ComposerOptions>>()
@@ -35,6 +36,9 @@ export interface ThreadSettings {
   favorites: Set<string>
   toggleFavorite(key: string): void
   selectModel(providerId: string, modelId: string): void
+  /** The access modes this phone may pick, up to the computer's limit; empty where it cannot change access. */
+  accessChoices: PermissionMode[]
+  selectAccess(mode: PermissionMode): void
   /** Reads the models and the thread's settings again (another device may have changed them). */
   refresh(): void
   /** Why the last model change failed. */
@@ -169,6 +173,27 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     })
   }, [options, model, permissionMode, session, threadId, cacheKey, trackUsage, refreshUsage])
 
+  const selectAccess = useCallback((mode: PermissionMode) => {
+    if (!readyRef.current || !session.setThreadPermissionMode) return
+    const previous = permissionMode
+    const at = scope.current
+    const write = ++writes.current
+    setPermissionMode(mode)
+    setError(undefined)
+    session.setThreadPermissionMode(threadId, mode).then(() => {
+      if (scope.current === at) saveThreadSettings(cacheKey, { ...(model ? { model } : {}), permissionMode: mode })
+    }, (cause) => {
+      if (!alive.current || scope.current !== at) return
+      if (writes.current === write) setPermissionMode(previous)
+      setError(errorMessage(cause))
+    })
+  }, [model, permissionMode, session, threadId, cacheKey])
+
+  const limit = options?.permission?.limit
+  const accessChoices = useMemo(() => session.setThreadPermissionMode && options?.permission
+    ? ACCESS_ORDER.slice(0, limit ? ACCESS_ORDER.indexOf(limit) + 1 : ACCESS_ORDER.length)
+    : [], [session, options?.permission, limit])
+
   const toggleFavorite = useCallback((key: string) => setFavorites((current) => {
     const next = new Set(current)
     if (next.has(key)) next.delete(key)
@@ -188,6 +213,8 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     favorites,
     toggleFavorite,
     selectModel,
+    accessChoices,
+    selectAccess,
     refresh,
     ...(error ? { error } : {}),
   }

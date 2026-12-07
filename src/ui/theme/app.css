@@ -133,31 +133,75 @@ h1, h2, h3, p { margin: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A thread's title bar (ThreadScreen.kt's DetailBar): the title starts after Back, as on Android, with Working and
-   where the thread is under it; the model button (the provider's mark) and the screen's actions at the end. */
-.m-topbar--thread { grid-template-columns: auto minmax(0, 1fr) auto; }
-.m-topbar--thread .m-topbar__side:first-child:empty { width: 10px; }
-.m-topbar--thread .m-topbar__title { text-align: left; padding-left: 2px; }
-.m-topbar--thread .m-topbar__title h1 { font-size: 17px; }
-.m-topbar--thread .m-topbar__title p { justify-content: flex-start; gap: 4px; }
+/* A thread's title bar (ThreadScreen.kt's DetailBar): 56 tall on a solid canvas; Back, then the title (17/600) and
+   Working and where the thread is (13) starting after it, as on Android; the thread settings button (the provider's
+   mark) and the screen's actions at the end, each 48 with a 24 icon. A hairline only while the conversation scrolls
+   under it. */
+.m-topbar.m-topbar--thread {
+  --touch-target: 48px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0;
+  min-height: calc(56px + var(--safe-top));
+  padding: var(--safe-top) 4px 0;
+  border-bottom-color: transparent;
+  background: var(--app-window-bg);
+  transition: border-color 150ms ease;
+}
+.m-topbar--thread[data-scrolled] { border-bottom-color: var(--ui-line); }
+.m-topbar--thread .m-topbar__side:first-child:empty { width: 12px; }
+.m-topbar--thread .m-icon-button { width: 48px; height: 48px; border-radius: 24px; }
+.m-topbar--thread .m-icon-button > svg:not(.m-provider-icon) { width: 24px; height: 24px; }
+.m-topbar--thread .m-topbar__title { text-align: left; padding: 0 4px; }
+.m-topbar--thread .m-topbar__title h1 { font-size: 17px; font-weight: 600; line-height: 22px; }
+.m-topbar--thread .m-topbar__title p { justify-content: flex-start; gap: 6px; font-size: 13px; line-height: 18px; }
 .m-topbar__where { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.m-topbar__working { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--status-running); }
-.m-topbar__dot { flex: none; color: var(--ui-faint); }
+/* The live state before where the thread is: one 14 glyph each (rulebook §12), in its status colour. */
+.m-topbar__state { flex: none; display: inline-flex; align-items: center; }
+.m-topbar__state--working { color: var(--status-running); }
+.m-topbar__state--waiting { color: var(--status-waiting); }
+.m-topbar__state--failed { color: var(--danger); }
 .m-thread-model { position: relative; color: var(--text-primary); }
-/* Full access: the shield in the warning colour at the mark's corner. */
+/* Full access: the 14 shield in the warning colour at the mark's bottom right. */
 .m-thread-model__access {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
+  right: 8px;
+  bottom: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--app-window-bg);
   color: var(--warning);
 }
+
+/* The Thread sheet (ThreadSettings.kt): Model, Effort and Access rows, at least 56 tall, with a 24 icon, the name, the
+   value (15, secondary) and a 20 chevron; inset dividers start at the text. */
+.m-settings { display: flex; flex-direction: column; margin: 0 -16px; }
+.m-setting-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+}
+.m-setting-row + .m-setting-row::before { content: ''; position: absolute; top: 0; left: 56px; right: 0; height: 1px; background: var(--ui-line); }
+.m-setting-row:active:not(:disabled) { background: var(--ui-pressed); }
+.m-setting-row:disabled { opacity: 0.38; }
+.m-setting-row__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--text-secondary); }
+.m-setting-row__label { flex: none; font-size: 15px; font-weight: 500; line-height: 21px; }
+.m-setting-row__value { flex: 1; min-width: 0; text-align: right; font-size: 15px; line-height: 21px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-setting-row__chevron { flex: none; color: var(--text-secondary); }
+.m-settings__warning { display: inline-flex; color: var(--warning); }
+.m-settings__note { padding: 8px 16px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.m-settings__note--error { color: var(--danger); }
 
 /* ---------- Buttons ---------- */
 .m-button {
@@ -528,31 +572,33 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.7);
   animation: m-fade 160ms ease-out;
 }
+html[data-theme='light'] .m-sheet { background: rgba(0, 0, 0, 0.4); }
 .m-sheet__panel {
   width: 100%;
   max-width: 560px;
   max-height: calc(var(--vv-height, 100dvh) - var(--safe-top) - 24px);
   display: flex;
   flex-direction: column;
-  border-radius: 20px 20px 0 0;
+  border-radius: 22px 22px 0 0;
   border: 1px solid var(--ui-line-strong);
   border-bottom: 0;
   background: var(--floating-surface);
   background-image: var(--ui-sheen);
   box-shadow: var(--ui-specular), 0 -16px 44px rgba(0, 0, 0, 0.42);
-  padding-bottom: max(var(--safe-bottom), 12px);
+  padding-bottom: max(var(--safe-bottom), 16px);
   outline: none;
   animation: m-rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
-.m-sheet__grabber { width: 36px; height: 4px; margin: 8px auto 0; border-radius: 2px; background: var(--ui-line-strong); }
-.m-sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 0 20px; min-height: 52px; }
-.m-sheet__header h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
-.m-sheet__body { overflow-y: auto; padding: 4px 20px 8px; display: flex; flex-direction: column; gap: 14px; }
-.m-sheet__footer { flex: none; padding: 10px 20px 4px; border-top: 1px solid var(--ui-line); }
+/* The grab handle: 36x4 at 30% of the text colour, in a 24 tall zone with 8 above it. */
+.m-sheet__grabber { flex: none; width: 36px; height: 4px; margin: 8px auto 12px; border-radius: 2px; background: color-mix(in srgb, var(--text-primary) 30%, transparent); }
+.m-sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 16px; min-height: 48px; }
+.m-sheet__header h2 { font-size: 20px; font-weight: 600; line-height: 26px; letter-spacing: -0.01em; }
+.m-sheet__body { overflow-y: auto; padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 16px; }
+.m-sheet__footer { flex: none; padding: 8px 16px 4px; border-top: 1px solid var(--ui-line); }
 .m-sheet__lead { color: var(--text-secondary); }
 .m-sheet__actions { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 
@@ -637,8 +683,8 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   max-width: 760px;
   width: 100%;
   margin: 0 auto;
-  /* As the phone app's composer: 8px at the sides and under it, 6px over it. */
-  padding: 6px 8px calc(8px + var(--safe-bottom));
+  /* As the phone app's composer: 8 around it, and the system bar's inset under it. */
+  padding: 8px 8px max(8px, var(--safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -794,27 +840,48 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
   flex-direction: column;
   gap: 6px;
   border-radius: 24px;
-  border: 1px solid var(--ui-line-strong);
+  border: 0;
   background-color: var(--ui-raised);
   background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
   background-size: 46% 1px, 100% 100%;
   background-position: 50% 0, 0 0;
   background-repeat: no-repeat;
-  background-clip: padding-box;
-  box-shadow: var(--ui-raised-shadow);
-  transition: border-color 160ms ease;
+  /* The edge is drawn inside, so one line is exactly 48 tall. */
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow);
+  transition: box-shadow 160ms ease;
 }
 .m-composer__field:focus-within {
-  border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 28%, transparent), var(--ui-raised-shadow);
   animation: m-composer-glint 640ms ease-out;
 }
 .m-composer__field > :not(.m-composer__row) { margin: 0 12px; }
-.m-composer__field > :first-child:not(.m-composer__row) { margin-top: 10px; }
+.m-composer__field > :first-child:not(.m-composer__row) { margin-top: 12px; }
 .m-composer.m-composer--inline .m-composer__row { gap: 0; padding: 0; }
-.m-composer--inline .m-composer__input { min-height: 46px; padding: 12px 0; line-height: 22px; }
-.m-composer--inline .m-composer__icon { width: 44px; height: 46px; border-radius: 23px; flex: none; }
+/* Text 16/24; one line is 48, up to six lines (168), then it scrolls. */
+.m-composer--inline .m-composer__input { min-height: 48px; padding: 12px 0; font-size: 16px; line-height: 24px; }
+/* Emoji, attach, the send mode and the microphone: a 48x48 cell each, with a 24 icon. */
+.m-composer--inline .m-composer__icon { flex: none; width: 48px; height: 48px; border-radius: 24px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
+.m-composer--inline .m-composer__icon > svg { width: 24px; height: 24px; }
+.m-composer--inline .m-composer__mode { padding: 6px; }
+/* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
+   accent gradient; Stop is the accent square on the raised circle. */
 .m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; }
+.m-composer--inline .m-composer__action::after { inset: 0; }
+.m-composer--inline .m-composer__action > svg { width: 22px; height: 22px; }
+.m-composer.m-composer--inline .m-composer__action:not([data-ready]):not(.m-composer__action--recording) {
+  color: var(--text-secondary);
+  background: var(--ui-raised);
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow);
+}
+.m-composer.m-composer--inline .m-composer__action--stop { color: var(--accent); }
+.m-composer--inline .m-composer__action:active:not(:disabled) { transform: scale(0.97); }
+.m-composer--inline .m-composer__icon:disabled,
+.m-composer--inline .m-composer__action:disabled { opacity: 0.38; }
+/* Remove on a waiting attachment: a 16 icon with a 48 hit area. */
+.m-composer__field .m-attachment button { position: relative; }
+.m-composer__field .m-attachment button::after { content: ''; position: absolute; inset: -11px; }
+.m-composer__field .m-attachment button > svg { width: 16px; height: 16px; }
 
 .m-context-ring { transform: rotate(-90deg); }
 .m-context-ring circle { fill: none; stroke-width: 2.4; }

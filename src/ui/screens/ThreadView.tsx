@@ -6,7 +6,7 @@ import { JumpToLatest, Timeline } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
-import { ThreadTitleBar, type ThreadHeader } from '../components/ThreadTitleBar'
+import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
@@ -34,6 +34,14 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
   const settings = useThreadSettings(session, threadId, computerName, wide && !!header, thread.active)
+  // The title bar's state: a running reply; else a question or approval waiting (here, or in the computer's lists); else
+  // a failed last turn as the lists say it.
+  const liveState = useMemo((): ThreadLiveState | undefined => {
+    if (thread.active) return { kind: 'working' }
+    if (thread.display.questions.length > 0 || header?.status?.state === 'awaiting_input') return { kind: 'waiting' }
+    if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
+    return undefined
+  }, [thread.active, thread.display.questions.length, header?.status?.state, header?.status?.error])
   // While a compaction runs it holds the queue; Send now on the first message skips it.
   const compacting = thread.active && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming')
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
@@ -142,7 +150,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   return (
     <SpeechProvider speech={session.speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
-    {header && <ThreadTitleBar header={header} settings={settings} working={thread.active} wide={wide} />}
+    {header && <ThreadTitleBar header={header} settings={settings} state={liveState} wide={wide} />}
     <div className="m-thread m-thread--timeline">
       <div
         ref={scroller}

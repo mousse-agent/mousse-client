@@ -3,6 +3,13 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 
+/** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
+function openModelSheet() {
+  fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Model, / }))
+}
+
+
 beforeEach(() => installMatchMedia())
 
 const SHOWCASE = 't-showcase'
@@ -17,7 +24,7 @@ async function open(threadId = 't-voices', options: { tickMs?: number } = {}) {
   await screen.findByLabelText('Message')
   await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
   // The computer's controls arrive after the thread opens.
-  await screen.findByRole('button', { name: /^Model: / })
+  await screen.findByRole('button', { name: /^Thread settings: / })
   const session = () => (connection as FakeMousseConnection).lastSession!
   return { connection, session }
 }
@@ -30,25 +37,25 @@ describe('composer controls', () => {
   it('shows the model and its level on one button, and stores a picked model on the thread', async () => {
     const { session } = await open()
     // As the desktop's model button: the short name, then the reasoning level. No mode or effort pills.
-    expect(screen.getByRole('button', { name: 'Model: Opus 4.8 High' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8, High effort/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Mode: / })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Reasoning effort: / })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 4.8 High' }))
+    openModelSheet()
     const models = await screen.findByRole('menu', { name: 'Models' })
     // Grouped by provider like the desktop: a rail with All and each provider.
     expect(screen.getByRole('tab', { name: /OpenAI/ })).toBeInTheDocument()
     fireEvent.click(within(models).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
 
     // The level carries over when the new model has it.
-    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
     await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }))
 
     // The picker's reasoning levels are the selected model's.
-    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT 5.5 High' }))
+    openModelSheet()
     const levels = await screen.findByRole('radiogroup', { name: 'Reasoning for GPT 5.5' })
     fireEvent.click(within(levels).getByRole('radio', { name: 'Extra high' }))
-    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 Extra high' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, Extra high effort/ })).toBeInTheDocument()
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toBe('gpt-5.5:xhigh'))
   })
 
@@ -58,7 +65,7 @@ describe('composer controls', () => {
     let release: () => void = () => undefined
     const read = session().getThread.bind(session())
     vi.spyOn(session(), 'getThread').mockImplementation((id) => new Promise((resolve) => { release = () => resolve(read(id)) }))
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
     expect(options).toHaveBeenCalled()
     expect(row).toBeDisabled()
@@ -66,9 +73,9 @@ describe('composer controls', () => {
     fireEvent.click(row)
     release()
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(screen.getByRole('button', { name: /^Model: Opus 4.8/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
     expect((await read('t-voices')).model).toBeUndefined()
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     release()
     await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
   })
@@ -82,17 +89,17 @@ describe('composer controls', () => {
       const answer = read(id)
       return new Promise((resolve) => held.push(() => resolve(answer)))
     })
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     await waitFor(() => expect(held).toHaveLength(1))
     fireEvent.keyDown(document, { key: 'Escape' })
     await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     await waitFor(() => expect(held).toHaveLength(2))
     held[1]()
-    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
     held[0]()
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(screen.getByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
   })
 
   it('keeps the sheet waiting for its own read, even when an earlier read of the thread ends later', async () => {
@@ -104,7 +111,8 @@ describe('composer controls', () => {
     try {
       renderApp({ signedIn: true, routes: thread('t-voices') })
       // The models are in before the thread: the sheet opens and starts its own read.
-      fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+      await screen.findByRole('button', { name: /^Thread settings: / })
+      openModelSheet()
       await waitFor(() => expect(held).toHaveLength(2))
       held[0]()
       await new Promise((resolve) => setTimeout(resolve, 20))
@@ -122,24 +130,24 @@ describe('composer controls', () => {
     // Another device picks a model; then the computer's model list fails to load.
     await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
     vi.spyOn(session(), 'composerOptions').mockRejectedValue(new Error('offline'))
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
-    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    openModelSheet()
+    expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
     await waitFor(() => expect(within(screen.getByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
   })
 
   it('offers Fast and long-context variants, shows the permission mode, and filters by search and favorites', async () => {
     await open()
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     // Under the list, as in the desktop picker's footer: the speed, then the thread's permission mode.
     expect(await screen.findByRole('note', { name: 'Permission mode: Auto-accept edits' })).toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Speed' })).getByRole('radio', { name: 'Fast' }))
-    expect(await screen.findByRole('button', { name: 'Model: Opus 4.8 Fast High' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8 Fast, High effort/ })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     fireEvent.click(await screen.findByRole('button', { name: '1M' }))
-    expect(await screen.findByRole('button', { name: /^Model: Sonnet 4.6 · 1M/ })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: Sonnet 4\.6 · 1M/ })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    openModelSheet()
     fireEvent.change(await screen.findByLabelText('Search models'), { target: { value: 'mini' } })
     expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio').map((row) => row.getAttribute('aria-label'))).toEqual(['GPT 5.5 mini, OpenAI'])
     fireEvent.change(screen.getByLabelText('Search models'), { target: { value: '' } })
@@ -222,7 +230,7 @@ describe('composer controls', () => {
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     // The full text of each, with one Queued label for the group.
     expect(within(queue).getByText(/first retry after 1 s/)).toBeInTheDocument()
-    expect(within(queue).getAllByText('Queued')).toHaveLength(1)
+    expect(within(queue).getAllByRole('img', { name: 'Queued' })).toHaveLength(1)
 
     fireEvent.click(within(queue).getAllByRole('button', { name: 'Edit queued message' })[0])
     const editor = within(queue).getByRole('textbox', { name: 'Edit queued message' })
@@ -286,8 +294,8 @@ describe('composer controls', () => {
     expect(form).toHaveClass('m-composer--inline')
     expect(form.querySelector('.m-composer__footer')).toBeNull()
     // The model button is the title bar's, as the phone app's thread settings.
-    expect(screen.getByRole('button', { name: /^Model: / }).closest('header')).not.toBeNull()
-    expect(within(form).queryByRole('button', { name: /^Model: / })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Thread settings: / }).closest('header')).not.toBeNull()
+    expect(within(form).queryByRole('button', { name: /^Thread settings: / })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Context / })).not.toBeInTheDocument()
     // The field holds emoji, attach and the microphone; send (voice chat while empty) is beside it.
     for (const name of ['Emoji', 'Attach images', 'Voice input', 'Voice chat']) expect(within(form).getByRole('button', { name })).toBeInTheDocument()
@@ -312,14 +320,54 @@ describe('composer controls', () => {
     expect(await screen.findByRole('dialog', { name: 'Context' })).toBeInTheDocument()
   })
 
+  it('shows the thread\'s state in the title bar as one glyph: Needs you, then a spinner while a reply runs', async () => {
+    await open('t-voices', { tickMs: 200 })
+    const bar = screen.getByRole('banner')
+    // This thread waits on the user in the computer's lists.
+    await waitFor(() => expect(bar.querySelector('.m-topbar__state--waiting')).not.toBeNull())
+    expect(within(bar).getByText('Needs you')).toHaveClass('m-sr-only')
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(bar.querySelector('.m-topbar__state--working')).not.toBeNull())
+    // No visible word: the spinner says it; the live line says it to screen readers.
+    expect(within(bar).getByText('Working')).toHaveClass('m-sr-only')
+    expect(bar.querySelector('.m-topbar__title p')?.textContent).not.toMatch(/Working/)
+  })
+
+  it('opens the Thread sheet from the title bar, and changes the effort and access there', async () => {
+    const { session } = await open()
+    fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+    const sheet = await screen.findByRole('dialog', { name: 'Thread' })
+    // As the phone app's sheet: Model, Effort and Access, each with its value.
+    expect(within(sheet).getAllByRole('button', { name: /^(Model|Effort|Access), / }).map((row) => row.getAttribute('aria-label')))
+      .toEqual(['Model, Opus 4.8', 'Effort, High', 'Access, Auto-accept edits'])
+
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Effort, High' }))
+    const efforts = await screen.findByRole('menu', { name: 'Effort' })
+    await waitFor(() => expect(within(efforts).getByRole('menuitemradio', { name: 'Medium' })).toBeEnabled())
+    fireEvent.click(within(efforts).getByRole('menuitemradio', { name: 'Medium' }))
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, Medium effort/ })).toBeInTheDocument()
+    await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toMatch(/:medium$/))
+
+    fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Access, / }))
+    const access = await screen.findByRole('menu', { name: 'Access' })
+    await waitFor(() => expect(within(access).getByRole('menuitemradio', { name: /Full access/ })).toBeEnabled())
+    fireEvent.click(within(access).getByRole('menuitemradio', { name: /Full access/ }))
+    // Full access shows on the button: its label, and the shield at the mark's corner.
+    expect(await screen.findByRole('button', { name: /, Full access$/ })).toBeInTheDocument()
+    expect(document.querySelector('.m-thread-model__access')).not.toBeNull()
+    await waitFor(async () => expect((await session().getThread('t-voices')).permissionMode).toBe('full'))
+  })
+
   it('keeps the skill, and shows the thread\'s last known model, when the thread opens again', async () => {
     const first = renderApp({ signedIn: true, routes: thread('t-voices') })
-    await screen.findByRole('button', { name: /^Model: / })
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    await screen.findByRole('button', { name: /^Thread settings: / })
+    openModelSheet()
     const models = await screen.findByRole('menu', { name: 'Models' })
     await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
     fireEvent.click(within(models).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
-    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
     type('/sk')
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Commands' })).getByRole('option', { name: /\/skills/ }))
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Code review/ }))
@@ -333,7 +381,7 @@ describe('composer controls', () => {
     try {
       renderApp({ signedIn: true, routes: thread('t-voices') })
       expect(await screen.findByRole('button', { name: 'Remove skill Code review' })).toBeInTheDocument()
-      expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
     } finally {
       read.mockRestore()
     }

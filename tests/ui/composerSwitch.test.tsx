@@ -10,7 +10,7 @@ beforeEach(() => installMatchMedia())
 
 function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
   const settings = useThreadSettings(session, threadId)
-  return <ThreadTitleBar header={{ title: threadId }} settings={settings} working={false} wide={false} />
+  return <ThreadTitleBar header={{ title: threadId }} settings={settings} wide={false} />
 }
 
 describe('a title bar that moves to another thread', () => {
@@ -25,11 +25,11 @@ describe('a title bar that moves to another thread', () => {
       : read(id))
     const view = (id: string) => <TitleBar session={session} threadId={id} />
     const { rerender } = render(view('t-voices'))
-    await screen.findByRole('button', { name: /^Model: / })
+    await screen.findByRole('button', { name: /^Thread settings: / })
     rerender(view('t-relay'))
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: Opus 4.8/ })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument())
     leave()
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(screen.getByRole('button', { name: /^Model: Opus 4.8/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
   })
 })

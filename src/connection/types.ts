@@ -507,6 +507,8 @@ export interface ComputerSession {
   getThread(threadId: string): Promise<ThreadDetails>
   /** Stores the thread's model and effort on the computer. */
   setThreadModel(threadId: string, selection: ModelSelection): Promise<void>
+  /** Stores the thread's permission mode on the computer; absent where this phone cannot change it. */
+  setThreadPermissionMode?(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
   steer(threadId: string, text: string): Promise<void>
   /** Queues a message to run after the current turn. */
