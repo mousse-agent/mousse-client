@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { clampZoom, ImageLightbox, zoomAt } from '../../src/ui/timeline/ImageLightbox'
+import { clampZoom, ImageGalleryContext, ImageLightbox, zoomAt } from '../../src/ui/timeline/ImageLightbox'
+
+const GALLERY = [{ src: 'https://example.com/a.png', name: 'A' }, { src: 'https://example.com/b.png', name: 'B' }]
+const at = (x: number, y = 100) => ({ clientX: x, clientY: y })
+function renderGallery(onClose = () => {}) {
+  return render(
+    <ImageGalleryContext.Provider value={GALLERY}>
+      <ImageLightbox src={GALLERY[0].src} name="A" onClose={onClose} />
+    </ImageGalleryContext.Provider>
+  )
+}
 
 afterEach(() => {
   cleanup()
@@ -49,5 +59,96 @@ describe('lightbox zoom', () => {
     vi.advanceTimersByTime(1000)
     expect(closed).toBe(false)
     expect(screen.getByRole('button', { name: 'Zoom out' })).toBeInTheDocument()
+  })
+
+  it('treats a pinch back to 1x as a pinch until every finger lifts, so a leftover drag never swipes', () => {
+    renderGallery()
+    const dialog = screen.getByRole('dialog')
+    fireEvent.touchStart(dialog, { touches: [at(100), at(200)] })
+    fireEvent.touchMove(dialog, { touches: [at(120), at(180)] })
+    fireEvent.touchEnd(dialog, { touches: [at(180)], changedTouches: [at(120)] })
+    fireEvent.touchMove(dialog, { touches: [at(100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    expect(dialog).toHaveAttribute('aria-label', 'A')
+  })
+
+  it('zooms on a double tap only when the taps are close together', () => {
+    vi.useFakeTimers()
+    let closed = false
+    renderGallery(() => { closed = true })
+    const dialog = screen.getByRole('dialog')
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    fireEvent.touchStart(dialog, { touches: [at(250)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(250)] })
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeInTheDocument()
+    vi.advanceTimersByTime(1000)
+    expect(closed).toBe(true)
+  })
+
+  it('forgets a first tap when a drag starts', () => {
+    renderGallery()
+    const dialog = screen.getByRole('dialog')
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchMove(dialog, { touches: [at(100, 130)] })
+    fireEvent.touchMove(dialog, { touches: [at(100, 100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeInTheDocument()
+  })
+
+  it('resets a cancelled touch: no gesture marker, no pending tap, no close', () => {
+    vi.useFakeTimers()
+    let closed = false
+    renderGallery(() => { closed = true })
+    const dialog = screen.getByRole('dialog')
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    expect(dialog.querySelector('img')).toHaveAttribute('data-gesturing')
+    fireEvent.touchCancel(dialog, { touches: [], changedTouches: [at(100)] })
+    expect(dialog.querySelector('img')).not.toHaveAttribute('data-gesturing')
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchEnd(dialog, { touches: [], changedTouches: [at(100)] })
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeInTheDocument()
+    fireEvent.touchStart(dialog, { touches: [at(100)] })
+    fireEvent.touchCancel(dialog, { touches: [], changedTouches: [at(100)] })
+    vi.advanceTimersByTime(1000)
+    expect(closed).toBe(false)
+  })
+
+  it('pans a zoomed picture with the arrow keys instead of changing pictures', () => {
+    renderGallery()
+    const dialog = screen.getByRole('dialog')
+    Object.defineProperty(dialog.querySelector('img')!, 'clientWidth', { value: 200 })
+    Object.defineProperty(dialog.querySelector('img')!, 'clientHeight', { value: 200 })
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    expect(dialog.querySelector('img')?.style.transform).toContain('translate(48px, 0px)')
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(dialog).toHaveAttribute('aria-label', 'A')
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(dialog).toHaveAttribute('aria-label', 'B')
+  })
+
+  it('keeps Tab inside the viewer and returns focus to the opener on close', () => {
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    opener.focus()
+    const view = renderGallery()
+    const buttons = Array.from(screen.getByRole('dialog').querySelectorAll('button'))
+    expect(document.activeElement).toBe(buttons[0])
+    for (let i = 0; i < buttons.length; i++) fireEvent.keyDown(window, { key: 'Tab' })
+    expect(document.activeElement).toBe(buttons[0])
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(buttons[buttons.length - 1])
+    view.unmount()
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
   })
 })

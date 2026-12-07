@@ -22,6 +22,10 @@ export const ZOOM_MAX = 5
 /** Two taps this close in time (ms) are a double tap; a touch that moves less than TAP_PX is a tap. */
 const DOUBLE_TAP_MS = 300
 const TAP_PX = 10
+/** The second tap of a double tap lands at most this far (px) from the first. */
+const DOUBLE_TAP_PX = 30
+/** How far (px) an arrow key moves a zoomed picture. */
+const PAN_KEY_PX = 48
 
 export interface Zoom {
   scale: number
@@ -48,6 +52,7 @@ const distance = (a: { clientX: number; clientY: number }, b: { clientX: number;
 
 export function ImageLightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
   const close = useRef<HTMLButtonElement>(null)
+  const dialog = useRef<HTMLDivElement>(null)
   const gallery = useContext(ImageGalleryContext)
   const start = gallery.findIndex((image) => image.src === src)
   // An image that is not in the thread's set (or a set of one) shows alone, with no arrows or counter.
@@ -66,9 +71,13 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED)
   const [gesturing, setGesturing] = useState(false)
   const zoomed = zoom.scale > 1
-  /** The touch under way: where it started, the zoom it started from, and a pinch's starting finger distance. */
-  const touch = useRef<{ x: number; y: number; zoom: Zoom; pinch?: number; moved: boolean } | undefined>(undefined)
-  const lastTap = useRef<number | undefined>(undefined)
+  /**
+   * The touch under way: where it started, the zoom it started from, and a pinch's starting finger distance.
+   * `multi` stays set once a second finger joined, so the gesture is never a tap or swipe until every finger lifts.
+   */
+  const touch = useRef<{ x: number; y: number; zoom: Zoom; pinch?: number; moved: boolean; multi: boolean } | undefined>(undefined)
+  /** The last single tap: when and where, so a second one close by in time and place zooms. */
+  const lastTap = useRef<{ at: number; x: number; y: number } | undefined>(undefined)
   const closing = useRef<number | undefined>(undefined)
   /** A mouse drag of a zoomed picture: where it started, and whether it moved (then its click is no tap). */
   const mouse = useRef<{ x: number; y: number; zoom: Zoom; moved: boolean } | undefined>(undefined)
@@ -86,22 +95,46 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   const tap = (clientX: number, clientY: number) => {
     const now = Date.now()
     window.clearTimeout(closing.current)
-    if (lastTap.current !== undefined && now - lastTap.current < DOUBLE_TAP_MS) {
+    const last = lastTap.current
+    if (last && now - last.at < DOUBLE_TAP_MS && Math.hypot(clientX - last.x, clientY - last.y) <= DOUBLE_TAP_PX) {
       lastTap.current = undefined
       toggleZoom(clientX, clientY)
       return
     }
-    lastTap.current = now
+    lastTap.current = { at: now, x: clientX, y: clientY }
     if (!zoomed) closing.current = window.setTimeout(onClose, DOUBLE_TAP_MS)
+  }
+  /** Ends any touch gesture without acting on it (a cancelled touch). */
+  const resetTouch = () => {
+    touch.current = undefined
+    lastTap.current = undefined
+    window.clearTimeout(closing.current)
+    setGesturing(false)
+    setZoom((value) => bounded(value))
   }
   useEffect(() => () => window.clearTimeout(closing.current), [])
   // Another picture starts unzoomed.
   useEffect(() => setZoom(UNZOOMED), [index])
+  /** Keeps Tab and Shift+Tab on the viewer's own buttons while it is open. */
+  const trapFocus = (event: KeyboardEvent) => {
+    const buttons = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [])
+    if (buttons.length === 0) return
+    const at = buttons.indexOf(document.activeElement as HTMLElement)
+    const next = event.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at === -1 || at === buttons.length - 1 ? 0 : at + 1)
+    event.preventDefault()
+    buttons[next].focus()
+  }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const pan = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key]
       if (event.key === 'Escape') onClose()
-      else if (event.key === 'ArrowLeft' && !zoomed) step(-1)
-      else if (event.key === 'ArrowRight' && !zoomed) step(1)
+      else if (event.key === 'Tab') trapFocus(event)
+      else if (zoomed && pan) {
+        // A zoomed picture moves under the arrow keys, as a drag would show its other side.
+        event.preventDefault()
+        setZoom((value) => bounded({ ...value, x: value.x + pan[0] * PAN_KEY_PX, y: value.y + pan[1] * PAN_KEY_PX }))
+      } else if (event.key === 'ArrowLeft') step(-1)
+      else if (event.key === 'ArrowRight') step(1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -120,6 +153,7 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   // A portal keeps the overlay out of the paragraph or bubble that holds the image.
   return createPortal(
     <div
+      ref={dialog}
       className="m-tl-lightbox"
       role="dialog"
       aria-modal="true"
@@ -141,7 +175,10 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
         if (!begun) return
         const dx = event.clientX - begun.x
         const dy = event.clientY - begun.y
-        if (Math.hypot(dx, dy) >= TAP_PX) begun.moved = true
+        if (Math.hypot(dx, dy) >= TAP_PX) {
+          begun.moved = true
+          lastTap.current = undefined
+        }
         setZoom(bounded({ ...begun.zoom, x: begun.zoom.x + dx, y: begun.zoom.y + dy }))
       }}
       onMouseUp={() => {
@@ -158,9 +195,11 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
       onTouchStart={(event) => {
         window.clearTimeout(closing.current)
         const touches = event.touches
-        if (touches.length === 2) touch.current = { x: 0, y: 0, zoom, pinch: distance(touches[0], touches[1]), moved: true }
-        else if (touches.length === 1) touch.current = { x: touches[0].clientX, y: touches[0].clientY, zoom, moved: false }
-        else touch.current = undefined
+        if (touches.length === 2) {
+          lastTap.current = undefined
+          touch.current = { x: 0, y: 0, zoom, pinch: distance(touches[0], touches[1]), moved: true, multi: true }
+        } else if (touches.length === 1) touch.current = { x: touches[0].clientX, y: touches[0].clientY, zoom, moved: false, multi: false }
+        else touch.current = { x: 0, y: 0, zoom, moved: true, multi: true }
         setGesturing(true)
       }}
       onTouchMove={(event) => {
@@ -174,10 +213,14 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
         } else if (!begun.pinch && touches.length === 1) {
           const dx = touches[0].clientX - begun.x
           const dy = touches[0].clientY - begun.y
-          if (Math.hypot(dx, dy) >= TAP_PX) begun.moved = true
+          if (Math.hypot(dx, dy) >= TAP_PX && !begun.moved) {
+            begun.moved = true
+            lastTap.current = undefined
+          }
           if (begun.zoom.scale > 1) setZoom(bounded({ ...begun.zoom, x: begun.zoom.x + dx, y: begun.zoom.y + dy }))
         }
       }}
+      onTouchCancel={resetTouch}
       onTouchEnd={(event) => {
         // The touch is handled here, so no click follows it.
         if (event.cancelable) event.preventDefault()
@@ -185,13 +228,14 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
         if (event.touches.length > 0) {
           // A pinch that lifts one finger goes on as a drag from where it is.
           const rest = event.touches[0]
-          touch.current = { x: rest.clientX, y: rest.clientY, zoom, moved: true }
+          touch.current = { x: rest.clientX, y: rest.clientY, zoom, moved: true, multi: true }
           return
         }
         touch.current = undefined
         setGesturing(false)
         setZoom((value) => bounded(value))
-        if (!begun || begun.pinch) return
+        // A gesture that ever had two fingers is a pinch and pan to its end: never a tap or a swipe.
+        if (!begun || begun.multi) return
         const end = event.changedTouches[0]
         const dx = end.clientX - begun.x
         if (!begun.moved) tap(end.clientX, end.clientY)
