@@ -153,6 +153,20 @@ describe('EngineClient', () => {
     expect(snapshot.records.map((r) => r.seq)).toEqual([1, 2])
   })
 
+  it('fails a snapshot with the reason the computer ends the sub stream with', async () => {
+    const { client } = make((stream, message) => {
+      if (message.header.t !== 'subscribe') return
+      stream.send({ t: 'end', error: { code: 'forbidden', reason: 'setting_off' } })
+      stream.fin()
+    })
+    await expect(client.snapshot('s1')).rejects.toMatchObject({ code: 'forbidden', reason: 'setting_off', message: 'forbidden (setting_off)' })
+  })
+
+  it('names the reset reason when a stream ends without an answer', async () => {
+    const { client } = make((stream) => stream.reset('internal'))
+    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'peer_offline', message: 'peer_offline (stream ended: internal)' })
+  })
+
   it('reads an empty stream as an empty snapshot', async () => {
     const { client } = make((stream, message) => {
       if (message.header.t === 'subscribe') stream.send({ t: 'subscribed', head: { epoch: 1, seq: 0 }, replayThrough: 0 })

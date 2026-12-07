@@ -30,14 +30,16 @@ export function fromEngineError(error: unknown): NetError {
   const wire = error as { code?: unknown; reason?: unknown; message?: unknown } | undefined
   const code = typeof wire?.code === 'string' ? wire.code : 'internal'
   const reason = typeof wire?.reason === 'string' && /^[a-z_]{1,64}$/.test(wire.reason) ? wire.reason : undefined
-  const message = typeof wire?.message === 'string' && wire.message ? wire.message : code
+  const message = typeof wire?.message === 'string' && wire.message ? wire.message : reason ? `${code} (${reason})` : code
   return new NetError(code, message, reason ? { reason } : undefined)
 }
 
 function linkLost(reason: string | undefined): NetError {
   return reason === 'unresponsive'
     ? new NetError('peer_offline', 'The other computer stopped answering.', { reason })
-    : new NetError('peer_offline')
+    : reason
+      ? new NetError('peer_offline', `peer_offline (stream ended: ${reason})`)
+      : new NetError('peer_offline')
 }
 
 /** Messages over one engine stream. */
@@ -433,6 +435,8 @@ export class EngineClient {
         }
         const t = message.header.t
         if (t === 'error') return finish(fromEngineError(message.header.error))
+        // A sub stream that the computer ends with an error (a refused read) says why before it closes.
+        if (t === 'end' && message.header.error) return finish(fromEngineError(message.header.error))
         if (t === 'progress') {
           try {
             options.onProgress?.(message.header.data)
