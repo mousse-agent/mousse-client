@@ -1,0 +1,165 @@
+// What Mousse told the agent (a subagent's result, a note, a wake-up, a monitor's report, a watched thread's end) and
+// who sent a message that another thread's agent wrote. Like the desktop (tools/SubagentNotice.tsx and the agent
+// header of user-message.tsx): a notice is quiet rows, never a bubble of yours; each row says what it is by its icon,
+// names who or what it is about, and opens in place on the quoted text, with the thread it is about one tap away.
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { ChatAgentOrigin } from '../../connection/mousseNotices'
+import type { ChatItem } from '../../connection/types'
+import { parseMousseLink } from '../lib/mousseLinks'
+import { MousseLinkChip } from '../links/MousseLinks'
+import { Activity, Clock, MessagesSquare } from '../components/icons'
+import { Bell, Bot, ChevronDown, Info, MessageSquare, SteerIcon, Terminal } from './icons'
+import { Markdown } from './Markdown'
+import { foldRepeats, noticeRows, type NoticeIcon, type NoticePart, type NoticeRow } from './mousseContent'
+import '../theme/notices.css'
+
+/** Most rows a notice shows before "N more", as on the desktop. */
+const NOTICE_ROWS = 5
+/** A row's open body folds past this height. */
+const BODY_FOLD = 320
+
+const ICONS: Record<NoticeIcon, ReactNode> = {
+  subagent: <Bot size={16} />,
+  wake: <Bell size={16} />,
+  note: <MessageSquare size={16} />,
+  thread: <MessagesSquare size={16} />,
+  monitor: <Activity size={16} />,
+  command: <Terminal size={16} />,
+  hold: <Clock size={16} />,
+  task: <Terminal size={16} />,
+  info: <Info size={16} />,
+}
+
+/** A thread a notice or an agent's message is about, as a chip that opens it (or says why it cannot). */
+function ThreadChip({ threadId, label }: { threadId: string; label?: string }) {
+  const link = parseMousseLink(`mousse://thread/${threadId}`)
+  if (!link) return label ? <span>{label}</span> : null
+  return <MousseLinkChip link={link} label={label} fallback={label ? <span>{label}</span> : null} />
+}
+
+/** Quoted text a notice carries: who it is from in small type, then the words, set apart by a rule. */
+function Quoted({ part, caption }: { part: NoticePart; caption: boolean }) {
+  if (part.type === 'text') return <div className="m-notice__words"><Markdown text={part.text} /></div>
+  return (
+    <figure className="m-notice__quote" data-relayed={part.type === 'relayed' || undefined}>
+      {caption && <figcaption className="m-notice__from">{part.from}</figcaption>}
+      <div className="m-notice__words"><Markdown text={part.text} /></div>
+    </figure>
+  )
+}
+
+/** A row's open body: its quoted text, folded when long, and the thread it is about. */
+function NoticeBody({ row }: { row: NoticeRow }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [tall, setTall] = useState(false)
+  const [all, setAll] = useState(false)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (element) setTall(element.scrollHeight > BODY_FOLD + 48)
+  }, [row])
+  const quoted = row.body.filter((part) => part.type !== 'text').length
+  const caption = quoted > 1 || row.body.some((part) => part.type === 'text')
+  return (
+    <div className="m-notice__body">
+      {(row.body.length > 0 || row.output) && (
+        <div ref={ref} className={`m-notice__content${tall && !all ? ' m-notice__content--folded' : ''}`}>
+          {row.body.map((part, index) => <Quoted key={index} part={part} caption={caption} />)}
+          {row.output && <pre className="m-notice__output">{row.output}</pre>}
+        </div>
+      )}
+      {tall && (
+        <button type="button" className="m-notice__more" aria-expanded={all} onClick={() => setAll((open) => !open)}>
+          {all ? 'Show less' : 'Show all'}
+        </button>
+      )}
+      {row.threadId && (
+        <div className="m-notice__open">
+          <ThreadChip threadId={row.threadId} label={row.name.replace(/^[^“]*“|”$/g, '')} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function NoticeRowView({ row }: { row: NoticeRow }) {
+  const [open, setOpen] = useState(false)
+  const opens = row.body.length > 0 || !!row.output || !!row.threadId
+  const label = [row.kindLabel, row.name, row.detail, row.partial ? 'partial' : '', row.repeats ? `${row.repeats} times` : ''].filter(Boolean).join(', ')
+  return (
+    <div className="m-notice__item" data-open={open || undefined}>
+      <button type="button" className="m-notice__row" aria-expanded={opens ? open : undefined} aria-label={label} disabled={!opens} onClick={() => setOpen((value) => !value)}>
+        <span className="m-notice__icon" data-tone={row.tone} aria-hidden>
+          {ICONS[row.icon]}
+        </span>
+        <span className="m-notice__name">{row.name}</span>
+        {row.detail && <span className="m-notice__detail">{row.detail}</span>}
+        {row.partial && <span className="m-notice__detail">· partial</span>}
+        {row.repeats && row.repeats > 1 && <span className="m-notice__detail">×{row.repeats}</span>}
+        {opens && <ChevronDown size={14} className="m-notice__chevron" aria-hidden />}
+      </button>
+      {open && <NoticeBody row={row} />}
+    </div>
+  )
+}
+
+/** A notice message: one quiet row per thing it reports. */
+export const NoticeMessage = memo(function NoticeMessage({ item }: { item: ChatItem }) {
+  const rows = useMemo(() => foldRepeats(noticeRows(item.notice, item.text)), [item.notice, item.text])
+  const [all, setAll] = useState(false)
+  if (!rows.length) return null
+  const shown = all ? rows : rows.slice(0, NOTICE_ROWS)
+  return (
+    <div className="m-notice" role="note" aria-label="Notice from Mousse" data-testid="chat-item" data-role="notice" data-item-id={item.id}>
+      {item.steered && (
+        <span className="m-notice__steer" role="img" aria-label="Sent into the reply while it ran">
+          <SteerIcon size={12} />
+        </span>
+      )}
+      {shown.map((entry) => <NoticeRowView key={entry.key} row={entry} />)}
+      {rows.length > shown.length && (
+        <button type="button" className="m-notice__more" onClick={() => setAll(true)}>
+          {rows.length - shown.length} more
+        </button>
+      )}
+    </div>
+  )
+})
+
+/** Whether a user-role item is a notice from Mousse rather than a message. */
+export function isNoticeItem(item: ChatItem): boolean {
+  return !!item.notice || /^\s*<mousse_notice(?![\w-])/i.test(item.text)
+}
+
+/**
+ * The top of a message another thread's agent sent: the robot, then its thread as a chip that opens it. A bot's
+ * message names the bot. The robot says "agent"; no word repeats it.
+ */
+export function AgentSender({ agent }: { agent: ChatAgentOrigin }) {
+  const name = agent.bot ?? agent.title
+  return (
+    <div className="m-agent-sender">
+      <span className="m-agent-sender__mark" role="img" aria-label={agent.bot ? 'Bot' : 'Agent'}>
+        <Bot size={14} />
+      </span>
+      {agent.threadId ? <ThreadChip threadId={agent.threadId} label={name} /> : name && <span className="m-agent-sender__name">{name}</span>}
+    </div>
+  )
+}
+
+const THREAD_LINK = /mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?/gi
+
+/** Plain message text with each `mousse://thread/…` link as a chip that opens that thread in the app. */
+export function ThreadLinkText({ text }: { text: string }) {
+  if (!/mousse:\/\/thread\//i.test(text)) return <>{text}</>
+  const out: ReactNode[] = []
+  let at = 0
+  for (const match of text.matchAll(THREAD_LINK)) {
+    const link = parseMousseLink(match[0])
+    if (!link) continue
+    out.push(text.slice(at, match.index))
+    out.push(<MousseLinkChip key={match.index} link={link} fallback={match[0]} />)
+    at = match.index! + match[0].length
+  }
+  out.push(text.slice(at))
+  return <>{out}</>
+}

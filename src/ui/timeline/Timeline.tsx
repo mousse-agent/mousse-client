@@ -38,6 +38,7 @@ import {
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
+import { AgentSender, isNoticeItem, NoticeMessage, ThreadLinkText } from './NoticeMessage'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
 import { MessageAttachmentImage } from './ReplyImages'
 import { ReplyImageMessage } from './replyImageSources'
@@ -129,7 +130,12 @@ function useTallEnoughToFold(ref: RefObject<HTMLElement | null>, text: string): 
   return tall
 }
 
-const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
+/** A message in a user's place: yours, another thread's agent's, or Mousse's notice to the agent. */
+function UserMessage({ item }: { item: ChatItem }) {
+  return isNoticeItem(item) ? <NoticeMessage item={item} /> : <PersonMessage item={item} />
+}
+
+const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) {
   const [viewing, setViewing] = useState<{ src: string; name: string }>()
   const [expanded, setExpanded] = useState(false)
   const textRef = useRef<HTMLDivElement>(null)
@@ -178,9 +184,10 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
         </div>
       )}
       {item.text.trim() && (
-        <div className="m-tl-user__bubble">
+        <div className={`m-tl-user__bubble${item.agent ? ' m-tl-user__bubble--agent' : ''}`}>
+          {item.agent && <AgentSender agent={item.agent} />}
           <div ref={textRef} className={`m-tl-user__text${folded ? ' m-tl-user__text--folded' : ''}`}>
-            <WithSentQuotes text={item.text} render={(part) => part} />
+            <WithSentQuotes text={item.text} render={(part) => <ThreadLinkText text={part} />} />
           </div>
           {foldable && (
             <button type="button" className="m-tl-user__fold" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>

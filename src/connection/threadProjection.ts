@@ -35,6 +35,11 @@ export interface DesktopMessage {
   turnEnd?: unknown
   /** On a user message sent into a reply already running (Steer). */
   steered?: unknown
+  /** Mousse's notices carried with the message (src/connection/mousseNotices.ts), and who sent it when an agent did. */
+  subagentNotice?: unknown
+  settleNotice?: unknown
+  backgroundNotice?: unknown
+  origin?: unknown
   toolCall?: { title?: string; summary?: string; toolName?: string; status?: string; details?: unknown; response?: unknown; input?: unknown }
 }
 
