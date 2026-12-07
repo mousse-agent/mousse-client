@@ -1,0 +1,805 @@
+//! `mousse-phone-net`: the Mousse phone app's thin mousse-net transport.
+//!
+//! Two planes (`docs/mousse-net-bridge-contract.md`):
+//! - the **control plane**, [`PhoneNetEngine`], exported through UniFFI to the
+//!   Capacitor `MousseNetPlugin` (lifecycle, pairing, trust store, connection
+//!   status, direct probing and speed spans);
+//! - the **data plane**, an authenticated loopback WebSocket ([`pipe`]) that
+//!   carries every labeled mousse-net stream to the WebView's engine client.
+//!
+//! No app view-models live here: the app protocol (`mousse.hello`, RPC,
+//! subscriptions, blobs) runs in TypeScript over the pipe.
+
+#[cfg(target_os = "android")]
+mod android_tls;
+mod direct;
+mod identity;
+mod pairing;
+mod perf;
+pub mod pipe;
+mod routes;
+mod session;
+mod status;
+
+pub use direct::{
+    LocalNetworkBrowse, LocalNetworkBrowser, LocalNetworkOutcome, MobileDirectKind,
+    MobileDirectProblem,
+};
+pub use identity::{IdentityError, MobileIdentity, PlatformIdentitySigner};
+pub use pairing::{
+    InvitationArrival, InvitationDetails, MobilePairing, PairingAttempt, PairingError,
+    PairingStatus, PairingStep,
+};
+pub use perf::*;
+pub use session::{
+    MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
+    SessionStatuses,
+};
+pub use status::*;
+
+use mousse_net_core::{pairing::DirectAddress, PROTOCOL_MINOR_VERSION, PROTOCOL_VERSION};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
+
+uniffi::setup_scaffolding!();
+
+/// The linked mousse-net wire protocol, as major.minor.
+#[uniffi::export]
+pub fn engine_protocol() -> String {
+    format!("{PROTOCOL_VERSION}.{PROTOCOL_MINOR_VERSION}")
+}
+
+#[derive(Debug, uniffi::Error)]
+pub enum EngineError {
+    /// `start` has not run, or `stop` ran.
+    NotRunning,
+    /// The platform key or the app sandbox.
+    Identity { code: String },
+    /// Pairing refused before anything was dialled, or a session store error.
+    Pairing { code: String },
+    /// A missing or unknown attempt or computer.
+    NotFound,
+    /// The loopback pipe could not start.
+    Io { message: String },
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<PairingError> for EngineError {
+    fn from(error: PairingError) -> Self {
+        Self::Pairing {
+            code: snake(&format!("{error:?}")),
+        }
+    }
+}
+
+impl From<IdentityError> for EngineError {
+    fn from(error: IdentityError) -> Self {
+        Self::Identity {
+            code: snake(&format!("{error:?}")),
+        }
+    }
+}
+
+/// `AttemptsExhausted` → `attempts_exhausted`.
+fn snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BytePathEndpoint {
+    /// `ws://127.0.0.1:<port>/bytes`; the WebView appends `?t=<token>`.
+    pub url: String,
+    /// 32 random bytes as hex, new on every start.
+    pub token: String,
+    pub port: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EngineProtocol {
+    /// `major.minor`, such as `1.4`.
+    pub protocol: String,
+    pub minor: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EngineStart {
+    pub protocol: String,
+    pub minor: u64,
+    pub byte_path: BytePathEndpoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EngineComputerStatus {
+    pub identity: String,
+    pub name: String,
+    /// `offline`, `connecting`, `connected` or `removed`.
+    pub kind: String,
+    /// Why an offline computer cannot be used: `access_denied` or `update_needed`.
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EngineComputersChanged {
+    pub revision: u64,
+    pub computers: Vec<EngineComputerStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EngineConnectionInfo {
+    pub identity: String,
+    pub kind: String,
+    /// `direct` or `relay`.
+    pub path: Option<String>,
+    pub connect_ms: Option<u32>,
+    pub direct_failed: bool,
+    /// `lan`, `tailnet`, `public` or `tunnel`.
+    pub direct_kind: Option<String>,
+    pub changed_at_ms: Option<u64>,
+    /// `connected`, `network_changed`, `found_direct` or `direct_lost`.
+    pub change: Option<String>,
+    /// Through the relay: why not direct (`looking`, `no_address`, `no_local_network`,
+    /// `permission_needed`, `permission_denied`, `no_answer`, `relay_faster`, `unstable`).
+    pub direct_problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ParsedPairingInput {
+    /// `qr`, `link`, `ip` or `invalid`.
+    pub kind: String,
+    pub requires_code: bool,
+    pub computer_name: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub error: Option<String>,
+    /// DNS-SD instances to browse for (`_mousse._tcp`); report them with
+    /// [`PhoneNetEngine::update_pairing_discovery`].
+    pub discovery_instances: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PairingUpdate {
+    pub attempt_id: String,
+    /// `connecting`, `code_required`, `awaiting_approval`, `paired`, `failed` or `cancelled`.
+    pub phase: String,
+    pub identity: Option<String>,
+    pub computer_name: Option<String>,
+    pub attempts_remaining: Option<u8>,
+    pub error_code: Option<String>,
+    /// Awaiting approval: this phone's short device id, to compare on the computer.
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EnginePerfMark {
+    pub label: String,
+    pub elapsed_ms: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct EnginePerfSpan {
+    pub name: String,
+    pub subject: String,
+    pub started_at_ms: u64,
+    pub marks: Vec<EnginePerfMark>,
+    pub calls: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub notes: Vec<String>,
+}
+
+/// Events for the plugin's `addListener`. Called on engine threads; must return
+/// at once.
+#[uniffi::export(callback_interface)]
+pub trait PhoneNetEvents: Send + Sync {
+    fn computers_changed(&self, event: EngineComputersChanged);
+    fn pairing_update(&self, event: PairingUpdate);
+}
+
+struct Running {
+    sessions: Arc<MobileSessions>,
+    pipe: pipe::PipeServer,
+    watcher: JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.watcher.abort();
+    }
+}
+
+/// The control plane: one per app process.
+#[derive(uniffi::Object)]
+pub struct PhoneNetEngine {
+    identity: Arc<MobileIdentity>,
+    pairing: Arc<MobilePairing>,
+    device_name: String,
+    origin: String,
+    events: Arc<dyn PhoneNetEvents>,
+    browser: Mutex<Option<Arc<dyn LocalNetworkBrowser>>>,
+    running: Mutex<Option<Running>>,
+    attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
+}
+
+fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
+    match kind {
+        ComputerStatusKind::Online => ("connected", None),
+        ComputerStatusKind::Connecting => ("connecting", None),
+        ComputerStatusKind::Offline => ("offline", None),
+        ComputerStatusKind::AccessDenied => ("offline", Some("access_denied")),
+        ComputerStatusKind::UpdateNeeded => ("offline", Some("update_needed")),
+    }
+}
+
+fn computers_of(statuses: &SessionStatuses) -> EngineComputersChanged {
+    EngineComputersChanged {
+        revision: statuses.revision,
+        computers: statuses
+            .computers
+            .iter()
+            .map(|computer| {
+                let (kind, reason) = kind_text(computer.kind);
+                EngineComputerStatus {
+                    identity: computer.identity.clone(),
+                    name: computer.name.clone(),
+                    kind: kind.into(),
+                    reason: reason.map(Into::into),
+                }
+            })
+            .collect(),
+    }
+}
+
+fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
+    EngineConnectionInfo {
+        identity: info.identity,
+        kind: kind_text(info.kind).0.into(),
+        path: info.path.map(|path| {
+            match path {
+                MobileConnectionPath::Direct => "direct",
+                MobileConnectionPath::Relay => "relay",
+            }
+            .into()
+        }),
+        connect_ms: info.connect_ms,
+        direct_failed: info.direct_failed,
+        direct_kind: info.direct_kind.map(|kind| {
+            match kind {
+                MobileDirectKind::SameNetwork => "lan",
+                MobileDirectKind::Tailnet => "tailnet",
+                MobileDirectKind::Internet => "public",
+                MobileDirectKind::Tunnel => "tunnel",
+            }
+            .into()
+        }),
+        changed_at_ms: info.changed_at_ms,
+        change: info.change.map(|change| snake(&format!("{change:?}"))),
+        direct_problem: info
+            .direct_problem
+            .map(|problem| snake(&format!("{problem:?}"))),
+    }
+}
+
+fn update_of(attempt_id: &str, step: &PairingStep) -> PairingUpdate {
+    let mut update = PairingUpdate {
+        attempt_id: attempt_id.to_owned(),
+        phase: "connecting".into(),
+        identity: None,
+        computer_name: None,
+        attempts_remaining: None,
+        error_code: None,
+        message: None,
+    };
+    match step {
+        PairingStep::Connecting
+        | PairingStep::CheckingCode
+        | PairingStep::Reconnecting
+        | PairingStep::Cancelling => {}
+        PairingStep::NeedsCode {
+            attempts_left,
+            retry,
+        } => {
+            update.phase = "code_required".into();
+            update.attempts_remaining = retry.then_some(*attempts_left);
+        }
+        PairingStep::WaitingForAllow { short_id } => {
+            update.phase = "awaiting_approval".into();
+            update.message = Some(short_id.clone());
+        }
+        PairingStep::Paired {
+            identity,
+            name,
+            session_error,
+        } => {
+            update.phase = "paired".into();
+            update.identity = Some(identity.clone());
+            update.computer_name = Some(name.clone());
+            update.error_code = session_error.map(|error| snake(&format!("{error:?}")));
+        }
+        PairingStep::Failed {
+            error,
+            attempts_left,
+        } => {
+            update.phase = "failed".into();
+            update.error_code = Some(snake(&format!("{error:?}")));
+            update.attempts_remaining = *attempts_left;
+        }
+        PairingStep::Cancelled => update.phase = "cancelled".into(),
+    }
+    update
+}
+
+fn ended(step: &PairingStep) -> bool {
+    matches!(
+        step,
+        PairingStep::Paired { .. } | PairingStep::Failed { .. } | PairingStep::Cancelled
+    )
+}
+
+fn attempt_id() -> String {
+    let mut bytes = [0u8; 12];
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `host` and `port` as one typed address. An IPv6 literal gets its brackets.
+fn typed_address(host: &str, port: Option<u16>) -> String {
+    let host = host.trim();
+    match port {
+        None => host.to_owned(),
+        Some(port) if host.contains(':') && !host.starts_with('[') => format!("[{host}]:{port}"),
+        Some(port) => format!("{host}:{port}"),
+    }
+}
+
+impl PhoneNetEngine {
+    fn sessions(&self) -> Result<Arc<MobileSessions>, EngineError> {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|running| running.sessions.clone())
+            .ok_or(EngineError::NotRunning)
+    }
+
+    fn endpoint(running: &Running) -> BytePathEndpoint {
+        BytePathEndpoint {
+            url: running.pipe.url(),
+            token: running.pipe.token.clone(),
+            port: running.pipe.port,
+        }
+    }
+
+    /// Follow one attempt until it ends, reporting each step. A code given up
+    /// front answers the first code prompt.
+    fn follow(&self, id: String, attempt: Arc<PairingAttempt>, code: Option<Zeroizing<String>>) {
+        self.attempts
+            .lock()
+            .unwrap()
+            .insert(id.clone(), attempt.clone());
+        let (events, attempts) = (self.events.clone(), self.attempts.clone());
+        let Ok(runtime) = pairing::runtime() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let mut code = code;
+            let mut status = attempt.status();
+            loop {
+                let prompt = matches!(status.step, PairingStep::NeedsCode { retry: false, .. });
+                let answered = prompt
+                    && code.take().is_some_and(|mut code| {
+                        attempt.submit_code(std::mem::take(&mut *code)).is_ok()
+                    });
+                if !answered {
+                    events.pairing_update(update_of(&id, &status.step));
+                }
+                if ended(&status.step) {
+                    break;
+                }
+                status = attempt.next_status(status.revision).await;
+            }
+            attempts.lock().unwrap().remove(&id);
+        });
+    }
+}
+
+#[uniffi::export]
+impl PhoneNetEngine {
+    /// `signer` holds the phone's identity key in the platform keystore. `sandbox`
+    /// is a private, non-backed-up directory. `webview_origin` is the only Origin
+    /// the pipe accepts (`https://localhost` on Android, `capacitor://localhost` on iOS).
+    #[uniffi::constructor]
+    pub fn new(
+        signer: Box<dyn PlatformIdentitySigner>,
+        sandbox: String,
+        device_name: String,
+        webview_origin: String,
+        events: Box<dyn PhoneNetEvents>,
+    ) -> Result<Arc<Self>, EngineError> {
+        let identity = MobileIdentity::new(signer, sandbox)?;
+        let pairing = MobilePairing::new(identity.clone())?;
+        Ok(Arc::new(Self {
+            identity,
+            pairing,
+            device_name,
+            origin: webview_origin,
+            events: Arc::from(events),
+            browser: Mutex::new(None),
+            running: Mutex::new(None),
+            attempts: Arc::new(Mutex::new(HashMap::new())),
+        }))
+    }
+
+    /// Start sessions to every paired computer and the loopback pipe. Starting
+    /// again returns the running pipe.
+    pub fn start(&self) -> Result<EngineStart, EngineError> {
+        let mut running = self.running.lock().unwrap();
+        if running.is_none() {
+            let runtime = pairing::runtime()?;
+            let sessions = MobileSessions::new(self.identity.clone(), self.device_name.clone())?;
+            sessions.set_local_network_browser(self.browser.lock().unwrap().clone());
+            sessions.set_foreground(true)?;
+            let pipe = pipe::start(
+                runtime.handle(),
+                Arc::downgrade(&sessions),
+                self.origin.clone(),
+            )
+            .map_err(|error| EngineError::Io {
+                message: error.to_string(),
+            })?;
+            let mut statuses = sessions.status_receiver();
+            let events = self.events.clone();
+            let watcher = runtime.spawn(async move {
+                loop {
+                    let snapshot = computers_of(&statuses.borrow_and_update());
+                    events.computers_changed(snapshot);
+                    if statuses.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+            *running = Some(Running {
+                sessions,
+                pipe,
+                watcher,
+            });
+        }
+        let protocol = self.engine_protocol();
+        Ok(EngineStart {
+            protocol: protocol.protocol,
+            minor: protocol.minor,
+            byte_path: Self::endpoint(running.as_ref().unwrap()),
+        })
+    }
+
+    /// Close every session and the pipe. Pairing attempts are cancelled.
+    pub fn stop(&self) {
+        let attempts: Vec<_> = self.attempts.lock().unwrap().values().cloned().collect();
+        for attempt in attempts {
+            attempt.cancel();
+        }
+        let running = self.running.lock().unwrap().take();
+        drop(running);
+    }
+
+    pub fn engine_protocol(&self) -> EngineProtocol {
+        EngineProtocol {
+            protocol: engine_protocol(),
+            minor: PROTOCOL_MINOR_VERSION,
+        }
+    }
+
+    pub fn byte_path_endpoint(&self) -> Result<BytePathEndpoint, EngineError> {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(Self::endpoint)
+            .ok_or(EngineError::NotRunning)
+    }
+
+    /// This phone's identity fingerprint (hex).
+    pub fn fingerprint(&self) -> String {
+        self.identity.fingerprint()
+    }
+
+    pub fn list_computers(&self) -> Result<EngineComputersChanged, EngineError> {
+        if let Ok(sessions) = self.sessions() {
+            return Ok(computers_of(&sessions.statuses()));
+        }
+        let peers = self.identity.peers().load().map_err(PairingError::from)?;
+        Ok(EngineComputersChanged {
+            revision: 0,
+            computers: peers
+                .into_iter()
+                .map(|peer| EngineComputerStatus {
+                    identity: peer.identity,
+                    name: peer.name,
+                    kind: "offline".into(),
+                    reason: None,
+                })
+                .collect(),
+        })
+    }
+
+    pub fn connection_info(&self, identity: String) -> Result<EngineConnectionInfo, EngineError> {
+        let info = self
+            .sessions()?
+            .connections()
+            .into_iter()
+            .find(|info| info.identity == identity)
+            .ok_or(EngineError::NotFound)?;
+        Ok(info_of(info))
+    }
+
+    pub fn reaches(&self, identity: String) -> Result<Vec<MobileReach>, EngineError> {
+        Ok(self.sessions()?.reach(identity))
+    }
+
+    /// Delete this phone's pin, routes and relay credentials for one computer.
+    pub fn forget_computer(&self, identity: String) -> Result<(), EngineError> {
+        Ok(self.sessions()?.forget(identity)?)
+    }
+
+    /// Look for a direct path to computers reached through the relay now, with a
+    /// fresh local network browse.
+    pub fn probe_direct_now(&self, _identity: String) -> Result<(), EngineError> {
+        self.sessions()?.look_for_direct();
+        Ok(())
+    }
+
+    pub fn parse_pairing_input(&self, raw: String) -> ParsedPairingInput {
+        let raw = Zeroizing::new(raw);
+        let text = raw.trim();
+        let mut parsed = ParsedPairingInput {
+            kind: "invalid".into(),
+            requires_code: false,
+            computer_name: None,
+            host: None,
+            port: None,
+            error: None,
+            discovery_instances: Vec::new(),
+        };
+        let link = text
+            .split(['#', '?'])
+            .next()
+            .is_some_and(|uri| uri.eq_ignore_ascii_case("mousse://pair"));
+        match self
+            .pairing
+            .inspect_invitation(text.to_owned(), InvitationArrival::InAppScan)
+        {
+            Ok(details) => {
+                parsed.kind = if link { "link" } else { "qr" }.into();
+                parsed.requires_code = details.needs_code;
+                parsed.discovery_instances = details.discovery_instances;
+                return parsed;
+            }
+            Err(error) if link => {
+                parsed.error = Some(snake(&format!("{error:?}")));
+                return parsed;
+            }
+            Err(_) => {}
+        }
+        match DirectAddress::parse(text) {
+            Some(address) => {
+                parsed.kind = "ip".into();
+                parsed.requires_code = true;
+                parsed.computer_name = address.name().map(Into::into);
+                parsed.host = Some(match address.ip() {
+                    Some(ip) => ip.to_string(),
+                    None => address.name().unwrap_or_default().to_owned(),
+                });
+                parsed.port = Some(address.port);
+            }
+            None => parsed.error = Some("invalid_invitation".into()),
+        }
+        parsed
+    }
+
+    /// Pair from a QR code or `mousse://pair#` link. `scanned` is true only for
+    /// the in-app scanner: an in-person invitation is refused from a link.
+    pub fn start_pairing(
+        &self,
+        raw: String,
+        code: Option<String>,
+        device_name: Option<String>,
+        scanned: bool,
+    ) -> Result<String, EngineError> {
+        let code = code.map(Zeroizing::new);
+        let arrival = if scanned {
+            InvitationArrival::InAppScan
+        } else {
+            InvitationArrival::LinkOrPaste
+        };
+        let name = device_name.unwrap_or_else(|| self.device_name.clone());
+        let attempt = self.pairing.clone().start_invitation(raw, arrival, name)?;
+        let id = attempt_id();
+        self.follow(id.clone(), attempt, code);
+        Ok(id)
+    }
+
+    /// Pair with IP (wire 1.4): a typed address or name and the code the
+    /// computer shows.
+    pub fn pair_with_ip(
+        &self,
+        host: String,
+        port: Option<u16>,
+        code: String,
+        device_name: Option<String>,
+    ) -> Result<String, EngineError> {
+        let address = typed_address(&host, port);
+        let name = device_name.unwrap_or_else(|| self.device_name.clone());
+        let attempt = self.pairing.clone().start_direct(address, code, name)?;
+        let id = attempt_id();
+        self.follow(id.clone(), attempt, None);
+        Ok(id)
+    }
+
+    /// Answer a `code_required` update.
+    pub fn submit_pairing_code(&self, attempt_id: String, code: String) -> Result<(), EngineError> {
+        let attempt = self
+            .attempts
+            .lock()
+            .unwrap()
+            .get(&attempt_id)
+            .cloned()
+            .ok_or(EngineError::NotFound)?;
+        Ok(attempt.submit_code(code)?)
+    }
+
+    /// Addresses the app's browse resolved for one of the invitation's instances.
+    pub fn update_pairing_discovery(
+        &self,
+        attempt_id: String,
+        instance: String,
+        addresses: Vec<String>,
+    ) {
+        let attempt = self.attempts.lock().unwrap().get(&attempt_id).cloned();
+        if let Some(attempt) = attempt {
+            attempt.update_discovery(instance, addresses);
+        }
+    }
+
+    pub fn cancel_pairing(&self, attempt_id: String) {
+        let attempt = self.attempts.lock().unwrap().get(&attempt_id).cloned();
+        if let Some(attempt) = attempt {
+            attempt.cancel();
+        }
+    }
+
+    pub fn on_foreground(&self) -> Result<(), EngineError> {
+        Ok(self.sessions()?.set_foreground(true)?)
+    }
+
+    /// Connections stay up for a grace period, so a quick return needs no handshake.
+    pub fn on_background(&self) -> Result<(), EngineError> {
+        Ok(self.sessions()?.set_foreground(false)?)
+    }
+
+    pub fn on_network_change(&self) {
+        if let Ok(sessions) = self.sessions() {
+            sessions.network_changed();
+        }
+    }
+
+    /// Tries computers that are not connected again now.
+    pub fn retry_offline(&self) {
+        if let Ok(sessions) = self.sessions() {
+            sessions.retry_offline();
+        }
+    }
+
+    /// The app's browse for Mousse computers on the local network (NSD, Bonjour).
+    pub fn set_local_network_browser(&self, browser: Box<dyn LocalNetworkBrowser>) {
+        let browser: Arc<dyn LocalNetworkBrowser> = Arc::from(browser);
+        *self.browser.lock().unwrap() = Some(browser.clone());
+        if let Ok(sessions) = self.sessions() {
+            sessions.set_local_network_browser(Some(browser));
+        }
+    }
+
+    pub fn perf_spans(&self) -> Vec<EnginePerfSpan> {
+        perf::perf_spans()
+            .into_iter()
+            .map(|span| EnginePerfSpan {
+                name: span.action,
+                subject: span.key,
+                started_at_ms: span.started_at_ms,
+                marks: span
+                    .marks
+                    .into_iter()
+                    .map(|mark| EnginePerfMark {
+                        label: mark.name,
+                        elapsed_ms: mark.ms,
+                    })
+                    .collect(),
+                calls: span.calls,
+                bytes_in: span.bytes_in,
+                bytes_out: span.bytes_out,
+                notes: span.note.into_iter().collect(),
+            })
+            .collect()
+    }
+}
+
+impl Drop for PhoneNetEngine {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_read_as_snake_case() {
+        assert_eq!(snake("AttemptsExhausted"), "attempts_exhausted");
+        assert_eq!(snake("NoAnswer"), "no_answer");
+        assert_eq!(snake("Busy"), "busy");
+    }
+
+    #[test]
+    fn typed_addresses_get_their_port() {
+        assert_eq!(
+            typed_address("192.168.1.20", Some(47100)),
+            "192.168.1.20:47100"
+        );
+        assert_eq!(typed_address("fe80::1", Some(47100)), "[fe80::1]:47100");
+        assert_eq!(typed_address("[fe80::1]", Some(1)), "[fe80::1]:1");
+        assert_eq!(typed_address(" desk.local:5 ", None), "desk.local:5");
+    }
+
+    #[test]
+    fn pairing_steps_map_to_the_contract_phases() {
+        let code = update_of(
+            "a",
+            &PairingStep::NeedsCode {
+                attempts_left: 2,
+                retry: true,
+            },
+        );
+        assert_eq!(code.phase, "code_required");
+        assert_eq!(code.attempts_remaining, Some(2));
+        let failed = update_of(
+            "a",
+            &PairingStep::Failed {
+                error: PairingError::WrongCode,
+                attempts_left: Some(1),
+            },
+        );
+        assert_eq!(failed.error_code.as_deref(), Some("wrong_code"));
+        assert_eq!(update_of("a", &PairingStep::Cancelled).phase, "cancelled");
+        assert_eq!(
+            update_of(
+                "a",
+                &PairingStep::WaitingForAllow {
+                    short_id: "AB12".into()
+                }
+            )
+            .message,
+            Some("AB12".into())
+        );
+    }
+}
