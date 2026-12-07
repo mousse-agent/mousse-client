@@ -6,6 +6,8 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   botFileRefusal,
+  BotGoneError,
+  BotsNotSharedError,
   isBotsUnsupported,
   MAX_BOT_FILES,
   type BotActionRefusal,
@@ -20,6 +22,7 @@ import {
   type ComputerBots,
   type ListBot,
 } from '../../connection/bots'
+import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
 import type { ComposerCommand } from '../../connection/types'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
@@ -152,13 +155,7 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<ListBot,
   return pinned
 }
 
-/** Messages by seq, each once: a newer copy of a message replaces the older. */
-export function upsertMessages(held: readonly BotChatMessage[], incoming: readonly BotChatMessage[]): BotChatMessage[] {
-  if (!incoming.length) return held as BotChatMessage[]
-  const byId = new Map(held.map((message) => [message.id, message]))
-  for (const message of incoming) byId.set(message.id, message)
-  return [...byId.values()].sort((a, b) => a.seq - b.seq)
-}
+export { upsertMessages }
 
 export function BotChipView({ chip }: { chip: BotChip }) {
   const Icon = chip.live ? Loader2 : CHIP_ICONS[chip.icon] ?? Sparkles
@@ -569,6 +566,16 @@ const WorkLine = memo(function WorkLine({ item, chip, onStop }: { item: BotWorkI
   )
 })
 
+/**
+ * The computer answered request `request` with an empty chat, or refused it for lost access (`bots_off`/`setting_off`
+ * drops every saved chat of the computer, a gone bot or an empty chat its own). Copies saved from requests that started
+ * later are kept; nothing else keeps one. Runs whether or not the chat is still open.
+ */
+function purgeFor(bots: ComputerBots, botId: string, request: number | undefined, wholeComputer: boolean): void {
+  if (request === undefined) return
+  void bots.saved?.refused(request, wholeComputer ? undefined : botId)
+}
+
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
 const NO_WORK: BotWorkItem[] = []
@@ -576,6 +583,13 @@ const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
 
 interface ChatCache { messages: BotChatMessage[]; hasMore: boolean; loadingOlder: boolean }
+
+/** The chat shown from the copy saved on this phone, until the computer answers. */
+const fromSaved = (saved: CachedBotChat | undefined): ChatCache | undefined =>
+  saved?.messages.length ? { messages: saved.messages, hasMore: saved.hasMore, loadingOlder: false } : undefined
+
+/** How long after the last change a chat the computer answered is saved. */
+const CHAT_SAVE_DELAY_MS = 1_000
 
 export interface BotChatProps {
   bot: ListBot
@@ -617,7 +631,9 @@ export function BotChat({
     [],
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
-  const [chat, setChat] = useState<ChatCache>()
+  const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
+  /** The bot whose chat the computer answered in this view: only such a chat is saved. */
+  const [liveFor, setLiveFor] = useState<string>()
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
@@ -628,7 +644,17 @@ export function BotChat({
   const reads = useRef(0)
   const chatRef = useRef(chat)
   chatRef.current = chat
+  /** The computer and bot this view shows now: an answer asked for another is dropped. */
+  const viewRef = useRef({ bots, botId: bot.id })
+  viewRef.current = { bots, botId: bot.id }
+  const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
+  /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
+  const access = useRef<{ valid?: () => boolean; request?: number; lastAt?: string }>()
+  const lastAtRef = useRef(bot.last?.at)
+  lastAtRef.current = bot.last?.at
+  /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
+  const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true) => {
@@ -648,21 +674,52 @@ export function BotChat({
   const loadLatest = useCallback(async () => {
     const run = ++reads.current
     if (!chatRef.current) setLoad('loading')
+    // Taken before asking: hiding the bot or losing access meanwhile means this answer is never saved.
+    const valid = bots.saved?.mark(bot.id)
+    // Numbered before asking: a refusal purges everything but copies saved from requests that started after it.
+    const request = bots.saved?.begin()
+    // The bot's last-message time when asking: the saved copy carries the time of the page that made it.
+    const askedAt = lastAtRef.current
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
-      if (run !== reads.current) return
+      // Asked before a refusal (or an empty answer) that came back since: it holds withdrawn messages.
+      if (request !== undefined && bots.saved?.outdated(request, bot.id)) return
+      // No messages: the chat was cleared on the computer, so the phone's copy goes too, at once and open or not.
+      if (page.messages.length === 0) purgeFor(bots, bot.id, request, false)
+      if (run !== reads.current || !isView(bots, bot.id)) return
       setLoad(undefined)
       const held = chatRef.current?.messages ?? []
       const first = page.messages[0]?.seq
       const gap = first !== undefined && held.length > 0 && held.at(-1)!.seq < first && !held.some((message) => message.seq === first)
-      put(page.messages, { replace: gap || !chatRef.current, hasMore: gap || !chatRef.current ? page.messages.length > 0 : undefined })
+      // No messages: the chat was cleared on the computer, so the phone's copy goes too.
+      const replace = gap || !chatRef.current || page.messages.length === 0
+      // Older pages asked for before a replacement belong to what was replaced.
+      if (replace) generation.current += 1
+      put(page.messages, { replace, hasMore: replace ? page.messages.length > 0 : undefined })
+      if (page.messages.length === 0) setLiveFor(undefined)
+      else if (!valid || valid()) {
+        access.current = { valid, request, lastAt: askedAt }
+        setLiveFor(bot.id)
+      }
     } catch (failure) {
-      if (run !== reads.current) return
+      const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
+      // The purge never depends on the chat still being open; only the screen does.
+      if (refused) purgeFor(bots, bot.id, request, failure instanceof BotsNotSharedError)
+      if (run !== reads.current || !isView(bots, bot.id)) return
+      if (refused) {
+        generation.current += 1
+        setLiveFor(undefined)
+        setChat(undefined)
+        setLoad('failed')
+        return
+      }
       if (chatRef.current) setError(errorText(failure))
       else setLoad('failed')
     }
   }, [bot.id, bots, put])
   useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
+  // A closed view's latest-page answers no longer change the screen (purges still run).
+  useEffect(() => () => { reads.current += 1 }, [])
 
   // Load detail when any automation card is visible so it shows live status.
   const hasAutomationCard = Boolean(chat?.messages.some((message) => message.cards?.some((card) => card.type === 'automation')))
@@ -680,12 +737,35 @@ export function BotChat({
     const botId = bot.id
     const oldestSeq = cache.messages[0]!.seq
     setChat((current) => current && { ...current, loadingOlder: true })
+    // Taken before asking: a chat cleared or replaced meanwhile (on the computer or here) drops this older page.
+    const asked = generation.current
+    const valid = bots.saved?.mark(botId)
+    const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid()) && !(request !== undefined && bots.saved?.outdated(request, botId))
+    const request = bots.saved?.begin()
     const operation = (async () => {
       try {
         const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
+        if (!isView(bots, botId)) return false
+        if (!current()) {
+          setChat((held) => held && { ...held, loadingOlder: false })
+          return false
+        }
         setChat((current) => current && { messages: upsertMessages(current.messages, page.messages), hasMore: page.messages.length > 0, loadingOlder: false })
         return page.messages.length > 0 && page.messages[0]!.seq < oldestSeq
       } catch (failure) {
+        // Losing access while paging ends the saved copy too, unless a newer one was saved meanwhile.
+        const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
+        if (refused) purgeFor(bots, botId, request, failure instanceof BotsNotSharedError)
+        if (!isView(bots, botId)) return false
+        if (refused && generation.current === asked) {
+          generation.current += 1
+          // A latest page still on its way belongs to the refused transcript.
+          reads.current += 1
+          setLiveFor(undefined)
+          setChat(undefined)
+          setLoad('failed')
+          return false
+        }
         setError(errorText(failure))
         setChat((current) => current && { ...current, loadingOlder: false })
         return false
@@ -715,16 +795,43 @@ export function BotChat({
   }, [loadOlder])
 
   useEffect(() => {
-    setChat(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
+    setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
     failedSend.current = undefined
-  }, [bot.id])
+    older.current = undefined
+    // After the app restarts the saved copy is on the phone's storage: show it while the computer answers.
+    const botId = bot.id
+    let live = true
+    if (!bots.saved?.peek(botId)) {
+      void bots.saved?.read(botId).then((saved) => {
+        const shown = fromSaved(saved)
+        if (live && shown) setChat((current) => current ?? shown)
+      })
+    }
+    return () => { live = false }
+  }, [bot.id, bots])
+
+  // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
+  useEffect(() => {
+    const saved = bots.saved
+    if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
+    const botId = bot.id
+    const since = access.current?.valid
+    const under = access.current?.request
+    const lastAt = access.current?.lastAt
+    const timer = window.setTimeout(() => {
+      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since, under)
+    }, CHAT_SAVE_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [chat, liveFor, bot.id, bots])
 
   const messages = chat?.messages ?? NO_MESSAGES
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
+  // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
+  const confirmed = liveFor === bot.id
   useEffect(() => {
-    if (lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
-  }, [bot.id, bot.unread, bots, lastSeq])
+    if (confirmed && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
+  }, [bot.id, bot.unread, bots, lastSeq, confirmed])
 
   const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
   const working = Boolean(bot.chat) || (legacy && bot.state === 'working')

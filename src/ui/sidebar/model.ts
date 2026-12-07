@@ -71,6 +71,35 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   }
 }
 
+// ---------- Triage ----------
+
+/** The Threads tab's filters: everything, unread (finished and not seen yet), waiting on the user, and working. */
+export const TRIAGE_FILTERS = ['all', 'unread', 'input', 'working'] as const
+export type TriageFilter = (typeof TRIAGE_FILTERS)[number]
+
+export const TRIAGE_LABELS: Record<TriageFilter, string> = { all: 'All', unread: 'Unread', input: 'Needs input', working: 'Working' }
+
+/** Whether a thread with this run state belongs under the filter. Unread is the desktop's Done: it clears once seen. */
+export function triageMatches(state: RunState | undefined, filter: TriageFilter): boolean {
+  switch (filter) {
+    case 'all':
+      return true
+    case 'unread':
+      return state === 'completed'
+    case 'input':
+      return state === 'awaiting_input'
+    case 'working':
+      return state === 'processing'
+  }
+}
+
+/** How many of these threads each filter keeps. */
+export function triageCounts(threads: readonly ListThread[], status: ComputerLists['status']): Record<TriageFilter, number> {
+  const counts: Record<TriageFilter, number> = { all: 0, unread: 0, input: 0, working: 0 }
+  for (const thread of threads) for (const filter of TRIAGE_FILTERS) if (triageMatches(status[thread.id]?.state, filter)) counts[filter] += 1
+  return counts
+}
+
 /** The status a row shows; a run in the chat counts for its backing thread. */
 export function runState(lists: ComputerLists, threadId: string): RunState | undefined {
   return lists.status[threadId]?.state

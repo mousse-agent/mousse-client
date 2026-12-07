@@ -1,7 +1,7 @@
 // One computer as the phone's screens see it: the shared session, its connection state, and the
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
-import type { ComputerLists, ComputerSession, ListsState, ListThread, SessionEndReason } from './types'
+import type { ComputerLists, ComputerSession, ListsState, ListThread, SessionEndReason, ThreadStatus } from './types'
 import { isUnreachable } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots } from './bots'
@@ -321,12 +321,35 @@ export class ComputerStore {
     const lists = this.current.lists
     const before = lists?.threads.find((thread) => thread.id === threadId)
     if (!lists || !before) return () => undefined
-    this.set({ lists: { ...lists, threads: lists.threads.map((thread) => (thread.id === threadId ? { ...thread, ...patch } : thread)) } })
+    const after = { ...before, ...patch }
+    this.set({ lists: { ...lists, threads: lists.threads.map((thread) => (thread.id === threadId ? after : thread)) } })
     return () => {
       const now = this.current.lists
-      // Only while the computer has not sent lists since: those already say how the thread is.
-      if (now && now.threads.find((thread) => thread.id === threadId) !== before && now.receivedAt === lists.receivedAt)
+      // Only while the row still shows this change: newer lists, or a newer change on the phone, already say how it is.
+      if (now && now.threads.find((thread) => thread.id === threadId) === after && now.receivedAt === lists.receivedAt)
         this.set({ lists: { ...now, threads: now.threads.map((thread) => (thread.id === threadId ? before : thread)) } })
+    }
+  }
+
+  /**
+   * Shows a thread's run status changed (or cleared, with `undefined`) at once, as `updateThread` does for its row;
+   * returns how to put it back while nothing newer has arrived.
+   */
+  updateStatus(threadId: string, status: ThreadStatus | undefined): () => void {
+    const lists = this.current.lists
+    if (!lists) return () => undefined
+    const before = lists.status[threadId]
+    const next = { ...lists.status }
+    if (status) next[threadId] = status
+    else delete next[threadId]
+    this.set({ lists: { ...lists, status: next } })
+    return () => {
+      const now = this.current.lists
+      if (!now || now.receivedAt !== lists.receivedAt || now.status[threadId] !== status) return
+      const back = { ...now.status }
+      if (before) back[threadId] = before
+      else delete back[threadId]
+      this.set({ lists: { ...now, status: back } })
     }
   }
 

@@ -19,6 +19,7 @@
   border-color: rgba(239, 68, 68, 0.3);
   animation: m-recording-pulse 1.5s ease-in-out infinite;
 }
+.m-attachment__heard { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-attachment--transcribing { padding-left: 10px; color: var(--text-secondary); }
 .m-attachment--transcribing > span { max-width: 200px; }
 @keyframes m-recording-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
@@ -39,6 +40,9 @@
 .m-composer__voice-error { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 0 4px; font-size: 12.5px; color: var(--danger); }
 .m-composer__voice-error p { flex-basis: 100%; }
 .m-composer__voice-error button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+.m-composer__voice-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
+.m-composer__voice-consent p { flex-basis: 100%; }
+.m-composer__voice-consent button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
 .m-composer__voice-notice { padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 
 /* Read aloud under assistant messages (ReadAloudButton). */
@@ -153,3 +157,35 @@
 .m-voice__error { display: flex; flex-direction: column; gap: 4px; padding: 4px; font-size: 13px; color: var(--danger); }
 .m-voice__error-actions { display: flex; gap: 14px; }
 .m-voice__error-actions button { border: 0; background: transparent; padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+
+/* The bar above the composer while a message is read aloud (ReadAloudBar). */
+.m-read-aloud-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin-bottom: 6px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--surface-base));
+  color: var(--text-primary);
+}
+.m-read-aloud-bar__icon { flex: none; display: inline-flex; color: var(--accent); }
+.m-read-aloud-bar__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.m-read-aloud-bar__status { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.m-read-aloud-bar__excerpt { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-read-aloud-bar__button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  -webkit-tap-highlight-color: transparent;
+}
+.m-read-aloud-bar__button:active { background: var(--ui-pressed); }
+.m-read-aloud-bar__button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }

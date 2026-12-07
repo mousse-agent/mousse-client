@@ -49,6 +49,13 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     return subscribeVoicePrefs(() => controller.setInterruptByVoice(interruptByVoice()))
   }, [controller])
   useEffect(() => () => controller?.exit(), [controller, conversationKey])
+  // Read aloud and voice chat never speak together: read aloud is off for the whole session.
+  const voiceOn = state.phase !== 'off'
+  useEffect(() => {
+    if (!voiceOn) return undefined
+    readAloud.setBlocked(true)
+    return () => readAloud.setBlocked(false)
+  }, [voiceOn])
   // The microphone is let go when the app goes to the background.
   useEffect(() => {
     if (!controller) return undefined

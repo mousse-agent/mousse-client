@@ -1,0 +1,43 @@
+// Native photo sources for the composer's Attach sheet. In the app, the camera and (on iOS) the photo library open
+// through @capacitor/camera, so each row goes straight to its source and the camera file does not stay on the phone.
+// In a browser these return undefined and the composer uses its file inputs instead.
+import { Capacitor } from '@capacitor/core'
+
+/** Which sources open natively here. */
+export function nativePhotoSources(): { camera: boolean; library: boolean } {
+  const native = Capacitor.isNativePlatform()
+  return { camera: native, library: native && Capacitor.getPlatform() === 'ios' }
+}
+
+/** A dismissed camera or picker is not an error. */
+export function photoCancelled(error: unknown): boolean {
+  return /cancel/i.test(error instanceof Error ? error.message : String(error))
+}
+
+function fromBase64(data: string, name: string, type: string): File {
+  const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
+  return new File([bytes], name, { type })
+}
+
+/**
+ * Takes one photo with the camera. Base64 result: the plugin reads the picture and deletes the file it wrote
+ * (it saves nothing to the gallery). Rejects when the person closes the camera.
+ */
+export async function takePhoto(): Promise<File> {
+  const { Camera, CameraResultType, CameraSource } = await import('@capacitor/camera')
+  const photo = await Camera.getPhoto({ source: CameraSource.Camera, resultType: CameraResultType.Base64, quality: 90, correctOrientation: true, saveToGallery: false })
+  if (!photo.base64String) throw new Error('The photo could not be read.')
+  const format = photo.format === 'png' ? 'png' : 'jpeg'
+  return fromBase64(photo.base64String, `photo-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`, `image/${format}`)
+}
+
+/** Picks up to `limit` pictures from the photo library; the plugin's copies live in the app's temporary folder. */
+export async function pickPhotos(limit: number): Promise<File[]> {
+  const { Camera } = await import('@capacitor/camera')
+  const { photos } = await Camera.pickImages({ limit, quality: 90, correctOrientation: true })
+  return Promise.all(photos.slice(0, limit).map(async (photo, index) => {
+    const blob = await (await fetch(photo.webPath)).blob()
+    const format = photo.format === 'png' ? 'png' : 'jpeg'
+    return new File([blob], `photo-${Date.now()}-${index + 1}.${format === 'png' ? 'png' : 'jpg'}`, { type: blob.type || `image/${format}` })
+  }))
+}

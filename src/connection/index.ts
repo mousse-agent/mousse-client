@@ -23,6 +23,7 @@ import { LanConnector } from './lan'
 import { LanAddresses } from './lanAddresses'
 import { RealComputerSession } from './computerSession'
 import { indexedDbThreadCacheBackend, ThreadCache } from './threadCache'
+import { botChatCache, type CachedBotChat } from './botChatCache'
 import { EnrollmentStore, type LoadedEnrollment, type StoredEnrollment } from './enrollmentStore'
 import { deviceNetworkSignals, type NetworkSignals } from './networkSignals'
 import { DIRECT_OPEN_TIMEOUT_MS, DIRECT_PING_INTERVAL_MS, PathSession, type DirectLink, type PathSessionOptions } from './pathSession'
@@ -110,6 +111,7 @@ export interface ConnectionDeps {
   renewMs?: number
   /** Saved thread contents; defaults to one in the webview's IndexedDB. */
   threadCache?: ThreadCache
+  botChatCache?: ThreadCache<CachedBotChat>
   /**
    * Native sockets for reaching computers on the phone's own network without the internet; defaults
    * to the MousseLan plugin where the app has it (Android). Null switches LAN connections off.
@@ -176,6 +178,9 @@ class RealConnection implements MousseConnection {
   /** Phone nodes forgotten in this run, kept out of the device list until Mousse ID drops them. */
   private readonly forgotten = new Set<string>()
   private readonly threads: ThreadCache
+  private readonly botChats: ThreadCache<CachedBotChat>
+  /** The purge of the last account that signed out or changed. */
+  private accountCleanup: Promise<void> = Promise.resolve()
   /** The signed-in account, to clear its saved threads once it signs out. */
   private signedInAs?: string
   /** Computers on the phone's own network; absent where the app has no native sockets. */
@@ -194,6 +199,7 @@ class RealConnection implements MousseConnection {
     this.store = new EnrollmentStore(storage)
     this.lanAddresses = new LanAddresses(storage, this.now)
     this.threads = deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
+    this.botChats = deps.botChatCache ?? botChatCache()
     const native = deps.lan === null ? undefined : (deps.lan ?? nativeLan())
     if (native) {
       this.lan = new LanConnector({
@@ -212,8 +218,11 @@ class RealConnection implements MousseConnection {
     this.session = new MousseIdSession(new MousseIdHttp(deps.origin ?? MOUSSE_ID_ORIGIN!, deps.fetcher), storage, this.now)
     this.net = new MousseIdNet(this.session, this.now)
     this.session.onChange((current) => {
-      // Saved threads belong to the account: a signed-out phone keeps none of them.
-      if (this.signedInAs && this.signedInAs !== current?.account.id) void this.threads.clearAccount(this.signedInAs)
+      // Saved threads and bot chats belong to the account: a signed-out phone keeps none of them.
+      if (this.signedInAs && this.signedInAs !== current?.account.id) {
+        // Kept so sign-out can wait for it; never run twice, so a later sign-in's saves are never purged.
+        this.accountCleanup = Promise.all([this.threads.clearAccount(this.signedInAs), this.botChats.clearAccount(this.signedInAs)]).then(() => undefined)
+      }
       this.signedInAs = current?.account.id
       if (!current) this.devices = undefined
       this.emit()
@@ -280,6 +289,8 @@ class RealConnection implements MousseConnection {
   async signOut(): Promise<void> {
     await this.store.clearGrants()
     await this.session?.signOut()
+    // Saved threads and bot chats belong to the account: sign-out finishes once the purge its sign-out started is done.
+    await this.accountCleanup
   }
 
   async openSignUp(): Promise<void> {
@@ -307,6 +318,8 @@ class RealConnection implements MousseConnection {
     // Mousse ID marks a phone's registration revoked once a computer's roster revokes it, which reaches phones that were offline then.
     for (const row of inventory.registrations) {
       if (row.revokedAt === null) continue
+      // A computer that revoked this account keeps no saved bot chats here, open session or not.
+      void this.botChats.clearComputer(accountId, row.nodeId)
       const own = (await this.store.loaded(accountId)).some((entry) => entry.stored.enrollment.node === row.nodeId)
       if (own) await this.forget(row.nodeId)
     }
@@ -316,7 +329,10 @@ class RealConnection implements MousseConnection {
     const rows = new Map<string, InventoryRegistration>()
     for (const row of inventory.registrations) {
       if (row.revokedAt !== null || ownNodes.has(row.nodeId)) continue
-      if ((revocations.get(row.userId)?.[row.nodeId] ?? 0) >= (row.keyEpoch ?? 1)) continue
+      if ((revocations.get(row.userId)?.[row.nodeId] ?? 0) >= (row.keyEpoch ?? 1)) {
+        void this.botChats.clearComputer(accountId, row.nodeId)
+        continue
+      }
       const held = rows.get(row.nodeId)
       if (!held || (row.online && !held.online) || (row.online === held.online && row.expiresAt > held.expiresAt)) rows.set(row.nodeId, row)
     }
@@ -698,6 +714,7 @@ class RealConnection implements MousseConnection {
       if (!removedByRoster && !(error instanceof NetError && REMOVED.has(error.code)))
         return isUnreachable(error) ? 'lost' : 'ended'
       void this.threads.clearComputer(accountId, nodeId)
+      void this.botChats.clearComputer(accountId, nodeId)
       void this.forget(ownNode).catch(() => undefined)
       return 'removed'
     }
@@ -706,7 +723,7 @@ class RealConnection implements MousseConnection {
       clearTimeout(renewal)
       offLan?.()
     }
-    return new RealComputerSession({ nodeId, leaf, endReason, onClose: stopRenewal, threadCache: this.threads.scope(accountId, nodeId) })
+    return new RealComputerSession({ nodeId, leaf, endReason, onClose: stopRenewal, threadCache: this.threads.scope(accountId, nodeId), botChatCache: this.botChats.scope(accountId, nodeId) })
   }
 
   /** Keeps the newer rosters the user's computers pushed to Mousse ID; each must verify with the pinned root key. */
@@ -743,7 +760,10 @@ class RealConnection implements MousseConnection {
       } catch {
         continue
       }
-      if (subject !== node) await this.threads.clearComputer(accountId, subject)
+      if (subject !== node) {
+        await this.threads.clearComputer(accountId, subject)
+        void this.botChats.clearComputer(accountId, subject)
+      }
     }
   }
 

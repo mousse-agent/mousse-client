@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Local plugins must be registered before the bridge starts.
         registerPlugin(MousseLanPlugin.class);
+        registerPlugin(MousseSpeechPlugin.class);
         super.onCreate(savedInstanceState);
         // When the WebView's renderer dies (a GPU driver fault, or Android reclaiming memory),
         // Android ends the whole app unless someone handles it. Start the screen again instead.
