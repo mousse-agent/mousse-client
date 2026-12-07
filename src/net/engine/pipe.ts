@@ -274,7 +274,15 @@ export class LoopbackPipeClient {
 
   /** The current connection to `peer`, while the engine says it is connected. */
   connection(peer: string): EngineConnection | undefined {
-    return this.connections.get(peer)
+    const existing = this.connections.get(peer)
+    if (existing?.isOpen() || !this.isOpen()) return existing
+    // The app closed its use of this connection, but the engine still has it: the engine sends no new
+    // CONN_STATE for an unchanged connection, so hand out a fresh view of it here.
+    const state = this.states.get(peer)
+    if (state?.state !== PIPE_CONN_STATE.CONNECTED) return existing
+    const fresh = new PipeConnection(this, peer, state.connId)
+    this.connections.set(peer, fresh)
+    return fresh
   }
 
   /** The last `CONN_STATE` the engine sent for `peer`. */

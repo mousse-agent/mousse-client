@@ -162,6 +162,21 @@ describe('LoopbackPipeClient', () => {
     expect(pipe.connState('peer-a')?.state).toBe(PIPE_CONN_STATE.OFFLINE)
   })
 
+  it('hands out a fresh connection after the app closed its use of one the engine still has', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const first = pipe.connection('peer-a')!
+    first.close('closed')
+    expect(first.isOpen()).toBe(false)
+    const again = pipe.connection('peer-a')!
+    expect(again).not.toBe(first)
+    expect(again.isOpen()).toBe(true)
+    again.open('mousse.sub')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM, peer: 'peer-a', label: 'mousse.sub' })
+    socket.push({ op: PIPE_OP.CONN_STATE, state: PIPE_CONN_STATE.OFFLINE, path: 0, peer: 'peer-a', connId: '' })
+    expect(pipe.connection('peer-a')).toBeUndefined()
+  })
+
   it('answers PING and measures its own', async () => {
     const { pipe, socket } = await setup()
     socket.push({ op: PIPE_OP.PING, seq: 42n })
