@@ -52,6 +52,8 @@ export function zoomAt(scale: number, dx: number, dy: number): Zoom {
 
 const distance = (a: { clientX: number; clientY: number }, b: { clientX: number; clientY: number }) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
 
+const CANT_SHOW = "This image can't be shown"
+
 /** Where a picture's load stands: still coming, shown, or failed. */
 export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
 
@@ -77,22 +79,29 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
     setIndex((value) => Math.min(Math.max(value + by, 0), images.length - 1))
   }
   const image = useRef<HTMLImageElement>(null)
-  /** How each picture's load ended, by address; one not here is still loading. Kept per address, so a late result for a picture stepped away from never touches the one shown. */
-  const [settled, setSettled] = useState<Readonly<Record<string, Exclude<LightboxImageStatus, 'loading'>>>>({})
-  const settle = (at: string, state: Exclude<LightboxImageStatus, 'loading'>) =>
-    setSettled((value) => (value[at] === state ? value : { ...value, [at]: state }))
-  const status: LightboxImageStatus = failed ? 'error' : current.src ? (settled[current.src] ?? 'loading') : 'loading'
+  /**
+   * Each time a picture comes on screen is a new visit with an image element of its own, so a picture shown again
+   * loads afresh (the browser may have let it go, or it failed for a moment) and a late result from an earlier visit
+   * never touches the one shown.
+   */
+  const [visit, setVisit] = useState({ index, count: 0 })
+  if (visit.index !== index) setVisit({ index, count: visit.count + 1 })
+  /** How this visit's load ended; none yet means it is still loading. */
+  const [settled, setSettled] = useState<{ visit: number; src: string; state: Exclude<LightboxImageStatus, 'loading'> }>()
+  const settle = (at: number, src: string, state: Exclude<LightboxImageStatus, 'loading'>) => setSettled({ visit: at, src, state })
+  const outcome = settled && settled.visit === visit.count && settled.src === current.src ? settled.state : undefined
+  const status: LightboxImageStatus = failed ? 'error' : (current.src && outcome) || 'loading'
   const ready = status === 'loaded'
   /** A loaded picture shows once decoded, so it never appears half drawn; a decode that fails still shows what loaded. */
-  const loaded = (element: HTMLImageElement, at: string) => {
-    if (typeof element.decode !== 'function') return settle(at, 'loaded')
-    void element.decode().catch(() => undefined).then(() => settle(at, 'loaded'))
+  const loaded = (element: HTMLImageElement, at: number, src: string) => {
+    if (typeof element.decode !== 'function') return settle(at, src, 'loaded')
+    void element.decode().catch(() => undefined).then(() => settle(at, src, 'loaded'))
   }
   // A picture already in the cache may be complete before its load event is heard: it shows at once, never stuck.
   useLayoutEffect(() => {
     const element = image.current
-    if (current.src && element?.complete && element.naturalWidth > 0) settle(current.src, 'loaded')
-  }, [current.src])
+    if (current.src && element?.complete && element.naturalWidth > 0) settle(visit.count, current.src, 'loaded')
+  }, [visit.count, current.src])
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED)
   const [gesturing, setGesturing] = useState(false)
   const zoomed = zoom.scale > 1
@@ -272,33 +281,28 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
       {current.src && status !== 'error' && (
         // Its own element per picture, so one load's events never land on the next.
         <img
-          key={current.src}
+          key={`${visit.count}:${current.src}`}
           ref={image}
           src={current.src}
           alt={current.name}
           draggable={false}
           data-gesturing={gesturing || undefined}
           data-loading={!ready || undefined}
-          onLoad={(event) => loaded(event.currentTarget, current.src)}
-          onError={() => settle(current.src, 'error')}
+          onLoad={(event) => loaded(event.currentTarget, visit.count, current.src)}
+          onError={() => settle(visit.count, current.src, 'error')}
           style={zoomed ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` } : undefined}
         />
       )}
       {status !== 'loaded' && (
-        <div className={`m-tl-lightbox__state m-tl-lightbox__state--${status}`} role="status">
-          {status === 'loading' ? (
-            <>
-              <Spinner size={28} />
-              <span className="m-sr-only">Loading image</span>
-            </>
-          ) : (
-            <>
-              <ImageIcon size={28} aria-hidden />
-              <span>This image can't be shown</span>
-            </>
-          )}
+        <div className={`m-tl-lightbox__state m-tl-lightbox__state--${status}`} aria-hidden="true">
+          {status === 'loading' ? <Spinner size={28} /> : <ImageIcon size={28} />}
+          {status === 'error' && <span>{CANT_SHOW}</span>}
         </div>
       )}
+      {/* Always there, so a screen reader hears the change even when a picture fails before the spinner shows. */}
+      <div className="m-sr-only" role="status">
+        {status === 'loading' ? 'Loading image' : status === 'error' ? CANT_SHOW : ''}
+      </div>
       <button ref={close} type="button" className="m-tl-lightbox__close" aria-label="Close image" onClick={(event) => (event.stopPropagation(), onClose())} {...own}>
         <X size={20} />
       </button>
@@ -307,7 +311,8 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
         className="m-tl-lightbox__zoom"
         aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
         aria-pressed={zoomed}
-        disabled={!ready && !zoomed}
+        // Not disabled: a focused button that turns disabled drops focus out of the viewer.
+        aria-disabled={!ready && !zoomed}
         onClick={(event) => (event.stopPropagation(), toggleZoom())}
         {...own}
       >
