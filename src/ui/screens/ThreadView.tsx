@@ -6,7 +6,7 @@ import { JumpToLatest, Timeline } from '../timeline/Timeline'
 import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
 import { QueuedMessages } from '../components/QueuedMessages'
-import { MousseLogoOutline } from '../components/MousseLogoOutline'
+import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { ShowQuotedContext } from '../components/SentQuotes'
@@ -41,6 +41,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
   const [away, setAway] = useState(false)
   const [folded, setFolded] = useState(false)
   const [addition, setAddition] = useState<{ text: string; key: number }>()
+  const [draftLength, setDraftLength] = useState(0)
   /**
    * The scroll height and the oldest message shown when a page of older messages was asked for: once that message
    * is no longer the oldest, the page is in front, and the reader is moved down by what it added.
@@ -167,8 +168,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
           )}
           {!thread.loading && !thread.openError && thread.items.length === 0 && (
             <div className="m-start-hero">
-              <MousseLogoOutline className="m-new-thread__logo" />
-              <h2 className="m-new-thread__title">What should we build?</h2>
+              <ThreadWelcome key={threadId} seed={threadId} draftLength={draftLength} />
             </div>
           )}
           {!thread.loading && (thread.items.length > 0 || thread.display.questions.length > 0) && (
@@ -192,7 +192,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
         <ReadAloudBar />
         {thread.error && <Notice>{thread.error}</Notice>}
         {queue.error && <Notice>{queue.error}</Notice>}
-        <ThreadComposer session={session} threadId={threadId} thread={thread} queue={queue} addition={addition} computerName={computerName} folded={folded} />
+        <ThreadComposer session={session} threadId={threadId} thread={thread} queue={queue} addition={addition} computerName={computerName} folded={folded} onDraftLength={setDraftLength} />
       </div>
     </div>
     </ShowQuotedContext.Provider>

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, AudioWave, Camera, FileText, Image, Layers, Loader2, Mic, Paperclip, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Clock, FileText, Image, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Square, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { formatDuration, useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -8,7 +8,9 @@ import { SpeechWave } from '../speech/SpeechWave'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { extractFamilyLabel, parseModelVariant, parseThinkingSuffixFromModelId, shortModelName } from '../lib/modelVariants'
-import { loadDraft, saveDraft, type SendMode } from '../lib/composerPrefs'
+import { loadBotTokens, loadDraft, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, type SendMode } from '../lib/composerPrefs'
+import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
+import { EmojiSheet } from './EmojiSheet'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
 import { ProviderIcon } from './providerIcons'
@@ -88,7 +90,20 @@ export interface ComposerProps {
    * for an image) until it is sent or removed. Without it, the controls' footer attaches images only.
    */
   files?: ComposerFiles
+  /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
+  taggableBots?: readonly TaggableBot[]
+  /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
+  onDraftLength?(length: number): void
 }
+
+/** One row of the list above the composer. */
+type Suggestion =
+  | { kind: 'command'; key: string; section?: string; command: ComposerCommand }
+  | { kind: 'skill'; key: string; section?: string; skill: ComposerSkill }
+  | { kind: 'bot'; key: string; section?: string; bot: TaggableBot }
+
+/** Skills an `@` word shows next to bots and files. */
+const MENTION_SKILLS = 5
 
 /** How long a scroll-driven fold animates; the CSS transition takes 200ms. */
 const FOLD_MOTION_MS = 260
@@ -125,8 +140,19 @@ function modelLabel(controls: ComposerControls): { title: string; context?: stri
  * the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
  * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false, files: fileOptions }: ComposerProps) {
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false, files: fileOptions, taggableBots: botsToTag, onDraftLength }: ComposerProps) {
   const [text, setText] = useState(() => (draftKey ? loadDraft(draftKey) : ''))
+  // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
+  const [caret, setCaret] = useState(() => text.length)
+  // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
+  // kept with the draft, so a tag survives leaving the chat.
+  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey ? loadBotTokens(draftKey, text) : [] }))
+  // An input method is composing a word: its keys and the list's picks wait until it ends.
+  const composing = useRef(false)
+  const latestText = useRef(text)
+  latestText.current = text
+  const [emojiOpen, setEmojiOpen] = useState(false)
+  const emojiRange = useRef<{ start: number; end: number }>()
   const [images, setImages] = useState<PendingImage[]>([])
   const [files, setFiles] = useState<PendingFile[]>([])
   // Thumbnails are object URLs: the files still here when the composer goes give theirs back.
@@ -207,6 +233,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }, [text])
 
   useEffect(() => { if (draftKey) saveDraft(draftKey, text) }, [draftKey, text])
+  useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
+  // Every edit moves the picked bots with their words, and drops one whose word was changed.
+  useEffect(() => {
+    if (botTokens.text !== text) setBotTokens({ text, tokens: remapBotTokens(botTokens.text, text, botTokens.tokens) })
+  }, [text, botTokens])
+  useEffect(() => {
+    if (draftKey && botTokens.text === text) saveBotTokens(draftKey, botTokens.tokens)
+  }, [draftKey, text, botTokens])
 
   useEffect(() => {
     if (!prefill) return
@@ -224,12 +258,39 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
     [slashCommands, controls?.commands],
   )
-  const suggestions = useMemo(() => {
-    if (!text.startsWith('/') || /\s/.test(text) || text === dismissedFor) return []
-    const query = text.slice(1).toLowerCase()
-    return commands.filter((command) => [command.name, ...(command.aliases ?? [])].some((name) => name.toLowerCase().includes(query)))
-  }, [text, commands, dismissedFor])
-  useEffect(() => setHighlight(0), [suggestions.length])
+  const skills = controls?.skills ?? []
+  const shownCaret = Math.min(caret, text.length)
+  const before = text.slice(0, shownCaret)
+  const after = text.slice(shownCaret)
+  const commandQuery = text.startsWith('/') && !/\s/.test(text) ? text.slice(1).toLowerCase() : undefined
+  const midSkillQuery = commandQuery === undefined && skills.length ? skillSlashQuery(before, after) : undefined
+  const atQuery = commandQuery === undefined && midSkillQuery === undefined && (skills.length || botsToTag?.length) ? mentionQuery(before) : undefined
+  const dismissed = text === dismissedFor
+
+  const suggestions = useMemo((): Suggestion[] => {
+    if (dismissed) return []
+    if (commandQuery !== undefined) {
+      const matching = commands.filter((command) => [command.name, ...(command.aliases ?? [])].some((name) => name.toLowerCase().includes(commandQuery)))
+      // A bare `/` shows the commands run lately first, as the desktop's recent section.
+      const recent = commandQuery ? [] : loadRecentCommands().flatMap((name) => matching.filter((command) => command.name === name))
+      return [
+        ...recent.map((command): Suggestion => ({ kind: 'command', key: `recent:${command.name}`, section: 'Recent', command })),
+        ...matching.filter((command) => !recent.includes(command)).map((command): Suggestion => ({ kind: 'command', key: command.name, section: recent.length ? 'Commands' : undefined, command })),
+      ]
+    }
+    const matchSkills = (query: string) => {
+      const needle = query.toLowerCase()
+      return skills.filter((skill) => skill.name.toLowerCase().includes(needle) || skill.id.toLowerCase().includes(needle))
+    }
+    if (midSkillQuery !== undefined) return matchSkills(midSkillQuery.query).map((skill): Suggestion => ({ kind: 'skill', key: skill.id, skill }))
+    if (atQuery === undefined) return []
+    return [
+      ...taggableBots(botsToTag ?? [], atQuery.query).map((bot): Suggestion => ({ kind: 'bot', key: `bot:${bot.id}`, section: 'Bots', bot })),
+      ...matchSkills(atQuery.query).slice(0, MENTION_SKILLS).map((skill): Suggestion => ({ kind: 'skill', key: `skill:${skill.id}`, section: 'Skills', skill })),
+    ]
+  }, [dismissed, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag])
+  const queryRange = midSkillQuery ?? atQuery
+  useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
   const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0
   const canSend = !disabled && hasContent
@@ -281,11 +342,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const typed = text
     const sentQuotes = quotes
     // As on the desktop, each quote goes to the agent in double quotes, alone in its paragraph.
-    const draft = expandQuotes(sentQuotes, typed)
+    // The picked bots of this message: they go as tags, and come back with the text if the send fails.
+    const sentTokens = botTokens.text === typed ? botTokens.tokens : []
+    const draft = expandQuotes(sentQuotes, sentTokens.length ? expandBotTokens(typed, sentTokens) : typed)
     const restoreQuotes = () => { if (sentQuotes.length) setQuotes((current) => current.length ? current : sentQuotes) }
     sentQuotes.forEach(registerQuote)
     const command = !slashCommands && !images.length && !files.length && !skill && !sentQuotes.length ? parseCommand(draft, commands) : undefined
     if (command) {
+      rememberCommand(command.name)
       setText('')
       const handled = await runCommand(command)
       if (handled) return
@@ -310,7 +374,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
     const sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
     if (!sent) {
-      setText((current) => current || typed)
+      // The words come back unless new ones were written meanwhile; the picked bots come back with them.
+      if (!latestText.current) {
+        setText(typed)
+        setBotTokens({ text: typed, tokens: sentTokens })
+      }
       restoreQuotes()
       setImages((current) => current.length ? current : sentImages)
       // Files picked while the message was on its way stay too.
@@ -318,10 +386,46 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       setSkill((current) => current ?? sentSkill)
     } else {
       sentFiles.forEach(releaseFile)
+      // A bot's own command typed out counts as run, as one picked from the list does.
+      const typedCommand = slashCommands ? parseCommand(draft, commands) : undefined
+      if (typedCommand) rememberCommand(typedCommand.name)
     }
   }
 
+  /** Puts an edit into the box and moves the caret to `caret`. */
+  function applyEdit(next: string, caretAt: number, tokens?: BotToken[]) {
+    setText(next)
+    setCaret(caretAt)
+    setDismissedFor(undefined)
+    if (tokens) setBotTokens({ text: next, tokens })
+    const element = field.current
+    if (element) {
+      element.focus()
+      requestAnimationFrame(() => element.setSelectionRange(caretAt, caretAt))
+    }
+  }
+
+  function pickSuggestion(item: Suggestion) {
+    if (composing.current) return
+    if (item.kind === 'command') { applySuggestion(item.command); return }
+    // A pick replaces the typed `@word` or `/word` only, so the brackets and punctuation around it stay.
+    if (!queryRange) return
+    const end = shownCaret
+    if (item.kind === 'skill') {
+      // The skill goes with the message, as one picked from /skills; the typed word goes.
+      setSkill(item.skill)
+      const edit = replaceRange(text, queryRange.start, end, '')
+      applyEdit(edit.text, edit.caret)
+      return
+    }
+    const mention = botMention(item.bot.name)
+    const edit = replaceRange(text, queryRange.start, end, mention)
+    const kept = remapBotTokens(text, edit.text, botTokens.text === text ? botTokens.tokens : [])
+    applyEdit(edit.text, edit.caret, [...kept, { id: item.bot.id, name: item.bot.name, start: queryRange.start, end: queryRange.start + mention.length }])
+  }
+
   function applySuggestion(command: ComposerCommand) {
+    rememberCommand(command.name)
     if (!slashCommands && command.name === 'skills') { setText(''); openSkills(''); return }
     if (command.argsHint) {
       setText(`/${command.name} `)
@@ -340,6 +444,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // Keys an input method is composing with are its own: no list moves, picks or sends until it ends.
+    if (composing.current || event.nativeEvent.isComposing) return
     if (suggestions.length) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -349,7 +455,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (event.key === 'Escape') { event.preventDefault(); setDismissedFor(text); return }
       if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
         const exact = parseCommand(text, commands)
-        if (!exact) { event.preventDefault(); applySuggestion(suggestions[highlight]); return }
+        if (commandQuery === undefined || !exact) { event.preventDefault(); pickSuggestion(suggestions[highlight]); return }
       }
     }
     if (event.key === 'Backspace' && !text && (images.length || files.length || skill || quotes.length)) {
@@ -431,6 +537,25 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setFiles((current) => current.filter((entry) => entry.id !== id))
   }
 
+  // Stable, so a pick that changes the text does not move focus back to the sheet's panel.
+  const closeEmoji = useCallback(() => setEmojiOpen(false), [])
+
+  function openEmoji() {
+    const element = field.current
+    emojiRange.current = element ? { start: element.selectionStart, end: element.selectionEnd } : undefined
+    setEmojiOpen(true)
+  }
+
+  /** An emoji goes where the caret (or selection) was when the sheet opened; the next one follows it. */
+  function insertEmoji(emoji: string) {
+    const range = emojiRange.current
+    const start = range ? Math.min(range.start, text.length) : text.length
+    const end = range ? Math.min(Math.max(range.end, start), text.length) : text.length
+    emojiRange.current = { start: start + emoji.length, end: start + emoji.length }
+    setText(text.slice(0, start) + emoji + text.slice(end))
+    setCaret(start + emoji.length)
+  }
+
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (!controls && !fileOptions) return
     const pasted = [...event.clipboardData.files].filter((file) => fileOptions || file.type.startsWith('image/'))
@@ -457,20 +582,22 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   return (
     <div className="m-composer-wrap">
       {suggestions.length > 0 && (
-        <div className="m-command-suggestions" role="listbox" aria-label="Commands">
-          {suggestions.map((command, index) => (
-            <button
-              key={command.name}
-              type="button"
-              role="option"
-              aria-selected={index === highlight}
-              className="m-command"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => applySuggestion(command)}
-            >
-              <span className="m-command__name">/{command.name}{command.argsHint && <span className="m-command__args"> {command.argsHint}</span>}</span>
-              <span className="m-command__detail">{command.description}</span>
-            </button>
+        <div className="m-command-suggestions" role="listbox" aria-label={commandQuery !== undefined ? 'Commands' : 'Suggestions'}>
+          {suggestions.map((item, index) => (
+            <Fragment key={item.key}>
+              {item.section && item.section !== suggestions[index - 1]?.section && <p className="m-command-suggestions__label" aria-hidden="true">{item.section}</p>}
+              <button
+                type="button"
+                role="option"
+                aria-selected={index === highlight}
+                aria-label={suggestionLabel(item)}
+                className="m-command"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => pickSuggestion(item)}
+              >
+                <SuggestionBody item={item} />
+              </button>
+            </Fragment>
           ))}
         </div>
       )}
@@ -551,12 +678,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             aria-label="Message"
             enterKeyHint={finePointer ? 'send' : 'enter'}
             disabled={disabled}
-            onChange={(event) => { setText(event.target.value); setDismissedFor(undefined) }}
+            onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setDismissedFor(undefined) }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
           />
           {!controls && (
             <>
+              <EmojiButton disabled={disabled} onOpen={openEmoji} />
               {fileOptions && (
                 <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                   <Paperclip size={18} />
@@ -586,6 +717,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             </div>
             <div className="m-composer__tools">
               {controls.usage && !isPlanless(controls.providerId) && <ContextRing usage={controls.usage} onClick={() => setSheet('context')} />}
+              <EmojiButton disabled={disabled} onOpen={openEmoji} />
               <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                 <Paperclip size={18} />
               </button>
@@ -653,6 +785,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
         </div>
       </Sheet>
+      <EmojiSheet open={emojiOpen} onClose={closeEmoji} onPick={insertEmoji} />
       {speech && (
         <SpeechModelSheet
           open={dictation.chooser.open}
@@ -682,6 +815,47 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         </>
       )}
     </div>
+  )
+}
+
+function suggestionLabel(item: Suggestion): string {
+  switch (item.kind) {
+    case 'command': return `/${item.command.name}${item.section === 'Recent' ? ', recent' : ''}`
+    case 'skill': return `Skill ${item.skill.name}`
+    case 'bot': return `Tag ${item.bot.name}`
+  }
+}
+
+function SuggestionBody({ item }: { item: Suggestion }) {
+  switch (item.kind) {
+    case 'command':
+      return (
+        <>
+          <span className="m-command__head">
+            {item.section === 'Recent' && <Clock size={13} aria-hidden="true" />}
+            <span className="m-command__name">/{item.command.name}{item.command.argsHint && <span className="m-command__args"> {item.command.argsHint}</span>}</span>
+          </span>
+          <span className="m-command__detail">{item.command.description}</span>
+        </>
+      )
+    case 'skill':
+      return (
+        <>
+          <span className="m-command__head"><Sparkles size={14} aria-hidden="true" /><span className="m-command__name">{item.skill.name}</span></span>
+          {item.skill.description && <span className="m-command__detail">{item.skill.description}</span>}
+        </>
+      )
+    case 'bot':
+      return <span className="m-command__head"><Bot size={14} aria-hidden="true" /><span className="m-command__name">@{item.bot.name}</span></span>
+  }
+}
+
+/** Opens the emoji sheet; the box keeps its caret, so the emoji go where it was. */
+function EmojiButton({ disabled, onOpen }: { disabled: boolean; onOpen(): void }) {
+  return (
+    <button type="button" className="m-composer__icon" aria-label="Emoji" aria-haspopup="dialog" disabled={disabled} onPointerDown={(event) => event.preventDefault()} onClick={onOpen}>
+      <Smile size={18} />
+    </button>
   )
 }
 

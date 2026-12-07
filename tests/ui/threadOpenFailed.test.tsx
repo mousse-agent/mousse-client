@@ -42,7 +42,7 @@ describe('a thread the computer could not open', () => {
     await act(async () => root!.render(<RouterProvider><ThreadView session={session} threadId="t-long" /></RouterProvider>))
     expect(host.textContent).toContain('Could not open this thread')
     expect(host.textContent).toContain('The computer could not read it.')
-    expect(host.textContent).not.toContain('What should we build?')
+    expect(host.querySelector('.m-welcome-mark')).toBeNull()
     expect(host.textContent).not.toContain('may have partly happened')
     // Nothing runs: the composer offers no Stop.
     expect(host.querySelector('[aria-label="Stop"]')).toBeNull()

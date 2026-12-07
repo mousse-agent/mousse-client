@@ -317,3 +317,137 @@ describe('composer controls', () => {
     expect(await screen.findByText('Stopped')).toBeInTheDocument()
   })
 })
+
+describe('composer emoji, mentions and recents', () => {
+  it('picks emoji at the caret, remembers them as recent, and finds them by name', async () => {
+    await open()
+    type('Ship it')
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    box.setSelectionRange(4, 4)
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Emoji' })
+    const rocket = within(sheet).getByRole('button', { name: 'rocket' })
+    rocket.focus()
+    fireEvent.click(rocket)
+    // The sheet keeps focus on the emoji, so the next pick is a tap or keypress away.
+    expect(document.activeElement).toBe(rocket)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'party popper' }))
+    expect(box.value).toBe('Ship🚀🎉 it')
+    fireEvent.change(within(sheet).getByLabelText('Search emoji'), { target: { value: 'thumbs up' } })
+    expect(within(sheet).getAllByRole('button', { name: /thumbs up/ })[0]).toHaveTextContent('👍')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    const recent = within(await screen.findByRole('dialog', { name: 'Emoji' })).getByRole('region', { name: 'Recent' })
+    expect(within(recent).getAllByRole('button').map((button) => button.textContent)).toEqual(['🎉', '🚀'])
+  })
+
+  it('offers skills for an @ word, attaches the pick and keeps the text around the word', async () => {
+    const { session } = await open()
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    // Workspace files wait for a route the computer lets phones call.
+    type('Look at @comp')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+
+    // A skill picked from the @ list goes with the message, and its word leaves the text.
+    type('Please @rev')
+    fireEvent.click(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: 'Skill Code review' }))
+    expect(await screen.findByRole('button', { name: 'Remove skill Code review' })).toBeInTheDocument()
+    expect(box.value).toBe('Please ')
+    type('Please check')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
+  })
+
+  it('offers skills for a / in the middle of a message, but not inside a path', async () => {
+    await open()
+    type('Then /rel')
+    expect(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: 'Skill Release notes' })).toBeInTheDocument()
+    type('see src/rel')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('lists the commands run lately first for a bare /', async () => {
+    await open()
+    type('/hel')
+    fireEvent.click(within(await screen.findByRole('listbox', { name: 'Commands' })).getByRole('option', { name: '/help' }))
+    type('/')
+    const options = within(await screen.findByRole('listbox', { name: 'Commands' })).getAllByRole('option')
+    expect(options[0]).toHaveAccessibleName('/help, recent')
+  })
+
+  it('tags another bot in a bot chat and sends the desktop tag', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    const input = await screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5000 })
+    fireEvent.change(input, { target: { value: 'Ask @ju' } })
+    const list = await screen.findByRole('listbox', { name: 'Suggestions' })
+    // The chat's own bot is not offered.
+    expect(within(list).queryByRole('option', { name: 'Tag Pip' })).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('option', { name: 'Tag Juno' }))
+    expect((input as HTMLTextAreaElement).value).toBe('Ask @Juno ')
+    fireEvent.change(input, { target: { value: 'Ask @Juno about the build' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      const value = (connection as FakeMousseConnection).lastSession!.bots
+      expect(value.sent.at(-1)).toMatchObject({ botId: 'bot-inbox', text: 'Ask [@Juno](mousse://bot/bot-release) about the build' })
+    })
+  })
+
+  it('keeps the brackets around a picked bot, tags only that pick, and keeps it with the draft', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    const input = await screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5000 }) as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'see (@Ju) next' } })
+    input.setSelectionRange(8, 8)
+    fireEvent.select(input)
+    fireEvent.click(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: 'Tag Juno' }))
+    expect(input.value).toBe('see (@Juno ) next')
+    // A second @Juno typed by hand stays text.
+    fireEvent.change(input, { target: { value: 'see (@Juno ) next, not @Juno' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      const bots = (connection as FakeMousseConnection).lastSession!.bots
+      expect(bots.sent.at(-1)).toMatchObject({ botId: 'bot-inbox', text: 'see ([@Juno](mousse://bot/bot-release) ) next, not @Juno' })
+    })
+  })
+
+  it('remembers a picked bot with the unsent draft', async () => {
+    const first = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    let input = await screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5000 }) as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'Ask @ju' } })
+    fireEvent.click(within(await screen.findByRole('listbox', { name: 'Suggestions' })).getByRole('option', { name: 'Tag Juno' }))
+    await waitFor(() => expect(localStorage.getItem('mousse.composer.botTags.bot:bot-inbox')).toContain('bot-release'))
+    first.unmount()
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    input = await screen.findByPlaceholderText('Message Pip', undefined, { timeout: 5000 }) as HTMLTextAreaElement
+    expect(input.value).toBe('Ask @Juno ')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession!.bots.sent.at(-1)).toMatchObject({ text: 'Ask [@Juno](mousse://bot/bot-release)' }))
+  })
+
+  it('leaves the list alone while an input method composes', async () => {
+    await open()
+    type('Then /re')
+    const box = screen.getByLabelText('Message')
+    await screen.findByRole('listbox', { name: 'Suggestions' })
+    fireEvent.compositionStart(box)
+    fireEvent.keyDown(box, { key: 'Escape' })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(screen.getByRole('listbox', { name: 'Suggestions' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Remove skill/ })).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'Suggestions' })).getAllByRole('option')[0])
+    expect(screen.queryByRole('button', { name: /^Remove skill/ })).not.toBeInTheDocument()
+    fireEvent.compositionEnd(box)
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('fills the welcome mark as the first message is written', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio' }] })
+    await screen.findByRole('group', { name: 'New thread workspace' })
+    const mark = document.querySelector<HTMLElement>('.m-welcome-mark')!
+    expect(mark.style.getPropertyValue('--mark-fill')).toBe('0')
+    fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'x'.repeat(50) } })
+    await waitFor(() => expect(mark.style.getPropertyValue('--mark-fill')).toBe('0.25'))
+  })
+})
