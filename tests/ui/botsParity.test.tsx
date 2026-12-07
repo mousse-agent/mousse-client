@@ -759,6 +759,8 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(pill).toHaveTextContent('1/2')
     expect(pill.closest('.bot-chat__composer')).not.toBeNull()
     expect(container.querySelector('.bot-header')?.contains(pill)).toBe(false)
+    // The end of the transcript leaves room for the pill.
+    expect(container.querySelector('.bot-transcript')).toHaveAttribute('data-tasks-pill', 'true')
     fireEvent.click(pill)
     expect(onOpenTasks).toHaveBeenCalledTimes(1)
   })
