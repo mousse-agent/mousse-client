@@ -34,7 +34,7 @@ import { BotSteps } from '../../src/ui/bots/BotSteps'
 import { BotTasksButton, BotTasksSheet } from '../../src/ui/bots/BotTasksSheet'
 import { BotThreadHeader } from '../../src/ui/bots/BotThreadHeader'
 import { Mascot, mascotEyeOffset } from '../../src/ui/bots/Mascot'
-import { botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
+import { botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
 import { parseBotCommand, statusText } from '../../src/ui/bots/botCommands'
 import { botMessageFrom } from '../../src/ui/bots/botMessages'
 import { botRetryOf } from '../../src/ui/bots/botRetry'
@@ -388,6 +388,52 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(botRowLine(stubBot({ state: 'working', stateText: 'Drafting notes' })).tone).toBe('working')
     expect(botRowLine(stubBot({ needsOwner: true, stateText: 'Waiting for you' })).tone).toBe('needs')
     expect(presenceOf(stubBot({ state: 'idle' }), { typing: false, offline: false }).kind).toBe('free')
+  })
+
+  it('gives the chat header a status icon and label for every state', () => {
+    const quiet = { typing: false, offline: false }
+    const running = [{ id: 'wk-1', title: 'Audit inbox', status: 'running' as const, startedAt: '2026-11-12T09:50:00.000Z' }]
+    expect(botHeaderStatus(stubBot({ state: 'idle' }), quiet)).toEqual({ kind: 'free', label: 'Free' })
+    expect(botHeaderStatus(stubBot({ state: 'idle', watchers: [{ id: 'w1', title: 'Deploy', command: 'gh run watch', startedAt: '2026-11-12T09:50:00.000Z', until: '2026-11-12T10:50:00.000Z' }] }), quiet)).toEqual({ kind: 'free', label: 'Free: Waiting on Deploy' })
+    expect(botHeaderStatus(stubBot({ state: 'working', work: running }), quiet)).toEqual({ kind: 'busy', label: 'Busy: Audit inbox' })
+    expect(botHeaderStatus(stubBot({ state: 'working', stateText: 'Drafting notes' }), quiet)).toEqual({ kind: 'busy', label: 'Busy: Drafting notes' })
+    expect(botHeaderStatus(stubBot({ state: 'working' }), { typing: true, offline: false })).toEqual({ kind: 'typing', label: 'Typing…' })
+    expect(botHeaderStatus(stubBot({ state: 'working' }), { typing: false, offline: true })).toEqual({ kind: 'offline', label: 'Waiting for internet' })
+    expect(botHeaderStatus(stubBot({ state: 'needs_you', stateText: '' }), quiet)).toEqual({ kind: 'needs', label: 'Needs you' })
+    expect(botHeaderStatus(stubBot({ state: 'stuck', stateText: 'Stuck on a login' }), quiet)).toEqual({ kind: 'needs', label: 'Stuck on a login' })
+    expect(botHeaderStatus(stubBot({ state: 'paused', needsOwner: true }), quiet)).toEqual({ kind: 'paused', label: 'Paused' })
+    // The computer's link wins: a bot on a lost computer is never shown as free.
+    expect(botHeaderStatus(stubBot({ state: 'idle' }), quiet, 'lost')).toEqual({ kind: 'disconnected', label: 'Computer offline' })
+    expect(botHeaderStatus(undefined, quiet, 'connecting')).toEqual({ kind: 'connecting', label: 'Connecting…' })
+    expect(botHeaderStatus(undefined, quiet, 'open')).toBeUndefined()
+  })
+
+  it('shows the status as an icon beside the name, with no status or computer pill under it', () => {
+    const onAbout = vi.fn()
+    const onPresence = vi.fn()
+    const idle = stubBot({ state: 'idle' })
+    const { container, rerender } = render(<BotHeader bot={idle} name="Pip" link="open" onAbout={onAbout} onPresence={onPresence} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Pip: Free')
+    const icon = container.querySelector('.bot-header__status')!
+    expect(icon).toHaveAttribute('data-kind', 'free')
+    expect(icon).toHaveAttribute('title', 'Free')
+    expect(screen.queryByText('free')).not.toBeInTheDocument()
+    expect(container.querySelector('.bot-header__presence, .bot-header__computer')).toBeNull()
+    // With nothing to show, a tap on the icon opens About like the rest of the name.
+    expect(screen.queryByRole('button', { name: /^Activity/ })).not.toBeInTheDocument()
+    fireEvent.click(icon)
+    expect(onAbout).toHaveBeenCalledTimes(1)
+
+    // With work running the icon is the Activity button.
+    const busy = stubBot({ state: 'working', work: [{ id: 'wk-1', title: 'Audit inbox', status: 'running', startedAt: '2026-11-12T09:50:00.000Z' }] })
+    rerender(<BotHeader bot={busy} name="Pip" link="open" onAbout={onAbout} onPresence={onPresence} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Activity: Busy: Audit inbox' }))
+    expect(onPresence).toHaveBeenCalledTimes(1)
+    expect(onAbout).toHaveBeenCalledTimes(1)
+
+    rerender(<BotHeader bot={idle} name="Pip" link="lost" onAbout={onAbout} onPresence={onPresence} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Pip: Computer offline')
+    expect(container.querySelector('.bot-header__status')).toHaveAttribute('data-kind', 'disconnected')
   })
 })
 
