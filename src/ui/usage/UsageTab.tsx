@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { BotUsageLimit } from '../../connection/bots'
 import { EmptyState } from '../components/EmptyState'
-import { Monitor } from '../components/icons'
+import { Monitor, WifiOff } from '../components/icons'
 import { ProviderIcon } from '../components/providerIcons'
 import { agoWords, limitSpeech, shareTone, stateWords, untilWords, UsageStore, type UsageComputer, type UsageProvider, type UsageReading, type UsageView } from './usage'
 import './usage.css'
@@ -149,7 +149,6 @@ function ReadingLine({ reading, now, several, other }: { reading: UsageReading; 
   if (several) words.push(reading.computer)
   words.push(`via ${reading.bot}`)
   words.push(`read ${agoWords(reading.usage.readAt ?? reading.fetchedAt, now)}`)
-  if (reading.offline) words.push('offline')
   if (other) {
     const least = reading.usage.limits.reduce<BotUsageLimit | undefined>((min, limit) => (!min || limit.left < min.left ? limit : min), undefined)
     if (least) words.push(`${least.label} ${Math.round(least.left)}% left`)
@@ -158,6 +157,7 @@ function ReadingLine({ reading, now, several, other }: { reading: UsageReading; 
     <p className="usage-reading" data-offline={reading.offline ? 'true' : undefined}>
       <Monitor size={13} />
       <span className="usage-reading__words">{words.join(' · ')}</span>
+      {reading.offline && <WifiOff size={14} className="usage-reading__offline" aria-label="Offline" />}
     </p>
   )
 }

@@ -52,3 +52,4 @@
 .usage-skeleton__bar--wide { height: 13px; }
 @keyframes usage-pulse { from { opacity: 0.55; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .usage-skeleton__bar { animation: none; } }
+.usage-reading__offline { color: var(--status-waiting); }

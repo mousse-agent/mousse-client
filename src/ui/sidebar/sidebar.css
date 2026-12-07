@@ -179,7 +179,8 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-sb-computer { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 1; color: var(--m-text-muted); font-size: 13px; font-weight: 400; }
 .m-sb-computer > .mousse-icon { flex: none; }
 .m-sb-computer__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-sb-computer__state { flex: none; font-size: 12px; text-transform: uppercase; letter-spacing: 0.02em; }
+.m-sb-computer__state { flex: none; }
+.m-sb-offline { display: inline-block; margin-left: 4px; vertical-align: -2px; color: var(--status-waiting); }
 .m-sb-computer[data-state='offline'] { color: var(--status-waiting); }
 .m-sb-project__row .m-sb-computer { margin-left: 2px; }
 

@@ -7,8 +7,8 @@
 
 .m-home {
   --m-dock-height: 64px;
-  /* An edge-to-edge Android WebView can report no bottom inset while the gesture bar is drawn over the page. */
-  --m-dock-inset: max(var(--safe-bottom), 16px);
+  /* The real bottom system-bar inset: on Android the app passes it in, since the WebView reports none. */
+  --m-dock-inset: var(--safe-bottom, 0px);
   /* From the bottom of the screen to the top of the bar. */
   --m-dock-space: calc(var(--m-dock-height) + var(--m-dock-inset));
   --m-fab-size: 56px;

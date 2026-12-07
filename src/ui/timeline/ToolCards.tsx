@@ -609,8 +609,8 @@ function SubagentRow({ item, tool, live, nested }: { item: ChatItem; tool: ChatT
   const kind = typeof input.subagent_type === 'string' ? input.subagent_type : ''
   const report = subagentReport(tool)
   const plain = plainResultText(report)
-  const note = state === 'failed' || state === 'interrupted' ? SUBAGENT_LABELS[state] : ''
-  const text = plain || (note ? '' : running ? `${SUBAGENT_LABELS[state]}…` : SUBAGENT_LABELS[state])
+  // The avatar's dot says the state (its name is read): the line shows only what the subagent wrote.
+  const text = plain
   const duration = running ? (item.createdAt > 0 ? now - item.createdAt : undefined) : subagentDuration(tool)
   const expandable = nested.length > 0 || !!report
   return (
@@ -629,11 +629,11 @@ function SubagentRow({ item, tool, live, nested }: { item: ChatItem; tool: ChatT
             <span className="m-tl-sub__title">{title}</span>
             {kind && <span className="m-tl-sub__kind">{kind}</span>}
           </span>
-          <span className="m-tl-sub__line">
-            {note && <span className="m-tl-sub__note" data-tone="failed">{note}</span>}
-            {note && text && <span aria-hidden>{'\u00a0·\u00a0'}</span>}
-            {text && <span className="m-tl-sub__result">{text}</span>}
-          </span>
+          {text && (
+            <span className="m-tl-sub__line">
+              {text && <span className="m-tl-sub__result">{text}</span>}
+            </span>
+          )}
         </span>
         {duration !== undefined && <span className="m-tl-sub__elapsed">{formatElapsed(duration)}</span>}
         {expandable && <ChevronDown size={14} className={`m-tl-sub__chevron${open ? ' m-tl-sub__chevron--open' : ''}`} />}
