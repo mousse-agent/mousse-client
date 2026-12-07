@@ -1,5 +1,6 @@
 # Basic checks on every pull request and push to main: install from the lockfile, typecheck,
-# test, build the web bundle and assemble a debug Android APK.
+# test, build the web bundle, test the Rust transport crate, and assemble a debug Android APK
+# with the mousse-net engine bundled.
 name: CI
 
 on:
@@ -13,6 +14,9 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.96.1
 
 jobs:
   web:
@@ -30,9 +34,36 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  rust:
+    name: Rust transport crate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native/mousse-phone-net
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
+          rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mousse-phone-net/target
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock') }}
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
   android:
     name: Android debug build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,9 +75,30 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+          rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mousse-phone-net/target
+          key: android-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/build-rust-android.sh') }}
+      - name: Build Rust transport for Android
+        run: bash scripts/build-rust-android.sh
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
       - name: Assemble debug APK
         working-directory: android
         run: sh ./gradlew assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
