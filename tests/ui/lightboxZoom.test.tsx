@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { clampZoom, ImageGalleryContext, ImageLightbox, zoomAt } from '../../src/ui/timeline/ImageLightbox'
 
@@ -12,9 +12,16 @@ function renderGallery(onClose = () => {}) {
   )
 }
 
+// Zoom acts on a picture that is there: every picture here is already in the cache (complete, with a size).
+beforeEach(() => {
+  vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true)
+  vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(800)
+})
+
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('lightbox zoom', () => {
