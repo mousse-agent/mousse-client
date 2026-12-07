@@ -60,8 +60,18 @@ export function listThread(value: unknown): ListThread | undefined {
     // The desktop hides empty drafts: never sent to, still under their default name.
     started: !!value.startedAt || (!!name && !/^new (thread|chat)$/i.test(name)),
     ...(value.worktreeEnabled === true ? { worktree: true } : {}),
+    ...lineageOf(value),
     ...expiryOf(value),
   }
+}
+
+/** Where a thread sits in its family (`Thread.lineage`): under a parent (a subagent, a helper mirror) or a side chat. */
+function lineageOf(value: Record<string, unknown>): Pick<ListThread, 'parentId' | 'sideChat'> {
+  const lineage = value.lineage
+  if (!isObject(lineage)) return {}
+  if (lineage.relationship === 'side') return { sideChat: true }
+  if ((lineage.relationship === 'subagent' || lineage.relationship === 'native') && text(lineage.parentThreadId)) return { parentId: lineage.parentThreadId as string }
+  return {}
 }
 
 /** When a thread deletes itself (`Thread.expiresAt`), from computers that list it; a time that is not one is ignored. */
