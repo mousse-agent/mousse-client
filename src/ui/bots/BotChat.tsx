@@ -69,6 +69,7 @@ import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton } from './BotTasksSheet'
+import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   chatRows,
   formatWorkedFor,
@@ -979,6 +980,9 @@ export function BotChat({
     return ''
   }, [messages])
 
+  // The checklist pill floats above the composer; the transcript leaves room for it at the end.
+  const checklistHidden = useBotChecklistHidden(bot.id)
+  const tasksPill = Boolean(onOpenTasks && bot.tasks?.length) && !checklistHidden
   const anchor = useRef<{ firstId?: string; lastSeq?: number; height: number; atEnd: boolean }>({ height: 0, atEnd: true })
   const [unseen, setUnseen] = useState(false)
   const [away, setAway] = useState(false)
@@ -990,7 +994,7 @@ export function BotChat({
     else if (held.atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd: held.atEnd }
-  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length])
+  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
     const element = scroller.current
@@ -1291,7 +1295,7 @@ export function BotChat({
             }}
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
-            <div className="bot-transcript" role="log" aria-label={`${bot.name} messages`}>
+            <div className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
               {!chat && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
               {!chat && load === 'failed' && (
                 <div className="bot-load-state is-failed" role="status">
@@ -1397,7 +1401,7 @@ export function BotChat({
             </div>
           </div>
           <div className="m-thread__composer bot-chat__composer">
-            {onOpenTasks && <BotTasksButton botId={bot.id} tasks={bot.tasks} onOpen={onOpenTasks} />}
+            {tasksPill && onOpenTasks && <BotTasksButton botId={bot.id} tasks={bot.tasks} onOpen={onOpenTasks} />}
             {(unseen || away) && (
               <button type="button" className="bot-jump" onClick={toEnd}>
                 <ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}
