@@ -1,27 +1,20 @@
 import type { ReactNode } from 'react'
-import { LiquidGlassOrb } from './LiquidGlassOrb'
-import { useReducedMotion } from '../hooks/useMediaQuery'
+import logoOutlineSvg from '../assets/mousse_logo_icon_outline.svg?raw'
 
 export interface EmptyStateProps {
   title: ReactNode
   body?: ReactNode
   actions?: ReactNode
-  /** Show the liquid-glass orb above the title. */
-  orb?: boolean
-  palette?: 'aurora' | 'lagoon' | 'ember' | 'pearl' | 'violet' | 'graphite'
+  /** Show the outline Mousse mark above the title, as on a new thread. */
+  logo?: boolean
 }
 
-/** The desktop's empty-thread hero: accent aura, orb, 26px title. */
-export function EmptyState({ title, body, actions, orb = true, palette = 'violet' }: EmptyStateProps) {
-  const reducedMotion = useReducedMotion()
+/** The desktop's empty-thread hero: accent aura, the outline Mousse mark, 26px title. */
+export function EmptyState({ title, body, actions, logo = true }: EmptyStateProps) {
   return (
     <div className="m-empty">
       <div className="m-empty__aura" aria-hidden="true" />
-      {orb && (
-        <div className="m-empty__orb">
-          <LiquidGlassOrb appearance={{ palette, motion: 0.25, parallax: false }} active={!reducedMotion} />
-        </div>
-      )}
+      {logo && <div className="m-new-thread__logo m-empty__logo" aria-hidden="true" dangerouslySetInnerHTML={{ __html: logoOutlineSvg }} />}
       <h2 className="m-empty__title">{title}</h2>
       {body && <p className="m-empty__body">{body}</p>}
       {actions && <div className="m-empty__actions">{actions}</div>}
