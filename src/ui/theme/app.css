@@ -133,6 +133,31 @@ h1, h2, h3, p { margin: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A thread's title bar (ThreadScreen.kt's DetailBar): the title starts after Back, as on Android, with Working and
+   where the thread is under it; the model button (the provider's mark) and the screen's actions at the end. */
+.m-topbar--thread { grid-template-columns: auto minmax(0, 1fr) auto; }
+.m-topbar--thread .m-topbar__side:first-child:empty { width: 10px; }
+.m-topbar--thread .m-topbar__title { text-align: left; padding-left: 2px; }
+.m-topbar--thread .m-topbar__title h1 { font-size: 17px; }
+.m-topbar--thread .m-topbar__title p { justify-content: flex-start; gap: 4px; }
+.m-topbar__where { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.m-topbar__working { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--status-running); }
+.m-topbar__dot { flex: none; color: var(--ui-faint); }
+.m-thread-model { position: relative; color: var(--text-primary); }
+/* Full access: the shield in the warning colour at the mark's corner. */
+.m-thread-model__access {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--app-window-bg);
+  color: var(--warning);
+}
 
 /* ---------- Buttons ---------- */
 .m-button {
@@ -612,7 +637,8 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   max-width: 760px;
   width: 100%;
   margin: 0 auto;
-  padding: 4px 12px calc(10px + var(--safe-bottom));
+  /* As the phone app's composer: 8px at the sides and under it, 6px over it. */
+  padding: 6px 8px calc(8px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -693,23 +719,6 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer__mode { padding: 2px 3px; background-clip: content-box; }
 .m-composer__mode[data-steer] { color: var(--text-primary); background-color: color-mix(in srgb, var(--text-primary) 9%, transparent); }
 
-/* Folded (compact-composer.css): scrolled up, the empty, unfocused composer keeps its one input line and the
-   send button; the footer folds away. Only a scroll-driven change eases (data-fold-motion), over 200ms. */
-.m-composer__fold { display: grid; grid-template-rows: 1fr; }
-.m-composer__fold > .m-composer__footer { min-height: 0; overflow: hidden; }
-.m-composer[data-folded] .m-composer__fold { grid-template-rows: 0fr; opacity: 0; }
-.m-composer[data-folded] { gap: 0; padding-bottom: 6px; padding-top: 6px; }
-.m-composer[data-fold-motion] .m-composer__fold { transition: grid-template-rows 200ms ease-out, opacity 200ms ease-out; }
-.m-composer[data-fold-motion] { transition: border-color 160ms ease, padding 200ms ease-out, gap 200ms ease-out; }
-.m-composer__folded-action { display: inline-flex; flex: none; }
-.m-composer[data-fold-motion] .m-composer__folded-action { animation: m-fade-in 200ms ease-out; }
-@keyframes m-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .m-composer[data-fold-motion] .m-composer__fold,
-  .m-composer[data-fold-motion] { transition: none; }
-  .m-composer[data-fold-motion] .m-composer__folded-action { animation: none; }
-}
-
 /* Footer: the model button on the left, context, attach and send on the right (ComposerFooter). */
 .m-composer__footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; container-type: inline-size; }
 .m-composer__pills { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; overflow: hidden; }
@@ -763,6 +772,49 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer__dictate { width: 40px; }
 .m-composer__dictate::after { inset: -4px -2px; }
 .m-composer__error { font-size: 12.5px; color: var(--danger); padding: 0 4px; }
+
+/* A thread's composer (ThreadComposer.kt): one raised, rounded field with emoji, attach and the microphone, and send
+   as its own 48px circle beside it. One line of text is the circle's height. */
+.m-composer.m-composer--inline,
+.m-composer.m-composer--inline:focus-within {
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+.m-composer__field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: 24px;
+  border: 1px solid var(--ui-line-strong);
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  box-shadow: var(--ui-raised-shadow);
+  transition: border-color 160ms ease;
+}
+.m-composer__field:focus-within {
+  border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  animation: m-composer-glint 640ms ease-out;
+}
+.m-composer__field > :not(.m-composer__row) { margin: 0 12px; }
+.m-composer__field > :first-child:not(.m-composer__row) { margin-top: 10px; }
+.m-composer.m-composer--inline .m-composer__row { gap: 0; padding: 0; }
+.m-composer--inline .m-composer__input { min-height: 46px; padding: 12px 0; line-height: 22px; }
+.m-composer--inline .m-composer__icon { width: 44px; height: 46px; border-radius: 23px; flex: none; }
+.m-composer--inline .m-composer__icon::after { inset: 0; }
+.m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; }
 
 .m-context-ring { transform: rotate(-90deg); }
 .m-context-ring circle { fill: none; stroke-width: 2.4; }

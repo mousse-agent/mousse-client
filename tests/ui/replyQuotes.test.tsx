@@ -135,7 +135,7 @@ describe('replying to selected text in a thread', () => {
   it('offers nothing for a selection in the composer or outside the conversation', async () => {
     await open()
     await screen.findByText(/The working tree is clean/)
-    select(screen.getByRole('button', { name: /^Model: / }), 'Opus')
+    select(screen.getByRole('heading', { level: 1, name: /Kokoro/ }), 'Kokoro')
     await new Promise((resolve) => setTimeout(resolve, 40))
     expect(screen.queryByRole('button', { name: 'Reply to the selected text' })).not.toBeInTheDocument()
   })

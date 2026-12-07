@@ -120,7 +120,8 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    const footer = () => box.closest('form')!.querySelector('.m-composer__tools')!
+    // The thread composer's one row: emoji, attach and the microphone in the field, then send.
+    const footer = () => box.closest('form')!
     // Empty, as on the desktop: the microphone, then voice chat in send's place until there are words.
     await screen.findByRole('button', { name: 'Voice input' })
     expect(screen.getByRole('button', { name: 'Voice chat' })).toBeEnabled()

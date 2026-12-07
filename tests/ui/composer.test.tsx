@@ -280,31 +280,63 @@ describe('composer controls', () => {
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']))
   })
 
-  it('folds the empty composer to one line when the reader scrolls up, and unfolds it at the end', async () => {
+  it('keeps the thread composer to one row and puts the model button in the title bar, without the context ring on a phone', async () => {
     await open()
-    const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
     const form = screen.getByLabelText('Message').closest('form')!
+    expect(form).toHaveClass('m-composer--inline')
+    expect(form.querySelector('.m-composer__footer')).toBeNull()
+    // The model button is the title bar's, as the phone app's thread settings.
+    expect(screen.getByRole('button', { name: /^Model: / }).closest('header')).not.toBeNull()
+    expect(within(form).queryByRole('button', { name: /^Model: / })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Context / })).not.toBeInTheDocument()
+    // The field holds emoji, attach and the microphone; send (voice chat while empty) is beside it.
+    for (const name of ['Emoji', 'Attach images', 'Voice input', 'Voice chat']) expect(within(form).getByRole('button', { name })).toBeInTheDocument()
+    type('Hello')
+    expect(within(form).getByRole('button', { name: 'Send' })).toBeInTheDocument()
+
+    // Scrolling up leaves it as it is: there is no footer to fold.
+    const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2000 })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
-    const scrollTo = (top: number) => { scroller.scrollTop = top; fireEvent.scroll(scroller) }
+    scroller.scrollTop = 600
+    fireEvent.scroll(scroller)
+    expect(form).not.toHaveAttribute('data-folded')
+  })
 
-    // Within the fold distance of the end it stays open.
-    scrollTo(1400)
-    expect(form).not.toHaveAttribute('data-folded')
-    scrollTo(600)
-    expect(form).toHaveAttribute('data-folded')
-    // Folded, it keeps its input line and one action: voice chat in send's place, as the desktop's empty send slot.
-    expect(screen.getByRole('button', { name: 'Voice chat' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Model: / })).not.toBeInTheDocument()
+  it('shows the context ring beside the model button on a wide screen', async () => {
+    installMatchMedia((query) => query.includes('min-width: 768px'))
+    await open()
+    const ring = await screen.findByRole('button', { name: /^Context \d+% used$/ })
+    expect(ring.closest('header')).not.toBeNull()
+    fireEvent.click(ring)
+    expect(await screen.findByRole('dialog', { name: 'Context' })).toBeInTheDocument()
+  })
 
-    // Focus (or text) opens it at once.
-    fireEvent.focus(screen.getByLabelText('Message'))
-    expect(form).not.toHaveAttribute('data-folded')
-    fireEvent.blur(screen.getByLabelText('Message'))
-    expect(form).toHaveAttribute('data-folded')
-    scrollTo(1480)
-    expect(form).not.toHaveAttribute('data-folded')
+  it('keeps the skill, and shows the thread\'s last known model, when the thread opens again', async () => {
+    const first = renderApp({ signedIn: true, routes: thread('t-voices') })
+    await screen.findByRole('button', { name: /^Model: / })
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    const models = await screen.findByRole('menu', { name: 'Models' })
+    await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })).toBeEnabled())
+    fireEvent.click(within(models).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    type('/sk')
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'Commands' })).getByRole('option', { name: /\/skills/ }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Code review/ }))
+    await screen.findByRole('button', { name: 'Remove skill Code review' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    first.unmount()
+
+    // Back again, with the computer out of reach for the thread's settings: the last model it gave shows, and the
+    // skill is still picked.
+    const read = vi.spyOn(FakeSession.prototype, 'getThread').mockRejectedValue(new Error('offline'))
+    try {
+      renderApp({ signedIn: true, routes: thread('t-voices') })
+      expect(await screen.findByRole('button', { name: 'Remove skill Code review' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('stops a turn with /stop', async () => {

@@ -517,7 +517,8 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
       </div></div>
     )
   } else if (session) {
-    body = <ThreadView session={session} threadId={threadId} computerName={name} />
+    // The thread view draws the title bar itself, with the model button beside the terminal.
+    body = <ThreadView session={session} threadId={threadId} computerName={name} header={{ leading: back, title, subtitle, trailing: terminalButton, below: botBanner }} />
   } else {
     const failed = link === 'error' || link === 'closed'
     body = (
@@ -532,13 +533,11 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
     )
   }
 
-  if (wide) {
-    return <><TopBar title={title} subtitle={subtitle} trailing={terminalButton} />{botBanner}{body}</>
-  }
+  const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={terminalButton} />{botBanner}</>
+  if (wide) return <>{bar}{body}</>
   return (
     <main className="m-screen">
-      <TopBar leading={back} title={title} subtitle={subtitle} trailing={terminalButton} />
-      {botBanner}
+      {bar}
       {body}
     </main>
   )

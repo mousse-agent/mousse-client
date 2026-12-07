@@ -244,6 +244,23 @@ export function shownPermission(
   return { mode, ...(computer ? { computer } : {}) }
 }
 
+/** The model button's name and variant ("Opus 4.8", "1M"), as the desktop's grouped button parts. */
+export function modelLabel(providers: LlmProviderOption[], providerId?: string, modelId?: string): { title: string; context?: string } | undefined {
+  if (!providerId || !modelId) return undefined
+  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  const base = parseThinkingSuffixFromModelId(modelId).baseId
+  const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === base)
+  if (!model) return { title: base }
+  return { title: shortModelName(extractFamilyLabel(model.label)), context: parseModelVariant(model).context }
+}
+
+/** The model button's words: "Opus 4.8 · 1M Fast High", or "Select model" when none is known. */
+export function modelSummary(providers: LlmProviderOption[], providerId?: string, modelId?: string): string {
+  const label = modelLabel(providers, providerId, modelId)
+  const run = runSettingsOf(providers, providerId, modelId)
+  return [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run.fast ? 'Fast' : '', run.level].filter(Boolean).join(' ')
+}
+
 /** The model button's run settings: the reasoning level, and whether a faster speed is on (desktop runLevelText, runFasterSpeed). */
 export function runSettingsOf(providers: LlmProviderOption[], providerId?: string, modelId?: string): { level?: string; fast: boolean } {
   if (!providerId || !modelId) return { fast: false }
