@@ -629,6 +629,17 @@ export class RealComputerSession implements ComputerSession {
     return value.projects.map(project).filter((entry): entry is Project => !!entry)
   }
 
+  async projectIcon(projectId: string): Promise<string | null> {
+    try {
+      const value = await this.leaf.rpc('projects.icon', { projectId })
+      const url = isObject(value) && isObject(value.icon) ? value.icon.dataUrl : undefined
+      // Only a picture: an <img> shows it, and nothing else of the answer is used.
+      return typeof url === 'string' && /^data:image\/(png|jpeg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(url) && url.length < 1_500_000 ? url : null
+    } catch {
+      return null
+    }
+  }
+
   async listThreads(filter: { projectId?: string; query?: string } = {}): Promise<ThreadSummary[]> {
     const listParams = filter.projectId ? { projectId: filter.projectId } : {}
     const query = filter.query?.trim()

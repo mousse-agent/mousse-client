@@ -221,3 +221,36 @@ export function saveTab(tab: SidebarTab): void {
     // The tab simply resets to Threads on the next start.
   }
 }
+
+/**
+ * The bottom bar's tabs: Threads, Bots (the `chats` list) and Usage. Projects is not a tab of its own: it is the
+ * Threads tab grouped by project, switched from the search row as on the desktop (ThreadFilterBar's swap button).
+ */
+export const DOCK_TABS = ['threads', 'chats', 'usage'] as const
+export type DockTab = (typeof DOCK_TABS)[number]
+
+/** The bar's tab a list belongs to: the Projects view is the Threads tab. */
+export const dockTabOf = (tab: SidebarTab): DockTab => (tab === 'projects' ? 'threads' : tab)
+
+const LIST_VIEW_KEY = 'mousse.sidebar.listView'
+/** This run's choice, so it holds where storage is not kept. */
+let listView: 'projects' | 'threads' | undefined
+
+/** Projects or Threads, whichever the Threads tab showed last (the desktop's `lastThreadListView`). */
+export function savedListView(): 'projects' | 'threads' {
+  if (listView) return listView
+  try {
+    return localStorage.getItem(LIST_VIEW_KEY) === 'projects' ? 'projects' : 'threads'
+  } catch {
+    return 'threads'
+  }
+}
+
+export function saveListView(view: 'projects' | 'threads'): void {
+  listView = view
+  try {
+    localStorage.setItem(LIST_VIEW_KEY, view)
+  } catch {
+    // The view resets to the list on the next start.
+  }
+}

@@ -8,7 +8,7 @@ import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { ChevronLeft, FolderPlus, MessageSquarePlus, MoreHorizontal, Plus, RefreshCw, Settings, Terminal } from '../components/icons'
+import { ChevronLeft, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { UsageTab } from '../usage/UsageTab'
 import type { UsageComputer } from '../usage/usage'
 
@@ -24,7 +24,8 @@ import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../comp
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
-import { mergedKey, mergeLists, savedTab, saveTab, splitKey, type SidebarTab } from '../sidebar/model'
+import { mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
+import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
@@ -158,9 +159,24 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     stopSelecting()
     setTab(next)
     saveTab(next)
+    if (next === 'projects' || next === 'threads') saveListView(next)
     setNotice(undefined)
     setOptionsNotice(undefined)
   }, [stopSelecting])
+  // The bar's Threads tab opens the list or the projects, whichever it showed last; tapping Usage again reads it again.
+  const pickDockTab = useCallback((next: DockTab) => {
+    if (next === 'usage' && tab === 'usage') setUsageRead((n) => n + 1)
+    if (next === 'threads') {
+      if (tab !== 'threads' && tab !== 'projects') changeTab(savedListView())
+      return
+    }
+    changeTab(next)
+  }, [tab, changeTab])
+  const swapView = useCallback(() => changeTab(tab === 'projects' ? 'threads' : 'projects'), [tab, changeTab])
+  const projectIcons = useProjectIcons(lists?.projects, useCallback((nodeId: string) => {
+    const view = views.get(nodeId)
+    return view?.link === 'open' ? view.session : undefined
+  }, [views]))
 
   const open = selected ?? selectedBot
   const show = useCallback((nodeId: string, threadId: string) => {
@@ -233,11 +249,12 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
 
   const settings = <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
   // The dock's round button makes what the open tab lists.
-  const actions: Record<typeof tab, DockAction> = {
+  // Usage has none: tapping its tab again reads it again.
+  const actions: Record<typeof tab, DockAction | undefined> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => setNewProjectOpen(true) },
-    threads: { label: 'New thread', icon: MessageSquarePlus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
+    threads: { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
-    usage: { label: 'Read usage again', icon: RefreshCw, disabled: !usageComputers.some((computer) => computer.session), onClick: () => setUsageRead((n) => n + 1) },
+    usage: undefined,
   }
 
   const banner = (
@@ -299,6 +316,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         onToggleSelect={batch.toggle}
         onStartSelect={batch.start}
         onSwipeArchive={batch.archiveThread}
+        projectIcons={projectIcons}
+        onSwapView={swapView}
         usage={tab === 'usage' ? <UsageTab key={usageAccount} account={usageAccount} computers={usageComputers} refresh={usageRead} onRefresh={() => setUsageRead((n) => n + 1)} /> : undefined}
       />
       </ErrorBoundary>
@@ -391,19 +410,20 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
       onCreated={projectCreated}
     />
   )
-  const title = TAB_META[tab].label
+  // The open tab's name is read, not shown: the bar's lit icon says where you are.
+  const title = <span className="m-sr-only">{TAB_META[tab].label}</span>
   // The dock shows with the lists; until then there is nothing for its tabs to show.
   const home = (
     <div className="m-home" data-dock={lists ? '' : undefined}>
       <div className="m-scroll m-home__scroll"><div className="m-content">{list}</div></div>
-      {lists && (batch.bar ?? <HomeDock tab={tab} onTab={changeTab} action={actions[tab]} />)}
+      {lists && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )
 
   if (!wide) {
     if (pane) return pane
     return (
-      <main className="m-screen">
+      <main className="m-screen m-home-screen">
         <TopBar leading={<span className="m-topbar__brand"><MousseLogo size={24} /></span>} title={title} trailing={settings} />
         {home}
         {newBot}
@@ -415,7 +435,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   }
 
   return (
-    <main className="m-screen m-split">
+    <main className="m-screen m-split m-home-screen">
       <aside className="m-split__list">
         <TopBar leading={<span className="m-topbar__brand"><MousseLogo size={24} /></span>} title={title} trailing={settings} />
         {home}

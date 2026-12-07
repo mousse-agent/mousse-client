@@ -61,8 +61,20 @@ export function listThread(value: unknown): ListThread | undefined {
     started: !!value.startedAt || (!!name && !/^new (thread|chat)$/i.test(name)),
     ...(value.worktreeEnabled === true ? { worktree: true } : {}),
     ...lineageOf(value),
+    ...rowExtras(value),
     ...expiryOf(value),
   }
+}
+
+/** What a thread's row shows beside its title: its pull request count and its model's provider. */
+function rowExtras(value: Record<string, unknown>): Pick<ListThread, 'prCount' | 'provider'> {
+  const listed = Array.isArray(value.pullRequests) ? value.pullRequests.filter(isObject) : []
+  const urls = new Set(listed.map((entry) => entry.url).filter((url): url is string => typeof url === 'string'))
+  const link = isObject(value.pullRequest) && typeof value.pullRequest.url === 'string' ? value.pullRequest.url : undefined
+  const prCount = Math.min(listed.length + (link && !urls.has(link) ? 1 : 0), 99)
+  const override = isObject(value.modelOverride) ? value.modelOverride : undefined
+  const provider = text(override?.instanceId) ?? text(override?.llmProvider)
+  return { ...(prCount ? { prCount } : {}), ...(provider ? { provider: provider.slice(0, 64) } : {}) }
 }
 
 /** Where a thread sits in its family (`Thread.lineage`): under a parent (a subagent, a helper mirror) or a side chat. */

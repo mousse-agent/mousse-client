@@ -79,7 +79,7 @@ describe('one thread list', () => {
     fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'wifi' } })
     expect(titles()).toEqual(['Hotel wifi notes'])
     fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: '' } })
-    fireEvent.click(screen.getByRole('tab', { name: 'Projects' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     expect(screen.getByRole('button', { name: /^notes Travel laptop offline/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^website Studio Mac/ })).toBeInTheDocument()
   })
