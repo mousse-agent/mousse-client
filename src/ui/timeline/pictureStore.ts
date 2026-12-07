@@ -241,10 +241,20 @@ export function loadPicture(key: string, reader: Reader): void {
   step(key, { type: 'start' })
 }
 
-/** The pictures whose keys start with `prefix` that could not be shown are read again now. */
-export function againPictures(prefix: string): void {
+/** Whether a picture that can't be shown may show if read again (Retry): the computer was away, busy or unclear. */
+export function mayRetry(reason: PictureFailure): boolean {
+  return PASSING.has(reason) || reason === 'unreadable'
+}
+
+/** The picture of `key` is read again now, if it could not be shown. */
+export function againPicture(key: string): void {
+  againPictures(key, true)
+}
+
+/** The pictures whose keys start with `prefix` (or are `prefix`, when `exact`) that could not be shown are read again now. */
+export function againPictures(prefix: string, exact = false): void {
   for (const [key, state] of [...states]) {
-    if (!key.startsWith(prefix) || (state.step !== 'failed' && state.step !== 'waiting')) continue
+    if (!(exact ? key === prefix : key.startsWith(prefix)) || (state.step !== 'failed' && state.step !== 'waiting')) continue
     const timer = timers.get(key)
     if (timer) clearTimeout(timer)
     timers.delete(key)

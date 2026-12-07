@@ -130,6 +130,34 @@ describe('a reply’s picture file', () => {
     expect(await screen.findByRole('img', { name: "Usage tab (can't be shown: File not found)" })).toBeInTheDocument()
   })
 
+  it('offers Retry when reading again may help, and reads again on it', async () => {
+    let calls = 0
+    const replyImage = vi.fn(async () => {
+      if (calls++ === 0) throw new Error('garbled')
+      return { mimeType: 'image/png', bytes: PNG }
+    })
+    renderReply('![Usage tab](/tmp/usage-tab.png)', source({ replyImage }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry Usage tab' }))
+    expect(await screen.findByRole('img', { name: 'Usage tab' })).toHaveAttribute('src', 'blob:picture-0')
+    expect(replyImage).toHaveBeenCalledTimes(2)
+  })
+
+  it('offers no Retry for a file that is gone', async () => {
+    renderReply('![Usage tab](/tmp/usage-tab.png)', source({ replyImage: async () => { throw new NetError('image_not_found') } }))
+    await screen.findByRole('img', { name: "Usage tab (can't be shown: File not found)" })
+    expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull()
+  })
+
+  it('says where a slow picture comes from after two seconds, with no spinner', async () => {
+    vi.useFakeTimers()
+    renderReply('![Usage tab](/tmp/usage-tab.png)', source({ replyImage: () => new Promise(() => {}) }))
+    const box = screen.getByRole('img', { name: 'Usage tab (loading)' })
+    expect(box.querySelector('.m-spinner')).toBeNull()
+    expect(box).not.toHaveTextContent('Loading from Desk')
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+    expect(box).toHaveTextContent('Loading from Desk')
+  })
+
   it('reads again after the computer was offline for a moment', async () => {
     vi.useFakeTimers()
     let calls = 0

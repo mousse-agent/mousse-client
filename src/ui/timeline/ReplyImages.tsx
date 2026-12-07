@@ -6,10 +6,9 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { REPLY_IMAGE_MAX_BYTES } from '../../connection/threadPictures'
-import { Spinner } from '../components/primitives'
 import { Image as ImageIcon } from './icons'
 import { MessageImage } from './ImageLightbox'
-import { againPictures, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
+import { againPicture, againPictures, mayRetry, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
 import {
   ReplyImageMessage,
   ThreadPicturesContext,
@@ -80,13 +79,30 @@ export function useNearViewport(element: HTMLElement | null): boolean {
 
 // ---- Drawing them ----
 
-/** A picture that can't be shown: its name, quiet, and why when that is known, in place of the picture. */
-export function PictureNotShown({ label, title, why }: { label: string; title?: string; why?: string }) {
+/** After this long a picture still being read says so in words (rulebook §9: over 2 s, say what is still loading). */
+export const SLOW_PICTURE_MS = 2000
+
+/**
+ * A picture that can't be shown: its name, and why when that is known, in place of the picture (rulebook §9: the error
+ * inline, with Retry when reading again may help).
+ */
+export function PictureNotShown({ label, title, why, onRetry }: { label: string; title?: string; why?: string; onRetry?: () => void }) {
   return (
-    <span className="m-md-image-blocked" role="img" aria-label={why ? `${label} (can't be shown: ${why})` : `${label} (can't be shown)`} title={title ?? "This image can't be shown"}>
-      <ImageIcon size={13} aria-hidden />
-      <span>{label}</span>
-      {why && <span className="m-md-image-why">{why}</span>}
+    <span className="m-md-image-blocked" title={title ?? "This image can't be shown"}>
+      <span className="m-md-image-name" role="img" aria-label={why ? `${label} (can't be shown: ${why})` : `${label} (can't be shown)`}>
+        <ImageIcon size={14} aria-hidden />
+        <span aria-hidden>{label}</span>
+      </span>
+      {why && (
+        <span className="m-md-image-why" aria-hidden>
+          {why}
+        </span>
+      )}
+      {onRetry && (
+        <button type="button" className="m-md-image-retry" aria-label={`Retry ${label}`} onClick={onRetry}>
+          Retry
+        </button>
+      )}
     </span>
   )
 }
@@ -103,31 +119,51 @@ export function ReplyMarkdownImage({ src, alt, title }: { src: string; alt?: str
   return <RemoteReplyImage source={source} messageId={messageId} src={src} path={path} label={label} />
 }
 
+/** Why a picture can't be shown, and a Retry when reading again may help. */
+function failure(image: PictureLoad, key: string, computer: string, maxBytes?: number): { why?: string; onRetry?: () => void } {
+  if (image.step === 'ready') return { why: 'Not a picture' }
+  if (image.step !== 'failed') return {}
+  return { why: pictureFailureLine(image.reason, computer, maxBytes), ...(mayRetry(image.reason) ? { onRetry: () => againPicture(key) } : {}) }
+}
+
 function RemoteReplyImage({ source, messageId, src, path, label }: { source: ThreadPictureSource; messageId: string; src: string; path: string; label: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const read = source.replyImage
-  const image = usePicture(replyKey(source, messageId, path), read && (() => read(messageId, src)), near)
+  const key = replyKey(source, messageId, path)
+  const image = usePicture(key, read && (() => read(messageId, src)), near)
   // Bytes that turned out not to draw say so in the same place.
   const [brokenUrl, setBrokenUrl] = useState<string>()
   if (image.step === 'ready' && brokenUrl !== image.url) {
     return <MessageImage src={image.url} alt={label} title={path} onError={() => setBrokenUrl(image.url)} />
   }
   if (image.step === 'ready' || image.step === 'failed') {
-    const why = image.step === 'failed' ? pictureFailureLine(image.reason, source.computer, REPLY_IMAGE_MAX_BYTES) : 'Not a picture'
     return (
       <span className="m-md-picture is-failed">
-        <PictureNotShown label={label} title={path} why={why} />
+        <PictureNotShown label={label} title={path} {...failure(image, key, source.computer, REPLY_IMAGE_MAX_BYTES)} />
       </span>
     )
   }
-  return <PictureLoading boxRef={setBox} label={label} title={path} />
+  return <PictureLoading boxRef={setBox} label={label} title={path} computer={source.computer} />
 }
 
-function PictureLoading({ boxRef, label, title, className = 'm-md-picture' }: { boxRef?: (element: HTMLElement | null) => void; label: string; title?: string; className?: string }) {
+/**
+ * The picture's place while it is read: a quiet box of its size (rulebook §9: no spinner outside buttons), which fades
+ * in after a moment and, once reading takes long, says where the picture is coming from.
+ */
+function PictureLoading({ boxRef, label, title, computer, className = 'm-md-picture' }: { boxRef?: (element: HTMLElement | null) => void; label: string; title?: string; computer?: string; className?: string }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_PICTURE_MS)
+    return () => clearTimeout(timer)
+  }, [])
   return (
     <span ref={boxRef} className={`${className} is-loading`} role="img" aria-busy="true" aria-label={`${label} (loading)`} title={title}>
-      <Spinner size={20} />
+      {slow && computer && (
+        <span className="m-md-picture__slow" aria-hidden>
+          Loading from {computer}
+        </span>
+      )}
     </span>
   )
 }
@@ -155,10 +191,5 @@ export function MessageAttachmentImage({ messageId, index, name, onOpen }: { mes
   if (read && (image.step === 'idle' || image.step === 'loading' || image.step === 'waiting')) {
     return <PictureLoading boxRef={setBox} label={name} className="m-tl-user__image m-tl-user__image-state" />
   }
-  const why = image.step === 'failed' ? pictureFailureLine(image.reason, source?.computer ?? 'the computer') : image.step === 'ready' ? 'Not a picture' : undefined
-  return (
-    <span className="m-tl-pill" title={why ? `${name}: ${why}` : name} role="img" aria-label={why ? `${name} (can't be shown: ${why})` : name}>
-      <ImageIcon size={14} /> {name}
-    </span>
-  )
+  return <PictureNotShown label={name} title={name} {...failure(image, key, source?.computer ?? 'the computer')} />
 }
