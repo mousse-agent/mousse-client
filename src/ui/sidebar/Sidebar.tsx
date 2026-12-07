@@ -441,6 +441,8 @@ export interface SidebarProps {
   onStartSelect?(): void
   /** Swiping a Threads tab card to the left archives (or unarchives) it. */
   onSwipeArchive?(thread: ListThread): void
+  /** What the Usage tab shows. */
+  usage?: ReactNode
 }
 
 function useNow(ms = 30_000): number {
@@ -452,7 +454,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive }: SidebarProps) {
+export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -521,11 +523,14 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
 
   return (
     <div className="m-sidebar">
-      <div className="m-sidebar__top">
-        <SearchField value={query} onChange={setQuery} placeholder={tab === 'chats' ? 'Search chats' : 'Search threads'} />
-      </div>
+      {tab !== 'usage' && (
+        <div className="m-sidebar__top">
+          <SearchField value={query} onChange={setQuery} placeholder={tab === 'chats' ? 'Search chats' : 'Search threads'} />
+        </div>
+      )}
       {banner}
       <div className="m-sidebar__panel" role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${tab}`}>
+        {tab === 'usage' && usage}
         {tab === 'projects' && (
           <>
             {projects.length === 0 && <p className="m-sb-empty">No projects yet.</p>}

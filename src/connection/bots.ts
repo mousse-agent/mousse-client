@@ -9,6 +9,8 @@
 import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
 import type { AppletSubmission } from './types'
+import type { StreamSnapshot } from '../net/session'
+import { SnapshotAssembler } from './lists'
 
 import type { BotChatCacheScope } from './botChatCache'
 
@@ -557,6 +559,145 @@ export interface ComputerBots {
    * request may have reached the computer but its answer was lost.
    */
   react?(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
+  /** About → Models: the models it runs on by level (`bots.model.get`, Full access only). Absent where not offered. */
+  models?(botId: string): Promise<BotModelsRead>
+  /**
+   * The usage of the provider the bot talks on, from one read of its chat stream's snapshot (`bridge.bot.open`); no
+   * subscription is left open. Undefined when the computer tells none (an older computer, or this phone can't reach it).
+   */
+  talkUsage?(botId: string): Promise<BotTalkUsage | undefined>
+}
+
+/** One level of a bot's models, as Runs on names it: the model by its picker label, and where it comes from. */
+export interface BotModelRow {
+  level: string
+  model?: string
+  detail?: string
+}
+
+/** What `bots.model.get` tells a phone, or that the computer shows the models only at Full access (`bots_full_needed`). */
+export type BotModelsRead =
+  | { rows: BotModelRow[]; images?: { today: number; perDay: number } }
+  | { needsFull: true }
+
+type ModelLevel = 'talk' | 'light' | 'medium' | 'hard'
+const MODEL_LEVELS: ReadonlyArray<readonly [ModelLevel, string]> = [['talk', 'Talk'], ['light', 'Light work'], ['medium', 'Medium work'], ['hard', 'Hard work']]
+/** The row an unpicked row runs on: the first picked one in this order (desktop `pickSourceOf`, modelSlots.ts). */
+const BORROW_ORDER: readonly ModelLevel[] = ['medium', 'talk', 'light', 'hard']
+
+/**
+ * The rows of a `bots.model.get` answer (desktop BotChatService.modelGet). A row is a pick on an entry or null. A null
+ * row runs on the model `named` gives it (a bot from before picks), else on the first picked row in `BORROW_ORDER`, else
+ * Mousse chooses. Each model shows by the picker's own name for it.
+ */
+export function parseModels(value: unknown): BotModelsRead | undefined {
+  if (!isObject(value)) return undefined
+  const providers = Array.isArray(value.providers) ? value.providers.filter(isObject) : []
+  const modelsOf = (provider: Record<string, unknown>) => (Array.isArray(provider.models) ? provider.models.filter(isObject) : [])
+  const slots = isObject(value.slots) ? value.slots : undefined
+  const named = isObject(value.named) ? value.named : {}
+  const picked = (key: ModelLevel) => {
+    const pick = slots?.[key]
+    return isObject(pick) && str(pick.model) ? pick : undefined
+  }
+  const shown = (pick: Record<string, unknown>) => {
+    const model = pick.model as string
+    const provider = providers.find((entry) =>
+      (!str(pick.instanceId) || entry.instanceId === pick.instanceId) && modelsOf(entry).some((row) => row.id === model))
+    const label = provider ? str(modelsOf(provider).find((row) => row.id === model)?.label) : undefined
+    const detail = [provider ? str(provider.label) : undefined, str(pick.effort)].filter(Boolean).join(' · ')
+    return { model: label ?? model, ...(detail ? { detail } : {}) }
+  }
+  const rows: BotModelRow[] = []
+  for (const [key, level] of MODEL_LEVELS) {
+    if (!slots || !(key in slots)) continue
+    const pick = picked(key)
+    if (pick) {
+      rows.push({ level, ...shown(pick) })
+      continue
+    }
+    if (str(named[key])) {
+      rows.push({ level, model: named[key] as string, detail: 'Chosen before picks' })
+      continue
+    }
+    const source = BORROW_ORDER.find((row) => row !== key && picked(row))
+    const sourceLevel = MODEL_LEVELS.find(([row]) => row === source)?.[1]
+    rows.push(source && sourceLevel ? { level, model: shown(picked(source)!).model, detail: `Same as ${sourceLevel}` } : { level, detail: 'Mousse chooses' })
+  }
+  // An older computer names the Talk model alone.
+  if (!slots && str(value.model)) rows.push({ level: 'Talk', model: value.model as string })
+  const images = isObject(value.images) ? value.images : undefined
+  const count = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined)
+  const today = count(images?.today)
+  const perDay = count(images?.perDay)
+  return { rows, ...(today !== undefined && perDay !== undefined && perDay > 0 ? { images: { today, perDay } } : {}) }
+}
+
+/** One limit of the provider a bot talks on: its window, the share left (0 to 100) and when it next resets. */
+export interface BotUsageLimit {
+  label: string
+  left: number
+  resetsAt?: number
+}
+
+/**
+ * The usage of the provider a bot talks on, as its computer tells another device on the bot's chat stream (`talk.usage`,
+ * desktop shared/bots/personal/talkUsage.ts): limits or the share left of a key's spend budget, never amounts.
+ */
+export interface BotTalkUsage {
+  state: 'shown' | 'reading' | 'no_info' | 'read_failed' | 'no_model'
+  provider?: string
+  limits: BotUsageLimit[]
+  budgetLeft?: number
+  /** When the computer read it, Unix milliseconds on that computer's clock. */
+  readAt?: number
+}
+
+const TALK_STATES = new Set<BotTalkUsage['state']>(['shown', 'reading', 'no_info', 'read_failed', 'no_model'])
+/** Desktop keeps at most this many limits per reading (`MAX_TALK_LIMITS`). */
+const MAX_TALK_LIMITS = 8
+const share = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined
+const timeOf = (value: unknown): number | undefined => {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(at) ? at : undefined
+}
+
+/** One limit as it stands at `now`: a pooled limit moves along its steps as each sign-in resets. */
+function usageLimit(value: unknown, now: number): BotUsageLimit | undefined {
+  if (!isObject(value) || !str(value.label)) return undefined
+  let left = share(value.left)
+  if (left === undefined) return undefined
+  let resetsAt = timeOf(value.resetsAt)
+  if (Array.isArray(value.steps)) {
+    const steps = value.steps.slice(0, 64).flatMap((step) => {
+      if (!isObject(step)) return []
+      const at = timeOf(step.at)
+      const stepLeft = share(step.left)
+      return at === undefined || stepLeft === undefined ? [] : [{ at, left: stepLeft, resetsAt: timeOf(step.resetsAt) }]
+    }).sort((a, b) => a.at - b.at)
+    const passed = [...steps].reverse().find((step) => step.at <= now)
+    if (passed) {
+      left = passed.left
+      resetsAt = passed.resetsAt ?? resetsAt
+    }
+    const next = steps.find((step) => step.at > now)
+    if (next) resetsAt = next.at
+  }
+  return { label: (value.label as string).slice(0, 64), left, ...(resetsAt !== undefined ? { resetsAt } : {}) }
+}
+
+export function parseTalkUsage(value: unknown, now = Date.now()): BotTalkUsage | undefined {
+  if (!isObject(value) || !TALK_STATES.has(value.state as BotTalkUsage['state'])) return undefined
+  const budgetLeft = share(value.budgetLeft)
+  const readAt = timeOf(value.readAt)
+  return {
+    state: value.state as BotTalkUsage['state'],
+    ...(str(value.provider) ? { provider: (value.provider as string).slice(0, 64) } : {}),
+    limits: (Array.isArray(value.limits) ? value.limits.slice(0, MAX_TALK_LIMITS) : []).flatMap((row) => usageLimit(row, now) ?? []),
+    ...(budgetLeft !== undefined ? { budgetLeft } : {}),
+    ...(readAt !== undefined ? { readAt } : {}),
+  }
 }
 
 /** A reaction may or may not have reached the computer: the chat says how it ended. It is never sent again. */
@@ -1189,7 +1330,7 @@ export function plainBotError(method: string, error: unknown): unknown {
 export class SessionBots implements ComputerBots {
   private reacts?: Promise<boolean>
 
-  constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope) {}
+  constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope, private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>) {}
 
   /**
    * `net.info.bots` names the version of each bot method a device may call (`bots.chat.react` from version 1). A computer
@@ -1486,4 +1627,87 @@ export class SessionBots implements ComputerBots {
     if (!value) throw new Error('The computer sent an unexpected answer to bots.permissions.revoke.')
     return value
   }
+
+  async models(botId: string): Promise<BotModelsRead> {
+    let value: unknown
+    try {
+      value = await this.rpc('bots.model.get', { botId })
+      refusalOf(value)
+    } catch (error) {
+      // Only a Use phone is told it needs Full access; any other refusal (bots off, a bot gone) hides the models.
+      if ((error as { reason?: unknown } | undefined)?.reason === 'bots_full_needed') return { needsFull: true }
+      throw plainBotError('bots.model.get', error)
+    }
+    const read = parseModels(value)
+    if (!read) throw new Error('The computer sent an unexpected answer to bots.model.get.')
+    return read
+  }
+
+  /** Waits before each re-read of a usage the computer is still reading (`state: 'reading'`). Tests shorten it. */
+  usageRetryMs: readonly number[] = [1_500, 4_000]
+
+  /**
+   * Opens the bot's chat stream and reads its snapshot (`{ kind: 'mousse.bot', bot: { talk: { usage } } }`), as the
+   * desktop serves it to a phone over this session (mousse tests/net/bridge/remote/botStreams.test.ts). The newest
+   * complete snapshot is brought up to date with the bot's `bots.changed` events after it, as the desktop's own reader
+   * does (RemoteBotChats.event). A usage the computer is still reading is read again, at most `usageRetryMs.length`
+   * times. It never subscribes: the computer releases the stream once it has been idle a while.
+   * Throws `BotUsageRefusedError` when the computer refuses this phone the bot (bots off, not shared, gone).
+   */
+  async talkUsage(botId: string): Promise<BotTalkUsage | undefined> {
+    if (!this.snapshot) return undefined
+    let opened: unknown
+    try {
+      opened = await this.rpc('bridge.bot.open', { botId })
+    } catch (error) {
+      const code = (error as { code?: unknown } | undefined)?.code
+      if (code === 'forbidden' || code === 'stream_unknown') throw new BotUsageRefusedError(botId)
+      // An older computer that offers no bot stream: there is no usage to show.
+      if (code === 'not_found' || code === 'unknown_method') return undefined
+      throw error
+    }
+    if (!isObject(opened) || !isObject(opened.descriptor) || !str(opened.descriptor.id) || !str(opened.subject))
+      throw new Error('The computer sent an unexpected answer to bridge.bot.open.')
+    const stream = opened.descriptor.id as string
+    const subject = opened.subject as string
+    let usage = talkUsageOf((await this.snapshot(stream)).records, subject, botId)
+    for (const wait of this.usageRetryMs) {
+      if (usage?.state !== 'reading') break
+      await new Promise((resolve) => setTimeout(resolve, wait))
+      usage = talkUsageOf((await this.snapshot(stream)).records, subject, botId)
+    }
+    return usage
+  }
+}
+
+/** The computer refused this phone the bot's chat stream: bots off for it, the bot not shared with it, or gone. */
+export class BotUsageRefusedError extends Error {
+  constructor(readonly botId: string) {
+    super('The computer no longer shares this bot with this phone.')
+    this.name = 'BotUsageRefusedError'
+  }
+}
+
+/**
+ * A bot's `talk.usage` from its chat stream's records: the newest complete snapshot's row, then each `bots.changed`
+ * event for that bot after it that carries a row with `talk`. Undefined when no complete snapshot names the usage.
+ */
+export function talkUsageOf(records: ReadonlyArray<{ envelope: { type: string; body: unknown } }>, subject: string, botId: string): BotTalkUsage | undefined {
+  const assembler = new SnapshotAssembler(subject)
+  let talk: unknown
+  let seen = false
+  for (const record of records) {
+    const { type, body } = record.envelope
+    if (type === 'thread.event') {
+      if (!seen || !isObject(body) || body.threadId !== subject || body.type !== 'bots.changed') continue
+      const data = body.data
+      if (isObject(data) && data.botId === botId && isObject(data.bot) && isObject(data.bot.talk)) talk = data.bot.talk
+      continue
+    }
+    const value = assembler.apply([record as never])
+    if (value === undefined) continue
+    seen = true
+    talk = isObject(value) && value.kind === 'mousse.bot' && isObject(value.bot) && isObject(value.bot.talk) ? value.bot.talk : undefined
+  }
+  return seen && isObject(talk) ? parseTalkUsage(talk.usage) : undefined
 }

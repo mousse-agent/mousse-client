@@ -3,12 +3,23 @@ import type { ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ListChat, ListProject, ListThread, Project } from '../../connection/types'
-import { useAutoJoin, useComputer, useComputers, useComputerViews, useConnection } from '../hooks/connection'
+import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { ChevronLeft, FolderPlus, MessageSquarePlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
+import { ChevronLeft, FolderPlus, MessageSquarePlus, MoreHorizontal, Plus, RefreshCw, Settings, Terminal } from '../components/icons'
+import { UsageTab } from '../usage/UsageTab'
+import type { UsageComputer } from '../usage/usage'
+
+/** A stable identity for each session object, so a reconnect reads usage again. */
+const sessionKeys = new WeakMap<object, string>()
+let sessionCount = 0
+function sessionKey(session: object): string {
+  let key = sessionKeys.get(session)
+  if (!key) sessionKeys.set(session, (key = `s${++sessionCount}`))
+  return key
+}
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
@@ -197,12 +208,32 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     if (key) router.push({ name: 'new', nodeId: key.nodeId, projectId: key.id })
   }, [router])
 
+  // The Usage tab reads the bots of each connected computer that shares them with this phone.
+  const [usageRead, setUsageRead] = useState(0)
+  // Connectivity and readable bots are told apart: a computer counts as connected only once its open session has
+  // listed its bots, so an offline or still-loading computer keeps its readings rather than losing them.
+  const accountState = useAccount()
+  const usageAccount = accountState.status === 'signed-in' ? accountState.account.id : ''
+  const usageComputers = useMemo((): UsageComputer[] => enrolled.map((computer) => {
+    const view = views.get(computer.nodeId)
+    const api = view?.session?.bots
+    const bots = view?.lists?.bots
+    const connected = api && view.session && view.link === 'open' && bots
+    return {
+      nodeId: computer.nodeId,
+      name: computer.name,
+      ...(connected ? { session: { key: sessionKey(view.session!), api } } : {}),
+      bots: (bots ?? []).map((bot) => ({ id: bot.id, name: bot.name })),
+    }
+  }), [enrolled, views])
+
   const settings = <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
   // The dock's round button makes what the open tab lists.
   const actions: Record<typeof tab, DockAction> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => setNewProjectOpen(true) },
     threads: { label: 'New thread', icon: MessageSquarePlus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
+    usage: { label: 'Read usage again', icon: RefreshCw, disabled: !usageComputers.some((computer) => computer.session), onClick: () => setUsageRead((n) => n + 1) },
   }
 
   const banner = (
@@ -242,7 +273,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   let list: ReactNode
   if (lists) {
     list = (
-      <ErrorBoundary what={tab === 'chats' ? 'the Chats tab' : tab === 'projects' ? 'the Projects tab' : 'the thread list'} resetKey={tab}>
+      <ErrorBoundary what={tab === 'chats' ? 'the Chats tab' : tab === 'projects' ? 'the Projects tab' : tab === 'usage' ? 'the Usage tab' : 'the thread list'} resetKey={tab}>
       <Sidebar
         lists={lists}
         tab={tab}
@@ -263,6 +294,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         onToggleSelect={batch.toggle}
         onStartSelect={batch.start}
         onSwipeArchive={batch.archiveThread}
+        usage={tab === 'usage' ? <UsageTab key={usageAccount} account={usageAccount} computers={usageComputers} refresh={usageRead} onRefresh={() => setUsageRead((n) => n + 1)} /> : undefined}
       />
       </ErrorBoundary>
     )
