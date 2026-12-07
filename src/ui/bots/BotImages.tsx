@@ -246,26 +246,32 @@ export function resetBotFileImages(): void {
   keptBytes = 0
 }
 
-/** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
-/** The full-size picture for the lightbox, read when it opens and let go when it closes. */
+/**
+ * The full-size picture for the lightbox, read when it opens and let go when it closes. The lightbox opens at once
+ * with its spinner while the file is read, and says so in place when it can't be read.
+ */
 function FullImage({ read, name, onClose }: { read: () => Promise<Blob>; name: string; onClose: () => void }) {
   const [url, setUrl] = useState<string>()
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     let live = true
     let made: string | undefined
+    setUrl(undefined)
+    setFailed(false)
     read().then((blob) => {
       if (!live) return
       made = URL.createObjectURL(blob)
       setUrl(made)
-    }, () => { if (live) onClose() })
+    }, () => { if (live) setFailed(true) })
     return () => {
       live = false
       if (made) URL.revokeObjectURL(made)
     }
-  }, [read, onClose])
-  return url ? <ImageLightbox src={url} name={name} onClose={onClose} /> : null
+  }, [read])
+  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} />
 }
 
+/** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
 function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: string; readFull?: () => Promise<Blob>; name?: string; failed?: boolean; className?: string; rootRef?: (element: Element | null) => void }) {
   const [open, setOpen] = useState(false)
   const [broken, setBroken] = useState(false)
