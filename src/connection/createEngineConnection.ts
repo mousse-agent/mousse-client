@@ -1,0 +1,137 @@
+// Wires the native MousseNet control-plane plugin, the loopback binary WebSocket pipe,
+// TS EngineClient, RoutedSessionLink, and EngineMousseConnection into one ready-to-use connection.
+import { App as CapacitorApp } from '@capacitor/app'
+import { Capacitor } from '@capacitor/core'
+import { Network } from '@capacitor/network'
+import { NetError } from '../net/errors'
+import type { SessionLink } from '../net/session'
+import {
+  EngineClient,
+  LoopbackPipeClient,
+  PIPE_CONN_STATE,
+  RoutedSessionLink,
+  type BytePathEndpoint,
+  type EngineConnection,
+  type MousseNetPluginInterface,
+  type PipeSocketFactory,
+} from '../net/engine'
+import { EngineMousseConnection } from './engineConnection'
+import { unreachable, type MousseConnection } from './types'
+
+const CONNECT_WAIT_MS = 8_000
+
+export interface CreateEngineConnectionOptions {
+  plugin: MousseNetPluginInterface
+  legacyConnection?: MousseConnection
+  deviceName?: string
+  webSocketFactory?: PipeSocketFactory
+  connectWaitMs?: number
+}
+
+export function isEngineConnection(connection: MousseConnection): connection is EngineMousseConnection {
+  return connection instanceof EngineMousseConnection
+}
+
+/** Waits until `pipe` reports an open connection for `identity`, or rejects on removal/timeout. */
+function waitForPeerConnection(
+  pipe: LoopbackPipeClient,
+  identity: string,
+  timeoutMs: number,
+): Promise<EngineConnection> {
+  const existing = pipe.connection(identity)
+  if (existing?.isOpen()) return Promise.resolve(existing)
+  const latest = pipe.connState(identity)
+  if (latest?.state === PIPE_CONN_STATE.REMOVED) {
+    return Promise.reject(new NetError('revoked', 'This computer removed this phone. Forget it and pair again.'))
+  }
+  return new Promise<EngineConnection>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup()
+      reject(unreachable(new NetError('peer_offline', 'Could not reach this computer in time.')))
+    }, timeoutMs)
+    const offState = pipe.onConnState((event) => {
+      if (event.peer !== identity) return
+      if (event.state === PIPE_CONN_STATE.CONNECTED) {
+        const conn = pipe.connection(identity)
+        if (conn?.isOpen()) {
+          cleanup()
+          resolve(conn)
+        }
+      } else if (event.state === PIPE_CONN_STATE.REMOVED) {
+        cleanup()
+        reject(new NetError('revoked', 'This computer removed this phone. Forget it and pair again.'))
+      }
+    })
+    const offClose = pipe.onClose(() => {
+      cleanup()
+      reject(unreachable(new NetError('peer_offline', 'The local engine pipe closed.')))
+    })
+    const cleanup = () => {
+      clearTimeout(timer)
+      offState()
+      offClose()
+    }
+  })
+}
+
+/**
+ * Starts the native mousse-net engine and connects the loopback binary WebSocket.
+ * Throws if the native engine library isn't bundled in this build (caller can fall back to legacy).
+ */
+export async function createNativeEngineConnection(
+  options: CreateEngineConnectionOptions,
+): Promise<EngineMousseConnection> {
+  const { plugin, legacyConnection, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
+  let pipe: LoopbackPipeClient | undefined
+  let pipeConnecting: Promise<LoopbackPipeClient> | undefined
+  let endpoint: BytePathEndpoint | undefined
+
+  const ensurePipe = async (): Promise<LoopbackPipeClient> => {
+    if (pipe?.isOpen()) return pipe
+    pipeConnecting ??= (async () => {
+      const target = endpoint ?? (await plugin.bytePathEndpoint())
+      endpoint = target
+      const next = new LoopbackPipeClient(target, { webSocketFactory })
+      await next.connect()
+      next.onClose(() => {
+        if (pipe === next) pipe = undefined
+      })
+      pipe = next
+      return next
+    })().finally(() => {
+      pipeConnecting = undefined
+    })
+    return pipeConnecting
+  }
+
+  const openSessionLink = async (identity: string): Promise<SessionLink> => {
+    const activePipe = await ensurePipe()
+    const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs)
+    const client = new EngineClient(conn)
+    await client.hello(deviceName)
+    return new RoutedSessionLink(client)
+  }
+
+  const connection = new EngineMousseConnection({
+    plugin,
+    openSessionLink,
+    legacyConnection,
+    deviceName,
+  })
+  const started = await plugin.start()
+  endpoint = started.bytePath
+  await connection.start()
+  // Open the loopback binary socket immediately so CONN_STATE updates stream in ahead of first tap.
+  void ensurePipe().catch(() => undefined)
+
+  if (Capacitor.isNativePlatform()) {
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      void (isActive ? plugin.onForeground() : plugin.onBackground()).catch(() => undefined)
+    })
+    void Network.addListener('networkStatusChange', () => {
+      void plugin.onNetworkChange().catch(() => undefined)
+    })
+  }
+
+  return connection
+}

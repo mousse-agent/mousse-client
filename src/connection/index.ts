@@ -1049,9 +1049,15 @@ function controlIdentity(entry: LoadedEnrollment, now: number): ControlIdentity 
   }
 }
 
+import { nativeMousseNet } from '../net/engine/plugin'
+import { createNativeEngineConnection, isEngineConnection } from './createEngineConnection'
+export { EngineMousseConnection } from './engineConnection'
+export { createNativeEngineConnection, isEngineConnection } from './createEngineConnection'
+
 /**
- * Creates the phone's connection. Without a configured Mousse ID origin it still loads: the app
- * shows signed-out, and every sign-in attempt fails with "This build has no Mousse ID server configured."
+ * Creates the phone's connection. On native builds that bundle the Rust mousse-net engine, it
+ * starts account-free with Mousse ID kept as an optional legacy fallback. Without the native
+ * engine (or on web), it uses the legacy Mousse ID connection directly.
  */
 export async function createMousseConnection(deps: ConnectionDeps = {}): Promise<MousseConnection> {
   let configError: MousseIdError | undefined
@@ -1060,7 +1066,15 @@ export async function createMousseConnection(deps: ConnectionDeps = {}): Promise
   } catch (error) {
     configError = error instanceof MousseIdError ? error : new MousseIdError('not_configured')
   }
-  const connection = new RealConnection(deps, configError)
-  await connection.load()
-  return connection
+  const legacy = new RealConnection(deps, configError)
+  await legacy.load()
+  const plugin = nativeMousseNet()
+  if (plugin) {
+    try {
+      return await createNativeEngineConnection({ plugin, legacyConnection: legacy })
+    } catch {
+      // Native Rust artifacts not bundled in this build — stay on legacy Mousse ID.
+    }
+  }
+  return legacy
 }
