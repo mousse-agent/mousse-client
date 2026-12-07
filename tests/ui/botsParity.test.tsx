@@ -432,6 +432,8 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(botHeaderStatus(background, botChatActivity(background))).toEqual({ kind: 'offline', label: 'Waiting for internet' })
     expect(botChatActivity(stubBot({ state: 'working', chat: { activationId: 'a1', offline: true } }))).toEqual({ typing: false, offline: true })
     expect(botChatActivity(stubBot({ state: 'working', chat: { activationId: 'a1' } }))).toEqual({ typing: true, offline: false })
+    // A queued reply's chat record doesn't hide the flag while all running work waits.
+    expect(botChatActivity(stubBot({ state: 'working', chat: { activationId: 'a1' }, waiting: 'internet' }))).toEqual({ typing: false, offline: true })
     // Older computers send no chat, work or threads: working means typing.
     expect(botChatActivity(stubBot({ state: 'working' }))).toEqual({ typing: true, offline: false })
     expect(botChatActivity(undefined)).toEqual({ typing: false, offline: false })
@@ -477,6 +479,14 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(screen.getByRole('heading', { name: 'Pip' })).toBeInTheDocument()
     rerender(<BotHeader bot={idle} name="Pip" link="open" />)
     expect(container.querySelector('.bot-header__chevron')).toBeNull()
+  })
+
+  it('hides the face sticker until live lists arrive, as saved activity is old', () => {
+    const busy = stubBot({ state: 'working', work: [{ id: 'wk-1', title: 'Audit inbox', status: 'running', startedAt: '2026-11-12T09:50:00.000Z' }] })
+    const { container, rerender } = render(<BotHeader bot={busy} name="Pip" link="open" />)
+    expect(container.querySelector('.bot-sticker')).not.toBeNull()
+    rerender(<BotHeader bot={busy} name="Pip" link="connecting" />)
+    expect(container.querySelector('.bot-sticker')).toBeNull()
   })
 })
 
@@ -785,7 +795,10 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       setPermission,
     })
 
-    render(<BotAboutSheet open bot={stubBot()} bots={bots} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
+    const { rerender: rerenderAbout } = render(<BotAboutSheet open bot={stubBot()} bots={bots} status={{ kind: 'typing', label: 'Typing…' }} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
+    // About says the header's status, so a tap through from its icon never contradicts it.
+    expect(document.querySelector('.bot-about__doing')).toHaveTextContent('Typing…')
+    rerenderAbout(<BotAboutSheet open bot={stubBot()} bots={bots} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
     const webSwitch = await screen.findByRole('switch', { name: 'search the web' })
     expect(webSwitch).toHaveAttribute('aria-checked', 'true')
     // Built-in permission has no Remove button; extra permission does.

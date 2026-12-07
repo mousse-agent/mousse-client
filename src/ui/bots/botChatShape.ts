@@ -323,7 +323,8 @@ export function botChatActivity(bot: Pick<ListBot, 'state' | 'chat' | 'work' | '
   if (!bot) return { typing: false, offline: false }
   const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
   const working = Boolean(bot.chat) || (legacy && bot.state === 'working')
-  const offline = bot.chat ? Boolean(bot.chat.offline) : bot.waiting === 'internet'
+  // Either flag: a reply can be queued (a chat record without offline) while all running work waits.
+  const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'
   return { typing: working && !offline, offline }
 }
 

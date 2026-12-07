@@ -643,6 +643,7 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
             open={about}
             bot={bot}
             bots={botsApi}
+            {...(status ? { status } : {})}
             onClose={() => setAbout(false)}
             onError={setError}
             onOpenMemory={() => openMemory()}
@@ -727,7 +728,8 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
       leading={back}
       trailing={more}
       onAbout={bot && session?.bots ? () => setAbout(true) : undefined}
-      onPresence={bot && session?.bots ? () => setPresenceOpen(true) : undefined}
+      // Saved activity from before a reconnect is old: Activity opens only on live lists.
+      onPresence={bot && session?.bots && headerLink === 'open' ? () => setPresenceOpen(true) : undefined}
     />
   )
   if (wide) return <div className="bot-screen">{header}{body}</div>

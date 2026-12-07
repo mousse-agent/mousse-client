@@ -143,7 +143,7 @@ export function BotHeader({
                   <BotFace look={bot.look} state={pose} size={FACE} view="head" />
                 </BotBoundary>
               )}
-              {bot && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
+              {bot && (link ?? 'open') === 'open' && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
             </span>
             <h1 className="bot-header__name">
               <span className="bot-header__name-text">{name}</span>

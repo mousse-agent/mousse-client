@@ -978,7 +978,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* Mixed toward the text colour: darker on light pills, lighter on dark ones, for 3:1 contrast in both. */
 .bot-header__status[data-kind='free'] { color: color-mix(in srgb, var(--success) 72%, var(--text-primary)); background: color-mix(in srgb, var(--success) 14%, transparent); }
 .bot-header__status[data-kind='busy'],
-.bot-header__status[data-kind='typing'] { color: var(--accent); }
+.bot-header__status[data-kind='typing'] { color: color-mix(in srgb, var(--accent) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .bot-header__status[data-kind='needs'],
 .bot-header__status[data-kind='offline'] { color: var(--warning); }
 .bot-header__status[data-kind='disconnected'] { color: var(--danger); }
