@@ -7,6 +7,7 @@ import { SignInScreen } from './screens/SignInScreen'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
+import { TerminalScreen } from './screens/TerminalScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { SelectionReplyButton } from './components/SelectionReplyButton'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -28,6 +29,7 @@ function RouteScreen({ route }: { route: Route }) {
     case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />
+    case 'terminal': return <TerminalScreen key={`${route.nodeId}:${route.threadId}`} nodeId={route.nodeId} threadId={route.threadId} />
   }
 }
 

@@ -8,7 +8,7 @@ import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { ChevronLeft, FolderPlus, MessageSquarePlus, MoreHorizontal, Plus, Settings } from '../components/icons'
+import { ChevronLeft, FolderPlus, MessageSquarePlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
@@ -430,6 +430,31 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   const projectName = thread?.projectId ? lists?.projects.find((entry) => entry.id === thread.projectId)?.name : undefined
   const subtitle = chat ? `Chat · ${name}` : projectName ? `${projectName} · ${name}` : name
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
+  // The thread's terminals, when this computer lets phones use them (as the desktop's terminal panel).
+  const terminals = session?.terminals
+  const [terminalsOffered, setTerminalsOffered] = useState(false)
+  useEffect(() => {
+    setTerminalsOffered(false)
+    if (!terminals) return undefined
+    let live = true
+    // A check that could not reach the computer is asked again once the connection is back.
+    let settled = false
+    const check = () => {
+      terminals.supported(threadId).then((yes) => {
+        settled = true
+        if (live) setTerminalsOffered(yes)
+      }, () => undefined)
+    }
+    check()
+    const off = session?.onStateChange((state) => { if (state === 'open' && !settled) check() })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [terminals, threadId, session])
+  const terminalButton = terminalsOffered
+    ? <IconButton label="Terminal" onClick={() => router.push({ name: 'terminal', nodeId, threadId })}><Terminal size={20} /></IconButton>
+    : undefined
   // If a bot started this thread, show a breadcrumb bar back to that bot's chat (desktop BotThreadHeader).
   const launcher = lists?.bots?.find((entry) => entry.threads?.some((launched) => launched.threadId === threadId))
   const launchedThread = launcher?.threads?.find((launched) => launched.threadId === threadId)
@@ -466,11 +491,11 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   }
 
   if (wide) {
-    return <><TopBar title={title} subtitle={subtitle} />{botBanner}{body}</>
+    return <><TopBar title={title} subtitle={subtitle} trailing={terminalButton} />{botBanner}{body}</>
   }
   return (
     <main className="m-screen">
-      <TopBar leading={back} title={title} subtitle={subtitle} />
+      <TopBar leading={back} title={title} subtitle={subtitle} trailing={terminalButton} />
       {botBanner}
       {body}
     </main>

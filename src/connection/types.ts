@@ -1,4 +1,5 @@
 import type { ComputerBots, ListBot } from './bots'
+import type { ThreadTerminals } from './terminals'
 // The boundary between the phone UI and the connection layer. The UI only
 // talks to MousseConnection; the Net and Mousse ID implementation lives in src/net and
 // src/mousseId. Keep this file small and stable: both sides depend on it.
@@ -502,6 +503,8 @@ export interface ComputerSession {
   readonly bots?: ComputerBots
   /** A thread's menu: rename, pin, archive, and what else the computer offers phones. */
   readonly threadMenu?: ThreadActions
+  /** The terminals of a thread on this computer: list, open, close and attach. */
+  readonly terminals?: ThreadTerminals
   close(): void
 }
 
