@@ -68,6 +68,7 @@ import { workDoing, workElapsed } from './BotPresenceSheet'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { BotSteps } from './BotSteps'
+import { BotTasksButton } from './BotTasksSheet'
 import {
   chatRows,
   formatWorkedFor,
@@ -656,6 +657,8 @@ export interface BotChatProps {
   onOpenMemory?(focus?: string): void
   onOpenAbout?(): void
   onOpenThread?(threadId: string): void
+  /** Opens the bot's checklist; the checklist pill floats above the composer when the bot has tasks. */
+  onOpenTasks?(): void
   /** The computer's speech models: the composer's microphone types a transcript, as in a thread. */
   speech?: ComputerSpeech
 }
@@ -678,6 +681,7 @@ export function BotChat({
   onOpenMemory,
   onOpenAbout,
   onOpenThread,
+  onOpenTasks,
   speech,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
@@ -1393,6 +1397,7 @@ export function BotChat({
             </div>
           </div>
           <div className="m-thread__composer bot-chat__composer">
+            {onOpenTasks && <BotTasksButton botId={bot.id} tasks={bot.tasks} onOpen={onOpenTasks} />}
             {(unseen || away) && (
               <button type="button" className="bot-jump" onClick={toEnd}>
                 <ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}

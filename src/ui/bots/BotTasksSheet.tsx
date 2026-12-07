@@ -36,13 +36,13 @@ export function BotTasksButton({ botId, tasks, onOpen }: {
   return (
     <button
       type="button"
-      className="bot-header-tasks"
+      className="bot-tasks-pill"
       aria-label={`Checklist, ${progress}`}
       title={`Checklist · ${progress}`}
       onClick={onOpen}
     >
       <RowTodo size={15} aria-hidden />
-      <span className="bot-header-tasks-count">{done}/{tasks.length}</span>
+      <span className="bot-tasks-pill__count">{done}/{tasks.length}</span>
     </button>
   )
 }

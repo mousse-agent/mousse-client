@@ -630,6 +630,7 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
             onOpenMemory={openMemory}
             onOpenAbout={() => setAbout(true)}
             onOpenThread={openThread}
+            onOpenTasks={() => setTasksOpen(true)}
           />
         </Suspense>
       </BotBoundary>
@@ -724,7 +725,6 @@ function BotPane({ nodeId, botId, name, labelled, wide }: { nodeId: string; botI
       trailing={more}
       onAbout={bot && session?.bots ? () => setAbout(true) : undefined}
       onPresence={bot ? () => setPresenceOpen(true) : undefined}
-      onTasks={bot ? () => setTasksOpen(true) : undefined}
     />
   )
   if (wide) return <div className="bot-screen">{header}{body}</div>
