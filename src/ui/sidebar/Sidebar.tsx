@@ -423,6 +423,8 @@ export interface SidebarProps {
   onNewBot?(): void
   /** The home dock's + makes a bot now; the empty Bots line then says so. */
   canMakeBots?: boolean
+  /** The lists come from polls, which carry no bots: an empty Bots section can't say none are shared. */
+  botsUnknown?: boolean
   /** The open bot's id. */
   selectedBotId?: string
   /** Shown above the list, under the search field: connection notices and the like. */
@@ -454,7 +456,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage }: SidebarProps) {
+export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -623,9 +625,13 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                     ) : (
                       <div className="bot-empty-page">
                         <Mascot size={88} />
-                        <p className="bot-empty-page__title">{model.groups.length + recent.length === 0 ? 'Make your first bot' : 'Talk to your bots'}</p>
+                        {/* A computer lists only the bots this phone reaches: its bot access on and each bot's Devices including it. */}
+                        <p className="bot-empty-page__title">{botsUnknown ? 'Bots aren’t listed right now' : 'No bots shared with this phone'}</p>
                         <p className="bot-empty-page__body">
-                          {canMakeBots ? 'Pick a look and say what it should do. It asks for anything else it needs as it goes.' : 'No bots yet.'}
+                          {botsUnknown
+                            ? 'Your bots show here once the computer sends its live lists again.'
+                            : 'A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.'}
+                          {canMakeBots ? ' Or make a new bot from here.' : ''}
                         </p>
                         {canMakeBots && onNewBot && (
                           <Button variant="primary" onClick={onNewBot}>New bot</Button>

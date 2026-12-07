@@ -1,7 +1,8 @@
 // A computer's sidebar lists (projects, threads with run status, agent chats), kept live from the
 // desktop's signed lists stream. The desktop publishes the whole lists as a fresh snapshot
 // (thread.snapshot.begin, chunk… and end records) shortly after anything in them changes.
-// Desktops without that stream are polled through projects.list and threads.list instead.
+// Desktops without that stream are polled through projects.list and threads.list instead; a poll
+// carries no bots, so the stream is asked for again now and then and replaces the poll once it opens.
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import { NetError } from '../net/errors'
@@ -13,6 +14,11 @@ import type { ComputerLists, ListChat, ListProject, ListThread, ListsState, RunS
 export const LISTS_THREAD_ID = 'mousse:lists'
 /** How often an older desktop without the lists stream is asked again. */
 export const LISTS_POLL_MS = 10_000
+/**
+ * While polling, how often the lists stream is asked for again. A refusal may pass (the computer was still starting,
+ * or this phone was blocked there for a while), and only the stream carries the bots this phone reaches.
+ */
+export const LISTS_STREAM_RETRY_MS = 60_000
 const CHUNK_BYTES = 32 * 1024
 const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024
 const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed'])
@@ -228,11 +234,17 @@ export class ListsWatch {
   private loading?: Promise<void>
   private closed = false
   private stateValue: ListsState = 'loading'
+  /** When the lists stream was last asked for (`bridge.lists.open`). */
+  private streamAskedAt = 0
+  /** The lists come from polls until the stream is followed; a failed poll or retry does not end that. */
+  private fallback = false
   current?: ComputerLists
 
   constructor(
     private readonly leaf: SessionLink,
     private readonly pollMs = LISTS_POLL_MS,
+    private readonly streamRetryMs = LISTS_STREAM_RETRY_MS,
+    private readonly now: () => number = Date.now,
   ) {}
 
   get state(): ListsState {
@@ -268,7 +280,19 @@ export class ListsWatch {
     this.unsubscribe?.()
     this.unsubscribe = undefined
     clearTimeout(this.poll)
-    const read = this.stateValue === 'polling' ? this.pollOnce() : this.stream === undefined ? this.open() : this.follow()
+    const stream = (): Promise<void> => (this.stream === undefined ? this.open() : this.follow())
+    let read: Promise<void>
+    if (!this.fallback) read = stream()
+    else if (this.now() - this.streamAskedAt < this.streamRetryMs) read = this.pollOnce()
+    else {
+      // A poll asks for the stream again once it is due: a computer that refused it once may open it now. A retry that
+      // fails in any way (timed out, rate limited, no usable snapshot) keeps the poll going until the next one is due.
+      this.streamAskedAt = this.now()
+      read = stream().catch((error: unknown) => {
+        if (this.closed || this.leaf.state !== 'open') throw error
+        return this.pollOnce()
+      })
+    }
     this.loading = read
       .catch((error: unknown) => {
         if (this.closed || this.leaf.state !== 'open') return
@@ -282,6 +306,7 @@ export class ListsWatch {
 
   private async open(): Promise<void> {
     let opened: unknown
+    this.streamAskedAt = this.now()
     try {
       opened = await this.leaf.rpc('bridge.lists.open', {})
     } catch (error) {
@@ -302,16 +327,31 @@ export class ListsWatch {
     if (this.closed) return
     if (!isHead(snapshot.target)) throw new NetError('bad_request', 'The computer sent an unexpected lists snapshot.')
     this.assembler = new SnapshotAssembler(LISTS_THREAD_ID)
+    // Lists already shown (a poll's, or the stream's before a gap) do not stand in for a snapshot that has none.
+    const before = this.current
     this.accept(snapshot.records)
-    if (!this.current) throw new NetError('bad_request', 'The computer sent no lists.')
+    if (this.current === before) throw new NetError('bad_request', 'The computer sent no lists.')
+    // A retry from polling that the computer turns down before it confirms the subscription goes back to polling
+    // until the next retry is due, instead of reading the stream again at once.
+    const fromPoll = this.fallback
+    let confirmed = false
     this.unsubscribe = this.leaf.subscribe(stream, snapshot.target, {
+      subscribed: () => {
+        confirmed = true
+      },
       records: (records) => this.accept(records),
       snapshotRequired: () => this.reload(),
       ended: () => {
         this.unsubscribe = undefined
-        if (this.leaf.state === 'open') this.reload()
+        if (this.closed || this.leaf.state !== 'open') return
+        if (!fromPoll || confirmed) return this.reload()
+        this.fallback = true
+        this.setState('polling')
+        clearTimeout(this.poll)
+        this.poll = setTimeout(() => this.reload(), this.pollMs)
       },
     })
+    this.fallback = false
     this.setState('live')
   }
 
@@ -335,6 +375,7 @@ export class ListsWatch {
       status: {},
       receivedAt: Date.now(),
     })
+    this.fallback = true
     this.setState('polling')
     this.poll = setTimeout(() => this.reload(), this.pollMs)
   }
