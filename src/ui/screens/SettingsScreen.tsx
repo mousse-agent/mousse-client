@@ -5,7 +5,7 @@ import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useCo
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, User, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
@@ -256,7 +256,7 @@ export function SettingsScreen() {
       <div className="m-scroll"><div className="m-content m-settings">
         <SettingsGroup
           title="Account"
-          icon={User}
+          icon={UserCircle}
           after={signedIn ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button> : undefined}
         >
           <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : engine ? 'Not signed in · using direct device pairing' : 'Signed out'} />

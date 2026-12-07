@@ -43,7 +43,7 @@ import Search02Icon from '@hugeicons/core-free-icons/Search02Icon'
 import GlobalSearchIcon from '@hugeicons/core-free-icons/GlobalSearchIcon'
 import BotIcon from '@hugeicons/core-free-icons/BotIcon'
 import CheckListIcon from '@hugeicons/core-free-icons/CheckListIcon'
-import Notification01Icon from '@hugeicons/core-free-icons/Notification01Icon'
+import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
 import logoOutlineSvg from '../assets/mousse_logo_icon_outline.svg?raw'
 
 export interface TimelineIconProps {
@@ -96,7 +96,7 @@ export const TextWrap = /* @__PURE__ */ icon('TextWrap', TextWrapIcon)
 export const VolumeHigh = /* @__PURE__ */ icon('VolumeHigh', VolumeHighIcon)
 export const Wrench = /* @__PURE__ */ icon('Wrench', Wrench01Icon)
 export const X = /* @__PURE__ */ icon('X', Cancel01Icon)
-export const Bell = /* @__PURE__ */ icon('Bell', Notification01Icon)
+export const Bell = /* @__PURE__ */ icon('Bell', Notification02Icon)
 
 // The work rows' own icons (desktop lib/icons.tsx `Row*`): an edit, a code search, a web search or fetch, a subagent
 // and a to-do list.
