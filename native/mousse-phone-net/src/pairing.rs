@@ -73,6 +73,10 @@ impl std::error::Error for PairingError {}
 
 impl From<NetError> for PairingError {
     fn from(error: NetError) -> Self {
+        if matches!(error, NetError::Store(_) | NetError::Join(JoinerError::BadRecord)) {
+            // `Storage` alone hides the cause (a path, an OS error); keep it in the log.
+            crate::perf::log(&format!("pairing storage error: {error:?}"));
+        }
         match error {
             NetError::Closed(reason) => wire_error(reason.code()),
             NetError::Join(error) => match error {

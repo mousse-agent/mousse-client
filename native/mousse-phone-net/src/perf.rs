@@ -238,7 +238,7 @@ fn render(span: &MobilePerfSpan) -> String {
 }
 
 #[cfg(target_os = "android")]
-fn log(line: &str) {
+pub(crate) fn log(line: &str) {
     use std::ffi::CString;
     #[link(name = "log")]
     extern "C" {
@@ -253,7 +253,7 @@ fn log(line: &str) {
 }
 
 #[cfg(not(target_os = "android"))]
-fn log(line: &str) {
+pub(crate) fn log(line: &str) {
     if std::env::var_os("MOUSSE_PERF_LOG").is_some() {
         eprintln!("[perf] {line}");
     }
