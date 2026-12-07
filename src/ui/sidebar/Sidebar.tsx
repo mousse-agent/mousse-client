@@ -25,6 +25,9 @@ import {
   Monitor,
   Pin,
   ArrowLeftRight,
+  Archive,
+  ArchiveRestore,
+  WifiOff,
   X,
 } from '../components/icons'
 import { Button, SearchField, SectionHeading } from '../components/primitives'
@@ -119,14 +122,14 @@ function OptionsButton({ thread, onOptions }: { thread: ListThread; onOptions?()
   return <button type="button" className="m-sr-only" tabIndex={-1} onClick={onOptions}>{`Options for ${thread.title}`}</button>
 }
 
-/** The computer's name beside its icon, and "offline" when the row comes from the saved lists. */
+/** The computer's name beside its icon, and the offline mark when the row comes from the saved lists. */
 function ComputerMark({ computer }: { computer: RowComputer }) {
   const title = computer.offline ? `Runs on ${computer.name} · Offline` : `Runs on ${computer.name}`
   return (
     <span className="m-sb-computer" data-state={computer.offline ? 'offline' : 'online'} title={title}>
       <Monitor size={14} strokeWidth={1.5} aria-hidden="true" />
       <span className="m-sb-computer__name">{computer.name}</span>
-      {computer.offline && <span className="m-sb-computer__state">offline</span>}
+      {computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-computer__state" aria-label="Offline" />}
     </span>
   )
 }
@@ -169,7 +172,7 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
   const third = !!computer || !!thread.worktree || !!thread.prCount
   return (
     <div className="m-sb-swipe">
-    {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{swipeLabel}</span>}
+    {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
     <button
       type="button"
       className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
@@ -201,7 +204,7 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
         {third && (
           <span className="m-sb-card__sub">
             {computer && <ComputerMark computer={computer} />}
-            {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-hidden="true" />Worktree</span>}
+            {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
             {!!thread.prCount && (
               <span className="m-sb-card__prs" aria-label={`${thread.prCount} pull ${thread.prCount === 1 ? 'request' : 'requests'}`}>
                 <GitPullRequest size={14} strokeWidth={1.5} aria-hidden="true" />{thread.prCount}
@@ -308,7 +311,7 @@ function ChatRow({ chat, active, computer, onOpen }: { chat: ListChat; active: b
       <ChatAvatar chat={chat} />
       <span className="m-chat-row__text">
         <span className="m-chat-row__name">{chat.name}</span>
-        <span className="m-chat-row__preview">{computer && <span>{`${computer.name}${computer.offline ? ' (offline)' : ''} · `}</span>}{chatPreview(chat)}</span>
+        <span className="m-chat-row__preview">{computer && <span>{computer.name}{computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-offline" aria-label="Offline" />}{' · '}</span>}{chatPreview(chat)}</span>
       </span>
       {working && <span className="m-chat-working-dot" role="img" aria-label="Working" />}
       {!working && chat.run?.state === 'failed' && <CircleAlert size={14} className="m-sb-status m-sb-status--error" aria-label="Failed" />}
@@ -429,7 +432,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
             {time && <span className="bot-row-time">{time}</span>}
           </span>
           <span className="m-chat-row__preview bot-row-state" data-tone={preview ? 'idle' : line.tone}>
-            {computer && <span className="bot-row-computer">{`${computer.name}${computer.offline ? ' (offline)' : ''} · `}</span>}
+            {computer && <span className="bot-row-computer">{computer.name}{computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-offline" aria-label="Offline" />}{' · '}</span>}
             {preview ?? line.text}
           </span>
         </span>

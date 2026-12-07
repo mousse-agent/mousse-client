@@ -289,7 +289,10 @@ describe('timeline', () => {
     expect(row).toHaveTextContent('Most apps show a pill. Slack waits 10 s.')
     fireEvent.click(row)
     expect(screen.getAllByTestId('tool-task')[0].querySelectorAll('.m-tl-sub__full p')).toHaveLength(2)
-    expect(screen.getByRole('button', { name: 'Measure on Android, Failed' })).toHaveTextContent(/Failed\s·\sNo device\./)
+    // The state is the avatar's dot, read in the row's name; the row shows only what the subagent wrote.
+    const failedRow = screen.getByRole('button', { name: 'Measure on Android, Failed' })
+    expect(failedRow).toHaveTextContent('No device.')
+    expect(failedRow).not.toHaveTextContent('Failed')
   })
 
   it('shows backslashes and code as written, and wraps code until Wrap is turned off', () => {

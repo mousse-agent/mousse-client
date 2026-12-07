@@ -59,7 +59,7 @@ describe('one thread list', () => {
     // Travel laptop is offline: its threads stay listed from the saved lists, marked offline.
     const laptop = screen.getByText('Hotel wifi notes').closest('button')!
     expect(within(laptop).getByText('Travel laptop')).toBeInTheDocument()
-    expect(within(laptop).getByText('offline')).toBeInTheDocument()
+    expect(within(laptop).getByLabelText('Offline')).toBeInTheDocument()
     expect(screen.getByText('Travel laptop is offline. Showing saved lists.')).toBeInTheDocument()
   })
 
@@ -80,7 +80,7 @@ describe('one thread list', () => {
     expect(titles()).toEqual(['Hotel wifi notes'])
     fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
-    expect(screen.getByRole('button', { name: /^notes Travel laptop offline/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^notes Travel laptop Offline/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^website Studio Mac/ })).toBeInTheDocument()
   })
 })
