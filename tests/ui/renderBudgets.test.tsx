@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BotImageFiles, BOT_IMAGE_LIMITS, resetBotFileImages, scaledThumbnail, UNOBSERVED_NEAR } from '../../src/ui/bots/BotImages'
 import { BoundedCache } from '../../src/ui/lib/boundedCache'
 import { encodeBoundedLists } from '../../src/connection/computerStore'
@@ -124,6 +124,63 @@ describe('bot images', () => {
     expect(attachment).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: /Open image: big.png/ }))
     await waitFor(() => expect(attachment).toHaveBeenCalledTimes(2))
+  })
+
+  it('open the lightbox at once with a spinner while the full picture is read, and say so when it cannot be', async () => {
+    let urls = 0
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: () => undefined }))
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close() {} }))
+    vi.stubGlobal('OffscreenCanvas', class { getContext() { return { drawImage() {} } } async convertToBlob() { return new Blob(['t']) } })
+    let refuse!: (error: Error) => void
+    const attachment = vi.fn()
+      .mockImplementationOnce(async () => ({ bytes: new Uint8Array(1000), mimeType: 'image/png' }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }))
+    render(<BotImageFiles files={[{ name: 'big.png', image: true }] as never} bots={{ attachment } as never} botId="b" messageId="m5" />)
+    await waitFor(() => expect(document.querySelector('.bot-images img')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /Open image: big.png/ }))
+    const dialog = screen.getByRole('dialog', { name: 'big.png' })
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Loading image')
+    await waitFor(() => expect(attachment).toHaveBeenCalledTimes(2))
+    refuse(new Error('gone'))
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent("This image can't be shown"))
+    expect(screen.getByRole('dialog', { name: 'big.png' })).toBeInTheDocument()
+  })
+
+  it('make no picture address when the viewer closes before the full picture is read, and let go of one read in time', async () => {
+    let urls = 0
+    const revoked: string[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: (url: string) => { revoked.push(url) } }))
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close() {} }))
+    vi.stubGlobal('OffscreenCanvas', class { getContext() { return { drawImage() {} } } async convertToBlob() { return new Blob(['t']) } })
+    const reads: Array<(value: { bytes: Uint8Array; mimeType: string }) => void> = []
+    const attachment = vi.fn()
+      .mockImplementationOnce(async () => ({ bytes: new Uint8Array(1000), mimeType: 'image/png' }))
+      .mockImplementation(() => new Promise((resolve) => { reads.push(resolve) }))
+    render(<BotImageFiles files={[{ name: 'big.png', image: true }] as never} bots={{ attachment } as never} botId="b" messageId="m6" />)
+    await waitFor(() => expect(document.querySelector('.bot-images img')).toBeTruthy())
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /Open image: big.png/ }))
+    const full = { bytes: new Uint8Array(1000), mimeType: 'image/png' }
+
+    // Closed before the read ends: no address is made for it.
+    open()
+    await waitFor(() => expect(reads).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Close image' }))
+    const before = urls
+    reads[0](full)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(urls).toBe(before)
+
+    // Closed after the read: its address is let go once.
+    open()
+    await waitFor(() => expect(reads).toHaveLength(2))
+    reads[1](full)
+    const shown = await waitFor(() => {
+      const src = screen.getByRole('dialog', { name: 'big.png' }).querySelector('img')?.getAttribute('src')
+      expect(src).toMatch(/^blob:/)
+      return src!
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Close image' }))
+    expect(revoked.filter((url) => url === shown)).toHaveLength(1)
   })
 
   it('read only the pictures near the screen, a few at a time, within the budget', async () => {
