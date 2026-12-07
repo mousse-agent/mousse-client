@@ -23,6 +23,21 @@ describe('lost connection', () => {
     expect(await screen.findByText(/^Lost the connection to .+: The relay closed the connection \(code 1008\)\.$/)).toBeInTheDocument()
   })
 
+  it('opens a new session after one that closed before the app started following it', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0, stageDelayMs: 15, tickMs: 5 })
+    const open = connection.openComputer.bind(connection)
+    let calls = 0
+    connection.openComputer = async (nodeId) => {
+      const session = await open(nodeId)
+      // The first session closes before the app sees it open; it must not be handed out again.
+      if (++calls === 1) (session as ComputerSession & { close(message?: string): void }).close('The relay closed the connection (code 1008).')
+      return session
+    }
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }]} />)
+    expect(await screen.findByLabelText('Message', undefined, { timeout: 4_000 })).toBeInTheDocument()
+    expect(calls).toBeGreaterThanOrEqual(2)
+  })
+
   it('does not redial a computer that failed just because Try again appeared', async () => {
     const connection = createFakeConnection({ signedIn: true, latencyMs: 0, stageDelayMs: 15, tickMs: 5 })
     const calls = new Map<string, number>()
