@@ -150,6 +150,54 @@ describe('lists from the desktop', () => {
     leaf.close()
   })
 
+  it('keeps polling when a retry of the stream fails or brings no lists, and asks again later', async () => {
+    const { remote, leaf } = await setup()
+    let clock = 0
+    const watch = new ListsWatch(leaf, 5, 1_000, () => clock)
+    const seen: ComputerLists[] = []
+    const states: string[] = []
+    watch.add({ lists: (lists) => seen.push(lists), state: (state) => states.push(state) })
+    watch.start()
+    // Answers one poll; the clock moves first, so the tick after it is due to ask for the stream again.
+    const poll = async (next: number) => {
+      const count = seen.length
+      await remote.answer('projects.list', { projects: [] })
+      clock = next
+      await remote.answer('threads.list', { threads: [] })
+      await until(() => seen.length === count + 1)
+      expect(states.at(-1)).toBe('polling')
+    }
+    const refused = await remote.next('rpc.request')
+    await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
+    await poll(1_000)
+
+    // The retry is refused for a while: the poll goes on.
+    const limited = await remote.next('rpc.request')
+    expect(limited).toMatchObject({ method: 'bridge.lists.open' })
+    await remote.send({ t: 'rpc.result', id: limited.id, error: { code: 'rate_limited', message: 'later', retryable: true } })
+    await poll(2_000)
+
+    // The stream opens but its snapshot holds no lists: the poll goes on, and the phone is never shown as live.
+    const open = await remote.next('rpc.request')
+    expect(open).toMatchObject({ method: 'bridge.lists.open' })
+    await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' }, head: { epoch: 1, seq: 0 } } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_lists', [])
+    await poll(3_000)
+    expect(states).not.toContain('live')
+    expect(states).not.toContain('error')
+
+    // The next retry reads the stream it already has, and follows it once its snapshot holds the lists.
+    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
+    const bot = { id: 'bot-1', name: 'Server keeper', state: 'idle', stateText: '', unread: 0, createdAt: at }
+    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
+    await remote.next('subscribe')
+    await until(() => states.at(-1) === 'live')
+    expect(seen.at(-1)?.bots).toMatchObject([{ id: 'bot-1' }])
+    watch.close()
+    leaf.close()
+  })
+
   it('sends to and stops an agent chat through the chat, not the thread', async () => {
     const { session, remote, leaf } = await setup()
     let lists: ComputerLists | undefined

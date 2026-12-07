@@ -278,9 +278,19 @@ export class ListsWatch {
     this.unsubscribe?.()
     this.unsubscribe = undefined
     clearTimeout(this.poll)
-    // A poll asks for the stream again once it is due: a computer that refused it once may open it now.
-    const polling = this.stateValue === 'polling' && this.now() - this.streamAskedAt < this.streamRetryMs
-    const read = polling ? this.pollOnce() : this.stream === undefined ? this.open() : this.follow()
+    const stream = (): Promise<void> => (this.stream === undefined ? this.open() : this.follow())
+    let read: Promise<void>
+    if (this.stateValue !== 'polling') read = stream()
+    else if (this.now() - this.streamAskedAt < this.streamRetryMs) read = this.pollOnce()
+    else {
+      // A poll asks for the stream again once it is due: a computer that refused it once may open it now. A retry that
+      // fails in any way (timed out, rate limited, no usable snapshot) keeps the poll going until the next one is due.
+      this.streamAskedAt = this.now()
+      read = stream().catch((error: unknown) => {
+        if (this.closed || this.leaf.state !== 'open') throw error
+        return this.pollOnce()
+      })
+    }
     this.loading = read
       .catch((error: unknown) => {
         if (this.closed || this.leaf.state !== 'open') return
@@ -315,8 +325,10 @@ export class ListsWatch {
     if (this.closed) return
     if (!isHead(snapshot.target)) throw new NetError('bad_request', 'The computer sent an unexpected lists snapshot.')
     this.assembler = new SnapshotAssembler(LISTS_THREAD_ID)
+    // Lists already shown (a poll's, or the stream's before a gap) do not stand in for a snapshot that has none.
+    const before = this.current
     this.accept(snapshot.records)
-    if (!this.current) throw new NetError('bad_request', 'The computer sent no lists.')
+    if (this.current === before) throw new NetError('bad_request', 'The computer sent no lists.')
     this.unsubscribe = this.leaf.subscribe(stream, snapshot.target, {
       records: (records) => this.accept(records),
       snapshotRequired: () => this.reload(),
