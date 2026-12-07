@@ -4,10 +4,10 @@
 // above the composer (BotChat.tsx) so the header stays symmetrical around the bot.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ListBot } from '../../connection/bots'
-import { Activity, CircleAlert, Loader2, Pause, Pencil, Plug, WifiOff, type IconComponent } from '../components/icons'
+import { CircleAlert, Loader2, Plug, WifiOff, type IconComponent } from '../components/icons'
 import { BotBoundary } from './BotBoundary'
 import { BotActivitySticker } from './BotPresenceSheet'
-import { botHeaderStatus, launchedGroups, type BotHeaderLink, type BotHeaderStatusKind } from './botChatShape'
+import { botChatActivity, botHeaderStatus, launchedGroups, type BotHeaderLink, type BotHeaderStatusKind } from './botChatShape'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import './bots.css'
 
@@ -59,13 +59,16 @@ function useFloatingHeaderHeight() {
   return ref
 }
 
-/** The glyph of each status; "free" is a plain dot. */
+/**
+ * The glyph of each status that needs one. The rest are a coloured dot: busy, typing and paused
+ * already show their glyph on the face's sticker, and a second one beside it would only repeat it.
+ */
 const STATUS_ICONS: Record<BotHeaderStatusKind, IconComponent | undefined> = {
   free: undefined,
-  busy: Activity,
-  typing: Pencil,
+  busy: undefined,
+  typing: undefined,
   needs: CircleAlert,
-  paused: Pause,
+  paused: undefined,
   offline: WifiOff,
   connecting: Loader2,
   disconnected: Plug,
@@ -108,10 +111,7 @@ export function BotHeader({
   onPresence?(): void
 }) {
   const pose = useBotPose(bot)
-  const legacy = bot ? bot.chat === undefined && bot.work === undefined && bot.threads === undefined : false
-  const working = bot ? Boolean(bot.chat) || (legacy && bot.state === 'working') : false
-  const offline = bot ? (bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet') : false
-  const typing = working && !offline
+  const { typing, offline } = botChatActivity(bot)
   const status = botHeaderStatus(bot, { typing, offline }, link)
   const launched = launchedGroups(bot?.threads ?? [], Date.now())
   const hasActivity = Boolean(

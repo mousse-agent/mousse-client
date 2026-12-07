@@ -34,7 +34,7 @@ import { BotSteps } from '../../src/ui/bots/BotSteps'
 import { BotTasksButton, BotTasksSheet } from '../../src/ui/bots/BotTasksSheet'
 import { BotThreadHeader } from '../../src/ui/bots/BotThreadHeader'
 import { Mascot, mascotEyeOffset } from '../../src/ui/bots/Mascot'
-import { botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
+import { botChatActivity, botHeaderLink, botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
 import { parseBotCommand, statusText } from '../../src/ui/bots/botCommands'
 import { botMessageFrom } from '../../src/ui/bots/botMessages'
 import { botRetryOf } from '../../src/ui/bots/botRetry'
@@ -406,6 +406,35 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(botHeaderStatus(stubBot({ state: 'idle' }), quiet, 'lost')).toEqual({ kind: 'disconnected', label: 'Computer offline' })
     expect(botHeaderStatus(undefined, quiet, 'connecting')).toEqual({ kind: 'connecting', label: 'Connecting…' })
     expect(botHeaderStatus(undefined, quiet, 'open')).toBeUndefined()
+    // The flag alone: the state's text is about other work, so it is not the label.
+    expect(botHeaderStatus(stubBot({ state: 'working', needsOwner: true, stateText: 'Working…' }), quiet)).toEqual({ kind: 'needs', label: 'Needs you' })
+    expect(botHeaderStatus(stubBot({ state: 'stuck', stateText: '' }), quiet)).toEqual({ kind: 'needs', label: 'Stuck' })
+    // A removed phone shows no status: the screen says what happened.
+    expect(botHeaderStatus(stubBot({ state: 'idle' }), quiet, 'removed')).toBeUndefined()
+  })
+
+  it('counts saved lists after a reconnect as connecting until live ones arrive', () => {
+    expect(botHeaderLink('open', 'live')).toBe('open')
+    expect(botHeaderLink('open', 'polling')).toBe('open')
+    expect(botHeaderLink('open', 'saved')).toBe('connecting')
+    expect(botHeaderLink('open', 'loading')).toBe('connecting')
+    expect(botHeaderLink('idle', 'saved')).toBe('connecting')
+    expect(botHeaderLink('connecting', 'none')).toBe('connecting')
+    expect(botHeaderLink('closed', 'saved')).toBe('lost')
+    expect(botHeaderLink('error', 'none')).toBe('lost')
+    expect(botHeaderLink('removed', 'none')).toBe('removed')
+  })
+
+  it('reads a bot waiting for internet from its flag, with or without a chat turn', () => {
+    const running = [{ id: 'wk-1', title: 'Audit inbox', status: 'running' as const, startedAt: '2026-11-12T09:50:00.000Z' }]
+    const background = stubBot({ state: 'working', work: running, waiting: 'internet' })
+    expect(botChatActivity(background)).toEqual({ typing: false, offline: true })
+    expect(botHeaderStatus(background, botChatActivity(background))).toEqual({ kind: 'offline', label: 'Waiting for internet' })
+    expect(botChatActivity(stubBot({ state: 'working', chat: { activationId: 'a1', offline: true } }))).toEqual({ typing: false, offline: true })
+    expect(botChatActivity(stubBot({ state: 'working', chat: { activationId: 'a1' } }))).toEqual({ typing: true, offline: false })
+    // Older computers send no chat, work or threads: working means typing.
+    expect(botChatActivity(stubBot({ state: 'working' }))).toEqual({ typing: true, offline: false })
+    expect(botChatActivity(undefined)).toEqual({ typing: false, offline: false })
   })
 
   it('shows the status as an icon beside the name, with no status or computer pill under it', () => {
@@ -430,6 +459,10 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Activity: Busy: Audit inbox' }))
     expect(onPresence).toHaveBeenCalledTimes(1)
     expect(onAbout).toHaveBeenCalledTimes(1)
+
+    // Without a way to open Activity (no live session) the icon stays a plain icon.
+    rerender(<BotHeader bot={busy} name="Pip" link="open" onAbout={onAbout} />)
+    expect(screen.queryByRole('button', { name: /^Activity/ })).not.toBeInTheDocument()
 
     rerender(<BotHeader bot={idle} name="Pip" link="lost" onAbout={onAbout} onPresence={onPresence} />)
     expect(screen.getByRole('status')).toHaveTextContent('Pip: Computer offline')
@@ -834,7 +867,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
           trailing={<button type="button">Menu</button>}
         />
         <BotTasksButton botId={busyBot.id} tasks={busyBot.tasks} onOpen={vi.fn()} />
-        <BotPresenceSheet open bot={busyBot} onClose={vi.fn()} onStopWork={onStopWork} onOpenThread={onOpenThread} />
+        <BotPresenceSheet open bot={busyBot} status="Busy: Audit inbox +1" onClose={vi.fn()} onStopWork={onStopWork} onOpenThread={onOpenThread} />
         <BotTasksSheet open botName="Pip" tasks={busyBot.tasks} onClose={vi.fn()} />
         <BotMenuSheet open bot={busyBot} bots={bots} onClose={vi.fn()} onAbout={vi.fn()} onFind={vi.fn()} />
         <BotThreadHeader bot={busyBot} onBackToBot={onBackToBot} />
@@ -844,6 +877,9 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     // The header leaves the checklist to the pill above the composer, so only the standalone button shows.
     expect(screen.getAllByRole('button', { name: 'Checklist, 1 of 2 done' })).toHaveLength(1)
     expect(screen.getByText('Reply to Sam')).toBeInTheDocument()
+
+    // The Activity sheet says the header's status in words, as a touch can't show the icon's tooltip.
+    expect(screen.getByText('Busy: Audit inbox +1')).toBeInTheDocument()
 
     // Presence sheet opens thread and stops running work.
     fireEvent.click(screen.getByRole('button', { name: /Fix billing/ }))
