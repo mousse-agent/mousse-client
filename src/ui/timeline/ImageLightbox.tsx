@@ -56,7 +56,7 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   const current = images[Math.min(index, images.length - 1)]
   const hasPrevious = index > 0
   const hasNext = index < images.length - 1
-  const step = (by: number) => setIndex((value) => Math.min(Math.max(value + by, 0), images.length - 1))
+  const step = (by: number) => (window.clearTimeout(closing.current), setIndex((value) => Math.min(Math.max(value + by, 0), images.length - 1)))
   const image = useRef<HTMLImageElement>(null)
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED)
   const [gesturing, setGesturing] = useState(false)
@@ -65,9 +65,13 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   const touch = useRef<{ x: number; y: number; zoom: Zoom; pinch?: number; moved: boolean } | undefined>(undefined)
   const lastTap = useRef<number | undefined>(undefined)
   const closing = useRef<number | undefined>(undefined)
+  /** A mouse drag of a zoomed picture: where it started, and whether it moved (then its click is no tap). */
+  const mouse = useRef<{ x: number; y: number; zoom: Zoom; moved: boolean } | undefined>(undefined)
+  const dragged = useRef(false)
   const bounded = (next: Zoom) => clampZoom(next, image.current?.clientWidth ?? 0, image.current?.clientHeight ?? 0)
   /** Zooms in on the point (clientX, clientY), or on the centre without one; zooms back out when zoomed. */
   const toggleZoom = (clientX?: number, clientY?: number) => {
+    window.clearTimeout(closing.current)
     if (zoomed) return setZoom(UNZOOMED)
     const box = image.current?.getBoundingClientRect()
     if (!box || clientX === undefined || clientY === undefined) return setZoom(bounded({ scale: ZOOM_STEP, x: 0, y: 0 }))
@@ -119,9 +123,35 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
       onClick={(event) => {
         // A click from a key (detail 0) closes at once; a mouse click is a tap.
         if (event.detail === 0) onClose()
+        else if (dragged.current) dragged.current = false
         else tap(event.clientX, event.clientY)
       }}
+      onMouseDown={(event) => {
+        if (event.button !== 0 || !zoomed) return
+        mouse.current = { x: event.clientX, y: event.clientY, zoom, moved: false }
+        setGesturing(true)
+      }}
+      onMouseMove={(event) => {
+        const begun = mouse.current
+        if (!begun) return
+        const dx = event.clientX - begun.x
+        const dy = event.clientY - begun.y
+        if (Math.hypot(dx, dy) >= TAP_PX) begun.moved = true
+        setZoom(bounded({ ...begun.zoom, x: begun.zoom.x + dx, y: begun.zoom.y + dy }))
+      }}
+      onMouseUp={() => {
+        if (!mouse.current) return
+        dragged.current = mouse.current.moved
+        mouse.current = undefined
+        setGesturing(false)
+      }}
+      onMouseLeave={() => {
+        if (!mouse.current) return
+        mouse.current = undefined
+        setGesturing(false)
+      }}
       onTouchStart={(event) => {
+        window.clearTimeout(closing.current)
         const touches = event.touches
         if (touches.length === 2) touch.current = { x: 0, y: 0, zoom, pinch: distance(touches[0], touches[1]), moved: true }
         else if (touches.length === 1) touch.current = { x: touches[0].clientX, y: touches[0].clientY, zoom, moved: false }
