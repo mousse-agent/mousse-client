@@ -55,3 +55,22 @@ describe('lost connection', () => {
     expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0)
   })
 })
+
+describe('lists that cannot be read', () => {
+  it('shows the error instead of an endless Connecting…', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0, stageDelayMs: 15, tickMs: 5 })
+    const open = connection.openComputer.bind(connection)
+    connection.openComputer = async (nodeId) => {
+      const session = await open(nodeId)
+      session.watchLists = (handlers) => {
+        handlers.state?.('loading')
+        setTimeout(() => handlers.state?.('error', new Error('bad_request')), 0)
+        return () => undefined
+      }
+      return session
+    }
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }]} />)
+    expect(await screen.findByText(/^Could not load threads from .+: bad_request$/, undefined, { timeout: 4_000 })).toBeInTheDocument()
+    expect(screen.queryByText('Connecting…')).not.toBeInTheDocument()
+  })
+})

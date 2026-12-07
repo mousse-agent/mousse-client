@@ -58,6 +58,7 @@ function isOffline(computer: Computer, view: ComputerView | undefined): boolean 
 /** Why the link to a computer is down, as the per-computer screen said it. */
 function lostMessage(name: string, view: ComputerView): string {
   if (view.link === 'error') return view.error ?? `Could not connect to ${name}.`
+  if (view.link === 'open' && view.listsState === 'error') return `Could not load threads from ${name}: ${view.error ?? 'unknown error'}`
   return view.error ? `Lost the connection to ${name}: ${view.error}` : `Lost the connection to ${name}.`
 }
 
@@ -320,11 +321,15 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     // Computers this phone can open, none with lists yet: connecting, or every one failed.
     const failed = enrolled.flatMap((computer) => {
       const view = views.get(computer.nodeId)
-      return view && (view.link === 'error' || view.link === 'closed') ? [{ computer, view }] : []
+      // A link that is up but whose lists cannot be read is a failure too, not an endless "Connecting…".
+      return view && (view.link === 'error' || view.link === 'closed' || (view.link === 'open' && view.listsState === 'error'))
+        ? [{ computer, view }]
+        : []
     })
     const connecting = enrolled.some((computer) => {
       const link = views.get(computer.nodeId)?.link
-      return computer.online && (link === 'connecting' || link === 'idle' || link === 'open')
+      const view = views.get(computer.nodeId)
+      return computer.online && view?.listsState !== 'error' && (link === 'connecting' || link === 'idle' || link === 'open')
     })
     list = (
       <>
