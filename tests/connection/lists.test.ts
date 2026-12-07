@@ -183,9 +183,19 @@ describe('lists from the desktop', () => {
     await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' }, head: { epoch: 1, seq: 0 } } })
     await remote.next('snapshot.get')
     await remote.snapshotChunk('str_lists', [])
-    await poll(3_000)
+    await poll(2_500)
     expect(states).not.toContain('live')
     expect(states).not.toContain('error')
+
+    // A poll fails once: the next read polls again rather than reading the stream before the retry is due.
+    const failed = await remote.next('rpc.request')
+    expect(failed).toMatchObject({ method: 'projects.list' })
+    await remote.send({ t: 'rpc.result', id: failed.id, error: { code: 'internal', message: 'busy', retryable: true } })
+    const sibling = await remote.next('rpc.request')
+    expect(sibling).toMatchObject({ method: 'threads.list' })
+    await remote.send({ t: 'rpc.result', id: sibling.id, result: { threads: [] } })
+    await until(() => states.at(-1) === 'error')
+    await poll(3_000)
 
     // The next retry reads the stream it already has, but the computer turns its subscription down: back to polling,
     // without reading the stream again until the next retry is due.

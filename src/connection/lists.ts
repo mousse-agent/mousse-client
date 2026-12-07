@@ -236,6 +236,8 @@ export class ListsWatch {
   private stateValue: ListsState = 'loading'
   /** When the lists stream was last asked for (`bridge.lists.open`). */
   private streamAskedAt = 0
+  /** The lists come from polls until the stream is followed; a failed poll or retry does not end that. */
+  private fallback = false
   current?: ComputerLists
 
   constructor(
@@ -280,7 +282,7 @@ export class ListsWatch {
     clearTimeout(this.poll)
     const stream = (): Promise<void> => (this.stream === undefined ? this.open() : this.follow())
     let read: Promise<void>
-    if (this.stateValue !== 'polling') read = stream()
+    if (!this.fallback) read = stream()
     else if (this.now() - this.streamAskedAt < this.streamRetryMs) read = this.pollOnce()
     else {
       // A poll asks for the stream again once it is due: a computer that refused it once may open it now. A retry that
@@ -331,7 +333,7 @@ export class ListsWatch {
     if (this.current === before) throw new NetError('bad_request', 'The computer sent no lists.')
     // A retry from polling that the computer turns down before it confirms the subscription goes back to polling
     // until the next retry is due, instead of reading the stream again at once.
-    const fromPoll = this.stateValue === 'polling'
+    const fromPoll = this.fallback
     let confirmed = false
     this.unsubscribe = this.leaf.subscribe(stream, snapshot.target, {
       subscribed: () => {
@@ -343,11 +345,13 @@ export class ListsWatch {
         this.unsubscribe = undefined
         if (this.closed || this.leaf.state !== 'open') return
         if (!fromPoll || confirmed) return this.reload()
+        this.fallback = true
         this.setState('polling')
         clearTimeout(this.poll)
         this.poll = setTimeout(() => this.reload(), this.pollMs)
       },
     })
+    this.fallback = false
     this.setState('live')
   }
 
@@ -371,6 +375,7 @@ export class ListsWatch {
       status: {},
       receivedAt: Date.now(),
     })
+    this.fallback = true
     this.setState('polling')
     this.poll = setTimeout(() => this.reload(), this.pollMs)
   }
