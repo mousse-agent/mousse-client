@@ -550,7 +550,7 @@ const TurnView = memo(function TurnView({
   }
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
-      <div className="m-tl-turn">
+      <div className="m-tl-turn" data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} />}
         {turn.user && (
           <WorkStatus
@@ -623,9 +623,50 @@ function quoteWholeMessage(id: string, text: string, timeline: Element | null): 
   window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
 }
 
+/** Same members, so a context value built from it can keep its identity. */
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false
+  for (const value of a) if (!b.has(value)) return false
+  return true
+}
+
+function sameImages(a: Array<{ src: string; name: string }>, b: Array<{ src: string; name: string }>): boolean {
+  return a.length === b.length && a.every((image, index) => image.src === b[index].src && image.name === b[index].name)
+}
+
+/** Keeps the previous value while a new one is structurally the same, so memoized readers skip a render. */
+function useStable<T>(value: T, same: (a: T, b: T) => boolean): T {
+  const ref = useRef(value)
+  if (ref.current !== value && !same(ref.current, value)) ref.current = value
+  return ref.current
+}
+
+/**
+ * Turns whose items did not change keep their object, so a streaming token re-renders only the
+ * turn it lands in (TurnView is memoized on `turn`).
+ */
+function useStableTurns(items: ChatItem[]): Turn[] {
+  const previous = useRef(new Map<string, Turn>())
+  return useMemo(() => {
+    const next = new Map<string, Turn>()
+    const turns = groupTurns(items).map((turn) => {
+      const old = previous.current.get(turn.key)
+      const same = old && old.user === turn.user && old.replies.length === turn.replies.length && old.replies.every((item, index) => item === turn.replies[index])
+      const kept = same ? old : turn
+      next.set(turn.key, kept)
+      return kept
+    })
+    previous.current = next
+    return turns
+  }, [items])
+}
+
+/** A transcript longer than this many turns draws its newest ones first, with a button for earlier ones. */
+export const TURN_WINDOW = 60
+
 export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey }: TimelineProps) {
-  const turns = useMemo(() => groupTurns(items), [items])
-  const approvedPlans = useMemo(() => {
+  const turns = useStableTurns(items)
+  const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
     let open: string[] = []
     for (const item of items) {
@@ -637,14 +678,18 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     }
     return approved
   }, [items])
+  const approvedPlans = useStable<ReadonlySet<string>>(approvedPlansNow, sameSet)
   const actions = useMemo<TimelineActions>(
     () => ({ approvePlan: onApprovePlan, busy: active, approvedPlans, addToDraft: onAddToDraft }),
     [onApprovePlan, active, approvedPlans, onAddToDraft],
   )
-  const images = useMemo(() => threadImages(items, safeHref), [items])
-  const eligible = useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items])
+  const images = useStable(useMemo(() => threadImages(items, safeHref), [items]), sameImages)
+  const eligible = useStable<ReadonlySet<string>>(useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items]), sameSet)
   const selection = useMessageSelection(selectionKey, eligible)
-  const textOf = useCallback((id: string) => items.find((item) => item.id === id)?.text ?? '', [items])
+  // Read through a ref so the reply callback, and with it the selection context, keeps its identity while a reply streams.
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const textOf = useCallback((id: string) => itemsRef.current.find((item) => item.id === id)?.text ?? '', [])
   const timelineRef = useRef<HTMLDivElement>(null)
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
@@ -652,6 +697,21 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
     [items, selection, eligible],
   )
+  // Long transcripts: the newest TURN_WINDOW turns, plus any older turn holding a selected message.
+  const [shownTurns, setShownTurns] = useState(TURN_WINDOW)
+  useEffect(() => setShownTurns(TURN_WINDOW), [selectionKey])
+  const firstShown = Math.max(0, turns.length - shownTurns)
+  const keepMounted = useMemo(() => {
+    const keep = new Set<number>()
+    if (!firstShown) return keep
+    const wanted = new Set(selection.ids)
+    if (selection.textOf) wanted.add(selection.textOf)
+    if (!wanted.size) return keep
+    turns.slice(0, firstShown).forEach((turn, index) => {
+      if ((turn.user && wanted.has(turn.user.id)) || turn.replies.some((item) => wanted.has(item.id))) keep.add(index)
+    })
+    return keep
+  }, [turns, firstShown, selection.ids, selection.textOf])
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
   const stoppedAfterLast = display.phase === 'stopped' && !active
@@ -663,7 +723,13 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
+        {firstShown > 0 && (
+          <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => setShownTurns((count) => count + TURN_WINDOW)}>
+            Show earlier messages ({firstShown})
+          </button>
+        )}
         {turns.map((turn, index) => {
+          if (index < firstShown && !keepMounted.has(index)) return null
           const last = index === turns.length - 1
           return (
             <TurnView
