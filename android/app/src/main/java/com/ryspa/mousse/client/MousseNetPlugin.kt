@@ -60,7 +60,9 @@ class MousseNetPlugin : Plugin() {
                 call.reject("cancelled", "cancelled")
                 throw error
             } catch (error: Throwable) {
-                call.reject(error.message ?: "engine error", error.javaClass.simpleName)
+                android.util.Log.w("MousseNet", "$method failed", error)
+                val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
+                call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
             }
         }
     }

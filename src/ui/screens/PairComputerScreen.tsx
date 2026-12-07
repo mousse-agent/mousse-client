@@ -44,6 +44,32 @@ interface Progress {
   computerName?: string
   identity?: string
   message?: string
+  errorCode?: string
+}
+
+/** Plain reasons for the engine's pairing error codes; the raw code is always shown too. */
+const FAILURE_REASONS: Record<string, string> = {
+  no_route: 'Could not find the computer. Check that both devices are on the same Wi-Fi.',
+  unreachable: 'Could not reach the computer.',
+  scan_in_app: 'This code must be scanned with the in-app scanner.',
+  invalid_invitation: 'This pairing code is not valid or has expired.',
+  declined: 'The computer did not allow this phone.',
+  attempts_exhausted: 'Too many wrong codes. Start again on the computer.',
+  needs_update: 'Update the app or the computer and try again.',
+  not_mousse: 'The address answered, but it is not a Mousse computer.',
+  disconnected: 'The connection dropped during pairing.',
+  busy: 'The computer is busy pairing another device.',
+}
+
+export function pairingFailureText(errorCode?: string, message?: string): string {
+  const parts = [errorCode ? FAILURE_REASONS[errorCode] : undefined, message, errorCode ? `code=${errorCode}` : undefined]
+  const text = parts.filter(Boolean).join(' ')
+  return text || 'No error detail was reported (code=unknown).'
+}
+
+function causeCode(cause: unknown): string | undefined {
+  const code = (cause as { code?: unknown } | undefined)?.code
+  return typeof code === 'string' && code ? code : undefined
 }
 
 const SIX_DIGITS = /^\d{6}$/
@@ -88,7 +114,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
       if (event.message) setError(event.message)
       return
     }
-    setProgress({ phase: event.phase, attemptId: event.attemptId, computerName: event.computerName, identity: event.identity, message: event.message })
+    setProgress({ phase: event.phase, attemptId: event.attemptId, computerName: event.computerName, identity: event.identity, message: event.message, errorCode: event.errorCode })
     if (event.phase === 'paired') pairedRef.current?.(event.identity, event.computerName)
   }), [connection])
 
@@ -102,7 +128,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
       attemptRef.current = attemptId
       setProgress((p) => (p && p.attemptId === undefined ? { ...p, attemptId } : p))
     } catch (cause) {
-      setProgress({ phase: 'failed', message: errorMessage(cause) })
+      setProgress({ phase: 'failed', message: errorMessage(cause), errorCode: causeCode(cause) })
     } finally {
       setBusy(false)
     }
@@ -212,7 +238,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
               {progress.phase === 'failed' && 'Pairing failed.'}
               {progress.phase === 'cancelled' && 'Cancelled.'}
             </p>
-            {progress.phase === 'failed' && progress.message && <Notice>{progress.message}</Notice>}
+            {progress.phase === 'failed' && <Notice>{pairingFailureText(progress.errorCode, progress.message)}</Notice>}
             {inFlight && <Button block onClick={() => void onCancel()}>Cancel</Button>}
             {(progress.phase === 'failed' || progress.phase === 'cancelled') && <Button block variant="primary" onClick={reset}>Try again</Button>}
             {progress.phase === 'paired' && onClose && <Button block variant="primary" onClick={onClose}>Done</Button>}

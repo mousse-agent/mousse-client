@@ -34,6 +34,9 @@ internal object MousseNetTls {
  */
 internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents) : MousseNetBackend {
     private val engine: PhoneNetEngine
+    private val appContext: Context = context.applicationContext
+    /** Pairing-time mDNS browses, by attempt id; closed when the attempt ends. */
+    private val discoveries = java.util.concurrent.ConcurrentHashMap<String, MousseNetPairingDiscovery>()
 
     init {
         MousseNetTls.initAndroidTls(context)
@@ -51,6 +54,10 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 }
 
                 override fun pairingUpdate(event: PairingUpdate) {
+                    if (event.phase in ENDED) discoveries.remove(event.attemptId)?.close()
+                    if (event.phase == "failed") {
+                        android.util.Log.w("MousseNet", "pairing ${event.attemptId} failed: ${event.errorCode} ${event.message ?: ""}")
+                    }
                     events.pairingUpdate(event.toJson().toString())
                 }
             },
@@ -77,7 +84,14 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "parsePairingInput" -> engine.parsePairingInput(text("raw")).toJson().toString()
             "startPairing" -> {
                 val scanned = options.optBoolean("scanned", false)
-                val attemptId = engine.startPairing(text("raw"), optional("code"), optional("deviceName"), scanned)
+                val raw = text("raw")
+                val instances = runCatching { engine.parsePairingInput(raw).discoveryInstances.toSet() }.getOrDefault(emptySet())
+                val attemptId = engine.startPairing(raw, optional("code"), optional("deviceName"), scanned)
+                if (instances.isNotEmpty()) {
+                    discoveries[attemptId] = MousseNetPairingDiscovery(appContext, instances) { name, addresses ->
+                        engine.updatePairingDiscovery(attemptId, name, addresses)
+                    }
+                }
                 JSONObject().put("attemptId", attemptId).toString()
             }
             "pairWithIp" -> {
@@ -85,7 +99,12 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 val attemptId = engine.pairWithIp(text("host"), port, text("code"), optional("deviceName"))
                 JSONObject().put("attemptId", attemptId).toString()
             }
-            "cancelPairing" -> { engine.cancelPairing(text("attemptId")); null }
+            "cancelPairing" -> {
+                val id = text("attemptId")
+                discoveries.remove(id)?.close()
+                engine.cancelPairing(id)
+                null
+            }
             "onForeground" -> { engine.onForeground(); null }
             "onBackground" -> { engine.onBackground(); null }
             "onNetworkChange" -> { engine.onNetworkChange(); null }
@@ -178,3 +197,5 @@ private fun EnginePerfSpan.toJson() = JSONObject()
     .put("bytesIn", bytesIn.toLong())
     .put("bytesOut", bytesOut.toLong())
     .put("notes", JSONArray(notes))
+
+private val ENDED = setOf("paired", "failed", "cancelled")
