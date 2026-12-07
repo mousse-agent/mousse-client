@@ -8,6 +8,7 @@ import { ReplyImageMessage, ThreadPicturesContext, localImagePath, type ThreadPi
 import { nextPicture, pictureFailure, resetPictures } from '../../src/ui/timeline/pictureStore'
 import { ImageGalleryContext } from '../../src/ui/timeline/ImageLightbox'
 import { threadImages } from '../../src/ui/timeline/format'
+import { toChatItem } from '../../src/connection/timelineItems'
 import { safeHref } from '../../src/ui/timeline/actions'
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
@@ -71,6 +72,18 @@ describe('readReplyImage', () => {
       return { name: 'shot.png', mimeType: 'image/png', data: b64(PNG) }
     }, 't', 'u1', 1)
     expect([...picture.bytes]).toEqual([...PNG])
+  })
+})
+
+describe('images sent from a phone', () => {
+  it('reads an image kept as its data URL', async () => {
+    const picture = await readMessageImage(async () => ({ name: 'a.jpg', mimeType: 'image/jpeg', data: `data:image/jpeg;base64,${b64(PNG)}` }), 't', 'u1', 0)
+    expect([...picture.bytes]).toEqual([...PNG])
+  })
+
+  it('shows an image a message keeps as its data URL', () => {
+    const item = toChatItem({ id: 'u1', role: 'user', content: 'Look', timestamp: 1, images: [{ name: 'a.jpg', mimeType: 'image/jpeg', data: `data:image/jpeg;base64,${b64(PNG)}` }] } as never)
+    expect(item?.images).toEqual([{ name: 'a.jpg', mimeType: 'image/jpeg', data: b64(PNG) }])
   })
 })
 

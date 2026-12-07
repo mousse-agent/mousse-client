@@ -89,7 +89,8 @@ export async function readMessageImage(call: Call, threadId: string, messageId: 
   if (!/^image\/(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(value.mimeType)) throw new NetError('not_an_image', 'That image can’t be shown here.')
   let bytes: Uint8Array
   try {
-    bytes = decodeBase64(value.data)
+    // An image sent from a phone is kept as its data URL: its bytes are what follows the comma.
+    bytes = decodeBase64(value.data.replace(/^data:[^,]*;base64,/i, ''))
   } catch {
     throw broken()
   }
