@@ -2,18 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { installMatchMedia } from './helpers'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { RouterProvider } from '../../src/ui/state/router'
-import { ThreadComposer } from '../../src/ui/components/ThreadComposer'
-import type { ThreadDetails } from '../../src/connection/types'
-import type { ThreadState } from '../../src/ui/hooks/useThread'
-import type { ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
+import { useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
+import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
 
 beforeEach(() => installMatchMedia())
 
-const thread = { items: [], loading: false, error: undefined, active: false, sending: false, display: { questions: [] } } as unknown as ThreadState
-const queue = { items: [], busyIds: new Set(), hold: null, refresh: () => undefined, clearError: () => undefined } as unknown as ThreadQueue
+function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
+  const settings = useThreadSettings(session, threadId)
+  return <ThreadTitleBar header={{ title: threadId }} settings={settings} working={false} wide={false} />
+}
 
-describe('a composer that moves to another thread', () => {
+describe('a title bar that moves to another thread', () => {
   it('ignores a settings read of the thread it left', async () => {
     const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
     const session = await connection.openComputer('node-studio')
@@ -23,7 +23,7 @@ describe('a composer that moves to another thread', () => {
     vi.spyOn(session, 'getThread').mockImplementation((id) => id === 't-voices'
       ? new Promise<ThreadDetails>((resolve) => { leave = () => resolve(read(id)) })
       : read(id))
-    const view = (id: string) => <RouterProvider><ThreadComposer session={session} threadId={id} thread={thread} queue={queue} /></RouterProvider>
+    const view = (id: string) => <TitleBar session={session} threadId={id} />
     const { rerender } = render(view('t-voices'))
     await screen.findByRole('button', { name: /^Model: / })
     rerender(view('t-relay'))

@@ -154,6 +154,19 @@ describe('new thread', () => {
     expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
   })
 
+  it('keeps the model and worktree picked for a new thread when the screen opens again before the thread is made', async () => {
+    const first = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 4.8 High' }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a worktree' }))
+    first.unmount()
+
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    expect(await screen.findByRole('button', { name: 'Model: GPT 5.5 High' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start in a worktree' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('remembers the model and worktree picked for a project, and drops a remembered model the computer no longer offers', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 4.8 High' }))

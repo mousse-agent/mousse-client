@@ -185,6 +185,17 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     // Only a new choice resets; clearPick is a fresh function each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pick])
+  // A pick is remembered for the project at once, as the draft is kept, so it is still there when the app comes back
+  // from the background or the page reloads, before the thread is made. Each runs only for a new pick.
+  const userPick = composer.userPick
+  useEffect(() => {
+    if (userPick) rememberProjectChoice(computer.nodeId, chosen, { model: userPick })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userPick])
+  useEffect(() => {
+    if (worktreePick !== undefined) rememberProjectChoice(computer.nodeId, chosen, { worktree: worktreePick })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [worktreePick])
   const worktree = !!chosen && (worktreePick ?? remembered.worktree ?? false)
   const project = projects.find((entry) => entry.id === chosen)
   const projectLabel = project?.name ?? (chosen && !lists ? 'Project' : 'No project')
@@ -304,24 +315,26 @@ function useNewThreadControls(session: ComputerSession | undefined, computerName
     ? options.providers.find((provider) => selection.instanceId && provider.instanceId === selection.instanceId)?.id ?? selection.llmProvider
     : selection?.llmProvider
   const controls: ComposerControls | undefined = session && options ? {
-    providers: options.providers,
-    providerId,
-    modelId: selection?.model,
-    onSelectModel: (nextProvider, modelId) => {
-      const provider = options.providers.find((entry) => entry.id === nextProvider)
-      setPicked({ ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId })
+    model: {
+      providers: options.providers,
+      providerId,
+      modelId: selection?.model,
+      onSelectModel: (nextProvider, modelId) => {
+        const provider = options.providers.find((entry) => entry.id === nextProvider)
+        setPicked({ ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId })
+      },
+      permission: shownPermission(options.permission, undefined, computerName),
+      favorites,
+      onToggleFavorite: (key) => setFavorites((current) => {
+        const next = new Set(current)
+        if (!next.delete(key)) next.add(key)
+        saveFavorites(session.nodeId, next)
+        return next
+      }),
     },
-    permission: shownPermission(options.permission, undefined, computerName),
     skills: options.skills,
     // A new thread has nothing to stop, steer or start again: only the skill picker applies.
     commands: options.commands.filter((command) => command.name === 'skills'),
-    favorites,
-    onToggleFavorite: (key) => setFavorites((current) => {
-      const next = new Set(current)
-      if (!next.delete(key)) next.add(key)
-      saveFavorites(session.nodeId, next)
-      return next
-    }),
   } : undefined
   return { controls, ...(picked ? { picked } : {}), ...(userPick ? { userPick } : {}), clearPick: () => setPicked(undefined) }
 }

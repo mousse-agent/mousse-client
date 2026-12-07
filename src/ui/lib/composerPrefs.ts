@@ -1,4 +1,4 @@
-import type { ModelSelection } from '../../connection/types'
+import type { ComposerSkill, ModelSelection, PermissionMode } from '../../connection/types'
 import { remapBotTokens, type BotToken } from './composerText'
 // Composer choices kept on this phone, like the desktop keeps them per profile: unsent drafts per
 // thread, and favourite models per computer. The thread's model and
@@ -168,4 +168,52 @@ export function loadBotTokens(key: string, text: string): BotToken[] {
 
 export function saveBotTokens(key: string, tokens: readonly BotToken[]): void {
   write(`mousse.composer.botTags.${key}`, tokens.length ? JSON.stringify(tokens) : null)
+}
+
+/**
+ * The thread's model and permission mode as last read from (or saved to) its computer. The computer keeps the real
+ * choice; this copy shows it at once when the thread opens again (after the app comes back from the background or the
+ * page reloads) and while the computer cannot be reached, until the computer's own answer arrives.
+ */
+export interface KnownThreadSettings {
+  model?: ModelSelection
+  permissionMode?: PermissionMode
+}
+
+const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
+const threadSettingsKey = (key: string) => `mousse.composer.threadSettings.${key}`
+
+export function loadThreadSettings(key: string): KnownThreadSettings {
+  try {
+    const parsed: unknown = JSON.parse(read(threadSettingsKey(key)) ?? '{}')
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    const { model, permissionMode } = parsed as Record<string, unknown>
+    return {
+      ...(isModelSelection(model) ? { model } : {}),
+      ...(PERMISSION_MODES.includes(permissionMode as PermissionMode) ? { permissionMode: permissionMode as PermissionMode } : {}),
+    }
+  } catch {
+    return {}
+  }
+}
+
+export function saveThreadSettings(key: string, settings: KnownThreadSettings): void {
+  const value = { ...(settings.model ? { model: settings.model } : {}), ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}) }
+  write(threadSettingsKey(key), Object.keys(value).length ? JSON.stringify(value) : null)
+}
+
+/** The skill picked for the unsent message, kept with its draft. */
+export function loadDraftSkill(key: string): ComposerSkill | undefined {
+  try {
+    const parsed: unknown = JSON.parse(read(`mousse.composer.skill.${key}`) ?? 'null')
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const entry = parsed as Record<string, unknown>
+    return typeof entry.id === 'string' && typeof entry.name === 'string' ? parsed as ComposerSkill : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function saveDraftSkill(key: string, skill: ComposerSkill | undefined): void {
+  write(`mousse.composer.skill.${key}`, skill ? JSON.stringify(skill) : null)
 }

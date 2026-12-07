@@ -5,6 +5,9 @@ import { useThreadQueue } from '../hooks/useThreadQueue'
 import { JumpToLatest, Timeline } from '../timeline/Timeline'
 import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
+import { ThreadTitleBar, type ThreadHeader } from '../components/ThreadTitleBar'
+import { useThreadSettings } from '../hooks/useThreadSettings'
+import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
@@ -17,21 +20,19 @@ export interface ThreadViewProps {
   threadId: string
   /** Called when a turn starts or ends so lists can refresh their indicators. */
   onActivityChange?(active: boolean): void
-  /** The computer's name, for the composer's permission note. */
+  /** The computer's name, for the model sheet's permission note. */
   computerName?: string
+  /** The title bar: the thread's title and place, with the model button the thread view adds to it. */
+  header?: ThreadHeader
 }
-
-/**
- * How far from the end (px) the reader must be before the composer folds (the desktop's 120px plus the
- * phone's taller fold). Folding gives the view about 48px more height, which brings the end that much
- * closer; this keeps it clear of the 80px follow threshold, so the composer never unfolds again there.
- */
-const COMPOSER_FOLD_DISTANCE = 160
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
-export function ThreadView({ session, threadId, onActivityChange, computerName }: ThreadViewProps) {
+export function ThreadView({ session, threadId, onActivityChange, computerName, header }: ThreadViewProps) {
   const thread = useThread(session, threadId)
+  // The context ring shows only on a wide screen, so only there is the context read.
+  const wide = useIsWide()
+  const settings = useThreadSettings(session, threadId, computerName, wide && !!header, thread.active)
   // While a compaction runs it holds the queue; Send now on the first message skips it.
   const compacting = thread.active && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming')
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
@@ -39,8 +40,9 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [away, setAway] = useState(false)
-  const [folded, setFolded] = useState(false)
-  const [addition, setAddition] = useState<{ text: string; key: number }>()
+  // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
+  // another thread, and must not add them there.
+  const [addition, setAddition] = useState<{ text: string; key: number; threadId: string }>()
   const [draftLength, setDraftLength] = useState(0)
   /**
    * The scroll height and the oldest message shown when a page of older messages was asked for: once that message
@@ -48,7 +50,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
    */
   const prepended = useRef<{ height: number; first: string | undefined }>()
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
-  const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now() }), [])
+  const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
   const approvePlan = useCallback(async (markdown: string) => {
     // Like the desktop's plan card: approve, then build.
@@ -97,7 +99,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
     if (element && element.scrollHeight <= element.clientHeight) readEarlier()
   }, [thread.items, readEarlier])
 
-  useEffect(() => { stick.current = true; setFolded(false) }, [threadId])
+  useEffect(() => { stick.current = true; setAddition(undefined) }, [threadId])
 
   // A sent reply's quote goes to the message it quoted; one not loaded yet is loaded first, page by page, as the
   // bot chat's quotes do.
@@ -139,6 +141,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
   return (
     <SpeechProvider speech={session.speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
+    {header && <ThreadTitleBar header={header} settings={settings} working={thread.active} wide={wide} />}
     <div className="m-thread m-thread--timeline">
       <div
         ref={scroller}
@@ -150,9 +153,6 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
           const distance = element.scrollHeight - element.scrollTop - element.clientHeight
           stick.current = distance < 80
           setAway(!stick.current)
-          // The composer folds once the reader is well up, and unfolds back at the end; between the two it stays as it is.
-          if (stick.current) setFolded(false)
-          else if (distance > COMPOSER_FOLD_DISTANCE) setFolded(true)
           readEarlier()
         }}
       >
@@ -192,7 +192,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
         <ReadAloudBar />
         {thread.error && <Notice>{thread.error}</Notice>}
         {queue.error && <Notice>{queue.error}</Notice>}
-        <ThreadComposer session={session} threadId={threadId} thread={thread} queue={queue} addition={addition} computerName={computerName} folded={folded} onDraftLength={setDraftLength} />
+        <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} />
       </div>
     </div>
     </ShowQuotedContext.Provider>
