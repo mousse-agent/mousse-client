@@ -736,6 +736,8 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 /* The composer card shows focus with its border, as on the desktop; the text box draws no ring of its own. */
 .m-composer__input:focus-visible { box-shadow: none; }
 .m-composer__input::placeholder { color: var(--an-input-placeholder-color, var(--ui-faint)); }
+/* The hint stays on the one row: a long one is cut at the edge instead of wrapping under it. */
+.m-composer__input:placeholder-shown { overflow: hidden; white-space: nowrap; }
 .m-composer__actions { display: flex; align-items: center; }
 .m-composer__action {
   display: inline-flex;
