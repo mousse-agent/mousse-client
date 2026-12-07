@@ -1451,6 +1451,7 @@ export function BotChat({
               onSend={send}
               onVoiceChat={voice.available ? voice.start : undefined}
               onStop={stop}
+              oneRow
             />}
           </div>
           <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} />
