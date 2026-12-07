@@ -150,3 +150,24 @@ describe('ConnectionSpeedScreen', () => {
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
   })
 })
+
+describe('pairing failure text', () => {
+  it('always shows the raw code and any message', async () => {
+    const { pairingFailureText } = await import('../../src/ui/screens/PairComputerScreen')
+    expect(pairingFailureText('no_route')).toMatch(/same Wi-Fi.*code=no_route/)
+    expect(pairingFailureText('weird_case', 'boom')).toBe('boom code=weird_case')
+    expect(pairingFailureText()).toMatch(/code=unknown/)
+  })
+})
+
+describe('PairComputerScreen failure', () => {
+  it('shows the engine error code when pairing fails', async () => {
+    const { conn, emitPairing } = setup()
+    await conn.start()
+    render(<PairComputerScreen connection={conn} canScan scanQr={async () => 'mousse://pair#abc'} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }))
+    await waitFor(() => expect(screen.getByText('Connecting…')).toBeInTheDocument())
+    act(() => emitPairing({ attemptId: 'a1', phase: 'failed', errorCode: 'no_route' }))
+    expect(screen.getByText(/code=no_route/)).toBeInTheDocument()
+  })
+})
