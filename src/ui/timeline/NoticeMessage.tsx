@@ -165,3 +165,22 @@ export function ThreadLinkText({ text }: { text: string }) {
   out.push(text.slice(at))
   return <>{out}</>
 }
+
+const NAMED_THREAD = /«([^»\n]{1,200})» \(((?:nod_[0-9a-z]{26}:)?[\w-]{8,200})\)/g
+
+/**
+ * One of Mousse's own lines in the thread ("Changed by an agent in thread «Reply images» (ecc23b99-…): sent a note"):
+ * the thread it names, title and id, becomes a chip that opens it; links in it too.
+ */
+export function SystemLineText({ text }: { text: string }) {
+  if (!text.includes('«') && !/mousse:\/\/thread\//i.test(text)) return <>{text}</>
+  const out: ReactNode[] = []
+  let at = 0
+  for (const match of text.matchAll(NAMED_THREAD)) {
+    out.push(<ThreadLinkText key={`t${at}`} text={text.slice(at, match.index)} />)
+    out.push(<ThreadChip key={match.index} threadId={match[2]!} label={match[1]} />)
+    at = match.index! + match[0].length
+  }
+  out.push(<ThreadLinkText key={`t${at}`} text={text.slice(at)} />)
+  return <>{out}</>
+}
