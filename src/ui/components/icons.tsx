@@ -9,6 +9,7 @@ import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import PinOffIcon from '@hugeicons/core-free-icons/PinOffIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
+import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
 import PauseIcon from '@hugeicons/core-free-icons/PauseIcon'
 import PlayIcon from '@hugeicons/core-free-icons/PlayIcon'
@@ -201,6 +202,7 @@ export const ShieldOff = /* @__PURE__ */ createIcon('ShieldOff', ShieldOffIcon)
 export const AlertTriangle = /* @__PURE__ */ createIcon('AlertTriangle', Alert02Icon)
 export const Bot = /* @__PURE__ */ createIcon('Bot', Robot01Icon)
 export const Clock = /* @__PURE__ */ createIcon('Clock', Clock01Icon)
+export const Camera = /* @__PURE__ */ createIcon('Camera', Camera01Icon)
 export const FileText = /* @__PURE__ */ createIcon('FileText', File02Icon)
 export const Globe = /* @__PURE__ */ createIcon('Globe', Globe02Icon)
 export const Pause = /* @__PURE__ */ createIcon('Pause', PauseIcon)
