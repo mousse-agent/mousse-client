@@ -6,7 +6,7 @@ import type { StreamRecord } from '../../src/net/session'
 import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
-import { usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
+import { agoWords, untilWords, usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
 import { snapshotBodies } from '../connection/helpers'
 
 afterEach(() => {
@@ -240,10 +240,60 @@ describe('usage across computers', () => {
     const meter = within(chatgpt).getByRole('meter', { name: '5-hour' })
     expect(meter).toHaveAttribute('aria-valuenow', '18')
     expect(meter.getAttribute('aria-valuetext')).toMatch(/^5-hour: 18 percent left, resets in 1 h 30 min$/)
-    expect(within(claude).getByText(/Studio Mac · via Juno/)).toHaveTextContent('Studio Mac · via Juno · read just now')
-    expect(screen.getByText(/Nothing from Old PC/)).toBeInTheDocument()
+    // As on the native app: the read time is the computer's own, the source line under the cards, then who told nothing.
+    expect(within(claude).getByText(/Studio Mac · via Juno/)).toHaveTextContent(/^Studio Mac · via Juno · read (just now|1m ago)$/)
+    expect(screen.getByText('From the bots each computer shares with this phone.')).toBeInTheDocument()
+    expect(screen.getByText('Nothing from Old PC')).toBeInTheDocument()
     // The panel takes keyboard focus.
     expect(screen.getByRole('region', { name: 'Usage left' })).toHaveAttribute('tabindex', '0')
+  })
+
+  it('draws each provider as the native app does: least left in its tone, limit rows, state words and other computers', async () => {
+    const now = Date.now()
+    const api = (value: BotTalkUsage) => ({ talkUsage: async () => value }) as unknown as ComputerBots
+    const claude: BotTalkUsage = {
+      state: 'shown', provider: 'claude', readAt: now - 5 * 60_000,
+      limits: [{ label: '5-hour', left: 8, resetsAt: now + 40 * 60_000 + 30_000 }, { label: 'Weekly', left: 60 }],
+      budgetLeft: 30,
+    }
+    render(<UsageTab account="acc-1" refresh={0} computers={[
+      computer('a', api(claude), botsOf(1)),
+      computer('b', api({ ...claude, readAt: now - 3 * 60 * 60_000, limits: [{ label: 'Weekly', left: 20 }] }), botsOf(1)),
+      computer('c', api({ state: 'read_failed', provider: 'codex', limits: [] }), botsOf(1)),
+    ]} />)
+    const card = await screen.findByRole('article', { name: 'Claude' })
+    expect(within(card).getByText('8% left', { selector: '.usage-card__tightest' })).toHaveAttribute('data-tone', 'low')
+    expect(within(card).getByText('· resets in 40m')).toBeInTheDocument()
+    expect(within(card).getByRole('meter', { name: 'Budget' })).toHaveAttribute('aria-valuenow', '30')
+    expect(within(card).getByText('A · via Bot 0 · read 5m ago')).toBeInTheDocument()
+    expect(within(card).getByText('B · via Bot 0 · read 3h ago · Weekly 20% left')).toBeInTheDocument()
+    expect(within(screen.getByRole('article', { name: 'Codex' })).getByText('Couldn’t read it last time.')).toBeInTheDocument()
+  })
+
+  it('shows placeholder rows while reading, then the native empty state', async () => {
+    let answer: (value: BotTalkUsage) => void = () => undefined
+    const api = { talkUsage: () => new Promise<BotTalkUsage>((resolve) => { answer = resolve }) } as unknown as ComputerBots
+    render(<UsageTab account="acc-1" computers={[computer('a', api, botsOf(1))]} refresh={0} />)
+    expect(screen.getByRole('status', { name: 'Reading usage' })).toBeInTheDocument()
+    await act(async () => answer({ state: 'no_model', limits: [] }))
+    expect(await screen.findByRole('heading', { name: 'No usage to show yet' })).toBeInTheDocument()
+    expect(screen.getByText('Limits show here from the bots your computers share with this phone.')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Reading usage' })).toBeNull()
+  })
+
+  it('words resets and ages as the native app does', () => {
+    const now = Date.UTC(2026, 11, 1, 12)
+    expect(untilWords(now + 30_000, now)).toBe('now')
+    expect(untilWords(now + 40 * 60_000, now)).toBe('in 40m')
+    expect(untilWords(now + 3 * 60 * 60_000 + 20 * 60_000, now)).toBe('in 3h 20m')
+    expect(untilWords(now + 3 * 60 * 60_000 + 3 * 60_000, now)).toBe('in 3h')
+    expect(untilWords(now + 7 * 60 * 60_000 + 20 * 60_000, now)).toBe('in 7h')
+    expect(untilWords(now + 2 * 24 * 60 * 60_000, now)).toMatch(/^\S+ \d\d:\d\d$/)
+    expect(agoWords(now - 10_000, now)).toBe('just now')
+    expect(agoWords(now - 5 * 60_000, now)).toBe('5m ago')
+    expect(agoWords(now - 3 * 60 * 60_000, now)).toBe('3h ago')
+    expect(agoWords(now - 2 * 24 * 60 * 60_000, now)).toBe('2d ago')
+    expect(agoWords(now - 9 * 24 * 60 * 60_000, now)).toMatch(/^on /)
   })
 
   it('keeps a newer reading over an older one with limits; on a tie, prefers limits', () => {
