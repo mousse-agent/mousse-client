@@ -63,7 +63,7 @@ function initialVariantOptions(family: ModelFamily, selectedModelId: string, pre
   return { context: selected?.context ?? family.contexts[0], effort, speed: selected?.speed ?? family.speeds[0] }
 }
 
-export function ModelSheet({ open, onClose, providers, providerId, modelId, favorites, onToggleFavorite, onSelect, permission }: {
+export function ModelSheet({ open, onClose, providers, providerId, modelId, favorites, onToggleFavorite, onSelect, permission, disabled = false }: {
   open: boolean
   onClose(): void
   providers: LlmProviderOption[]
@@ -73,6 +73,8 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
   onToggleFavorite(key: string): void
   onSelect(providerId: string, modelId: string): void
   permission?: PermissionView
+  /** While the thread's settings are read again: everything shows, nothing can be picked. */
+  disabled?: boolean
 }) {
   const [query, setQuery] = useState('')
   const [favoritesOnly, setFavoritesOnly] = useState(false)
@@ -125,12 +127,12 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
       open={open}
       title="Model"
       onClose={onClose}
-      footer={<RunSettings providers={providers} providerId={providerId} modelId={modelId} permission={permission} onSelect={onSelect} onClose={onClose} />}
+      footer={<fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><RunSettings providers={providers} providerId={providerId} modelId={modelId} permission={permission} onSelect={onSelect} onClose={onClose} /></fieldset>}
     >
       {grouped.length === 0 ? (
         <p className="m-sheet__lead">No providers connected. Connect one in Mousse on the computer.</p>
       ) : (
-        <>
+        <fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}>
           <div className="m-model-search">
             <button
               type="button"
@@ -199,7 +201,7 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
               )
             })}
           </div>
-        </>
+        </fieldset>
       )}
     </Sheet>
   )

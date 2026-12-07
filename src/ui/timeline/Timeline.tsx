@@ -284,13 +284,13 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
             <AppletPending key={`p${index}`} />
           ) : part.text.trim() ? (
             <div key={`t${index}`} className="m-tl-assistant__text">
-              <Markdown text={part.text} streaming={streaming} />
+              <Markdown text={part.text} streaming={streaming} shorten />
             </div>
           ) : null,
         )
       ) : item.text.trim() && (
         <div className="m-tl-assistant__text">
-          <Markdown text={item.text} streaming={streaming} />
+          <Markdown text={item.text} streaming={streaming} shorten />
         </div>
       )}
       {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}

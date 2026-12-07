@@ -109,6 +109,25 @@ describe('timeline', () => {
     expect(answer).toHaveBeenCalledWith('q2', { approval: 'reject' })
   })
 
+  it('shows what an approval would run apart, with equal choices, and sends one answer for a double tap', async () => {
+    let release: () => void = () => undefined
+    const answer = vi.fn(() => new Promise<void>((resolve) => { release = resolve }))
+    const display: ThreadDisplayState = {
+      questions: [{ requestId: 'q3', questions: [{ id: 'approval', prompt: 'Run a command?\nrm -rf build\nnpm run build', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] }],
+    }
+    render(<Timeline items={[]} display={display} active={false} onAnswer={answer} />)
+    const card = screen.getByTestId('question-prompt')
+    expect(within(card).getByText('Run a command?')).toBeInTheDocument()
+    expect(within(card).getByLabelText('Details').textContent).toBe('rm -rf build\nnpm run build')
+    const approve = within(card).getByRole('button', { name: 'Approve' })
+    expect(approve.className).toBe(within(card).getByRole('button', { name: 'Reject' }).className)
+    fireEvent.click(approve)
+    fireEvent.click(approve)
+    expect(answer).toHaveBeenCalledTimes(1)
+    release()
+    await waitFor(() => expect(approve).toBeEnabled())
+  })
+
   it('shows live and end states', () => {
     const live: ChatItem[] = [
       items[0],

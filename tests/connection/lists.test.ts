@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
-import { ComputerStore, memoryListsCache } from '../../src/connection/computerStore'
+import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
 import { LISTS_THREAD_ID, parseLists } from '../../src/connection/lists'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
@@ -428,5 +428,84 @@ describe('computer store', () => {
     store.retry()
     expect(drop).toHaveBeenCalled()
     await until(() => store.view().link === 'open')
+  })
+})
+
+describe('throttled list saves', () => {
+  it('write a waiting save when the app is hidden or its page is left', async () => {
+    vi.useFakeTimers()
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+    const win = new EventTarget()
+    vi.stubGlobal('document', page)
+    vi.stubGlobal('window', win)
+    try {
+      const cache = memoryListsCache()
+      const sessions: StubSession[] = []
+      const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => { sessions.push(new StubSession()); return sessions.at(-1)! }, drop: () => undefined })
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      const titled = (title: string): ComputerLists => ({ ...parseLists(desktopLists())!, threads: [{ id: 't', title, createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true }] })
+      sessions[0].push(titled('First'))
+      await vi.advanceTimersByTimeAsync(600)
+      expect(cache.read('acct', 'node')?.threads[0].title).toBe('First')
+      // The next save waits for the 5 s spacing; hiding the app writes it at once.
+      sessions[0].push(titled('Second'))
+      await vi.advanceTimersByTimeAsync(600)
+      expect(cache.read('acct', 'node')?.threads[0].title).toBe('First')
+      page.visibilityState = 'hidden'
+      page.dispatchEvent(new Event('visibilitychange'))
+      expect(cache.read('acct', 'node')?.threads[0].title).toBe('Second')
+      sessions[0].push(titled('Third'))
+      win.dispatchEvent(new Event('pagehide'))
+      expect(cache.read('acct', 'node')?.threads[0].title).toBe('Third')
+      store.dispose()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('saved lists and changes not yet confirmed', () => {
+  it('never save a rename the computer refused', async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = memoryListsCache()
+      const sessions: StubSession[] = []
+      const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => { sessions.push(new StubSession()); return sessions.at(-1)! }, drop: () => undefined })
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      sessions[0].push({ ...parseLists(desktopLists())!, threads: [{ id: 't', title: 'Confirmed', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true }] })
+      const undo = store.updateThread('t', { title: 'Refused' })
+      store.flushSave()
+      undo()
+      store.dispose()
+      expect(cache.read('acct', 'node')?.threads[0].title).toBe('Confirmed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('a computer removed with a save waiting', () => {
+  it('never writes its lists back when the app is hidden afterwards', async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = memoryListsCache()
+      const sessions: StubSession[] = []
+      const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => { sessions.push(new StubSession()); return sessions.at(-1)! }, drop: () => undefined })
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      sessions[0].push(parseLists(desktopLists())!)
+      sessions[0].close('removed')
+      flushSavedLists()
+      store.flushSave()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(cache.read('acct', 'node')).toBeUndefined()
+      store.dispose()
+      expect(cache.read('acct', 'node')).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

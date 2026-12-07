@@ -10,6 +10,8 @@ import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
 import type { AppletSubmission } from './types'
 
+import type { BotChatCacheScope } from './botChatCache'
+
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
 
@@ -478,8 +480,18 @@ export class BotsNotSharedError extends Error {
   }
 }
 
+/** The computer has no such bot any more, or hides it from this phone. */
+export class BotGoneError extends Error {
+  constructor() {
+    super('This bot is gone.')
+    this.name = 'BotGoneError'
+  }
+}
+
 /** The bot methods of one computer. Every call fails with a plain message when the computer is older and has none. */
 export interface ComputerBots {
+  /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
+  readonly saved?: BotChatCacheScope
   chat(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotChatPage>
   /**
    * `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds
@@ -1099,7 +1111,8 @@ export function plainBotError(method: string, error: unknown): unknown {
   const code = (error as { code?: unknown } | undefined)?.code
   const reason = (error as { reason?: unknown } | undefined)?.reason
   if (code === 'forbidden') {
-    if (reason === 'setting_off') return new BotsNotSharedError()
+    // `bots_off`: this phone may not use bots at all (its device setting on the computer).
+    if (reason === 'setting_off' || reason === 'bots_off') return new BotsNotSharedError()
     // A memory export ask or "use your threads" without Full access needs the computer.
     if (method === 'bots.asks.answer') return new Error('Answer this on the computer.')
     if (method === 'bots.permissions.set') return new Error('Allow this on the computer.')
@@ -1107,7 +1120,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     if (reason === undefined) return new BotsUnsupportedError()
     return new Error('This phone may not do this on the computer.')
   }
-  if (code === 'stream_unknown') return new Error(GONE[method] ?? 'This bot is gone.')
+  if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
   // A file on its way: the computer holds too many from this phone, or takes none from other devices.
   if (method === 'bots.stage' && code === 'conflict') return new Error('The computer couldn’t take this file now. Send it again in a moment.')
   if (method === 'bots.stage' && code === 'too_large') return new Error(`A file is larger than ${MAX_BOT_FILE_BYTES / 1024 / 1024} MB.`)
@@ -1118,7 +1131,7 @@ export function plainBotError(method: string, error: unknown): unknown {
 
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
-  constructor(private readonly rpc: Rpc) {}
+  constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope) {}
 
   private async call(method: string, params: Record<string, unknown>, mutating: boolean): Promise<unknown> {
     try {

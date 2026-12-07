@@ -25,6 +25,10 @@ export interface ComposerControls {
   onSelectModel(providerId: string, modelId: string): void
   /** The thread's permission mode, shown in the model sheet; it is changed on the computer. */
   permission?: PermissionView
+  /** The model sheet opened: read the computer's models and the thread's settings again. */
+  onOpenSettings?(): void
+  /** The thread's settings are being read: the model sheet takes no change until they are in. */
+  settingsLoading?: boolean
   skills: ComposerSkill[]
   commands: ComposerCommand[]
   usage?: ContextUsage
@@ -528,7 +532,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           <div className="m-composer__fold" aria-hidden={isFolded || undefined} {...(isFolded ? { inert: '' } as Record<string, string> : {})}>
           <div className="m-composer__footer">
             <div className="m-composer__pills">
-              <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => setSheet('model')}>
+              <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => { setSheet('model'); controls.onOpenSettings?.() }}>
                 {controls.providerId && <ProviderIcon providerId={controls.providerId} size={14} />}
                 <span className="m-pill__model">{label?.title ?? 'Select model'}</span>
                 {label?.context && <span className="m-pill__context">· {label.context}</span>}
@@ -601,6 +605,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             onToggleFavorite={controls.onToggleFavorite}
             onSelect={controls.onSelectModel}
             permission={controls.permission}
+            disabled={controls.settingsLoading}
           />
           <SkillSheet key={sheetKey} open={sheet === 'skills'} onClose={() => setSheet(undefined)} skills={controls.skills} initialQuery={skillQuery} onSelect={(picked) => { setSkill(picked); field.current?.focus() }} />
           <ContextSheet open={sheet === 'context'} onClose={() => setSheet(undefined)} usage={controls.usage} />
