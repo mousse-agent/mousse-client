@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# Build native/mousse-phone-net for Android (arm64-v8a, x86_64) and generate
-# its UniFFI Kotlin bindings.
-#
-# Needs: rustup targets aarch64-linux-android and x86_64-linux-android,
-# cargo-ndk (`cargo install cargo-ndk`), and ANDROID_NDK_HOME (or an NDK that
-# cargo-ndk can find). minSdk follows android/variables.gradle (24 at least).
+# Build native/mousse-phone-net for Android (arm64-v8a, x86_64) using the NDK
+# directly (no cargo-ndk needed) and generate its UniFFI Kotlin bindings.
 #
 # Output (matches android/app/build.gradle):
 #   android/app/build/rust/jniLibs/<abi>/libmousse_phone_net.so
@@ -13,33 +9,68 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$ROOT/native/mousse-phone-net"
-JNI_LIBS="${JNI_LIBS:-$ROOT/android/app/build/rust/jniLibs}"
-KOTLIN_OUT="${KOTLIN_OUT:-$ROOT/android/app/build/rust/kotlin}"
-PROFILE="${PROFILE:-release}"
+OUT="${RUST_ANDROID_OUT:-$ROOT/android/app/build/rust}"
+JNI_LIBS="${JNI_LIBS:-$OUT/jniLibs}"
+KOTLIN_OUT="${KOTLIN_OUT:-$OUT/kotlin}"
+PROFILE="${PROFILE:-debug}"
 API_LEVEL="${ANDROID_API_LEVEL:-24}"
 LIB=libmousse_phone_net.so
 
-command -v cargo >/dev/null || { echo "cargo is not installed" >&2; exit 1; }
-command -v cargo-ndk >/dev/null || { echo "cargo-ndk is not installed: cargo install cargo-ndk" >&2; exit 1; }
-rustup target add aarch64-linux-android x86_64-linux-android >/dev/null
+case "$(uname -s)" in
+  Darwin) ndk_host=darwin-x86_64 ;;
+  Linux) ndk_host=linux-x86_64 ;;
+  *) echo "Unsupported Android NDK host: $(uname -s)" >&2; exit 1 ;;
+esac
 
-profile_flag=()
-profile_dir=debug
+if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
+  if [[ -n "${ANDROID_NDK_LATEST_HOME:-}" ]]; then
+    ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+  elif [[ -n "${ANDROID_HOME:-}" && -d "$ANDROID_HOME/ndk" ]]; then
+    ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)"
+  fi
+fi
+if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "$ANDROID_NDK_HOME" ]]; then
+  echo "ANDROID_NDK_HOME is not set or does not exist" >&2
+  exit 1
+fi
+
+toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$ndk_host/bin"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CRATE/target}"
+
+cargo_profile=dev
+rust_profile=debug
 if [[ "$PROFILE" == "release" ]]; then
-  profile_flag=(--release)
-  profile_dir=release
+  cargo_profile=release
+  rust_profile=release
 fi
 
 cd "$CRATE"
-cargo ndk \
-  --platform "$API_LEVEL" \
-  -t arm64-v8a -t x86_64 \
-  -o "$JNI_LIBS" \
-  build --lib "${profile_flag[@]}"
+cargo build --locked --release --features bindgen --bin uniffi-bindgen
 
-# Bindings come from the built library's metadata.
-cargo run --quiet --features bindgen --bin uniffi-bindgen -- \
-  generate --library "$CRATE/target/aarch64-linux-android/$profile_dir/$LIB" \
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android${API_LEVEL}-clang"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$toolchain/x86_64-linux-android${API_LEVEL}-clang"
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export CC_x86_64_linux_android="$CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER"
+export AR_aarch64_linux_android="$toolchain/llvm-ar"
+export AR_x86_64_linux_android="$toolchain/llvm-ar"
+
+rm -rf "$KOTLIN_OUT" "$JNI_LIBS"
+
+build_abi() {
+  local target=$1 abi=$2
+  cargo build --locked --profile "$cargo_profile" --lib --target "$target"
+  mkdir -p "$JNI_LIBS/$abi"
+  cp "$CARGO_TARGET_DIR/$target/$rust_profile/$LIB" "$JNI_LIBS/$abi/"
+  if [[ "$PROFILE" == "release" ]]; then
+    "$toolchain/llvm-strip" --strip-unneeded "$JNI_LIBS/$abi/$LIB"
+  fi
+}
+
+build_abi aarch64-linux-android arm64-v8a
+build_abi x86_64-linux-android x86_64
+
+"$CARGO_TARGET_DIR/release/uniffi-bindgen" generate \
+  --library "$JNI_LIBS/arm64-v8a/$LIB" \
   --language kotlin --no-format --out-dir "$KOTLIN_OUT"
 
 echo "Android libraries: $JNI_LIBS/{arm64-v8a,x86_64}/$LIB"
