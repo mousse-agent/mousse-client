@@ -221,7 +221,10 @@ export function ConnectionProvider({ connection, listsCache, computersCache, joi
       const pending = connection.openComputer(nodeId)
       sessions.current.set(nodeId, pending)
       pending.then((opened) => {
-        opened.onStateChange((state) => { if (state === 'closed' && sessions.current.get(nodeId) === pending) sessions.current.delete(nodeId) })
+        const forget = () => { if (sessions.current.get(nodeId) === pending) sessions.current.delete(nodeId) }
+        // A session that closed before this listener was added would otherwise stay cached, and every retry would get it back.
+        if (opened.state() === 'closed') return forget()
+        opened.onStateChange((state) => { if (state === 'closed') forget() })
       }, () => { if (sessions.current.get(nodeId) === pending) sessions.current.delete(nodeId) })
       return pending
     }

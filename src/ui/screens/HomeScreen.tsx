@@ -3,7 +3,7 @@ import type { ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ListChat, ListProject, ListThread, Project } from '../../connection/types'
-import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection } from '../hooks/connection'
+import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
@@ -435,8 +435,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   )
 }
 
+/** Retries only on a click: it reads the store without subscribing, since subscribing connects. */
 function RetryButton({ nodeId }: { nodeId: string }) {
-  const { store } = useComputer(nodeId)
+  const store = useConnectionContext().computer(nodeId)
   return <Button variant="ghost" onClick={() => store.retry()}>Try again</Button>
 }
 

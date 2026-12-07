@@ -417,6 +417,214 @@ describe('computer store', () => {
     expect(isUnreachable(undefined)).toBe(false)
   })
 
+  it('keeps backing off a link that drops right after it opens, and starts over once one stays up', async () => {
+    vi.useFakeTimers()
+    try {
+      const opens: number[] = []
+      const sessions: StubSession[] = []
+      const start = Date.now()
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000, 2_000, 5_000, 10_000],
+        stableOpenMs: 30_000,
+        drop: () => undefined,
+        open: async () => {
+          opens.push(Date.now() - start)
+          sessions.push(new StubSession())
+          return sessions.at(-1)!
+        },
+      })
+      store.subscribe(vi.fn())
+      // Every session the computer accepts is closed again at once.
+      for (let round = 0; round < 4; round++) {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(store.view().link).toBe('open')
+        sessions.at(-1)!.close('ended', 'The computer closed the session.')
+        await vi.advanceTimersByTimeAsync([1_000, 2_000, 5_000, 10_000][round] - 1)
+        expect(sessions).toHaveLength(round + 1)
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      expect(opens).toEqual([0, 1_000, 3_000, 8_000, 18_000])
+      // A link that stays up long enough resets the waits.
+      await vi.advanceTimersByTimeAsync(30_000)
+      sessions.at(-1)!.close('ended', 'The computer closed the session.')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(sessions).toHaveLength(6)
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a link that keeps dropping right after it opens once the quiet window is over', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessions: StubSession[] = []
+      const states: string[] = []
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000, 2_000, 5_000, 10_000, 30_000],
+        drop: () => undefined,
+        open: async () => {
+          sessions.push(new StubSession())
+          return sessions.at(-1)!
+        },
+      })
+      store.subscribe(() => states.push(store.view().link))
+      for (let round = 0; round < 6; round++) {
+        await vi.advanceTimersByTimeAsync(0)
+        if (store.view().link === 'open') sessions.at(-1)!.close('lost', 'The relay closed the connection (code 1006).')
+        await vi.advanceTimersByTimeAsync(30_000)
+      }
+      expect(states).toContain('closed')
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps reporting a link that flaps after its quiet window is over', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessions: StubSession[] = []
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000],
+        quietReconnectMs: 10_000,
+        drop: () => undefined,
+        open: async () => {
+          sessions.push(new StubSession())
+          return sessions.at(-1)!
+        },
+      })
+      store.subscribe(vi.fn())
+      const afterDrop: string[] = []
+      // Every reconnect opens and drops again at once, for 20 seconds.
+      for (let round = 0; round < 20; round++) {
+        await vi.advanceTimersByTimeAsync(0)
+        if (store.view().link === 'open') {
+          sessions.at(-1)!.close('lost', 'The relay closed the connection (code 1006).')
+          afterDrop.push(store.view().link)
+        }
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(afterDrop.slice(0, 9).every((link) => link === 'connecting')).toBe(true)
+      // Once the window is over, each further drop shows, instead of a fresh quiet window hiding it.
+      expect(afterDrop.slice(-8)).toEqual(Array(8).fill('closed'))
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('holds the budget wait when the session closed while no screen showed the computer', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessions: StubSession[] = []
+      const network = manualNetworkSignals()
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000],
+        network,
+        drop: () => undefined,
+        open: async () => {
+          sessions.push(new StubSession())
+          return sessions.at(-1)!
+        },
+      })
+      const leave = store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      leave()
+      const first = sessions[0] as StubSession & { endCode(): string | undefined }
+      first.endCode = () => 'quota_exceeded'
+      first.close('ended', 'Relay closed the connection (quota_exceeded).')
+      // The app comes back and a screen shows the computer again.
+      await vi.advanceTimersByTimeAsync(5_000)
+      network.fire()
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(54_000)
+      expect(sessions).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(sessions).toHaveLength(2)
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not redial when a screen mounts while a reconnect is waiting', async () => {
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000, 2_000],
+        drop: () => undefined,
+        open: async () => {
+          attempts++
+          throw new Error('Studio Mac is offline.')
+        },
+      })
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.view().link).toBe('error')
+      // A "Try again" banner or another screen mounting and unmounting over and over.
+      for (let index = 0; index < 10; index++) store.subscribe(vi.fn())()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(attempts).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(attempts).toBe(2)
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits at least a minute after an open link is closed for the account\'s budget, even when the network changes', async () => {
+    vi.useFakeTimers()
+    try {
+      const sessions: StubSession[] = []
+      const network = manualNetworkSignals()
+      const store = new ComputerStore({
+        nodeId: 'node',
+        accountId: 'acct',
+        cache: memoryListsCache(),
+        reconnectDelaysMs: [1_000, 2_000],
+        network,
+        drop: () => undefined,
+        open: async () => {
+          const session = new StubSession()
+          sessions.push(session)
+          return session
+        },
+      })
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      const first = sessions[0] as StubSession & { endCode(): string | undefined }
+      first.endCode = () => 'quota_exceeded'
+      first.close('ended', 'Relay closed the connection (quota_exceeded).')
+      network.fire()
+      store.subscribe(vi.fn())
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(sessions).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(sessions).toHaveLength(2)
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reports a failed connection and tries again on request', async () => {
     let fail = true
     const drop = vi.fn()

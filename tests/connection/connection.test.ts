@@ -988,6 +988,52 @@ describe('real connection on the same Wi-Fi without the internet', () => {
     session.close()
   })
 
+  it('keeps the LAN connection it found while the relay failed, without dialling the LAN again', async () => {
+    const before = testLan()
+    const { w, storage, deps } = await enrolled(undefined, { lan: before.lan, lifecycle: noLifecycle })
+    const after = testLan()
+    const remotes: Array<ReturnType<typeof fakeComputer>> = []
+    const connection = await createMousseConnection({
+      ...deps,
+      storage,
+      lan: after.lan,
+      lifecycle: noLifecycle,
+      fetcher: async () => {
+        throw new TypeError('Network request failed')
+      },
+      openChannel: async () => {
+        throw new Error('The relay is not reachable.')
+      },
+      openLanChannel: async () => {
+        const [a, b] = streamPair()
+        const remote = fakeComputer(b, w.user, w.computer, roster(w.user, w.computer.node))
+        remotes.push(remote)
+        void remote.handshake()
+        return channelOf(a, w.computer.keys.transport.spki)
+      },
+    })
+    await connection.listComputers()
+    const phoneAgree = ((await stored(storage))[0] as { keys: { agree: string } }).keys.agree
+    // Nothing is known on this network yet: the relay fails, and the computer is seen while the phone waits for it.
+    const opening = connection.openComputer(w.computer.node)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(remotes).toHaveLength(0)
+    after.advertise(w.computer, phoneAgree)
+    const session = await opening
+    expect(session.state()).toBe('open')
+    // The session knows it is direct: like any LAN path, it asks the computer for its current LAN addresses.
+    // Taken for a relay path, it would not ask, and would later dial the LAN again and retire the path it has.
+    const asked = await Promise.race([
+      remotes[0].answer(ENDPOINTS_METHOD, { endpoints: [] }).then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000)),
+    ])
+    expect(asked).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(remotes).toHaveLength(1)
+    expect(session.state()).toBe('open')
+    session.close()
+  })
+
   it('shows a computer online that Mousse ID reports offline but this network sees', async () => {
     const lan = testLan()
     const { w, connection, storage } = await enrolled(undefined, { lan: lan.lan, lifecycle: noLifecycle })
