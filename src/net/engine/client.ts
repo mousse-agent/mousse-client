@@ -271,7 +271,7 @@ export class EngineClient {
       after: async (channel) => {
         const chunk = ENGINE_LIMITS.blobChunkBytes
         let sent = 0
-        for await (const read of bytes instanceof Uint8Array ? [bytes] : bytes.chunks()) {
+        for await (const read of ArrayBuffer.isView(bytes) ? [bytes] : bytes.chunks()) {
           if (!channel.isOpen()) return
           for (let at = 0; at < read.byteLength; at += chunk) {
             const part = read.subarray(at, at + chunk)

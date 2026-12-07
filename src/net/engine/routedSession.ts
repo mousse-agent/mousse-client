@@ -1,6 +1,6 @@
 // A `SessionLink` over an engine pairing: `RealComputerSession`'s v1 calls are sent as the routed rows desktop's
 // engine owner serves (`ENGINE_OWNER_METHODS`), and routed replies are unwrapped (and reassembled when paged).
-import { fromB64url, fromUtf8, equalBytes } from '../bytes'
+import { fromB64url, fromUtf8, equalBytes, utf8 } from '../bytes'
 import { newId } from '../canonical'
 import { sha256 } from '../crypto'
 import { NetError } from '../errors'
@@ -23,6 +23,37 @@ export const WARM_LEASE_MAX_RECORDS = 2048
 export const PAGE_CONCURRENCY = 4
 export const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
 const MAX_PAGES = 4096
+
+/** The key of a routed call that names the values sent ahead of it: `{ stagedValues: { images: 'stg_…' } }`. */
+export const ROUTED_STAGED_KEY = 'stagedValues'
+/** The largest value one send may carry, and the most values one call may name (desktop's `routed.ts`). */
+export const ROUTED_STAGE_ITEM_BYTES = 25 * 1024 * 1024
+export const ROUTED_STAGED_MAX_PER_CALL = 4
+/** The routed row version from which a call may name staged values. */
+const STAGED_SINCE = 2
+/** How many times a send is opened again after the computer lost track of its bytes. */
+const SEND_ROUNDS = 3
+const STAGE_ID = /^stg_[0-9a-f]{32}$/
+
+const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+
+/** The id of one send: the same for every attempt of the same request (`idem`), as the desktop derives it. */
+export function sendIdOf(method: string, idem: string): string {
+  return `snd_${hexOf(sha256(utf8(`${method}\n${idem}`))).slice(0, 32)}`
+}
+
+/** A staged value as the computer reads it back: the JSON text of the value, and its size and digest. */
+export function stagedValueOf(value: unknown): { bytes: Uint8Array; size: number; blob: string } {
+  const bytes = utf8(JSON.stringify(value))
+  return { bytes, size: bytes.byteLength, blob: `blb_${hexOf(sha256(bytes))}` }
+}
+
+/** A write the computer took no part of, or found damaged: opening the send again says where it stands. */
+function bytesLost(error: unknown): boolean {
+  if (!(error instanceof NetError)) return false
+  if (error.code === 'conflict') return ['stage_corrupt', 'stage_offset', 'stage_not_found'].includes(error.reason ?? '')
+  return false
+}
 
 /** Methods the engine owner serves as themselves (no routed twin). */
 const PASSTHROUGH_EXACT = new Set(['bridge.bots.open', 'bridge.bot.open', 'net.info', 'bridge.access.mine', 'bridge.dispatch'])
@@ -172,6 +203,8 @@ export class RoutedSessionLink implements SessionLink {
   /** Each opened stream's epoch, from its open reply: a snapshot read starts there. */
   private readonly epochs = new Map<string, number>()
   private readonly warmLeaseMs: number
+  /** The computer's `net.info`, read once for the routed versions a staged send needs. */
+  private info?: Promise<Record<string, unknown>>
 
   constructor(
     readonly client: EngineClient,
@@ -215,6 +248,74 @@ export class RoutedSessionLink implements SessionLink {
     const result = await this.unwrap(value, options.signal)
     if (call.method === 'routed.stream.open') this.noteEpoch(result)
     return result
+  }
+
+  /**
+   * Sends `values` ahead of a call to `method` as one send, the way desktop's routed client does: `routed.send.open`
+   * with each value's size and digest, the bytes of what the computer does not hold yet on the bulk lane
+   * (`stage.put` on `mousse.put`), then answers the ids the call names in `stagedValues`. `idem` is the call's own, so
+   * a retry of the same request finds the bytes already there.
+   */
+  async stageValues(method: string, values: Record<string, unknown>, idem: string): Promise<Record<string, string>> {
+    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    const keys = Object.keys(values)
+    if (!keys.length || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
+    await this.requireStaging(method)
+    const staged = keys.map((key) => stagedValueOf(values[key]))
+    if (staged.some((value) => value.size > ROUTED_STAGE_ITEM_BYTES))
+      throw new NetError('too_large', 'These images are larger together than one message may carry.')
+    const items = staged.map(({ size, blob }) => ({ size, blob }))
+    const send = sendIdOf(method, idem)
+    for (let round = 1; ; round++) {
+      // Each opening is a request of its own: its answer is where the send stands now.
+      const opened = obj(
+        await this.unwrap(await this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}` })),
+      )
+      const answered = Array.isArray(opened.items) ? opened.items.map(obj) : []
+      if (
+        (opened.state !== 'receiving' && opened.state !== 'complete' && opened.state !== 'accepted') ||
+        answered.length !== items.length ||
+        answered.some(
+          (item, index) =>
+            typeof item.stage !== 'string' ||
+            !STAGE_ID.test(item.stage) ||
+            !Number.isSafeInteger(item.received) ||
+            (item.received as number) < 0 ||
+            (item.received as number) > items[index]!.size,
+        )
+      )
+        throw new NetError('bad_request', 'The computer sent an unexpected answer to routed.send.open.')
+      const stages = answered.map((item) => item.stage as string)
+      try {
+        if (opened.state !== 'accepted')
+          for (const [index, value] of staged.entries()) {
+            const from = answered[index]!.received as number
+            if (from >= value.size) continue
+            const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from))
+            if (held !== value.size) throw new NetError('bad_request', 'The computer did not keep the whole image.')
+          }
+      } catch (error) {
+        if (round < SEND_ROUNDS && bytesLost(error)) continue
+        throw error
+      }
+      return Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
+    }
+  }
+
+  /** Refuses, in plain words, a computer that does not take values sent ahead of `method`. */
+  private async requireStaging(method: string): Promise<void> {
+    const reading = (this.info ??= this.client.rpc('net.info', {}).then(obj))
+    let info: Record<string, unknown>
+    try {
+      info = await reading
+    } catch (error) {
+      if (this.info === reading) this.info = undefined
+      throw error
+    }
+    const routed = obj(info.routed)
+    const version = (name: string): number => (typeof routed[name] === 'number' ? (routed[name] as number) : 0)
+    if (version('send.open') < 1 || version(method) < STAGED_SINCE)
+      throw new NetError('profile_unsupported', 'Update Mousse on this computer to send images from the phone.', { reason: 'not_supported' })
   }
 
   /** A routed reply's result: a paged one is fetched and checked, a refusal thrown. */
