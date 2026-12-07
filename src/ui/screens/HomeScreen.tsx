@@ -590,6 +590,8 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
   const bot = lists?.bots?.find((entry) => entry.id === botId)
   const headerLink = botHeaderLink(link, listsState)
   const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
+  // Activity shows live work only: close it when the link drops, so it never reopens on old data.
+  useEffect(() => { if (headerLink !== 'open') setPresenceOpen(false) }, [headerLink])
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
   const more = bot && session?.bots
     ? <IconButton label="Bot menu" onClick={() => setMenu({ open: true, view: 'menu' })}><MoreHorizontal /></IconButton>
@@ -666,7 +668,7 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
           </Suspense>
         </BotBoundary>
       )}
-      {presenceOpen && (
+      {presenceOpen && headerLink === 'open' && (
         <BotBoundary resetKey={presenceOpen}>
           <Suspense fallback={null}>
             <BotPresenceSheet
