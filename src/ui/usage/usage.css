@@ -1,0 +1,26 @@
+.usage-bars { display: flex; flex-direction: column; gap: 12px; }
+.usage-bar { display: flex; flex-direction: column; gap: 5px; }
+.usage-bar__top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13.5px; }
+.usage-bar__label { color: var(--text-primary); font-weight: 550; }
+.usage-bar__left { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.usage-bar__track { height: 6px; border-radius: 3px; background: var(--ui-line); overflow: hidden; }
+.usage-bar__fill { height: 100%; border-radius: inherit; background: var(--success); }
+.usage-bar[data-tone='tight'] .usage-bar__fill { background: var(--status-waiting, #e5a94c); }
+.usage-bar[data-tone='low'] .usage-bar__fill { background: var(--danger, #e79090); }
+.usage-bar__reset { font-size: 12px; color: var(--text-secondary); }
+.usage-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
+
+/* The home screen's Usage tab. */
+.usage-tab { display: flex; flex-direction: column; gap: 14px; padding-bottom: 96px; }
+.usage-tab__intro { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
+.usage-card { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 14px; background: var(--ui-raised); border: 1px solid var(--ui-line); }
+.usage-card__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.usage-card__head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.usage-card__tightest { font-size: 12.5px; color: var(--text-secondary); }
+.usage-reading { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ui-line); }
+.usage-reading__who { font-size: 12.5px; color: var(--text-secondary); }
+.usage-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 12px; }
+.usage-tab__title { margin: 0; font-size: 15px; font-weight: 600; }
+.usage-reading__age { color: var(--text-secondary); opacity: 0.85; }
+.usage-reading__age[data-offline] { color: var(--status-waiting, #e5a94c); opacity: 1; }
+.usage-link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; min-height: 24px; }

@@ -2,12 +2,14 @@
 // mousse/src/renderer/components/bots/BotAboutPanel.tsx: doing line, foldable Context & cache,
 // Can use with per-permission switches (#1140, #1637), Automations, Reminders with wake labels,
 // Memory row opening BotMemorySheet, quick Rename / Change look, and Pause / Resume.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   isBotsUnsupported,
   type BotContextSummary,
   type BotDetail,
   type BotMemoryItem,
+  type BotModelsRead,
+  type BotTalkUsage,
   type BotPermissionItem,
   type BotReminderItem,
   type BotRunItem,
@@ -51,6 +53,8 @@ import { Sheet } from '../components/Sheet'
 import { BotFace } from './face/BotFace'
 import { memorySplitText } from './BotMemorySheet'
 import { threadAge } from '../sidebar/model'
+import { UsageLimits } from '../usage/UsageBars'
+import { providerName } from '../usage/usage'
 
 /** "Mon 09:00" for a run's next time; today's runs show the time alone. */
 export function nextRunText(at: string, now = new Date()): string {
@@ -170,7 +174,7 @@ function cacheWords(context: BotContextSummary | undefined, now: number): CacheW
   return { text: `Idle ${shortDuration(age)}`, tone: 'quiet', line: 'The provider gives no cache lifetime.' }
 }
 
-type FoldId = 'context' | 'permissions' | 'automations' | 'reminders'
+type FoldId = 'context' | 'limits' | 'models' | 'permissions' | 'automations' | 'reminders'
 
 function Fold({ id, icon: Icon, title, summary, open, onToggle, children }: {
   id: FoldId
@@ -271,6 +275,27 @@ function ContextPanel({ context, usage, cache }: { context?: BotContextSummary; 
   )
 }
 
+/** Its models by level and today's pictures, as the computer tells a phone at Full access. */
+function ModelsPanel({ read }: { read: BotModelsRead }) {
+  if ('needsFull' in read) return <p className="bot-about__empty">Give this phone Full access on the computer to see its models.</p>
+  return (
+    <div className="bot-about-surface">
+      {read.rows.map((row) => (
+        <div key={row.level} className="bot-about-stat-row" data-testid="bot-about-model">
+          <span><strong>{row.level}</strong>{row.detail && <small>{row.detail}</small>}</span>
+          <span className="bot-about-stat">{row.model ?? 'Same model'}</span>
+        </div>
+      ))}
+      {read.images && (
+        <div className="bot-about-stat-row">
+          <span><strong>Pictures today</strong><small>{read.images.perDay} a day at most</small></span>
+          <span className="bot-about-stat">{read.images.today} of {read.images.perDay}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function BotAboutSheet({ open, bot, bots, onClose, onError, onOpenMemory, onOpenRename, onOpenLook }: {
   open: boolean
   bot: ListBot
@@ -284,6 +309,13 @@ export function BotAboutSheet({ open, bot, bots, onClose, onError, onOpenMemory,
   const [detail, setDetail] = useState<BotDetail>()
   const [memory, setMemory] = useState<BotMemoryItem[]>()
   const [memoryError, setMemoryError] = useState<string>()
+  // What a read tells belongs to the opening it was asked for: one sheet stays mounted across bots and sessions, so a
+  // read for another bot, session or earlier opening never shows.
+  const scope = useMemo(() => ({ open, botId: bot.id, bots }), [open, bot.id, bots])
+  const [modelsRead, setModels] = useState<{ scope: typeof scope; value: BotModelsRead }>()
+  const [limitsRead, setLimits] = useState<{ scope: typeof scope; value: BotTalkUsage }>()
+  const models = modelsRead?.scope === scope ? modelsRead.value : undefined
+  const limits = limitsRead?.scope === scope ? limitsRead.value : undefined
   const [busy, setBusy] = useState(false)
   const [switching, setSwitching] = useState<string>()
   const [openFolds, setOpenFolds] = useState<FoldId[]>(['permissions', 'automations', 'reminders'])
@@ -298,12 +330,22 @@ export function BotAboutSheet({ open, bot, bots, onClose, onError, onOpenMemory,
       (value) => { if (live) setDetail(value) },
       (error) => { if (live) onError(errorText(error)) },
     )
+    // A read surface only: a computer that can't say hides the fold.
+    bots.models?.(bot.id).then(
+      (value) => { if (live) setModels({ scope, value }) },
+      () => { if (live) setModels(undefined) },
+    )
+    // Its provider's limits: hidden where the computer tells none, or the bot talks on no model there.
+    bots.talkUsage?.(bot.id).then(
+      (value) => { if (live) setLimits(value && value.state !== 'no_model' ? { scope, value } : undefined) },
+      () => { if (live) setLimits(undefined) },
+    )
     bots.memory(bot.id).then(
       (value) => { if (live) { setMemory(value); setMemoryError(undefined) } },
       (error) => { if (live) setMemoryError(isBotsUnsupported(error) ? 'Update Mousse on the computer' : errorText(error)) },
     )
     return () => { live = false }
-  }, [open, bot.id, bots, onError, changeKey])
+  }, [open, bot.id, bots, onError, changeKey, scope])
 
   const toggleFold = (id: FoldId) => {
     setOpenFolds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))
@@ -396,6 +438,34 @@ export function BotAboutSheet({ open, bot, bots, onClose, onError, onOpenMemory,
             onToggle={toggleFold}
           >
             <ContextPanel context={detail?.context} usage={detail?.usage} cache={cache} />
+          </Fold>
+        )}
+
+        {limits && (
+          <Fold
+            id="limits"
+            icon={Activity}
+            title={limits.provider ? `Usage left · ${providerName(limits.provider)}` : 'Usage left'}
+            summary={limits.limits.length ? `${Math.round(Math.min(...limits.limits.map((limit) => limit.left)))}%` : undefined}
+            open={openFolds.includes('limits')}
+            onToggle={toggleFold}
+          >
+            <div className="bot-about-surface" data-testid="bot-about-limits">
+              <UsageLimits usage={limits} now={now} />
+            </div>
+          </Fold>
+        )}
+
+        {models && ('needsFull' in models || models.rows.length > 0 || models.images) && (
+          <Fold
+            id="models"
+            icon={Cpu}
+            title="Models"
+            summary={'needsFull' in models ? 'Full access' : models.rows[0]?.model}
+            open={openFolds.includes('models')}
+            onToggle={toggleFold}
+          >
+            <ModelsPanel read={models} />
           </Fold>
         )}
 

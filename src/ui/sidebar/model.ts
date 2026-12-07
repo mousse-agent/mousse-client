@@ -2,7 +2,7 @@
 // the desktop sidebar computes it (mousse/src/renderer/components/ThreadsSidebar.tsx, ChatsSidebar.tsx).
 import type { ComputerLists, ListChat, ListThread, RunState } from '../../connection/types'
 
-export const SIDEBAR_TABS = ['projects', 'threads', 'chats'] as const
+export const SIDEBAR_TABS = ['projects', 'threads', 'chats', 'usage'] as const
 export type SidebarTab = (typeof SIDEBAR_TABS)[number]
 
 /** Rows a project shows before "Show more", as on the desktop. */
