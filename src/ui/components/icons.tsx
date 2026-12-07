@@ -102,6 +102,7 @@ import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
+import WifiDisconnected02Icon from '@hugeicons/core-free-icons/WifiDisconnected02Icon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
 import ViewOffSlashIcon from '@hugeicons/core-free-icons/ViewOffSlashIcon'
 
@@ -234,6 +235,7 @@ export const FolderSearch = /* @__PURE__ */ createIcon('FolderSearch', FolderSea
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
+export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiDisconnected02Icon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
 export const Terminal = /* @__PURE__ */ createIcon('Terminal', ComputerTerminal01Icon)
 export const Share = /* @__PURE__ */ createIcon('Share', Share08Icon)
