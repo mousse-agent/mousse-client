@@ -601,11 +601,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-notice > span { flex: 1; min-width: 0; }
 .bot-notice > button { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: inherit; }
 
-/* Pill composer. */
-.bot-chat .m-composer { padding: 5px 5px 5px 18px; border-radius: 24px; background-size: 40% 1px, 100% 100%; }
-.bot-chat .m-composer__row { align-items: flex-end; }
-.bot-chat .m-composer__input { min-height: 34px; padding: 6px 0; font-size: var(--bot-text); line-height: 22px; }
-.bot-chat .m-composer__action { border-radius: 50%; width: 38px; height: 38px; }
+/* The composer is the thread's one row (app.css, m-composer--inline), as the phone app's bot chat; only the text size is the chat's. */
+.bot-chat .m-composer__input { font-size: var(--bot-text); }
 
 /* Error line (#1630). */
 .bot-error { display: flex; align-items: center; gap: 10px; margin-top: 10px; max-width: 520px; padding: 10px 12px 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--error, #e79090) 12%, transparent); color: var(--error, #e79090); font-size: 13px; line-height: 1.4; }

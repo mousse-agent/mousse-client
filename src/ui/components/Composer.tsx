@@ -102,8 +102,8 @@ export interface ComposerProps {
   /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
   onDraftLength?(length: number): void
   /**
-   * One row, as the phone app's thread composer: the field with emoji, attach and the microphone, and send beside it.
-   * The thread's title bar holds the model button, so `controls.model` is left out.
+   * One row, as the phone app's composer (a thread's and a bot chat's): the field with emoji, attach and the microphone,
+   * and send beside it. A thread's title bar holds the model button, so `controls.model` is left out.
    */
   oneRow?: boolean
 }
@@ -714,8 +714,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 <EmojiButton disabled={disabled} onOpen={openEmoji} />
                 {input}
                 {modeButton}
-                {controls && (
-                  <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                {(controls || fileOptions) && (
+                  <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={fileOptions ? 'Attach files' : 'Attach images'} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={20} />
                   </button>
                 )}

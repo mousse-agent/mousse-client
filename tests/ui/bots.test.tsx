@@ -293,7 +293,11 @@ describe('bots on the phone', () => {
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:thumb'), revokeObjectURL: vi.fn() })
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const input = await screen.findByPlaceholderText('Message Juno')
-    expect(screen.getByRole('button', { name: 'Voice input' })).toBeInTheDocument()
+    // One row, as the phone app's: emoji, attach and the microphone in the field, send beside it.
+    const form = input.closest('form')!
+    expect(form).toHaveClass('m-composer--inline')
+    const field = form.querySelector('.m-composer__field')!
+    for (const name of ['Emoji', 'Attach files', 'Voice input']) expect(within(field as HTMLElement).getByRole('button', { name })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
     // A bot takes documents too: Files beside Camera and Photos.
     const sheet = await screen.findByRole('dialog', { name: 'Attach' })
