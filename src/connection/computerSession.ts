@@ -580,7 +580,7 @@ export class RealComputerSession implements ComputerSession {
     this.leaf = options.leaf
     this.cache = options.threadCache
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
-    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache)
+    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache, (stream) => this.leaf.snapshot(stream))
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)
     const decide = (error?: Error) => {

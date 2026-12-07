@@ -1,7 +1,7 @@
 // The home screen's footer: the Projects / Threads / Chats tab pill and, beside it, a round button that
 // makes what the open tab lists (a project, a thread, a bot). Both float over the list at the bottom.
 import { useRef, type KeyboardEvent } from 'react'
-import { FolderKanban, ListTree, MessagesSquare, type IconComponent } from '../components/icons'
+import { CircleGauge, FolderKanban, ListTree, MessagesSquare, type IconComponent } from '../components/icons'
 import { SIDEBAR_TABS, type SidebarTab } from './model'
 import './homeDock.css'
 
@@ -9,6 +9,7 @@ export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent }
   projects: { label: 'Projects', icon: FolderKanban },
   threads: { label: 'Threads', icon: ListTree },
   chats: { label: 'Chats', icon: MessagesSquare },
+  usage: { label: 'Usage', icon: CircleGauge },
 }
 
 /** The desktop's segmented tab pill: icon-only tabs, the active one raised with its label. */

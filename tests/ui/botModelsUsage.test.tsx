@@ -1,0 +1,324 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { BotUsageRefusedError, parseModels, parseTalkUsage, SessionBots, talkUsageOf, type BotModelsRead, type BotTalkUsage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { NetError } from '../../src/net/errors'
+import type { StreamRecord } from '../../src/net/session'
+import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
+import { FakeBots } from '../../src/ui/dev/fakeBots'
+import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
+import { usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
+import { snapshotBodies } from '../connection/helpers'
+
+afterEach(() => {
+  cleanup()
+  forgetUsage()
+  vi.useRealTimers()
+})
+
+const bot = (overrides: Partial<ListBot> = {}): ListBot => ({
+  id: 'bot-1', name: 'Pip', description: '', look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', ...overrides,
+})
+
+const recordsOf = (subject: string, value: unknown) =>
+  snapshotBodies(subject, value).map(({ type, body }) => ({ envelope: { type, body } }) as unknown as StreamRecord)
+
+const refusal = (reason: string) => new NetError('forbidden', 'refused', { reason })
+
+describe('bots.model.get', () => {
+  const providers = [{ id: 'claude', instanceId: 'cc', label: 'Claude', models: [{ id: 'claude-opus', label: 'Opus 5.5' }, { id: 'claude-haiku', label: 'Haiku 5.5' }] }]
+
+  it('names picked rows by the picker label, its entry and effort; an unpicked row says the row it runs on', () => {
+    const read = parseModels({
+      model: 'claude-opus',
+      providers,
+      slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, light: { instanceId: 'cc', model: 'claude-haiku' }, medium: null, hard: null },
+      images: { today: 2.4, perDay: 20, perTurn: 4 },
+    })
+    expect(read).toEqual({
+      rows: [
+        { level: 'Talk', model: 'Opus 5.5', detail: 'Claude · high' },
+        { level: 'Light work', model: 'Haiku 5.5', detail: 'Claude' },
+        // Unpicked rows borrow the first picked row in Medium, Talk, Light, Hard order (desktop pickSourceOf).
+        { level: 'Medium work', model: 'Opus 5.5', detail: 'Same as Talk' },
+        { level: 'Hard work', model: 'Opus 5.5', detail: 'Same as Talk' },
+      ],
+      images: { today: 2, perDay: 20 },
+    })
+  })
+
+  it('reads an unconfigured bot by its models by name, and says Mousse chooses where nothing is picked', () => {
+    expect(parseModels({ model: 'opus', slots: { talk: null, light: null, medium: null, hard: null }, named: { talk: 'opus' }, providers })).toEqual({
+      rows: [
+        { level: 'Talk', model: 'opus', detail: 'Chosen before picks' },
+        { level: 'Light work', detail: 'Mousse chooses' },
+        { level: 'Medium work', detail: 'Mousse chooses' },
+        { level: 'Hard work', detail: 'Mousse chooses' },
+      ],
+    })
+  })
+
+  it('reads an older computer’s single model and refuses what is not an answer', () => {
+    expect(parseModels({ model: 'opus', models: [] })).toEqual({ rows: [{ level: 'Talk', model: 'opus' }] })
+    expect(parseModels('nope')).toBeUndefined()
+  })
+
+  it('says Full access is needed only for bots_full_needed; any other refusal fails', async () => {
+    const refuse = (reason: string) => new SessionBots(async () => { throw refusal(reason) })
+    await expect(refuse('bots_full_needed').models('b')).resolves.toEqual({ needsFull: true })
+    await expect(refuse('bots_off').models('b')).rejects.toBeInstanceOf(Error)
+    const rpc = vi.fn(async () => ({ slots: { talk: { instanceId: 'x', model: 'm' } } }))
+    await expect(new SessionBots(rpc).models('b')).resolves.toEqual({ rows: [{ level: 'Talk', model: 'm' }] })
+    expect(rpc).toHaveBeenCalledWith('bots.model.get', { botId: 'b' })
+  })
+})
+
+describe('talk.usage', () => {
+  const at = (text: string) => Date.parse(text)
+
+  it('reads limits, moves a pooled limit along its steps and drops odd rows', () => {
+    const usage = parseTalkUsage({
+      state: 'shown', provider: 'claude', readAt: '2026-12-01T11:58:00Z', budgetLeft: 140,
+      limits: [
+        { label: '5-hour', left: 72.4, resetsAt: '2026-12-01T15:40:00Z' },
+        { label: 'Weekly', left: 10, steps: [{ at: '2026-12-01T11:00:00Z', left: 40, resetsAt: '2026-12-08T00:00:00Z' }, { at: '2026-12-02T09:00:00Z', left: 80 }] },
+        { label: 'Broken', left: 'lots' },
+        { left: 5 },
+      ],
+    }, at('2026-12-01T12:00:00Z'))
+    expect(usage).toEqual({
+      state: 'shown', provider: 'claude', readAt: at('2026-12-01T11:58:00Z'), budgetLeft: 100,
+      limits: [{ label: '5-hour', left: 72.4, resetsAt: at('2026-12-01T15:40:00Z') }, { label: 'Weekly', left: 40, resetsAt: at('2026-12-02T09:00:00Z') }],
+    })
+    expect(parseTalkUsage({ state: 'mystery' })).toBeUndefined()
+  })
+
+  it('opens the bot chat stream, reads its snapshot once and never subscribes', async () => {
+    const subject = 'mousse:bot:b1'
+    const snapshotValue = { kind: 'mousse.bot', version: 1, bot: { id: 'b1', talk: { usage: { state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] }, rows: 'r1' } }, page: { messages: [] } }
+    const records = snapshotBodies(subject, snapshotValue).map(({ type, body }) => ({ envelope: { type, body } }) as unknown as StreamRecord)
+    const rpc = vi.fn(async () => ({ descriptor: { id: 'stream-1' }, subject, head: { epoch: 1, seq: 4 } }))
+    const snapshot = vi.fn(async () => ({ records, target: { epoch: 1, seq: 4 } }))
+    await expect(new SessionBots(rpc, undefined, snapshot as never).talkUsage('b1')).resolves.toEqual({ state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] })
+    expect(rpc).toHaveBeenCalledWith('bridge.bot.open', { botId: 'b1' })
+    expect(snapshot).toHaveBeenCalledWith('stream-1')
+  })
+
+  it('throws a refusal when the computer refuses the bot, and tells nothing when it sends no usage', async () => {
+    const snapshot = vi.fn()
+    await expect(new SessionBots(async () => { throw refusal('bots_off') }, undefined, snapshot).talkUsage('b')).rejects.toBeInstanceOf(BotUsageRefusedError)
+    await expect(new SessionBots(async () => { throw new NetError('stream_unknown', 'gone') }, undefined, snapshot).talkUsage('b')).rejects.toBeInstanceOf(BotUsageRefusedError)
+    await expect(new SessionBots(async () => { throw new NetError('not_found', 'old') }, undefined, snapshot).talkUsage('b')).resolves.toBeUndefined()
+    expect(snapshot).not.toHaveBeenCalled()
+    const records = recordsOf('mousse:bot:b', { kind: 'mousse.bot', bot: { id: 'b' } })
+    await expect(new SessionBots(async () => ({ descriptor: { id: 's' }, subject: 'mousse:bot:b' }), undefined, async () => ({ records, target: { epoch: 1, seq: 1 } })).talkUsage('b')).resolves.toBeUndefined()
+    // A session without stream reads asks nothing.
+    const rpc = vi.fn()
+    await expect(new SessionBots(rpc).talkUsage('b')).resolves.toBeUndefined()
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('brings the snapshot up to date with the bot’s bots.changed events after it', () => {
+    const subject = 'mousse:bot:b1'
+    const event = (type: string, data: unknown) => ({ envelope: { type: 'thread.event', body: { threadId: subject, type, data } } })
+    const records = [
+      event('bots.changed', { botId: 'b1', bot: { talk: { usage: { state: 'shown', provider: 'old', limits: [] } } } }),
+      ...recordsOf(subject, { kind: 'mousse.bot', bot: { id: 'b1', talk: { usage: { state: 'reading' } } } }),
+      event('bots.changed', { botId: 'b1', bot: { id: 'b1', talk: { usage: { state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] } } } }),
+      event('bots.changed', { botId: 'other', bot: { talk: { usage: { state: 'read_failed' } } } }),
+      event('bots.message', { botId: 'b1', message: {} }),
+    ]
+    expect(talkUsageOf(records, subject, 'b1')).toEqual({ state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] })
+    // An event before any complete snapshot tells nothing.
+    expect(talkUsageOf(records.slice(0, 1), subject, 'b1')).toBeUndefined()
+  })
+
+  it('reads a usage still being read again, a bounded number of times', async () => {
+    const subject = 'mousse:bot:b1'
+    const pending = recordsOf(subject, { kind: 'mousse.bot', bot: { id: 'b1', talk: { usage: { state: 'reading' } } } })
+    const done = recordsOf(subject, { kind: 'mousse.bot', bot: { id: 'b1', talk: { usage: { state: 'shown', provider: 'codex', limits: [] } } } })
+    const rpc = async () => ({ descriptor: { id: 's' }, subject })
+    const answers = [pending, pending, done]
+    const snapshot = vi.fn(async () => ({ records: answers.shift()!, target: { epoch: 1, seq: 1 } }))
+    const bots = new SessionBots(rpc, undefined, snapshot as never)
+    bots.usageRetryMs = [1, 1]
+    await expect(bots.talkUsage('b1')).resolves.toMatchObject({ state: 'shown', provider: 'codex' })
+    expect(snapshot).toHaveBeenCalledTimes(3)
+    const stuck = new SessionBots(rpc, undefined, (async () => ({ records: pending, target: { epoch: 1, seq: 1 } })) as never)
+    stuck.usageRetryMs = [1, 1]
+    await expect(stuck.talkUsage('b1')).resolves.toEqual({ state: 'reading', limits: [] })
+  })
+})
+
+describe('usage across computers', () => {
+  const usage = (provider: string, lefts: number[], readAt = 0): BotTalkUsage => ({ state: 'shown', provider, readAt, limits: lefts.map((left, index) => ({ label: `L${index}`, left })) })
+  const reading = (nodeId: string, value: BotTalkUsage, bot = 'Pip'): UsageReading => ({ nodeId, computer: nodeId.toUpperCase(), bot, usage: value, fetchedAt: 0 })
+  const botsOf = (count: number, from = 0) => Array.from({ length: count }, (_, index) => ({ id: `b${index + from}`, name: `Bot ${index + from}` }))
+  const computer = (nodeId: string, api: ComputerBots | undefined, bots: Array<{ id: string; name: string }>, key = 's1'): UsageComputer =>
+    ({ nodeId, name: nodeId.toUpperCase(), bots, ...(api ? { session: { key, api } } : {}) })
+
+  it('groups by provider, keeps one newest reading per computer and sorts tightest first', () => {
+    const view = usageView([
+      reading('a', usage('claude', [70, 50], 1)),
+      reading('a', usage('claude', [60, 40], 2), 'Juno'),
+      reading('b', usage('claude', [90], 5)),
+      reading('a', usage('codex', [12])),
+      reading('c', { state: 'no_model', limits: [] }),
+      reading('d', { state: 'reading', limits: [] }),
+    ], new Map([['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D']]), 9)
+    expect(view.providers.map((provider) => [provider.name, provider.tightest?.left, provider.readings.map((r) => `${r.nodeId}:${r.bot}`)])).toEqual([
+      ['Codex', 12, ['a:Pip']],
+      ['Claude', 40, ['b:Pip', 'a:Juno']],
+    ])
+    expect(view.silent).toEqual(['C'])
+    expect(view.pending).toEqual(['D'])
+  })
+
+  it('reads a stable set of at most six bots per computer and skips one that fails or never answers', async () => {
+    const talkUsage = vi.fn(async (id: string) => {
+      if (id === 'b1') throw new Error('offline')
+      if (id === 'b2') return new Promise<BotTalkUsage>(() => undefined)
+      return usage('claude', [Number(id.slice(1))])
+    })
+    const api = { talkUsage } as unknown as ComputerBots
+    const store = new UsageStore(20)
+    const view = await store.read([computer('a', api, botsOf(9))], { now: () => 1 })
+    expect(talkUsage).toHaveBeenCalledTimes(USAGE_BOTS_PER_COMPUTER)
+    expect(view.providers[0]!.readings).toHaveLength(1)
+    expect(view.providers[0]!.tightest?.left).toBe(0)
+    // The list's order changes and new bots appear: the same six are read, not others.
+    talkUsage.mockClear()
+    await store.read([computer('a', api, [...botsOf(3, 9), ...botsOf(9)].reverse())], { force: true, now: () => 2 })
+    expect(talkUsage.mock.calls.map(([id]) => id).sort()).toEqual(['b0', 'b1', 'b2', 'b3', 'b4', 'b5'])
+  })
+
+  it('does not read a fresh reading again unless Refresh asks, or the session changed', async () => {
+    const talkUsage = vi.fn(async () => usage('claude', [50]))
+    const api = { talkUsage } as unknown as ComputerBots
+    const store = new UsageStore(20)
+    let now = 1_000
+    await store.read([computer('a', api, botsOf(2))], { now: () => now })
+    now += USAGE_FRESH_MS / 2
+    await store.read([computer('a', api, botsOf(2))], { now: () => now })
+    expect(talkUsage).toHaveBeenCalledTimes(2)
+    await store.read([computer('a', api, botsOf(2), 's2')], { now: () => now })
+    expect(talkUsage).toHaveBeenCalledTimes(4)
+    await store.read([computer('a', api, botsOf(2), 's2')], { force: true, now: () => now })
+    expect(talkUsage).toHaveBeenCalledTimes(6)
+    now += USAGE_FRESH_MS
+    await store.read([computer('a', api, botsOf(2), 's2')], { now: () => now })
+    expect(talkUsage).toHaveBeenCalledTimes(8)
+  })
+
+  it('keeps an offline computer’s readings with their age; drops them on removal, stopped sharing or a refusal', async () => {
+    const api = { talkUsage: async () => usage('claude', [50]) } as unknown as ComputerBots
+    const store = new UsageStore(20)
+    await store.read([computer('a', api, botsOf(1)), computer('b', api, botsOf(1)), computer('c', api, botsOf(1))], { now: () => 5 })
+    // A goes offline, B is removed, C stops sharing its bots.
+    const view = await store.read([computer('a', undefined, []), computer('c', api, [])], { now: () => 9 })
+    expect(view.providers[0]!.readings.map((r) => [r.nodeId, r.offline, r.fetchedAt])).toEqual([['a', true, 5]])
+    expect(view.silent).toEqual(['C'])
+    // B comes back: nothing of its old readings is left.
+    const back = await store.read([computer('a', undefined, []), computer('b', undefined, [])], { now: () => 10 })
+    expect(back.providers[0]!.readings.map((r) => r.nodeId)).toEqual(['a'])
+    // A reconnects and refuses its bot: its reading goes.
+    const refused = { talkUsage: async () => { throw new BotUsageRefusedError('b0') } } as unknown as ComputerBots
+    const lost = await store.read([computer('a', refused, botsOf(1), 's9')], { now: () => 11 })
+    expect(lost.providers).toEqual([])
+  })
+
+  it('shows each provider with spoken percentages, the age of each reading and the computers that told nothing', async () => {
+    const fake = new FakeBots(() => undefined)
+    const computers = [
+      computer('studio', fake, fake.list().map((entry) => ({ id: entry.id, name: entry.name }))),
+      computer('old', {} as ComputerBots, [{ id: 'x', name: 'X' }]),
+    ].map((row) => (row.nodeId === 'studio' ? { ...row, name: 'Studio Mac' } : { ...row, name: 'Old PC' }))
+    render(<UsageTab account="acc-1" computers={computers} refresh={0} />)
+    const chatgpt = await screen.findByRole('article', { name: 'ChatGPT' })
+    const claude = screen.getByRole('article', { name: 'Claude' })
+    // Tightest provider first.
+    expect(chatgpt.compareDocumentPosition(claude) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const meter = within(chatgpt).getByRole('meter', { name: '5-hour' })
+    expect(meter).toHaveAttribute('aria-valuenow', '18')
+    expect(meter.getAttribute('aria-valuetext')).toMatch(/^5-hour: 18 percent left, resets in 1 h 30 min$/)
+    expect(within(claude).getByText(/Studio Mac · via Juno/)).toHaveTextContent('Studio Mac · via Juno · read just now')
+    expect(screen.getByText(/Nothing from Old PC/)).toBeInTheDocument()
+    // The panel takes keyboard focus.
+    expect(screen.getByRole('region', { name: 'Usage left' })).toHaveAttribute('tabindex', '0')
+  })
+
+  it('keeps a newer reading over an older one with limits; on a tie, prefers limits', () => {
+    const view = usageView([
+      reading('a', usage('claude', [5], 100)),
+      reading('a', { state: 'shown', provider: 'claude', readAt: 200, limits: [] }, 'Juno'),
+      reading('b', { state: 'shown', provider: 'claude', readAt: 50, limits: [] }),
+      reading('b', usage('claude', [9], 50), 'Juno'),
+    ], new Map([['a', 'A'], ['b', 'B']]), 300)
+    expect(view.providers[0]!.readings.map((r) => `${r.nodeId}:${r.bot}`)).toEqual(['a:Juno', 'b:Juno'])
+  })
+
+  it('never shows one account’s readings to another account', async () => {
+    const fake = new FakeBots(() => undefined)
+    const studio = computer('studio', fake, fake.list().map((entry) => ({ id: entry.id, name: entry.name })))
+    const { rerender } = render(<UsageTab account="acc-1" computers={[studio]} refresh={0} />)
+    await screen.findByRole('article', { name: 'Claude' })
+    rerender(<UsageTab account="acc-2" computers={[computer('studio', undefined, [])]} refresh={0} />)
+    await vi.waitFor(() => expect(screen.queryByRole('article', { name: 'Claude' })).toBeNull())
+  })
+
+  it('says which computers are still reading, with a way to check again', async () => {
+    const api = { talkUsage: async () => ({ state: 'reading', limits: [] }) } as unknown as ComputerBots
+    const onRefresh = vi.fn()
+    render(<UsageTab account="acc-1" computers={[computer('a', api, botsOf(1))]} refresh={0} onRefresh={onRefresh} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    expect(screen.getByText(/Still reading on A/)).toBeInTheDocument()
+    expect(onRefresh).toHaveBeenCalled()
+  })
+})
+
+
+describe('About → Models and Usage left', () => {
+  const sheet = (bots: ComputerBots, id: string) =>
+    render(<BotAboutSheet open bot={bot({ id })} bots={bots} onClose={vi.fn()} onError={vi.fn()} />)
+
+  it('lists the models by level and today’s pictures, and the provider’s limits', async () => {
+    sheet(new FakeBots(() => undefined), 'bot-release')
+    fireEvent.click(await screen.findByRole('button', { name: /^Models/ }))
+    expect(screen.getAllByTestId('bot-about-model').map((row) => row.textContent)).toEqual([
+      'TalkClaude · highOpus 5.5',
+      'Light workClaudeHaiku 5.5',
+      'Medium workSame as TalkOpus 5.5',
+      'Hard workClaude · maxOpus 5.5',
+    ])
+    expect(screen.getByText('3 of 20')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Usage left · Claude/ }))
+    expect(within(screen.getByTestId('bot-about-limits')).getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuenow', '41')
+  })
+
+  it('says Full access is needed below Full, and hides the folds where the computer can’t say', async () => {
+    const { unmount } = sheet(new FakeBots(() => undefined), 'bot-inbox')
+    fireEvent.click(await screen.findByRole('button', { name: /^Models/ }))
+    expect(screen.getByText(/Full access on the computer/)).toBeInTheDocument()
+    unmount()
+    sheet(Object.assign(new FakeBots(() => undefined), { models: undefined, talkUsage: undefined }), 'bot-release')
+    await screen.findByRole('button', { name: /Can use/ })
+    expect(screen.queryByRole('button', { name: /^Models/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Usage left/ })).not.toBeInTheDocument()
+  })
+
+  it('never shows one bot’s models or limits for another bot while its read is pending', async () => {
+    const fake = new FakeBots(() => undefined)
+    let releaseModels!: (value: BotModelsRead) => void
+    const bots = Object.assign(fake, {
+      models: vi.fn(async (id: string) => (id === 'bot-release' ? FakeBots.prototype.models.call(fake, id) : new Promise<BotModelsRead>((resolve) => { releaseModels = resolve }))),
+      talkUsage: vi.fn(async (id: string) => (id === 'bot-release' ? FakeBots.prototype.talkUsage.call(fake, id) : new Promise<undefined>(() => undefined))),
+    })
+    const view = render(<BotAboutSheet open bot={bot({ id: 'bot-release' })} bots={bots} onClose={vi.fn()} onError={vi.fn()} />)
+    await screen.findByRole('button', { name: /^Models/ })
+    await screen.findByRole('button', { name: /^Usage left/ })
+    view.rerender(<BotAboutSheet open bot={bot({ id: 'bot-inbox', name: 'Pip' })} bots={bots} onClose={vi.fn()} onError={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /^Models/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Usage left/ })).not.toBeInTheDocument()
+    await act(async () => releaseModels({ needsFull: true }))
+    expect(screen.getByRole('button', { name: /^Models/ })).toHaveTextContent('Full access')
+  })
+})

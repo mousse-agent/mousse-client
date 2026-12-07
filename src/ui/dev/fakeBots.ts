@@ -13,6 +13,8 @@ import type {
   BotLook,
   BotOutgoingFile,
   BotMemoryItem,
+  BotModelsRead,
+  BotTalkUsage,
   BotPermissionItem,
   BotReminderItem,
   BotRunItem,
@@ -20,6 +22,7 @@ import type {
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
+import { parseModels, parseTalkUsage } from '../../connection/bots'
 
 /** A message's reply quotes (each a paragraph in double quotes, as the desktop and the phone send them) and its other words. */
 export function demoQuotesOf(text: string): { quotes: string[]; words: string } {
@@ -381,4 +384,41 @@ export class FakeBots implements ComputerBots {
     this.changed()
     return { ...entry.bot }
   }
+
+  /** Pip's computer lets this phone use bots, not set them up: `bots.model.get` is refused as the desktop does. */
+  async models(botId: string): Promise<BotModelsRead> {
+    this.find(botId)
+    if (botId === 'bot-inbox') return { needsFull: true }
+    return parseModels(DEMO_MODEL_ANSWER)!
+  }
+
+  /** The `talk.usage` each bot's chat stream snapshot carries (desktop `BotTalkUsage`), parsed as the session reads it. */
+  async talkUsage(botId: string): Promise<BotTalkUsage | undefined> {
+    this.find(botId)
+    return parseTalkUsage(DEMO_TALK_USAGE[botId])
+  }
+}
+
+/** A `bots.model.get` answer as the desktop sends it (BotChatService.modelGet, trimmed to what the phone reads). */
+const DEMO_MODEL_ANSWER = {
+  model: 'claude-opus-5-5',
+  slots: {
+    talk: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'high' },
+    light: { instanceId: 'claude-cli', model: 'claude-haiku-5-5' },
+    medium: null,
+    hard: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'max' },
+  },
+  images: { today: 3, perDay: 20, perTurn: 4 },
+  custom: [],
+  models: [],
+  providers: [{ id: 'claude', instanceId: 'claude-cli', label: 'Claude', models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' }] }],
+  computers: [],
+}
+
+const hoursFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString()
+
+/** Each bot's `talk.usage`, as its chat stream's row carries it. */
+const DEMO_TALK_USAGE: Record<string, unknown> = {
+  'bot-inbox': { state: 'shown', provider: 'openai-codex', readAt: minutesAgo(3), limits: [{ label: '5-hour', left: 18, resetsAt: hoursFromNow(1.5) }, { label: 'Weekly', left: 64, resetsAt: hoursFromNow(80) }] },
+  'bot-release': { state: 'shown', provider: 'claude-subscription', readAt: minutesAgo(1), limits: [{ label: '5-hour', left: 72.4, resetsAt: hoursFromNow(3.3) }, { label: 'Weekly', left: 41, resetsAt: hoursFromNow(52) }] },
 }
