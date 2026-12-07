@@ -259,6 +259,10 @@ export interface ChatItem {
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
   steered?: boolean
+  /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
+  notice?: import('./mousseNotices').ChatNotice
+  /** Another thread's agent (or a bot) sent this message: its words only, under who sent it. */
+  agent?: import('./mousseNotices').ChatAgentOrigin
 }
 
 /**

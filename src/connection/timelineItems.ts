@@ -2,6 +2,7 @@
 // renderer adapter does (mousse/src/renderer/chat/adapters/mousseToUI.ts): tool names are
 // normalized, composer markers are lifted out of user text, consecutive thoughts merge and
 // repeated assistant text folds. Everything here reads untrusted JSON from the computer.
+import { agentMessageWords, agentOriginOf, noticeOf, parseAgentMessage } from './mousseNotices'
 import { publishedAppletParts, streamingAppletParts } from './applets'
 import type {
   ChatImage,
@@ -382,9 +383,18 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const turnEnd = message.role === 'system' ? turnEndOf(message) : undefined
   if (turnEnd) return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done', turnEnd }
 
+  // Mousse's notices to the agent show as rows drawn from what they carry (mousse/src/renderer/chat/adapters/mousseToUI.ts).
+  const notice = message.role === 'user' ? noticeOf(message) : undefined
+  if (notice === 'answers') return undefined
+  if (notice || (message.role === 'user' && /^\s*<mousse_notice(?![\w-])/i.test(message.content)))
+    return { ...base, role: 'user', kind: 'message', text: message.content, status: 'done', ...(notice ? { notice } : {}), ...(message.steered === true ? { steered: true } : {}) }
+
   // Plain user / assistant / system text.
   if (message.role === 'assistant' && streaming && !message.content.trim() && !error) return undefined
-  let text = message.content
+  // Another thread's agent's message: its words, without the header and closing line Mousse wrote for the model.
+  const legacyAgent = message.role === 'user' && !isObject(message.origin) ? parseAgentMessage(message.content) : undefined
+  const agent = message.role === 'user' ? (agentOriginOf(message.origin) ?? legacyAgent?.origin) : undefined
+  let text = legacyAgent ? legacyAgent.words : agent ? agentMessageWords(message.content, message.origin) : message.content
   let files: string[] = []
   let references: ChatReference[] = []
   const images = imagesOf(message.images)
@@ -418,6 +428,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     ...(meta ? { meta } : {}),
     ...(parts ? { parts } : {}),
     ...(message.role === 'user' && message.steered === true ? { steered: true } : {}),
+    ...(agent ? { agent } : {}),
   }
 }
 

@@ -1,0 +1,57 @@
+/* Mousse's notices in a thread (timeline/NoticeMessage.tsx): quiet rows at the left, not a bubble of yours. Each row is
+   a 48 tall tap target that opens in place on what the notice quoted. */
+.m-notice { display: flex; flex-direction: column; align-items: stretch; gap: 0; margin: 0 -8px; }
+.m-notice__steer { align-self: flex-start; display: inline-flex; margin: 0 8px; color: var(--text-secondary); }
+.m-notice__item { display: flex; flex-direction: column; min-width: 0; }
+.m-notice__row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 4px 8px;
+  border: 0; border-radius: 12px; background: none; color: var(--text-secondary);
+  font: inherit; font-size: 14px; line-height: 20px; text-align: left; -webkit-tap-highlight-color: transparent;
+}
+.m-notice__row:active:not(:disabled) { background: var(--ui-pressed); }
+.m-notice__row:focus-visible { outline: none; background: var(--ui-hover); }
+.m-notice__row:disabled { cursor: default; color: var(--text-secondary); opacity: 1; }
+.m-notice__icon { flex: none; display: inline-flex; color: var(--text-secondary); }
+.m-notice__icon[data-tone='failed'] { color: var(--danger); }
+.m-notice__icon[data-tone='asking'] { color: var(--warning); }
+.m-notice__name { min-width: 0; overflow: hidden; color: var(--text-primary); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.m-notice__detail { flex: none; max-width: 50%; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.m-notice__chevron { flex: none; margin-left: auto; color: var(--text-secondary); transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1); }
+.m-notice__item[data-open] .m-notice__chevron { transform: rotate(180deg); }
+
+/* The open row: the quoted words under a rule, set apart from the agent's reply. */
+.m-notice__body { display: flex; flex-direction: column; gap: 8px; margin: 0 8px 8px 32px; min-width: 0; }
+.m-notice__content { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.m-notice__content--folded {
+  max-height: 320px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5rem), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5rem), transparent);
+}
+.m-notice__quote { margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--ui-line-strong); min-width: 0; }
+.m-notice__quote[data-relayed] { border-left-color: var(--accent); }
+.m-notice__from { margin-bottom: 4px; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 16px; }
+.m-notice__words { min-width: 0; color: var(--text-primary); font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.m-notice__words > :first-child { margin-top: 0; }
+.m-notice__words > :last-child { margin-bottom: 0; }
+.m-notice__output {
+  margin: 0; padding: 8px 12px; max-width: 100%; overflow-x: auto; border-radius: 8px; background: var(--ui-hover);
+  color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre;
+}
+.m-notice__more {
+  align-self: flex-start; min-height: 48px; padding: 0 8px; border: 0; background: none;
+  color: var(--text-secondary); font: inherit; font-size: 13px; -webkit-tap-highlight-color: transparent;
+}
+.m-notice__more:active { color: var(--text-primary); }
+.m-notice__open { display: flex; min-width: 0; }
+.m-notice__open .m-link-chip { min-height: 32px; padding: 4px 12px 4px 8px; font-size: 14px; }
+
+/* A message another thread's agent sent: a quieter bubble than yours, its sender on top. */
+.m-tl-user__bubble.m-tl-user__bubble--agent { background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-soft, transparent)); }
+.m-agent-sender { display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 4px; color: var(--text-secondary); font-size: 13px; line-height: 18px; white-space: normal; }
+.m-agent-sender__mark { flex: none; display: inline-flex; }
+.m-agent-sender__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-agent-sender .m-link-chip { min-width: 0; font-size: 13px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .m-notice__chevron { transition: none; }
+}
