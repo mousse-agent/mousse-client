@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
-import { LISTS_THREAD_ID, parseLists } from '../../src/connection/lists'
+import { LISTS_THREAD_ID, ListsWatch, parseLists } from '../../src/connection/lists'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isUnreachable, unreachable } from '../../src/connection/types'
@@ -110,6 +110,43 @@ describe('lists from the desktop', () => {
     await until(() => seen.length === 1)
     expect(states.at(-1)).toBe('polling')
     expect(seen[0]).toMatchObject({ chats: [], status: {}, threads: [{ id: 't1', title: 'Old' }] })
+    leaf.close()
+  })
+
+  it('asks for the lists stream again while polling, and follows it with its bots once the computer opens it', async () => {
+    const { remote, leaf } = await setup()
+    let clock = 0
+    const watch = new ListsWatch(leaf, 5, 1_000, () => clock)
+    const seen: ComputerLists[] = []
+    const states: string[] = []
+    watch.add({ lists: (lists) => seen.push(lists), state: (state) => states.push(state) })
+    watch.start()
+    const refused = await remote.next('rpc.request')
+    expect(refused).toMatchObject({ method: 'bridge.lists.open' })
+    await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
+    await remote.answer('projects.list', { projects: [] })
+    await remote.answer('threads.list', { threads: [] })
+    await until(() => seen.length === 1)
+    expect(states.at(-1)).toBe('polling')
+    expect(seen[0].bots).toEqual([])
+
+    // Before the retry is due the next tick only polls.
+    await remote.answer('projects.list', { projects: [] })
+    await remote.answer('threads.list', { threads: [] })
+    await until(() => seen.length === 2)
+
+    // Once it is due, the stream is asked for again; now the computer opens it, bots and all.
+    clock = 1_000
+    const open = await remote.next('rpc.request')
+    expect(open).toMatchObject({ method: 'bridge.lists.open', params: {} })
+    await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' }, head: { epoch: 1, seq: 0 } } })
+    await remote.next('snapshot.get')
+    const bot = { id: 'bot-1', name: 'Server keeper', state: 'idle', stateText: '', unread: 0, createdAt: at }
+    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
+    await remote.next('subscribe')
+    await until(() => states.at(-1) === 'live')
+    expect(seen.at(-1)?.bots).toMatchObject([{ id: 'bot-1', name: 'Server keeper' }])
+    watch.close()
     leaf.close()
   })
 
