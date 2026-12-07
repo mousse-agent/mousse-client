@@ -165,7 +165,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     })
     if (focused) requestAnimationFrame(() => element.setSelectionRange(caret, caret))
   }
-  const dictation = useDictation({ speech, disabled, onTranscript: insertDictation })
+  const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
   const startDictation = () => {
     const element = field.current
     dictationRange.current = element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value: element.value } : null
@@ -415,7 +415,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const dictateShown = !!voice && !active && !voice.recording
   // Folded: the reader scrolled up and nothing here needs the footer (no text, focus, attachment or notice).
   const isFolded = folded && !!controls && !hasContent && !skill && !focused && !suggestions.length && !error && !dictation.error &&
-    !dictation.isRecording && !dictation.transcribing && !dictation.notice
+    !dictation.isRecording && !dictation.transcribing && !dictation.notice && !dictation.onlineConsent.open
 
   return (
     <div className="m-composer-wrap">
@@ -455,13 +455,20 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             <button type="button" onClick={dictation.dismissError}>Dismiss</button>
           </div>
         )}
+        {dictation.onlineConsent.open && (
+          <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
+            <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
+            <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
+            <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
+          </div>
+        )}
         {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
         {(images.length > 0 || files.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
           <div className="m-composer__attachments">
             {dictation.isRecording && (
               <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
                 <Mic size={13} strokeWidth={2} />
-                <SpeechWave levels={dictation.levels} />
+                {dictation.partial ? <span className="m-attachment__heard">{dictation.partial}</span> : <SpeechWave levels={dictation.levels} />}
                 <span>{formatDuration(dictation.recordingDuration)}</span>
                 <button type="button" aria-label="Discard recording" onClick={dictation.cancel}><X size={13} /></button>
               </span>

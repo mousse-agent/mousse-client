@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
+import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
+import { SpeechError } from '../../src/connection/speech'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -153,6 +155,23 @@ describe('dictation on the phone', () => {
     expect(box).toHaveValue('')
   })
 
+  it('never transcribes a recording thrown away while its last audio was still queued', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('status', { name: /^Recording/ })
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+      // The app is hidden before the queued chunks reach the upload.
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(session.speech.recordings).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
   it('explains a denied microphone and offers a retry', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -161,6 +180,106 @@ describe('dictation on the phone', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/Microphone access was denied/)
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
+    expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
+  })
+})
+
+/** The browser's speech recognizer (Web Speech API), driven by the test. */
+class FakeRecognition {
+  static instances: FakeRecognition[] = []
+  static failWith: string | null = null
+  static available = vi.fn(async () => 'available')
+  lang = ''
+  continuous = false
+  interimResults = false
+  processLocally?: boolean
+  onresult: ((event: unknown) => void) | null = null
+  onerror: ((event: { error: string }) => void) | null = null
+  onend: (() => void) | null = null
+  constructor() { FakeRecognition.instances.push(this) }
+  start() {
+    const error = FakeRecognition.failWith
+    if (error) queueMicrotask(() => { this.onerror?.({ error }); this.onend?.() })
+  }
+  hear(text: string, isFinal: boolean) {
+    const result = Object.assign([{ transcript: text }], { isFinal })
+    this.onresult?.({ resultIndex: 0, results: [result] })
+  }
+  stop() { this.onend?.() }
+  abort() { this.onerror?.({ error: 'aborted' }); this.onend?.() }
+}
+
+describe('dictation with the phone recognizer', () => {
+  beforeEach(() => {
+    resetDeviceRecognizer()
+    FakeRecognition.instances = []
+    FakeRecognition.failWith = null
+    vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
+  })
+  afterEach(() => resetDeviceRecognizer())
+
+  it('recognizes on the phone, shows the words as they come and types them into the composer', async () => {
+    const session = await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    expect(recognition.processLocally).toBe(true)
+    // No dictation model was asked for: the computer is not involved.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    act(() => recognition.hear('hello from', false))
+    expect(await screen.findByText('hello from')).toBeInTheDocument()
+    act(() => recognition.hear('hello from the phone', true))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('hello from the phone'))
+    expect(getUserMedia).not.toHaveBeenCalled()
+    expect(session.speech.selections.dictation).toBeNull()
+  })
+
+  it('throws the words away when the app is hidden mid-dictation', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    act(() => recognition.hear('private words', false))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    await waitFor(() => expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument())
+    // A late result from the recognizer changes nothing.
+    act(() => recognition.hear('private words later', true))
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('offers online recognition, once agreed to, when the computer cannot dictate', async () => {
+    FakeRecognition.available = vi.fn(async () => 'unavailable')
+    try { localStorage.clear() } catch { /* none */ }
+    const session = await open()
+    vi.spyOn(session.speech, 'options').mockRejectedValue(new SpeechError('unsupported', 'Update Mousse on this computer to use voice from your phone.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    const consent = await screen.findByRole('alertdialog', { name: 'Online speech recognition' })
+    expect(FakeRecognition.instances).toHaveLength(0)
+    fireEvent.click(within(consent).getByRole('button', { name: 'Use online recognition' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(FakeRecognition.instances[0]!.processLocally).toBeUndefined()
+    expect(getUserMedia).not.toHaveBeenCalled()
+    FakeRecognition.available = vi.fn(async () => 'available')
+  })
+
+  it('explains a denied recognizer without falling back to the computer', async () => {
+    await open()
+    FakeRecognition.failWith = 'not-allowed'
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Speech recognition was denied/)
+    expect(getUserMedia).not.toHaveBeenCalled()
+  })
+
+  it('falls back to recording for the computer when the recognizer fails', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    FakeRecognition.failWith = 'language-not-supported'
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    // The recognizer's own listening ends; then the computer's recording starts.
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
     expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
   })
 })
@@ -183,6 +302,33 @@ describe('read aloud on the phone', () => {
     await waitFor(() => expect(play).toHaveBeenCalled())
     fireEvent.click(stop)
     expect(await within(replies[0]).findByRole('button', { name: 'Read aloud' })).toBeInTheDocument()
+  })
+
+  it('shows a bar for the message being read with pause, resume and stop, and pauses when the app is hidden', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const session = await open()
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
+    const replies = (await screen.findAllByTestId('chat-item')).filter((item) => item.dataset.role === 'assistant')
+    fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
+
+    const bar = await screen.findByRole('region', { name: 'Read aloud' })
+    expect(bar).toHaveTextContent(/The working tree is clean/)
+    await waitFor(() => expect(within(bar).getByRole('status')).toHaveTextContent('Reading aloud'))
+    fireEvent.click(within(bar).getByRole('button', { name: 'Pause reading' }))
+    expect(within(bar).getByRole('status')).toHaveTextContent('Paused')
+    expect(pause).toHaveBeenCalled()
+    play.mockClear()
+    fireEvent.click(within(bar).getByRole('button', { name: 'Resume reading' }))
+    expect(play).toHaveBeenCalled()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(within(bar).getByRole('status')).toHaveTextContent('Paused')
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+
+    fireEvent.click(within(bar).getByRole('button', { name: 'Stop reading' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Read aloud' })).not.toBeInTheDocument())
   })
 })
 
