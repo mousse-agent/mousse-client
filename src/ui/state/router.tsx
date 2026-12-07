@@ -14,6 +14,10 @@ export type Route =
   | { name: 'settings' }
   /** The terminals of a thread on its computer. */
   | { name: 'terminal'; nodeId: string; threadId: string }
+  /** Account-free mousse-net pairing screen (QR, link + CPace, or Pair with IP). */
+  | { name: 'pair' }
+  /** Live connection path and MoussePerf speed diagnostics for one computer. */
+  | { name: 'speed'; nodeId: string; computerName?: string }
 
 interface RouterValue {
   route: Route

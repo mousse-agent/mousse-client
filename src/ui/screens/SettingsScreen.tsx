@@ -1,4 +1,5 @@
-import { useId, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
 import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useConnection } from '../hooks/connection'
 import { useAppearance } from '../hooks/useAppearance'
@@ -130,6 +131,9 @@ function SettingsRow({ title, description, leading, control, children, testId }:
 
 /** The account's computers and phones, with the QR code as the way in when joining on its own cannot work. */
 function DevicesSection({ computers }: { computers: ReturnType<typeof useComputers> }) {
+  const connection = useConnection()
+  const router = useRouter()
+  const engine = isEngineConnection(connection)
   const join = useAutoJoin()
   const [scanning, setScanning] = useState(false)
   const [rejoining, setRejoining] = useState(false)
@@ -145,6 +149,13 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
         leading={<span className="m-row__icon"><Icon /><StatusDot state={device.online ? 'online' : 'offline'} /></span>}
         title={device.name}
         description={detail}
+        control={
+          engine && device.kind === 'computer' ? (
+            <Button onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+              Speed
+            </Button>
+          ) : undefined
+        }
       />
     )
   }
@@ -155,22 +166,28 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       after={
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
-          {computers.data && !list.length && <p className="m-muted">No devices yet. Open Mousse on your computer and sign in with the same Mousse ID.</p>}
+          {computers.data && !list.length && <p className="m-muted">{engine ? 'No paired computers yet.' : 'No devices yet. Open Mousse on your computer and sign in with the same Mousse ID.'}</p>}
           {join.state === 'removed' && (
             <Button block busy={rejoining} onClick={() => {
               setRejoining(true)
               void join.rejoin().finally(() => setRejoining(false))
             }}>Add this phone again</Button>
           )}
-          <Button block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
-          <AddPhoneSheet
-            open={scanning}
-            onClose={() => setScanning(false)}
-            onAdded={() => {
-              setScanning(false)
-              computers.reload()
-            }}
-          />
+          {engine ? (
+            <Button block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
+          ) : (
+            <>
+              <Button block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
+              <AddPhoneSheet
+                open={scanning}
+                onClose={() => setScanning(false)}
+                onAdded={() => {
+                  setScanning(false)
+                  computers.reload()
+                }}
+              />
+            </>
+          )}
         </>
       }
     >
@@ -195,6 +212,14 @@ export function SettingsScreen() {
   const email = accountEmail(account)
   const devices = useComputers()
   const usage = deviceUsage(account, devices.data?.length)
+  const engine = isEngineConnection(connection)
+  const [engineProto, setEngineProto] = useState<string>()
+  useEffect(() => {
+    if (!engine) return
+    let live = true
+    connection.engineProtocol().then((p) => { if (live) setEngineProto(p.protocol) }, () => undefined)
+    return () => { live = false }
+  }, [connection, engine])
   const advancedId = useId()
 
   async function signOut() {
@@ -220,7 +245,7 @@ export function SettingsScreen() {
           {usage && <SettingsRow title="Device limit" description={`${usage.used} of ${usage.limit} devices`} testId="device-usage" />}
         </SettingsGroup>
 
-        {signedIn && <DevicesSection computers={devices} />}
+        {(signedIn || engine) && <DevicesSection computers={devices} />}
 
         <SettingsGroup title="Colors" icon={Palette}>
           <SettingsRow title="Color theme">
@@ -261,6 +286,7 @@ export function SettingsScreen() {
 
         <SettingsGroup title="About" icon={Info}>
           <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />
+          {engineProto && <SettingsRow title="Networking engine" control={<span className="m-set-row__value font-mono">mousse-net {engineProto}</span>} />}
         </SettingsGroup>
 
         <section className="m-set-fold">

@@ -1,5 +1,7 @@
+import { useState } from 'react'
+import { isEngineConnection } from '../connection/createEngineConnection'
 import type { MousseConnection } from '../connection/types'
-import { ConnectionProvider, useAccount, type ConnectionProviderProps } from './hooks/connection'
+import { ConnectionProvider, useAccount, useConnection, type ConnectionProviderProps } from './hooks/connection'
 import { AppearanceProvider } from './hooks/useAppearance'
 import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
@@ -8,6 +10,8 @@ import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { TerminalScreen } from './screens/TerminalScreen'
+import { PairComputerScreen } from './screens/PairComputerScreen'
+import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { SelectionReplyButton } from './components/SelectionReplyButton'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -23,6 +27,8 @@ function Screen() {
 }
 
 function RouteScreen({ route }: { route: Route }) {
+  const connection = useConnection()
+  const router = useRouter()
   switch (route.name) {
     case 'home': return <HomeScreen />
     case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId }} />
@@ -30,12 +36,39 @@ function RouteScreen({ route }: { route: Route }) {
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />
     case 'terminal': return <TerminalScreen key={`${route.nodeId}:${route.threadId}`} nodeId={route.nodeId} threadId={route.threadId} />
+    case 'pair':
+      return isEngineConnection(connection)
+        ? <PairComputerScreen connection={connection} onPaired={() => router.reset({ name: 'home' })} onClose={router.pop} />
+        : <HomeScreen />
+    case 'speed':
+      return isEngineConnection(connection)
+        ? <ConnectionSpeedScreen connection={connection} identity={route.nodeId} name={route.computerName} onBack={router.pop} />
+        : <HomeScreen />
   }
 }
 
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
+  const connection = useConnection()
   const account = useAccount()
+  const [legacySignIn, setLegacySignIn] = useState(false)
+  const [entered, setEntered] = useState(false)
   useVisualViewport()
+
+  if (isEngineConnection(connection)) {
+    const ready = entered || connection.hasPairedComputers() || account.status === 'signed-in'
+    if (!ready) {
+      if (legacySignIn) return <SignInScreen />
+      return (
+        <PairComputerScreen
+          connection={connection}
+          onPaired={() => setEntered(true)}
+          onLegacySignIn={() => setLegacySignIn(true)}
+        />
+      )
+    }
+    return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /></MousseLinksProvider></RouterProvider>
+  }
+
   if (account.status !== 'signed-in') return <SignInScreen />
   return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /></MousseLinksProvider></RouterProvider>
 }
