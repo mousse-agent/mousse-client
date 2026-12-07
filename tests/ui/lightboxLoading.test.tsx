@@ -4,6 +4,12 @@ import { ImageGalleryContext, ImageLightbox } from '../../src/ui/timeline/ImageL
 
 const GALLERY = [{ src: 'https://example.com/a.png', name: 'A' }, { src: 'https://example.com/b.png', name: 'B' }]
 const picture = () => screen.getByRole('dialog').querySelector('img')
+const renderGallery = () =>
+  render(
+    <ImageGalleryContext.Provider value={GALLERY}>
+      <ImageLightbox src={GALLERY[0].src} name="A" onClose={() => {}} />
+    </ImageGalleryContext.Provider>
+  )
 
 afterEach(() => {
   cleanup()
@@ -15,11 +21,11 @@ describe('lightbox loading state', () => {
     render(<ImageLightbox src="https://example.com/a.png" name="Shot" onClose={() => {}} />)
     expect(screen.getByRole('status')).toHaveTextContent('Loading image')
     expect(picture()).toHaveAttribute('data-loading')
-    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.load(picture()!)
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     expect(picture()).not.toHaveAttribute('data-loading')
-    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toHaveAttribute('aria-disabled', 'false')
   })
 
   it('keeps the spinner until the loaded picture is decoded', async () => {
@@ -30,7 +36,7 @@ describe('lightbox loading state', () => {
       fireEvent.load(picture()!)
       expect(screen.getByRole('status')).toHaveTextContent('Loading image')
       await act(async () => decoded())
-      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
     } finally {
       delete (HTMLImageElement.prototype as { decode?: unknown }).decode
     }
@@ -41,7 +47,7 @@ describe('lightbox loading state', () => {
     try {
       render(<ImageLightbox src="https://example.com/a.png" name="Shot" onClose={() => {}} />)
       fireEvent.load(picture()!)
-      await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement())
       expect(picture()).not.toHaveAttribute('data-loading')
     } finally {
       delete (HTMLImageElement.prototype as { decode?: unknown }).decode
@@ -52,7 +58,7 @@ describe('lightbox loading state', () => {
     vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true)
     vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(800)
     render(<ImageLightbox src="https://example.com/a.png" name="Shot" onClose={() => {}} />)
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     expect(picture()).not.toHaveAttribute('data-loading')
   })
 
@@ -62,27 +68,61 @@ describe('lightbox loading state', () => {
     fireEvent.error(picture()!)
     expect(screen.getByRole('status')).toHaveTextContent("This image can't be shown")
     expect(picture()).toBeNull()
-    expect(screen.getByRole('button', { name: 'Zoom in' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Close image' }))
     expect(closed).toBe(true)
   })
 
-  it('loads each picture of the set on its own and remembers ones already shown', () => {
-    render(
-      <ImageGalleryContext.Provider value={GALLERY}>
-        <ImageLightbox src={GALLERY[0].src} name="A" onClose={() => {}} />
-      </ImageGalleryContext.Provider>
-    )
+  it('loads each picture of the set on its own, and afresh when it is shown again', () => {
+    renderGallery()
     fireEvent.load(picture()!)
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-label', 'B')
     expect(screen.getByRole('status')).toHaveTextContent('Loading image')
     fireEvent.error(picture()!)
     expect(screen.getByRole('status')).toHaveTextContent("This image can't be shown")
+    // A, let go by the browser meanwhile, loads again with the spinner rather than showing an empty frame.
     fireEvent.click(screen.getByRole('button', { name: 'Previous image' }))
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(picture()).toHaveAttribute('src', GALLERY[0].src)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading image')
+    expect(picture()).toHaveAttribute('data-loading')
+    fireEvent.load(picture()!)
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    // B, which failed before, gets another try.
+    fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Loading image')
+    fireEvent.load(picture()!)
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+  })
+
+  it('never lets a late decode of a picture stepped away from show the next one', async () => {
+    const decodes: Array<() => void> = []
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: () => new Promise<void>((resolve) => { decodes.push(resolve) }) })
+    try {
+      renderGallery()
+      fireEvent.load(picture()!)
+      fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+      await act(async () => decodes[0]())
+      expect(screen.getByRole('status')).toHaveTextContent('Loading image')
+      expect(picture()).toHaveAttribute('data-loading')
+    } finally {
+      delete (HTMLImageElement.prototype as { decode?: unknown }).decode
+    }
+  })
+
+  it('keeps focus on Zoom when stepping to a picture that is still loading', () => {
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(800)
+    renderGallery()
+    vi.restoreAllMocks()
+    const zoom = screen.getByRole('button', { name: 'Zoom in' })
+    zoom.focus()
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(screen.getByRole('dialog')).toHaveAttribute('aria-label', 'B')
+    expect(zoom).toHaveAttribute('aria-disabled', 'true')
+    expect(document.activeElement).toBe(zoom)
+    fireEvent.click(zoom)
+    expect(screen.getByRole('button', { name: 'Zoom in' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('opens with the spinner while the caller still fetches the picture, then shows it or the failure', () => {
@@ -93,7 +133,7 @@ describe('lightbox loading state', () => {
     view.rerender(<ImageLightbox src="blob:1" name="Shot" onClose={() => {}} />)
     expect(picture()).toHaveAttribute('src', 'blob:1')
     fireEvent.load(picture()!)
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     view.rerender(<ImageLightbox src={undefined} failed name="Shot" onClose={() => {}} />)
     expect(screen.getByRole('status')).toHaveTextContent("This image can't be shown")
   })
