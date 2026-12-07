@@ -9,4 +9,4 @@ android/local.properties
 ios/App/App/public/
 ios/App/Pods/
 ios/App/DerivedData/
-screens/
+/screens/
