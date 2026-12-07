@@ -137,6 +137,17 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const join = useAutoJoin()
   const [scanning, setScanning] = useState(false)
   const [rejoining, setRejoining] = useState(false)
+  const [forgetting, setForgetting] = useState<string>()
+  async function forget(nodeId: string) {
+    if (!isEngineConnection(connection)) return
+    setForgetting(nodeId)
+    try {
+      await connection.forgetComputer(nodeId)
+      computers.reload()
+    } finally {
+      setForgetting(undefined)
+    }
+  }
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
@@ -151,7 +162,9 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
         description={detail}
         control={
           engine && device.kind === 'computer' ? (
-            <Button variant="ghost" onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+            !device.online ? (
+              <Button variant="danger" busy={forgetting === device.nodeId} onClick={() => void forget(device.nodeId)}>Forget</Button>
+            ) : <Button variant="ghost" onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
               Connection
             </Button>
           ) : undefined
@@ -239,9 +252,9 @@ export function SettingsScreen() {
         <SettingsGroup
           title="Account"
           icon={User}
-          after={<Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>}
+          after={signedIn ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button> : undefined}
         >
-          <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : 'Signed out'} />
+          <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : engine ? 'Not signed in · using direct device pairing' : 'Signed out'} />
           {usage && <SettingsRow title="Device limit" description={`${usage.used} of ${usage.limit} devices`} testId="device-usage" />}
         </SettingsGroup>
 
