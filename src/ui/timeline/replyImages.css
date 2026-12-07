@@ -1,6 +1,9 @@
 /* Pictures a thread shows that are read from its computer (ReplyImages.tsx), after the desktop's .an-md-picture and
-   .an-md-image-blocked: one box while a reply's picture is read and when it can't be shown, and a quiet line with its
-   name and why in place of a picture that can't. */
+   .an-md-image-blocked, and the phone rulebook's states (§9): one quiet box holds a reply's picture's place while it is
+   read (no spinner; it fades in after 250 ms, and says where the picture comes from after 2 s); a picture that can't be
+   shown says its name and why in place, the why in the danger colour, with Retry when reading again may help. */
+@keyframes m-md-picture-in { from { opacity: 0; } to { opacity: 1; } }
+
 .m-md-picture {
   display: inline-flex;
   align-items: center;
@@ -11,34 +14,42 @@
   margin: 0.5em 0;
   overflow: hidden;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
-  color: var(--text-secondary);
   vertical-align: top;
 }
-.m-md-picture.is-failed { height: auto; min-height: 56px; padding: 8px; }
+.m-md-picture.is-loading,
+.m-tl-user__image-state.is-loading {
+  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+  animation: m-md-picture-in 150ms ease-out 250ms both;
+}
+.m-md-picture__slow { padding: 0 16px; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: center; }
+.m-md-picture.is-failed { height: auto; min-height: 72px; padding: 8px 12px; background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 .m-md-picture.is-failed > .m-md-image-blocked { flex-wrap: wrap; justify-content: center; text-align: center; }
 
 .m-md-image-blocked {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  column-gap: 8px;
   max-width: 100%;
   color: var(--text-secondary);
-  font-size: 12.5px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
   vertical-align: middle;
 }
-.m-md-image-blocked > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-md-image-blocked > .m-md-image-why { flex: none; opacity: 0.75; }
-.m-md-image-blocked > .m-md-image-why::before { content: "· "; }
-
-/* A message's image still being read: the size of a small one, with a spinner. */
-.m-tl-user__image-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 120px;
-  height: 90px;
-  color: var(--text-secondary);
-  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+.m-md-image-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.m-md-image-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-md-image-why { flex: none; color: color-mix(in srgb, var(--danger) 70%, var(--text-primary)); }
+/* A text button: 48 tall to tap, however small it reads. */
+.m-md-image-retry {
+  min-height: 48px;
+  margin: -12px 0;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: color-mix(in srgb, var(--accent) 60%, var(--text-primary));
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }
+
+/* A message's image still being read: the size of a small one. */
+.m-tl-user__image-state { display: inline-block; width: 120px; height: 90px; }
