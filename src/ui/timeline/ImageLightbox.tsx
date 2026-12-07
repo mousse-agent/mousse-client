@@ -7,6 +7,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { createPortal } from 'react-dom'
 import { Spinner } from '../components/primitives'
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from './icons'
+import { useResolvedGallery } from './replyImageSources'
 
 export interface GalleryImage {
   src: string
@@ -64,7 +65,7 @@ export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
 export function ImageLightbox({ src, name, onClose, failed = false }: { src: string | undefined; name: string; onClose: () => void; failed?: boolean }) {
   const close = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
-  const gallery = useContext(ImageGalleryContext)
+  const gallery = useResolvedGallery(useContext(ImageGalleryContext))
   const start = src === undefined ? -1 : gallery.findIndex((image) => image.src === src)
   // An image that is not in the thread's set (or a set of one) shows alone, with no arrows or counter.
   const images = start === -1 ? [{ src: src ?? '', name }] : gallery

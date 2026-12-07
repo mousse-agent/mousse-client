@@ -3,6 +3,7 @@
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
 import type { ChatItem, ChatToolCall } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
+import { galleryPictureSource } from './replyImageSources'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -1103,7 +1104,8 @@ export function threadImages(items: ChatItem[], safe: (href: string) => string |
     const texts = item.parts ? item.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])) : [item.text]
     for (const text of texts)
       for (const match of text.matchAll(/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-        const src = safe(match[2])
+        // A picture file on the computer stays named by its path: the viewer opens it once read (replyImageSources.ts).
+        const src = safe(match[2]) ?? galleryPictureSource(match[2])
         if (src && !src.startsWith('mailto:')) add(src, match[1].trim() || 'Image')
       }
   }

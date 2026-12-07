@@ -39,6 +39,8 @@ import {
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
+import { MessageAttachmentImage } from './ReplyImages'
+import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
@@ -152,9 +154,8 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
                 <img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} />
               </button>
             ) : (
-              <span key={index} className="m-tl-pill">
-                <ImageIcon size={14} /> {image.name}
-              </span>
+              // Sent by name and type only (an older image of a long thread): read from the computer (ReplyImages.tsx).
+              <MessageAttachmentImage key={index} messageId={item.id} index={index} name={image.name} onOpen={(src) => setViewing({ src, name: image.name })} />
             ),
           )}
         </div>
@@ -236,6 +237,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
   const row = useMessageRow(item.id)
   return (
+    <ReplyImageMessage.Provider value={item.id}>
     <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
       {item.parts ? (
@@ -266,6 +268,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
         </div>
       )}
     </div>
+    </ReplyImageMessage.Provider>
   )
 })
 

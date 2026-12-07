@@ -3,6 +3,7 @@ import type { ComputerSession } from '../../connection/types'
 import { useThread } from '../hooks/useThread'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { JumpToLatest, Timeline } from '../timeline/Timeline'
+import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
 import { ThreadTitleBar, type ThreadHeader } from '../components/ThreadTitleBar'
@@ -172,6 +173,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
             </div>
           )}
           {!thread.loading && (thread.items.length > 0 || thread.display.questions.length > 0) && (
+            <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
             <Timeline
               items={thread.items}
               display={thread.display}
@@ -182,6 +184,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               onDismiss={thread.dismiss}
               selectionKey={threadId}
             />
+            </ThreadPicturesProvider>
           )}
           {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!thread.loading && <QueuedMessages queue={queue} />}

@@ -5,6 +5,7 @@ import type { ThreadTerminals } from './terminals'
 // src/mousseId. Keep this file small and stable: both sides depend on it.
 import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
+import type { ThreadPicture } from './threadPictures'
 
 export interface Account {
   id: string
@@ -508,6 +509,13 @@ export interface ComputerSession {
   /** Moves a queued message into the running turn. */
   steerQueued(threadId: string, itemId: string): Promise<void>
   contextUsage(threadId: string): Promise<ContextUsage | undefined>
+  /**
+   * A picture file the reply `messageId` names by its path on the computer (`![…](/tmp/shot.png)`), read there
+   * (`thread.replyImage`): only one that reply shows. A failed read throws the computer's error.
+   */
+  replyImage?(threadId: string, messageId: string, src: string): Promise<ThreadPicture>
+  /** The image at `index` of a message the thread sent without its bytes (`thread.messageImage`). */
+  messageImage?(threadId: string, messageId: string, index: number): Promise<ThreadPicture>
   /** Dictation and read aloud with the computer's speech models; absent when unavailable. */
   readonly speech?: ComputerSpeech
   /** The owner's personal bots on this computer. */
