@@ -128,10 +128,22 @@ export async function createNativeEngineConnection(
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
       void (isActive ? plugin.onForeground() : plugin.onBackground()).catch(() => undefined)
     })
-    void Network.addListener('networkStatusChange', () => {
+    // Android reports a status change on every capability update (often every few seconds); each
+    // onNetworkChange drops and redials every session, so pass on only a real change of network.
+    let lastNetwork: string | undefined
+    void Network.getStatus().then((status) => { lastNetwork ??= networkKey(status) }, () => undefined)
+    void Network.addListener('networkStatusChange', (status) => {
+      const key = networkKey(status)
+      if (key === lastNetwork) return
+      lastNetwork = key
       void plugin.onNetworkChange().catch(() => undefined)
     })
   }
 
   return connection
+}
+
+/** What identifies a network for redial purposes: connected or not, and its kind. */
+export function networkKey(status: { connected: boolean; connectionType: string }): string {
+  return `${status.connected}:${status.connectionType}`
 }

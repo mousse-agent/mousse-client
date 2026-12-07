@@ -1298,6 +1298,7 @@ async fn first_path<C>(
                 Err(error) => {
                     let kind = CallFailureKind::from_net(&error);
                     timer.mark("direct failed");
+                    crate::perf::log(&format!("direct failed: {error:?}"));
                     // A computer that answered and refused decides; do not go around it.
                     // A route that did not answer in time (a saved LAN address on mobile
                     // data) is only unreachable: the relay may still work.
@@ -1324,6 +1325,7 @@ async fn first_path<C>(
                 Err(error) => {
                     let kind = CallFailureKind::from_net(&error);
                     timer.mark("relay failed");
+                    crate::perf::log(&format!("relay failed: {error:?}"));
                     // Both failed: the relay's reason, as before.
                     if direct_failed.is_some() {
                         return Err(kind);
