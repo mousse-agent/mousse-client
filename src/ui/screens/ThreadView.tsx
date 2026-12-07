@@ -180,6 +180,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName }
               onAddToDraft={addToDraft}
               onAnswer={thread.answer}
               onDismiss={thread.dismiss}
+              selectionKey={threadId}
             />
           )}
           {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}

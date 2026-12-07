@@ -1087,3 +1087,62 @@ describe('BotChat CodeRabbit follow-ups', () => {
     expect(saved.peek('bot-1')?.lastAt).toBe(first)
   })
 })
+
+describe('BotChat message selection', () => {
+  it('selects messages, copies them oldest first (another bot’s message as its words), and replies to one', async () => {
+    const written: string[] = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (text: string) => { written.push(text) }) } })
+    const pip = stubBot({ id: 'bot_pip', name: 'Pip' })
+    const juno = stubBot({ id: 'bot_juno', name: 'Juno' })
+    const messages: BotChatMessage[] = [
+      stubMessage({ seq: 1, id: 'm1', author: 'owner', text: 'Summarize bills' }),
+      stubMessage({ seq: 2, id: 'bm_botmsg_bot_juno_12345678-1234-1234-1234-1234567890ab', author: 'bot', text: '**Message from your bot Juno**\n\n> Electricity bill is paid.' }),
+      stubMessage({ seq: 3, id: 'm3', author: 'bot', text: 'All paid.' }),
+    ]
+    const { container } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    await screen.findByText('All paid.')
+    const article = (id: string) => container.querySelector<HTMLElement>(`article[data-message-id="${id}"]`)!
+    fireEvent.click(within(article('m3')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(article('m1'))
+    fireEvent.click(article(messages[1]!.id))
+    const bar = screen.getByRole('toolbar', { name: 'Selected messages' })
+    expect(within(bar).getByText('3 selected')).toBeInTheDocument()
+    fireEvent.click(within(bar).getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(written).toEqual(['Summarize bills\n\nElectricity bill is paid.\n\nAll paid.']))
+    fireEvent.click(within(article('m3')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Reply' }))
+    expect(screen.getByRole('status', { name: /Replying to Pip/ })).toBeInTheDocument()
+  })
+})
+
+describe('BotChat selectable messages', () => {
+  it('counts shown messages and expired reviews with words, not system lines', async () => {
+    const { selectableBotIds } = await import('../../src/ui/bots/BotChat')
+    const review = stubMessage({ id: 'r1', text: 'Send the report' })
+    const ids = selectableBotIds([
+      { kind: 'message', message: stubMessage({ id: 'm1', text: 'Hi' }) },
+      { kind: 'message', message: stubMessage({ id: 'm2', text: '  ' }) },
+      { kind: 'system', id: 'm3', at: '2026-11-12T10:00:00.000Z', text: 'Expired · not sent', of: 'm3' },
+      { kind: 'system', id: 'g1', at: '2026-11-12T10:00:00.000Z', text: '1 expired', expiredReviews: [review] },
+    ])
+    expect([...ids]).toEqual(['m1', 'r1'])
+  })
+})
+
+describe('BotChat keyboard selection', () => {
+  it('offers Select message for a question whose shown words are all in its choices', async () => {
+    const pip = stubBot({ id: 'bot_pip', name: 'Pip' })
+    const asking = stubMessage({
+      seq: 1,
+      id: 'q-msg',
+      text: 'Which flat?\n1. Flat A\n2. Flat B',
+      plainFrom: 0,
+      question: { questionId: 'q1', choices: [{ label: 'Flat A' }, { label: 'Flat B' }], other: false, status: 'open' },
+    })
+    const { container } = render(<BotChat bot={pip} allBots={[pip]} bots={stubBots({ chat: vi.fn(async () => ({ messages: [asking] })) })} />)
+    await screen.findByRole('button', { name: 'Flat A' })
+    const article = container.querySelector<HTMLElement>('article[data-message-id="q-msg"]')!
+    fireEvent.click(within(article).getByRole('button', { name: 'Select message' }), { detail: 0 })
+    expect(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByText('1 selected')).toBeInTheDocument()
+  })
+})
