@@ -124,6 +124,8 @@ export interface MessageRowProps {
   ref: RefCallback<HTMLElement>
   className: string
   style?: CSSProperties
+  /** True while this message's words are open for picking (Select text): draw all of them. */
+  picking?: boolean
 }
 
 /**
@@ -277,6 +279,7 @@ export function useMessageRow(id: string): MessageRowProps {
   return {
     ref: setElement,
     className: ` ${classes.join(' ')}`,
+    ...(picking ? { picking } : {}),
     ...(offset ? { style: { '--swipe': `${offset}px`, '--swipe-ready': offset >= SWIPE_REPLY_DISTANCE ? 1 : 0.4 } as CSSProperties } : {}),
   }
 }
@@ -319,13 +322,15 @@ export interface MessageSelectionBarProps {
   picked: readonly SelectedMessage[]
   /** Replies to one message; missing where replying is not possible. */
   onReply?: (message: SelectedMessage) => void
+  /** Whether a message's words can be opened for picking now (its row is shown, not folded away). */
+  canPickText?: (id: string) => boolean
 }
 
 /**
  * The bar over the top while messages are selected: close and how many, then Reply (one), Copy, Share and Select text
  * (one). While one message's words are open for picking it reads "Select text" with Done.
  */
-export function MessageSelectionBar({ selection, picked, onReply }: MessageSelectionBarProps) {
+export function MessageSelectionBar({ selection, picked, onReply, canPickText }: MessageSelectionBarProps) {
   if (!selection.selecting && !selection.textOf) return null
   if (!selection.selecting) {
     return createPortal(
@@ -386,7 +391,7 @@ export function MessageSelectionBar({ selection, picked, onReply }: MessageSelec
       >
         <Share size={18} aria-hidden />
       </button>
-      {one && one.text.trim() && (
+      {one && one.text.trim() && (canPickText?.(one.id) ?? true) && (
         <button type="button" className="m-selection-bar__button" aria-label="Select text" onClick={() => selection.pickText(one.id)}>
           <TextSelect size={18} aria-hidden />
         </button>

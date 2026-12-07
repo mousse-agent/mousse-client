@@ -237,13 +237,13 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
             <AppletPending key={`p${index}`} />
           ) : part.text.trim() ? (
             <div key={`t${index}`} className="m-tl-assistant__text">
-              <Markdown text={part.text} streaming={streaming} shorten />
+              <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
             </div>
           ) : null,
         )
       ) : item.text.trim() && (
         <div className="m-tl-assistant__text">
-          <Markdown text={item.text} streaming={streaming} shorten />
+          <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
         </div>
       )}
       {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}
@@ -699,7 +699,9 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} />
         ))}
       </div>
-      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)} />
+      <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}
+        canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
+      />
       </ImageGalleryContext.Provider>
       </MessageSelectionContext.Provider>
     </TimelineActionsContext.Provider>

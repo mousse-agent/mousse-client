@@ -328,3 +328,32 @@ describe('message selection: touches beyond the row', () => {
     }
   })
 })
+
+describe('Select text on long or folded replies', () => {
+  it('draws the whole of a shortened reply while its words are picked', () => {
+    const head = Array.from({ length: 60 }, (_, index) => `Paragraph ${index} ${'word '.repeat(30)}`).join('\n\n')
+    const long: ChatItem[] = [items[0]!, { id: 'long', role: 'assistant', kind: 'message', text: `${head}\n\nTAIL`, createdAt: at + 1000, status: 'done' }]
+    render(
+      <div data-quote-source="">
+        <Timeline items={long} display={idle} active={false} selectionKey="t2" />
+        <textarea className="m-composer__input" aria-label="Message" />
+      </div>,
+    )
+    expect(screen.queryByText('TAIL')).not.toBeInTheDocument()
+    fireEvent.click(within(row('long')).getByRole('button', { name: 'Select message' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select text' }))
+    expect(row('long')).toHaveClass('is-picking')
+    expect(screen.getByText('TAIL')).toBeInTheDocument()
+  })
+
+  it('does not offer Select text for a selected message whose row is folded away', () => {
+    renderThread()
+    fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
+    row('a1').remove()
+    fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }), { detail: 0 })
+    fireEvent.click(within(row('u1')).getByRole('button', { name: 'Deselect message' }), { detail: 0 })
+    const bar = screen.getByRole('toolbar', { name: 'Selected messages' })
+    expect(within(bar).getByText('1 selected')).toBeInTheDocument()
+    expect(within(bar).queryByRole('button', { name: 'Select text' })).not.toBeInTheDocument()
+  })
+})
