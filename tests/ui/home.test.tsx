@@ -94,8 +94,8 @@ describe('new thread', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Project: mousse' })).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Project: mousse' }))
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project on Studio Mac' })).getByText('website'))
-    expect(screen.getByRole('button', { name: 'Project: website' })).toBeInTheDocument()
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project' })).getByText('website'))
+    expect(await screen.findByRole('button', { name: 'Project: website' })).toBeInTheDocument()
 
     const field = screen.getByLabelText('Message')
     await waitFor(() => expect(field).not.toBeDisabled())

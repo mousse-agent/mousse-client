@@ -1,7 +1,7 @@
 // The phone's version of the desktop sidebar: the three lists of the Projects / Threads / Chats tabs
 // (the tab pill itself is in the home dock, HomeDock.tsx), drawn from a computer's live lists. Rows, status icons and colours follow
 // mousse/src/renderer/components/ThreadsSidebar.tsx and chats/ChatsSidebar.tsx.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
@@ -13,6 +13,7 @@ import { botGroupTime, botDayLabel } from '../bots/messageGroups'
 import {
   ChevronDown,
   ChevronRight,
+  Check,
   CircleAlert,
   CircleCheck,
   Folder,
@@ -24,7 +25,8 @@ import {
   Pin,
 } from '../components/icons'
 import { Button, SearchField, SectionHeading } from '../components/primitives'
-import { useLongPress } from '../hooks/useLongPress'
+import { useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
+import { SWIPE_COMMIT_PX, useSwipe, type SwipeHandlers } from '../hooks/useSwipe'
 import {
   chatColor,
   chatPreview,
@@ -33,7 +35,12 @@ import {
   projectInitials,
   sidebarModel,
   threadAge,
+  TRIAGE_FILTERS,
+  TRIAGE_LABELS,
+  triageCounts,
+  triageMatches,
   type SidebarTab,
+  type TriageFilter,
 } from './model'
 import './sidebar.css'
 
@@ -104,21 +111,52 @@ function ComputerMark({ computer }: { computer: RowComputer }) {
   )
 }
 
-function ThreadCard({ thread, projectName, status, active, now, computer, onOpen, onOptions }: {
+/** A row's press-and-hold and swipe together: each pointer event goes to both. */
+function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongPressHandlers, 'onPointerUp'> & Pick<SwipeHandlers, 'onPointerUp'> {
+  return {
+    ...hold,
+    onPointerDown: (event) => { hold.onPointerDown(event); swipe.onPointerDown(event) },
+    onPointerMove: (event) => { hold.onPointerMove(event); swipe.onPointerMove(event) },
+    onPointerUp: (event?: PointerEvent<HTMLElement>) => { hold.onPointerUp(); swipe.onPointerUp(event) },
+    onPointerCancel: () => { hold.onPointerCancel(); swipe.onPointerCancel() },
+  }
+}
+
+function ThreadCard({ thread, projectName, status, active, now, computer, selected, onOpen, onOptions, onSwipe }: {
   thread: ListThread
   projectName?: string
   status?: ThreadStatus
   active: boolean
   now: number
   computer?: RowComputer
+  /** Set while the list is in selection mode: whether this row is picked. A tap then picks or drops it. */
+  selected?: boolean
   onOpen(): void
   onOptions?(): void
+  /** Swiping the row to the left (archive or unarchive). */
+  onSwipe?(): void
 }) {
-  const hold = useLongPress(onOptions)
+  const selecting = selected !== undefined
+  const swipe = useSwipe(selecting ? undefined : onSwipe)
+  // Once a hold opens the options, the same finger moving on can no longer archive the row behind the sheet.
+  const hold = useLongPress(selecting || !onOptions ? undefined : () => { swipe.cancel(); onOptions() })
+  const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
   return (
-    <>
-    <button type="button" className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}`} aria-current={active ? 'true' : undefined} aria-keyshortcuts={onOptions ? 'Shift+F10' : undefined} onClick={onOpen} {...hold}>
-      {projectName && thread.projectId ? (
+    <div className="m-sb-swipe">
+    {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{swipeLabel}</span>}
+    <button
+      type="button"
+      className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${selected ? ' is-selected' : ''}`}
+      style={swipe.offset > 0 ? { transform: `translateX(${-swipe.offset}px)` } : undefined}
+      aria-current={active && !selecting ? 'true' : undefined}
+      aria-pressed={selecting ? selected : undefined}
+      aria-keyshortcuts={onOptions && !selecting ? 'Shift+F10' : undefined}
+      onClick={onOpen}
+      {...bothGestures(hold, swipe.handlers)}
+    >
+      {selecting ? (
+        <span className={`m-sb-card__mark m-sb-check${selected ? ' is-on' : ''}`} aria-hidden="true">{selected && <Check size={13} strokeWidth={2.4} />}</span>
+      ) : projectName && thread.projectId ? (
         <span className="m-sb-card__mark" style={{ color: `var(--hue-${projectHue(thread.projectId)})` }} aria-hidden="true">{projectInitials(projectName)}</span>
       ) : (
         <span className="m-sb-card__mark m-sb-card__mark--empty" aria-hidden="true"><Folder size={13} strokeWidth={1.8} /></span>
@@ -140,8 +178,12 @@ function ThreadCard({ thread, projectName, status, active, now, computer, onOpen
         )}
       </span>
     </button>
-    <OptionsButton thread={thread} onOptions={onOptions} />
-    </>
+    {!selecting && <OptionsButton thread={thread} onOptions={onOptions} />}
+    {/* The swipe's action for screen readers, beside the row like its options. */}
+    {!selecting && onSwipe && (
+      <button type="button" className="m-sr-only" tabIndex={-1} onClick={onSwipe}>{`${swipeLabel} ${thread.title}`}</button>
+    )}
+    </div>
   )
 }
 
@@ -391,6 +433,14 @@ export interface SidebarProps {
   order?: 'desktop' | 'recent'
   /** Opens a thread's options (press and hold, right-click, or the context-menu key on a row). */
   onThreadOptions?(thread: ListThread): void
+  /** The picked threads' keys while the Threads tab is in selection mode; undefined otherwise. */
+  selection?: ReadonlySet<string>
+  /** Picks or drops a thread in selection mode. */
+  onToggleSelect?(thread: ListThread): void
+  /** Starts selection mode; without it the Threads tab offers no Select. */
+  onStartSelect?(): void
+  /** Swiping a Threads tab card to the left archives (or unarchives) it. */
+  onSwipeArchive?(thread: ListThread): void
 }
 
 function useNow(ms = 30_000): number {
@@ -402,8 +452,9 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions }: SidebarProps) {
+export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive }: SidebarProps) {
   const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [settledOpen, setSettledOpen] = useState(false)
   const [standaloneOpen, setStandaloneOpen] = useState(false)
@@ -456,10 +507,17 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       active={thread.id === selectedId}
       now={now}
       computer={computerOf?.(thread.id)}
-      onOpen={() => onOpenThread(thread)}
+      {...(selection ? { selected: selection.has(thread.id) } : {})}
+      onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
       {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})}
+      {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
+  const counts = triageCounts(model.threads, lists.status)
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter))
+  const emptyLine = searching
+    ? `No threads match “${query.trim()}”.`
+    : filter === 'all' ? 'No threads yet.' : `No ${TRIAGE_LABELS[filter].toLowerCase()} threads.`
 
   return (
     <div className="m-sidebar">
@@ -504,9 +562,29 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
 
         {tab === 'threads' && (
           <>
-            {model.threads.length === 0 && <p className="m-sb-empty">{searching ? `No threads match “${query.trim()}”.` : 'No threads yet.'}</p>}
-            <div className="m-sb-feed">{model.threads.map(card)}</div>
-            {model.settled.length > 0 && (
+            <div className="m-sb-triage">
+              <div className="m-chips m-sb-triage__chips" role="group" aria-label="Show threads">
+                {TRIAGE_FILTERS.map((entry) => (
+                  <button
+                    key={entry}
+                    type="button"
+                    className="m-chip"
+                    aria-pressed={filter === entry}
+                    aria-label={entry === 'all' ? 'All threads' : `${TRIAGE_LABELS[entry]}, ${counts[entry]} ${counts[entry] === 1 ? 'thread' : 'threads'}`}
+                    onClick={() => setFilter(entry)}
+                  >
+                    {TRIAGE_LABELS[entry]}
+                    {entry !== 'all' && counts[entry] > 0 && <span className="m-sb-triage__count" aria-hidden="true">{counts[entry]}</span>}
+                  </button>
+                ))}
+              </div>
+              {onStartSelect && !selection && (model.threads.length > 0 || model.settled.length > 0) && (
+                <button type="button" className="m-sb-triage__select" aria-label="Select threads" onClick={onStartSelect}>Select</button>
+              )}
+            </div>
+            {filtered.length === 0 && <p className="m-sb-empty">{emptyLine}</p>}
+            <div className="m-sb-feed">{filtered.map(card)}</div>
+            {filter === 'all' && model.settled.length > 0 && (
               <Collapsible title="Archived" count={model.settled.length} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
                 <div className="m-sb-feed">{model.settled.map(card)}</div>
               </Collapsible>
