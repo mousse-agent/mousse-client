@@ -18,6 +18,10 @@ public class MainActivity extends BridgeActivity {
         // Local plugins must be registered before the bridge starts.
         registerPlugin(MousseLanPlugin.class);
         registerPlugin(MousseSpeechPlugin.class);
+        registerPlugin(MousseNetPlugin.class);
+        // Start the mousse-net engine (Rust transport and its loopback byte path) while the WebView
+        // is still loading. It runs off the main thread, and does nothing in builds without the engine.
+        MousseNetEngine.INSTANCE.prewarm(this);
         super.onCreate(savedInstanceState);
         // When the WebView's renderer dies (a GPU driver fault, or Android reclaiming memory),
         // Android ends the whole app unless someone handles it. Start the screen again instead.
