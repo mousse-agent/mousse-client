@@ -1,0 +1,44 @@
+/* Pictures a thread shows that are read from its computer (ReplyImages.tsx), after the desktop's .an-md-picture and
+   .an-md-image-blocked: one box while a reply's picture is read and when it can't be shown, and a quiet line with its
+   name and why in place of a picture that can't. */
+.m-md-picture {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: min(480px, 100%);
+  max-width: 100%;
+  height: 200px;
+  margin: 0.5em 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+  color: var(--text-secondary);
+  vertical-align: top;
+}
+.m-md-picture.is-failed { height: auto; min-height: 56px; padding: 8px; }
+.m-md-picture.is-failed > .m-md-image-blocked { flex-wrap: wrap; justify-content: center; text-align: center; }
+
+.m-md-image-blocked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 20px;
+  vertical-align: middle;
+}
+.m-md-image-blocked > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-md-image-blocked > .m-md-image-why { flex: none; opacity: 0.75; }
+.m-md-image-blocked > .m-md-image-why::before { content: "· "; }
+
+/* A message's image still being read: the size of a small one, with a spinner. */
+.m-tl-user__image-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 120px;
+  height: 90px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+}

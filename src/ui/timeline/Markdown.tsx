@@ -7,6 +7,8 @@ import { copyText, openLink, safeHref } from './actions'
 import { lexInWorker, useHighlight } from './useHighlight'
 import { Check, Copy, TextWrap } from './icons'
 import { MessageImage } from './ImageLightbox'
+import { ReplyMarkdownImage } from './ReplyImages'
+import { isThreadPictureSource } from './replyImageSources'
 import { linkLabel, parseMousseLink } from '../lib/mousseLinks'
 import { lexMarkdown, lexRaw } from './markdownLexer'
 
@@ -75,6 +77,8 @@ export const MarkdownImageRenderer = createContext<((image: { src: string; alt?:
 function ImageToken({ href, alt, title }: { href: string; alt: string; title?: string }) {
   const render = useContext(MarkdownImageRenderer)
   if (render) return <>{render({ src: href, alt })}</>
+  // A picture file on the thread's computer, read from there (ReplyImages.tsx), or a `data:` picture.
+  if (isThreadPictureSource(href)) return <ReplyMarkdownImage src={href} alt={alt} title={title} />
   const src = safeHref(href)
   // Images open large on a tap, as the desktop's MessageImage.
   return src && !src.startsWith('mailto:') ? <MessageImage src={src} alt={alt} title={title} /> : <>{alt}</>

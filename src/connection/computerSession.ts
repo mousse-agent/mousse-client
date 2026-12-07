@@ -43,6 +43,7 @@ import type {
   ThreadSummary,
 } from './types'
 import { pendingQuestionsOf } from './timelineItems'
+import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 
 /** How long a reply may run before the phone stops waiting for its result. */
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
@@ -964,6 +965,19 @@ export class RealComputerSession implements ComputerSession {
               : [])
         : [],
     }
+  }
+
+  replyImage(threadId: string, messageId: string, src: string): Promise<ThreadPicture> {
+    return readReplyImage((method, params) => this.pictureCall(method, params), threadId, messageId, src)
+  }
+
+  messageImage(threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
+    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, messageId, index)
+  }
+
+  /** A picture read, whole even when the computer pages its answer. */
+  private async pictureCall(method: string, params: Record<string, unknown>): Promise<unknown> {
+    return wholeReply(this.leaf, method, await this.leaf.rpc(method, params))
   }
 
   close(): void {
