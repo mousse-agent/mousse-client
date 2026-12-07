@@ -6,6 +6,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import java.util.Locale;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -13,6 +14,9 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.WebViewListener;
 
 public class MainActivity extends BridgeActivity {
+    /** The script that sets the page's safe-area variables to the system bars' insets; run again on each page load. */
+    private String safeAreaScript;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // Local plugins must be registered before the bridge starts.
@@ -32,6 +36,11 @@ public class MainActivity extends BridgeActivity {
                 recreate();
                 return true;
             }
+
+            @Override
+            public void onPageLoaded(WebView view) {
+                if (safeAreaScript != null) view.evaluateJavascript(safeAreaScript, null);
+            }
         });
         keepWebViewAboveKeyboard(bridge.getWebView());
     }
@@ -44,7 +53,7 @@ public class MainActivity extends BridgeActivity {
      * screen up into that hidden strip. Ending the WebView at the top of the keyboard instead gives
      * the page the space it can really show, so there is nothing to pan.
      */
-    private static void keepWebViewAboveKeyboard(WebView webView) {
+    private void keepWebViewAboveKeyboard(WebView webView) {
         // Listen on the WebView's parent: a listener on the WebView itself would replace the
         // WebView's own, which turns the page's safe-area insets into zero.
         View parent = (View) webView.getParent();
@@ -57,11 +66,32 @@ public class MainActivity extends BridgeActivity {
                 params.bottomMargin = keyboard;
                 webView.setLayoutParams(params);
             }
+            exposeSafeArea(webView, insets, keyboard > 0);
             // The keyboard is handled here, so the WebView must not also shrink its visual viewport for it.
             return new WindowInsetsCompat.Builder(insets)
                 .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
                 .setVisible(WindowInsetsCompat.Type.ime(), false)
                 .build();
         });
+    }
+
+    /**
+     * Drawn edge to edge, the WebView reports env(safe-area-inset-bottom) as 0 here, so the page's bottom bars and the
+     * composer would sit under the gesture or navigation bar. The page reads its insets from --safe-top, --safe-right,
+     * --safe-bottom and --safe-left (tokens.css): set them to the system bars' insets, in CSS pixels, never below what
+     * the WebView reports itself. With the keyboard up the WebView ends above it, so nothing is under the bottom bar.
+     */
+    private void exposeSafeArea(WebView webView, WindowInsetsCompat insets, boolean keyboard) {
+        Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+        float density = webView.getResources().getDisplayMetrics().density;
+        String script = String.format(Locale.ROOT,
+            "(function(s){s.setProperty('--safe-top','max(env(safe-area-inset-top, 0px), %.1fpx)');"
+                + "s.setProperty('--safe-right','max(env(safe-area-inset-right, 0px), %.1fpx)');"
+                + "s.setProperty('--safe-bottom','max(env(safe-area-inset-bottom, 0px), %.1fpx)');"
+                + "s.setProperty('--safe-left','max(env(safe-area-inset-left, 0px), %.1fpx)');})(document.documentElement.style)",
+            bars.top / density, bars.right / density, keyboard ? 0f : bars.bottom / density, bars.left / density);
+        if (script.equals(safeAreaScript)) return;
+        safeAreaScript = script;
+        webView.evaluateJavascript(script, null);
     }
 }
