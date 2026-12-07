@@ -129,7 +129,7 @@
   --theme-markdown-pre-radius: 7px;
 
   /* Phone-only tokens. */
-  --touch-target: 44px;
+  --touch-target: 48px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);

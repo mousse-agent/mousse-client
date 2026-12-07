@@ -67,7 +67,7 @@ describe('triage filters', () => {
 
     fireEvent.click(within(filters).getByRole('button', { name: 'Unread, 1 thread' }))
     expect(titles()).toEqual(['Relay reconnect backoff'])
-    fireEvent.click(within(filters).getByRole('button', { name: 'Needs input, 1 thread' }))
+    fireEvent.click(within(filters).getByRole('button', { name: 'Needs you, 1 thread' }))
     expect(titles()).toEqual(['Fetch extra Kokoro voices on first use'])
     fireEvent.click(within(filters).getByRole('button', { name: /^Working, / }))
     expect(titles()).toContain('Phone app redesign')
