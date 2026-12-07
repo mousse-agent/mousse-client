@@ -299,25 +299,75 @@ export class EngineClient {
     return () => subscription.close()
   }
 
-  /** Reads a stream's snapshot (`snapshot.get` on a sub stream). */
+  /**
+   * Reads a stream's whole current state on a sub stream. A computer accepts only `subscribe` first there, so this
+   * subscribes from the start: the replay up to `caughtUp` is the state. When the computer no longer keeps the full
+   * history it answers `snapshotRequired`, and `snapshot.get` on the same stream reads its snapshot instead.
+   */
   snapshot(stream: string, options: EngineSubscribeOptions = {}): Promise<StreamSnapshot> {
     let target: StreamHead | undefined
-    const records: StreamRecord[] = []
-    return this.exchange(options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub', { t: 'snapshot.get', stream }, [], {
-      deadlineMs: ENGINE_LIMITS.snapshotIdleMs,
-      idle: true,
-      until: 'snapshot.done',
-      onMessage: (message) => {
-        if (message.header.t !== 'snapshot') return
-        const head = message.header.target as StreamHead | undefined
-        if (!head || typeof head.epoch !== 'number' || typeof head.seq !== 'number') throw new NetError('bad_request')
-        if (target && (target.epoch !== head.epoch || target.seq !== head.seq))
-          throw new NetError('bad_request', 'Snapshot target changed mid-transfer.')
-        target = head
-        records.push(...recordsOf(stream, message))
-        if (message.header.done === true) throw new SnapshotDone()
+    let records: StreamRecord[] = []
+    let mode: 'replay' | 'snapshot' = 'replay'
+    let channel: Channel | undefined
+    const head = (value: unknown): StreamHead => {
+      const h = value as StreamHead | undefined
+      if (!h || typeof h.epoch !== 'number' || typeof h.seq !== 'number') throw new NetError('bad_request')
+      return { epoch: h.epoch, seq: h.seq }
+    }
+    const finish = (): never => {
+      try {
+        channel?.send({ t: 'unsubscribe' })
+      } catch {
+        /* The stream ends next anyway. */
+      }
+      throw new SnapshotDone()
+    }
+    return this.exchange(
+      options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub',
+      { t: 'subscribe', stream, after: { epoch: 0, seq: 0 } },
+      [],
+      {
+        deadlineMs: ENGINE_LIMITS.snapshotIdleMs,
+        idle: true,
+        until: 'snapshot.done',
+        after: (opened) => {
+          channel = opened
+        },
+        onMessage: (message) => {
+          const h = message.header
+          switch (h.t) {
+            case 'subscribed':
+              if (mode !== 'replay') return
+              target = head(h.head)
+              if (target.seq === 0) finish()
+              return
+            case 'records':
+              if (mode === 'replay') records.push(...recordsOf(stream, message))
+              return
+            case 'caughtUp':
+              if (mode === 'replay' && target) finish()
+              return
+            case 'snapshotRequired':
+              mode = 'snapshot'
+              target = undefined
+              records = []
+              channel?.send({ t: 'snapshot.get', stream })
+              return
+            case 'snapshot': {
+              const at = head(h.target)
+              if (target && (target.epoch !== at.epoch || target.seq !== at.seq))
+                throw new NetError('bad_request', 'Snapshot target changed mid-transfer.')
+              target = at
+              records.push(...recordsOf(stream, message))
+              if (h.done === true) finish()
+              return
+            }
+            default:
+              return
+          }
+        },
       },
-    }).then(() => {
+    ).then(() => {
       if (!target) throw new NetError('bad_request', 'A snapshot without a target.')
       return { target, records }
     })
