@@ -197,7 +197,29 @@ export interface BotWatcherCard {
   command: string
 }
 
+/** What became of an offered message, as the device it is for said (`bots.offers.outcome`). */
+export type BotOfferState = 'queued' | 'delivered' | 'busy' | 'expired' | 'unsupported'
+
+/** A message the bot offered to send to another bot: read-only here, sent from the computer it is for. */
+export interface BotOfferCard {
+  type: 'offer'
+  message: string
+  to?: string
+  computer?: string
+  state?: BotOfferState
+  sentTo?: string
+}
+
+/** The command sandbox can't start on the bot's computer: fixed or turned off there. */
+export interface BotSandboxCard {
+  type: 'sandbox'
+  text: string
+  computer?: string
+}
+
 export type RemoteBotCard =
+  | BotOfferCard
+  | BotSandboxCard
   | BotFactsCard
   | BotChecklistCard
   | BotProgressCard
@@ -528,7 +550,26 @@ export interface ComputerBots {
   setPermission?(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   /** About → Can use → Remove. */
   revokePermission(botId: string, permissionId: string): Promise<BotDetail>
+  /** The computer takes reactions from this phone (`bots.chat.react`). */
+  canReact?(): Promise<boolean>
+  /**
+   * The owner's reaction on a bot's message: an emoji, or null to remove it. Throws `BotReactionUncertainError` when the
+   * request may have reached the computer but its answer was lost.
+   */
+  react?(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
 }
+
+/** A reaction may or may not have reached the computer: the chat says how it ended. It is never sent again. */
+export class BotReactionUncertainError extends Error {
+  constructor() {
+    super('Couldn’t confirm the reaction. The chat shows it once the computer answers.')
+    this.name = 'BotReactionUncertainError'
+  }
+}
+
+/** Codes that mean the computer refused the call, so it was not applied. */
+const CERTAIN_REFUSALS = new Set(['forbidden', 'stream_unknown', 'conflict', 'bad_request', 'too_large'])
+const OFFER_STATES = new Set<BotOfferState>(['queued', 'delivered', 'busy', 'expired', 'unsupported'])
 
 const BOT_STATES = new Set<BotState>(['idle', 'working', 'needs_you', 'stuck', 'paused'])
 const CHIP_ICONS = new Set<BotChipIcon>(['search', 'web', 'read', 'edit', 'schedule', 'memory', 'ask', 'think', 'name', 'warning'])
@@ -693,6 +734,20 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
   }
   if (value.type === 'automation' && str(value.jobId) && str(value.name) && typeof value.label === 'string') {
     return { type: 'automation', jobId: value.jobId as string, name: value.name as string, label: value.label }
+  }
+  if (value.type === 'offer' && str(value.message)) {
+    const state = OFFER_STATES.has(value.state as BotOfferState) ? (value.state as BotOfferState) : undefined
+    return {
+      type: 'offer',
+      message: value.message as string,
+      ...(str(value.to) ? { to: value.to as string } : {}),
+      ...(str(value.computer) ? { computer: value.computer as string } : {}),
+      ...(state ? { state } : {}),
+      ...(state === 'delivered' && str(value.sentTo) ? { sentTo: value.sentTo as string } : {}),
+    }
+  }
+  if (value.type === 'sandbox' && str(value.text)) {
+    return { type: 'sandbox', text: value.text as string, ...(str(value.computer) ? { computer: value.computer as string } : {}) }
   }
   if (value.type === 'watcher' && str(value.watcherId) && str(value.title) && typeof value.command === 'string') {
     return { type: 'watcher', watcherId: value.watcherId as string, title: value.title as string, command: value.command }
@@ -1101,6 +1156,7 @@ const GONE: Record<string, string> = {
   'bots.chat.attachment': 'This picture is gone.',
   'bots.chat.file': 'This file is gone.',
   'bots.applets.get': 'This applet is gone.',
+  'bots.chat.react': 'This message is gone.',
 }
 
 /**
@@ -1131,7 +1187,40 @@ export function plainBotError(method: string, error: unknown): unknown {
 
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
+  private reacts?: Promise<boolean>
+
   constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope) {}
+
+  /**
+   * `net.info.bots` names the version of each bot method a device may call (`bots.chat.react` from version 1). A computer
+   * without it is older. A failed probe is not cached, so the next chat asks again.
+   */
+  canReact(): Promise<boolean> {
+    if (this.reacts) return this.reacts
+    const probe = this.rpc('net.info', {}).then((value) => {
+      const versions = isObject(value) && isObject(value.bots) ? value.bots : undefined
+      const version = versions?.['bots.chat.react']
+      return typeof version === 'number' && version >= 1
+    })
+    this.reacts = probe
+    probe.catch(() => { if (this.reacts === probe) this.reacts = undefined })
+    return probe.catch(() => false)
+  }
+
+  async react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage> {
+    let value: unknown
+    try {
+      value = await this.rpc('bots.chat.react', { botId, messageId, emoji }, { idem: crypto.randomUUID() })
+    } catch (error) {
+      const code = (error as { code?: unknown } | undefined)?.code
+      if (typeof code === 'string' && CERTAIN_REFUSALS.has(code)) throw plainBotError('bots.chat.react', error)
+      throw new BotReactionUncertainError()
+    }
+    refusalOf(value)
+    const message = isObject(value) ? parseBotMessage(value.message) : undefined
+    if (!message) throw new Error('The computer sent an unexpected answer to bots.chat.react.')
+    return message
+  }
 
   private async call(method: string, params: Record<string, unknown>, mutating: boolean): Promise<unknown> {
     try {

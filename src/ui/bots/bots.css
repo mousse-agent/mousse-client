@@ -240,6 +240,35 @@
   border: 1px solid var(--ui-line);
 }
 .bot-you-bubble .bot-reaction { position: absolute; right: 6px; bottom: -14px; margin: 0; }
+button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.bot-reaction.is-mine { border-color: rgba(var(--accent-rgb), .45); background: rgba(var(--accent-rgb), .12); }
+.bot-reaction.is-pending { opacity: .6; }
+.bot-react-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: max-content;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line);
+  background: var(--ui-raised);
+}
+.bot-react-picker.is-all { display: grid; grid-template-columns: repeat(auto-fill, 38px); justify-content: center; border-radius: 14px; width: 100%; box-sizing: border-box; }
+.bot-react-emoji {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  font-size: 21px;
+  line-height: 1;
+  color: var(--text-secondary);
+  background: transparent;
+}
+.bot-react-emoji.is-mine { background: rgba(var(--accent-rgb), .2); }
+.bot-react-emoji:active { background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
 .bot-msg.is-shown { animation: bot-message-shown 1.4s ease-out; border-radius: 12px; }
 @keyframes bot-message-shown { from { background: rgba(var(--accent-rgb), .16); } to { background: transparent; } }
 
@@ -520,6 +549,11 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-started-card__title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-started-card__tag { flex: none; font-size: 11px; color: var(--text-secondary); padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-started-card__line { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-notice-card { align-items: flex-start; }
+.bot-notice-card__title { white-space: normal; }
+.bot-notice-card__line { font-size: 12.5px; color: var(--text-primary); overflow-wrap: anywhere; }
+.bot-notice-card__foot { font-size: 12px; color: var(--text-secondary); }
+.bot-notice-card__icon--sandbox { background: color-mix(in srgb, var(--status-waiting, #e5a94c) 18%, transparent); color: var(--status-waiting, #e5a94c); }
 .bot-started-card__note { color: var(--status-waiting, #e5a94c); font-weight: 500; }
 .bot-started-card__action {
   flex: none;
