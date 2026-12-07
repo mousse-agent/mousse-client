@@ -3,10 +3,10 @@ import type { EngineConnectionInfo, EnginePerfSpan, EngineReach } from '../../ne
 import type { EngineMousseConnection, JsPerfSpan } from '../../connection/engineConnection'
 import { errorMessage } from '../hooks/useAsync'
 import { Button, IconButton, Notice, SectionHeading, TopBar } from '../components/primitives'
-import { ChevronLeft, Copy, Zap } from '../components/icons'
+import { ChevronLeft, Copy, Trash2, Zap } from '../components/icons'
 import '../theme/pairing.css'
 
-export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans'>
+export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'>
 
 const STATUS_LABEL: Record<EngineConnectionInfo['kind'], string> = {
   connected: 'Connected',
@@ -79,6 +79,19 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
   const [probing, setProbing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
+  const [forgetting, setForgetting] = useState(false)
+
+  async function onForget() {
+    setForgetting(true)
+    setError(undefined)
+    try {
+      await connection.forgetComputer(identity)
+      onBack?.()
+    } catch (cause) {
+      setError(errorMessage(cause))
+      setForgetting(false)
+    }
+  }
 
   const refresh = useCallback(async () => {
     try {
@@ -161,6 +174,10 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
           <SectionHeading action={<Button variant="ghost" icon={<Copy size={16} />} onClick={() => void onCopy()}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>}>Speed log</SectionHeading>
           <pre className="m-conn__report" data-testid="speed-report">{report || 'No timings yet.'}</pre>
         </section>
+
+        {info?.kind === 'removed' && <Notice>Removed by this computer — forget it here, then pair again.</Notice>}
+
+        <Button block variant="danger" icon={<Trash2 size={18} />} busy={forgetting} onClick={() => void onForget()}>Forget this computer</Button>
 
         {error && <Notice>{error}</Notice>}
       </div>
