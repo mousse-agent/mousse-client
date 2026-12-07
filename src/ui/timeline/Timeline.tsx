@@ -38,7 +38,7 @@ import {
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
-import { AgentSender, isNoticeItem, NoticeMessage, ThreadLinkText } from './NoticeMessage'
+import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText, ThreadLinkText } from './NoticeMessage'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
 import { MessageAttachmentImage } from './ReplyImages'
 import { ReplyImageMessage } from './replyImageSources'
@@ -316,7 +316,7 @@ function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
     default:
       return (
         <div className={`m-tl-system${item.status === 'error' ? ' m-tl-system--error' : ''}`} data-testid="chat-item" data-role="system">
-          {item.text}
+          <SystemLineText text={item.text} />
         </div>
       )
   }
