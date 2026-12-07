@@ -91,10 +91,12 @@ function NoticeRowView({ row }: { row: NoticeRow }) {
         <span className="m-notice__icon" data-tone={row.tone} aria-hidden>
           {ICONS[row.icon]}
         </span>
-        <span className="m-notice__name">{row.name}</span>
-        {row.detail && <span className="m-notice__detail">{row.detail}</span>}
-        {row.partial && <span className="m-notice__detail">· partial</span>}
-        {row.repeats && row.repeats > 1 && <span className="m-notice__detail">×{row.repeats}</span>}
+        <span className="m-notice__text">
+          <span className="m-notice__name">{row.name}</span>
+          {row.detail && <span className="m-notice__detail"> {row.detail}</span>}
+          {row.partial && <span className="m-notice__detail"> · partial</span>}
+          {row.repeats && row.repeats > 1 && <span className="m-notice__detail"> ×{row.repeats}</span>}
+        </span>
         {opens && <ChevronDown size={14} className="m-notice__chevron" aria-hidden />}
       </button>
       {open && <NoticeBody row={row} />}
