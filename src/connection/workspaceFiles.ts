@@ -7,6 +7,7 @@ import { sha256 } from '../net/crypto'
 import { NetError } from '../net/errors'
 import type { RpcOptions, SessionLink } from '../net/session'
 import { needsComputerGrant, routedCall } from './terminals'
+import type { HandedFilePiece } from './handedFiles'
 
 export interface WorkspaceEntry {
   name: string
@@ -26,6 +27,41 @@ export interface ThreadFiles {
   list(threadId: string, path: string): Promise<WorkspaceEntry[]>
   /** A file as text, or as a picture when its name says it is one. */
   preview(threadId: string, path: string): Promise<WorkspacePreview>
+  /**
+   * The whole file, piece by piece from the start, given to `sink` in order so it is never held whole (`fetchReplyFile`
+   * writes each piece to the phone). `signal` stops it between pieces. Throws `file_too_large` or `file_refused` for a
+   * file the computer does not send to phones whole.
+   */
+  download?(threadId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }>
+}
+
+/**
+ * How the computer sends a file whole (mousse/src/mms/files/FileService.ts): a PDF, an Office file, a picture or a
+ * video as bytes, in pieces (`files.readAsset`, up to 100 MB, a video up to 4 GB); anything else only as text, at most
+ * 512 KB (`files.read`), so a file of another kind that is not text cannot come whole.
+ */
+const ASSET_FILE = /\.(pdf|docx|xlsx|pptx|png|jpe?g|gif|webp|bmp|svg|avif|mp4|webm|ogv|mov|m4v)$/i
+const VIDEO_FILE = /\.(mp4|webm|ogv|mov|m4v)$/i
+/** The most the computer sends of a file whole, by its kind: words for the reason a larger one is refused. */
+export function downloadLimit(path: string): string {
+  if (!ASSET_FILE.test(path)) return '512 KB'
+  return VIDEO_FILE.test(path) ? '4 GB' : '100 MB'
+}
+/** Bytes per downloaded piece: one RPC reply, as a picture's. */
+export const DOWNLOAD_PIECE = 1024 * 1024
+
+/** The computer's own refusals, in its words, as the codes a download names. */
+function downloadError(error: unknown): unknown {
+  const words = error instanceof Error ? error.message : ''
+  if (/exceeds .*limit/i.test(words)) return new NetError('file_too_large', words)
+  if (/does not support binary preview/i.test(words)) return new NetError('file_refused', words)
+  return error
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) text += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  return btoa(text)
 }
 
 type Link = Pick<SessionLink, 'rpc'>
@@ -39,6 +75,11 @@ export const IMAGE_PIECE = 1024 * 1024
 export const IMAGE_CAP = 100 * IMAGE_PIECE
 /** The most a paged reply may be: what the computer holds for one caller. */
 const PAGED_MAX_BYTES = 32 * 1024 * 1024
+/** How many bytes a base64 text holds, or -1 when it is not base64. */
+function base64Bytes(data: string): number {
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 !== 0) return -1
+  return (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -185,5 +226,48 @@ export class SessionFiles implements ThreadFiles {
       received += bytes.length
       if (received === size) return { kind: 'image', mimeType, bytes: whole }
     }
+  }
+
+  async download(threadId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }> {
+    try {
+      return ASSET_FILE.test(path) ? await this.downloadAsset(threadId, path, sink, signal) : await this.downloadText(threadId, path, sink, signal)
+    } catch (error) {
+      throw downloadError(error)
+    }
+  }
+
+  /** Bytes in pieces, each checked against the first (the same size, change time and type), so a file rewritten meanwhile never comes as two halves. */
+  private async downloadAsset(threadId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }> {
+    let first: { size: number; mtimeMs: number; mimeType: string } | undefined
+    let received = 0
+    for (;;) {
+      if (signal?.aborted) throw new NetError('cancelled', 'Stopped.')
+      const piece = await routedRead(this.link, 'files.readAsset', { threadId, path, offset: received, length: DOWNLOAD_PIECE })
+      const { size, mtimeMs, mimeType, offset, data } = piece
+      if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || typeof mtimeMs !== 'number' || typeof mimeType !== 'string' || typeof data !== 'string') return bad('files.readAsset')
+      first ??= { size, mtimeMs, mimeType }
+      if (offset !== received || size !== first.size || mtimeMs !== first.mtimeMs || mimeType !== first.mimeType) {
+        throw new NetError('file_changed', 'The file changed while it was read. Try again.')
+      }
+      const bytes = base64Bytes(data)
+      if (bytes !== Math.min(DOWNLOAD_PIECE, size - received)) return bad('files.readAsset')
+      if (signal?.aborted) throw new NetError('cancelled', 'Stopped.')
+      await sink({ offset: received, size, data, bytes, mimeType })
+      received += bytes
+      if (received >= size) return { size, mimeType }
+    }
+  }
+
+  /** A file the computer sends only as text: whole, as UTF-8. One that is not text cannot come whole this way. */
+  private async downloadText(threadId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }> {
+    const file = await routedRead(this.link, 'files.read', { threadId, path })
+    if (typeof file.content !== 'string') return bad('files.read')
+    // The computer reads it as text: a NUL, or bytes that were not text, mean the file would not come as it is.
+    if (file.content.includes('\0') || file.content.includes('\uFFFD')) throw new NetError('file_refused', 'This file is not text, and the computer sends only text of its kind to phones.')
+    if (signal?.aborted) throw new NetError('cancelled', 'Stopped.')
+    const bytes = new TextEncoder().encode(file.content)
+    const mimeType = 'text/plain'
+    await sink({ offset: 0, size: bytes.length, data: toBase64(bytes), bytes: bytes.length, mimeType })
+    return { size: bytes.length, mimeType }
   }
 }

@@ -4,8 +4,12 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeFiles } from '../../src/ui/dev/fakeFiles'
 import { NetError } from '../../src/net/errors'
 import { installMatchMedia, renderApp } from './helpers'
+import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 
-beforeEach(() => installMatchMedia())
+beforeEach(() => {
+  installMatchMedia()
+  localStorage.clear()
+})
 afterEach(() => vi.restoreAllMocks())
 
 const THREAD = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign' }]
@@ -70,5 +74,83 @@ describe('the files screen', () => {
     expect(await screen.findByRole('button', { name: 'Terminal' })).toBeInTheDocument()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(screen.queryByRole('button', { name: 'Files' })).not.toBeInTheDocument()
+  })
+})
+
+describe('downloading a file from the files panel', () => {
+  const FILE = (file: string) => [...THREAD, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: 'files' as const, ...(file.includes('/') ? { path: file.slice(0, file.lastIndexOf('/')) } : {}), file }]
+  let shared: string[] = []
+  beforeEach(() => {
+    shared = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:download', revokeObjectURL: () => undefined }))
+    // On the web the file is handed over as a download; in the app the share sheet offers it.
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { shared.push(this.download) })
+  })
+  afterEach(() => {
+    resetReplyFiles()
+    vi.unstubAllGlobals()
+  })
+
+  it('has Download on a file’s screen, and none on a folder’s', async () => {
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('button', { name: 'Files' }))
+    await screen.findByRole('list', { name: 'Files' })
+    expect(screen.queryByRole('button', { name: /^Download/ })).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('list', { name: 'Files' })).getByRole('button', { name: 'src' }))
+    await screen.findByRole('list', { name: 'src' })
+    expect(screen.queryByRole('button', { name: /^Download/ })).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('list', { name: 'src' })).getByRole('button', { name: 'app.ts' }))
+    expect(await screen.findByRole('button', { name: 'Download app.ts' })).toBeInTheDocument()
+  })
+
+  it('downloads the whole file with its progress and a Cancel, then offers it to save or open', async () => {
+    let release!: () => void
+    const { connection } = renderApp({ signedIn: true, routes: FILE('README.md') })
+    const download = await screen.findByRole('button', { name: 'Download README.md' })
+    const files = (connection as FakeMousseConnection).sessions.get('node-studio')!.files
+    files.beforePiece = () => new Promise((resolve) => { release = resolve })
+    fireEvent.click(download)
+    const bar = await screen.findByRole('progressbar', { name: 'Downloading README.md' })
+    expect(Number(bar.getAttribute('aria-valuenow'))).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: /^Cancel downloading README\.md, \d+%$/ })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/Downloading README\.md · \d+% · \d+ B of \d+ B/)
+    files.beforePiece = undefined
+    release()
+    await waitFor(() => expect(shared).toEqual(['README.md']))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(files.calls.filter((call) => call.method === 'download').map((call) => call.path)).toEqual(['README.md'])
+    // Again: the file already on the phone is offered again, not fetched again.
+    fireEvent.click(screen.getByRole('button', { name: 'Download README.md' }))
+    await waitFor(() => expect(shared).toEqual(['README.md', 'README.md']))
+    expect(files.calls.filter((call) => call.method === 'download')).toHaveLength(1)
+  })
+
+  it('stops a download on Cancel, and keeps nothing', async () => {
+    let release!: () => void
+    const { connection } = renderApp({ signedIn: true, routes: FILE('README.md') })
+    const download = await screen.findByRole('button', { name: 'Download README.md' })
+    const files = (connection as FakeMousseConnection).sessions.get('node-studio')!.files
+    files.beforePiece = () => new Promise((resolve) => { release = resolve })
+    fireEvent.click(download)
+    fireEvent.click(await screen.findByRole('button', { name: /^Cancel downloading README\.md/ }))
+    release()
+    expect(await screen.findByRole('button', { name: 'Download README.md' })).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(shared).toEqual([])
+  })
+
+  it('says plainly why a file can’t be downloaded', async () => {
+    renderApp({ signedIn: true, routes: FILE('assets/data.bin') })
+    fireEvent.click(await screen.findByRole('button', { name: 'Download data.bin' }))
+    expect(await screen.findByText(/sends files of this kind to phones only as text, and this one isn’t text/)).toBeInTheDocument()
+    expect(shared).toEqual([])
+  })
+
+  it('says how large a file may be when it is too large', async () => {
+    vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('file_too_large', 'Preview exceeds 100MB limit'))
+    renderApp({ signedIn: true, routes: FILE('assets/logo.png') })
+    fireEvent.click(await screen.findByRole('button', { name: 'Download logo.png' }))
+    expect(await screen.findByText(/larger than the 100 MB .* sends to phones/)).toBeInTheDocument()
   })
 })

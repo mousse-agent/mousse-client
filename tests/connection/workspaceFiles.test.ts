@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
-import { filesMessage, IMAGE_PIECE, SessionFiles } from '../../src/connection/workspaceFiles'
+import { DOWNLOAD_PIECE, downloadLimit, filesMessage, IMAGE_PIECE, SessionFiles } from '../../src/connection/workspaceFiles'
+import type { HandedFilePiece } from '../../src/connection/handedFiles'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
@@ -140,5 +141,66 @@ describe('a thread’s files', () => {
     expect(filesMessage(new NetError('upgrade_required'), 'fallback')).toBe('Update Mousse on this computer to see its files from the phone.')
     expect(filesMessage(new NetError('forbidden', 'forbidden', { reason: 'work_off' }), 'fallback')).toBe('This computer lets this phone view threads only.')
     expect(filesMessage(new Error('boom'), 'Couldn’t open this file.')).toBe('Couldn’t open this file.')
+  })
+})
+
+describe('downloading a thread’s file', () => {
+  const collect = () => {
+    const pieces: HandedFilePiece[] = []
+    return { pieces, sink: (piece: HandedFilePiece) => { pieces.push(piece) } }
+  }
+
+  it('reads a PDF, an Office file, a picture or a video whole with files.readAsset, a piece at a time', async () => {
+    const bytes = Uint8Array.from({ length: DOWNLOAD_PIECE + 10 }, (_, index) => index % 251)
+    const { link, calls } = fakeLink({
+      'routed.files.readAsset': (params) => {
+        const offset = params.offset as number
+        return ok({ size: bytes.length, mtimeMs: 7, mimeType: 'application/pdf', offset, data: base64(bytes.subarray(offset, offset + (params.length as number))) })
+      },
+    })
+    const { pieces, sink } = collect()
+    expect(await new SessionFiles(link).download('t1', 'docs/plan.pdf', sink)).toEqual({ size: bytes.length, mimeType: 'application/pdf' })
+    expect(calls.map((call) => call.params)).toEqual([
+      { threadId: 't1', path: 'docs/plan.pdf', offset: 0, length: DOWNLOAD_PIECE },
+      { threadId: 't1', path: 'docs/plan.pdf', offset: DOWNLOAD_PIECE, length: DOWNLOAD_PIECE },
+    ])
+    expect(pieces.map((piece) => [piece.offset, piece.bytes, piece.size])).toEqual([[0, DOWNLOAD_PIECE, bytes.length], [DOWNLOAD_PIECE, 10, bytes.length]])
+    expect(Buffer.concat(pieces.map((piece) => Buffer.from(piece.data, 'base64')))).toEqual(Buffer.from(bytes))
+  })
+
+  it('stops between pieces when cancelled, and refuses a file that changed while it came', async () => {
+    const bytes = new Uint8Array(DOWNLOAD_PIECE * 2)
+    let mtimeMs = 1
+    const answer = (params: Record<string, unknown>) => ok({ size: bytes.length, mtimeMs: mtimeMs++, mimeType: 'video/mp4', offset: params.offset, data: base64(bytes.subarray(0, DOWNLOAD_PIECE)) })
+    const changing = new SessionFiles(fakeLink({ 'routed.files.readAsset': answer }).link)
+    await expect(changing.download('t1', 'clip.mp4', () => undefined)).rejects.toMatchObject({ code: 'file_changed' })
+
+    const steady = (params: Record<string, unknown>) => ok({ size: bytes.length, mtimeMs: 1, mimeType: 'video/mp4', offset: params.offset, data: base64(bytes.subarray(0, DOWNLOAD_PIECE)) })
+    const controller = new AbortController()
+    const { link, calls } = fakeLink({ 'routed.files.readAsset': steady })
+    await expect(new SessionFiles(link).download('t1', 'clip.mp4', () => controller.abort(), controller.signal)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('reads any other file as the text the computer sends, and refuses one that is not text', async () => {
+    const { link, calls } = fakeLink({ 'routed.files.read': (params) => ok({ path: params.path, content: params.path === 'bin.dat' ? 'a\0b' : 'héllo\n' }) })
+    const files = new SessionFiles(link)
+    const { pieces, sink } = collect()
+    expect(await files.download('t1', 'notes.md', sink)).toEqual({ size: 7, mimeType: 'text/plain' })
+    expect(Buffer.from(pieces[0]!.data, 'base64').toString('utf8')).toBe('héllo\n')
+    expect(calls[0]).toEqual({ method: 'routed.files.read', params: { threadId: 't1', path: 'notes.md' } })
+    await expect(files.download('t1', 'bin.dat', sink)).rejects.toMatchObject({ code: 'file_refused' })
+  })
+
+  it('names the computer’s limits as too large, and a kind it does not send as refused', async () => {
+    const refusing = new SessionFiles(fakeLink({
+      'routed.files.readAsset': () => ({ ok: false, error: { code: 'internal', message: 'Preview exceeds 100MB limit' } }),
+      'routed.files.read': () => ({ ok: false, error: { code: 'internal', message: 'File exceeds 512KB limit' } }),
+    }).link)
+    await expect(refusing.download('t1', 'big.pdf', () => undefined)).rejects.toMatchObject({ code: 'file_too_large' })
+    await expect(refusing.download('t1', 'big.log', () => undefined)).rejects.toMatchObject({ code: 'file_too_large' })
+    const odd = new SessionFiles(fakeLink({ 'routed.files.readAsset': () => ({ ok: false, error: { code: 'internal', message: 'This file type does not support binary preview' } }) }).link)
+    await expect(odd.download('t1', 'x.png', () => undefined)).rejects.toMatchObject({ code: 'file_refused' })
+    expect([downloadLimit('a.log'), downloadLimit('a.pdf'), downloadLimit('a.MOV')]).toEqual(['512 KB', '100 MB', '4 GB'])
   })
 })

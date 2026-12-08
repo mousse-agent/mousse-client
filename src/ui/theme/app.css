@@ -1693,6 +1693,48 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-files__picture { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px 16px calc(16px + var(--safe-bottom)); }
 .m-files__picture > button { display: flex; max-width: 100%; max-height: 100%; padding: 0; border: 0; background: none; }
 .m-files__picture img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* The bottom bar: a file's options and its Download on one raised bar within the thumb's reach (as a bot page's tabs and
+   the home dock), above the system bar; the content scrolls under it through a fade. */
+.m-files { position: relative; }
+.m-files__body[data-bar] > :last-child { padding-bottom: calc(104px + var(--safe-bottom, 0px)); }
+.m-files-bar-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 24px 14px max(calc(12px + var(--safe-bottom, 0px)), 24px);
+  background: linear-gradient(to top, var(--app-window-bg) 55%, transparent);
+  pointer-events: none;
+}
+.m-files-bar-wrap > * { pointer-events: auto; }
+.m-files-bar-wrap > .m-files__download { padding: 0 6px; }
+.m-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 999px;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  box-shadow: var(--ui-raised-shadow);
+}
+html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
+.m-files-bar__pills { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.m-files-bar__pills::-webkit-scrollbar { display: none; }
+/* A download under the bar: how far it is, or why it failed. */
+.m-files__download { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px 8px; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.m-files__download-bar { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 20%, transparent); overflow: hidden; }
+.m-files__download-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 160ms linear; }
+@media (prefers-reduced-motion: reduce) { .m-files__download-bar > span { transition: none; } }
 
 /* A page over a chat (useSwipePage): a bot's page, a thread's panels. It slides in from the left, follows a swipe, and
    slides back out when it closes. */
