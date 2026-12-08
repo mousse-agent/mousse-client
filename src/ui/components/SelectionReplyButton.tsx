@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Copy, Loader2, Reply, Stop, VolumeHigh } from './icons'
+import { Copy, Loader2, Reply, Stop, TextSelect, VolumeHigh } from './icons'
+import { selectAllOf } from '../lib/preselect'
 import type { ComputerSpeech } from '../../connection/speech'
 import { canSpeakOnDevice, readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
 import { showNotice } from '../lib/messageShare'
@@ -174,6 +175,10 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
     window.getSelection()?.removeAllRanges()
     setSpot(null)
   }
+  // Android's own menu is hidden over page text (SelectionMenu.java), so Select all lives here: the whole message.
+  const anchor = window.getSelection()?.anchorNode
+  const message = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest<HTMLElement>('.m-msg-selectable')
+  const selectAll = message ? () => { selectAllOf(message) } : undefined
   return createPortal(
     <div
       className="m-selection-actions"
@@ -205,6 +210,11 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
       <button type="button" className="m-selection-actions__button" onClick={copy} aria-label="Copy the selected text">
         <Copy size={22} strokeWidth={1.75} aria-hidden />
       </button>
+      {selectAll && (
+        <button type="button" className="m-selection-actions__button" onClick={selectAll} aria-label="Select all of the message">
+          <TextSelect size={22} strokeWidth={1.75} aria-hidden />
+        </button>
+      )}
     </div>,
     document.body
   )

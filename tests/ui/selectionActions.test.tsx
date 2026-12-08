@@ -85,7 +85,7 @@ function select(container: HTMLElement, words: string) {
 const bar = () => screen.findByRole('toolbar', { name: 'Selected text' })
 
 describe('the bar beside selected words', () => {
-  it('offers Reply, Read aloud and Copy as named 48 icon buttons', async () => {
+  it('offers Reply, Read aloud, Copy and Select all as named 48 icon buttons', async () => {
     render(<Conversation />)
     select(row('a1'), 'relay retries')
     const actions = await bar()
@@ -93,7 +93,12 @@ describe('the bar beside selected words', () => {
       'Reply to the selected text',
       'Read the selected text aloud',
       'Copy the selected text',
+      'Select all of the message',
     ])
+    // Android's own menu is hidden over page text, so Select all is here: it picks the whole message.
+    fireEvent.click(within(actions).getByRole('button', { name: 'Select all of the message' }))
+    expect(window.getSelection()?.toString()).toContain('Done.')
+    expect(window.getSelection()?.toString()).toContain('The relay retries now.')
     // Icons only: the names are read, not shown.
     expect(actions).toHaveTextContent('')
   })

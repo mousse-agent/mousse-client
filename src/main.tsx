@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { createMousseConnection } from './connection'
 import type { MousseConnection } from './connection/types'
 import { App } from './ui/App'
+import { watchEditingFocus } from './ui/lib/editingFocus'
 import type { Route } from './ui/state/router'
 
 async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[] }> {
@@ -28,6 +29,8 @@ function StartupError({ message }: { message: string }) {
   )
 }
 
+// A selection in a text field keeps Android's own menu (Paste, Cut); picked message words get only the app's bar.
+watchEditingFocus()
 const root = createRoot(document.getElementById('root')!)
 loadConnection().then(
   ({ connection, routes }) => root.render(<StrictMode><App connection={connection} initialRoutes={routes} /></StrictMode>),

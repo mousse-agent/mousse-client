@@ -24,6 +24,7 @@ public class MainActivity extends BridgeActivity {
         // Local plugins must be registered before the bridge starts.
         registerPlugin(MousseCrashLogPlugin.class);
         registerPlugin(MousseLanPlugin.class);
+        registerPlugin(MousseSelectionPlugin.class);
         registerPlugin(MousseSpeechPlugin.class);
         registerPlugin(MousseNetPlugin.class);
         registerPlugin(MousseFilesPlugin.class);
@@ -50,6 +51,8 @@ public class MainActivity extends BridgeActivity {
         // phones), which blows text up against icons sized in CSS pixels and makes the app look zoomed in. Draw the
         // page at its own sizes, which match the native app's on the same screen.
         bridge.getWebView().getSettings().setTextZoom(100);
+        // Picked words in the page get the app's own bar (Reply, Read aloud, Copy), not Android's menu (ActionModeFrame).
+        ActionModeFrame.around(bridge.getWebView());
         keepWebViewAboveKeyboard(bridge.getWebView());
     }
 
