@@ -123,6 +123,12 @@ type Suggestion =
 const MENTION_SKILLS = 5
 
 const MAX_HEIGHT = 168
+
+/** Grows the text box to its text, up to MAX_HEIGHT. */
+function fitField(element: HTMLTextAreaElement): void {
+  element.style.height = 'auto'
+  element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
+}
 /** Commands the phone runs itself, or that only make sense on the desktop. */
 const DESKTOP_ONLY_COMMANDS = new Set(['usage'])
 
@@ -238,11 +244,24 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     : undefined
 
   useEffect(() => {
+    if (field.current) fitField(field.current)
+  }, [text])
+  // A restored draft is measured before the buttons beside it and the font settle; fit it again when its width or the
+  // font changes, so a draft that wraps is not cut to one line.
+  useEffect(() => {
     const element = field.current
     if (!element) return
-    element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
-  }, [text])
+    let width = element.clientWidth
+    let live = true
+    void document.fonts?.ready.then(() => { if (live) fitField(element) })
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
+      if (element.clientWidth === width) return
+      width = element.clientWidth
+      fitField(element)
+    })
+    observer?.observe(element)
+    return () => { live = false; observer?.disconnect() }
+  }, [])
 
   useEffect(() => { if (draftKey) saveDraft(draftKey, text) }, [draftKey, text])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
