@@ -4,6 +4,7 @@
 // apps' picture viewer, a pinch or a double tap zooms in and a drag moves the zoomed picture; Zoom does it from a key.
 // While a picture loads (fetched, read from a bot or decoded) a spinner shows in its place; one that fails says so.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes, type TouchEvent } from 'react'
+import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
 import { Spinner } from '../components/primitives'
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Search, X } from './icons'
@@ -63,6 +64,7 @@ export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
  * fetch failed: the viewer opens at once and shows the spinner, then the picture or the error, in place.
  */
 export function ImageLightbox({ src, name, onClose, failed = false }: { src: string | undefined; name: string; onClose: () => void; failed?: boolean }) {
+  useBackLayer(true, onClose)
   const close = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const gallery = useResolvedGallery(useContext(ImageGalleryContext))

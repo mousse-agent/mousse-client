@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useBackLayer } from '../state/backLayers'
 import { X } from './icons'
 import { IconButton } from './primitives'
 
@@ -55,6 +56,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
   const [shown, setShown] = useState(open)
   if (open && !shown) setShown(true)
   const closing = shown && !open
+  const onTop = useBackLayer(open, onClose, dismissible)
 
   useEffect(() => {
     // React 18 has no `inert` prop: a sheet on its way out takes no taps or focus.
@@ -87,7 +89,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
     const previous = document.activeElement as HTMLElement | null
     panel.current?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && dismissible) onClose()
+      if (event.key === 'Escape' && dismissible && onTop()) { event.stopPropagation(); onClose() }
       if (event.key === 'Tab' && panel.current) containTab(panel.current, event)
     }
     document.addEventListener('keydown', onKey)
@@ -95,7 +97,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
       document.removeEventListener('keydown', onKey)
       previous?.focus?.()
     }
-  }, [open, dismissible, onClose])
+  }, [open, dismissible, onClose]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open && !shown) return null
   return createPortal(
