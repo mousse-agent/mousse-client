@@ -35,3 +35,15 @@
 -dontwarn java.awt.**
 -dontwarn com.google.gson.annotations.SerializedName
 -keep class com.outsystems.plugins.barcode.** { *; }
+
+# Capacitor reads its annotations at run time: @CapacitorPlugin (name and permissions, read by
+# getPermissionState), @PluginMethod and @PermissionCallback/@ActivityCallback (found by name through
+# reflection). Without the annotation attributes R8 drops them and asking for the microphone crashed.
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep @interface com.getcapacitor.** { *; }
+-keep class com.getcapacitor.** { *; }
+-keepclassmembers class * {
+    @com.getcapacitor.PluginMethod <methods>;
+    @com.getcapacitor.annotation.PermissionCallback <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+}
