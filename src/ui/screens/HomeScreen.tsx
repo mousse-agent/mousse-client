@@ -747,6 +747,7 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
               onClose={() => setMenu({ open: false, view: 'menu' })}
               onAbout={() => setAbout(true)}
               onFind={() => setFindSignal((value) => value + 1)}
+              onOpenTasks={() => setTasksOpen(true)}
             />
           </Suspense>
         </BotBoundary>
