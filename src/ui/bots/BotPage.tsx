@@ -81,7 +81,14 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
     body = (
       <>
         {live
-          ? <BotPresenceList bot={bot} {...(status && status.kind !== 'free' ? { status: status.label } : {})} onStopWork={onStopWork} {...(onOpenThread ? { onOpenThread } : {})} />
+          ? <BotPresenceList
+              bot={bot}
+              {...(status?.kind === 'needs'
+                ? { request: { text: status.label, stuck: bot.state === 'stuck' || Boolean(bot.error) }, onShowInChat: onClose }
+                : status && status.kind !== 'free' ? { status: status.label } : {})}
+              onStopWork={onStopWork}
+              {...(onOpenThread ? { onOpenThread } : {})}
+            />
           : <p className="bot-about__empty">Connecting… What it is doing shows once the computer answers.</p>}
         <BotAutomationsSection bot={bot} bots={bots} about={about} />
         <BotRemindersSection bot={bot} bots={bots} about={about} />

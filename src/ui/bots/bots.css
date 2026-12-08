@@ -1126,3 +1126,61 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-runs-on__step.is-switched { animation: bot-runs-on-step-in 110ms ease-out both; }
 @keyframes bot-runs-on-step-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .bot-runs-on__step.is-switched { animation: none; } }
+
+/* ---------- What a bot owns, on its page's Now tab (BotAboutSections.tsx): coloured cards ---------- */
+/* Each kind has its colour: automations the accent, reminders amber, follow-ups blue, work that starts green. */
+.bot-own { display: flex; flex-direction: column; gap: 8px; }
+.bot-own__heading { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-own__count { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ui-faint); }
+.bot-sheet-heading .bot-own__count { margin-left: 6px; text-transform: none; letter-spacing: 0; }
+.bot-own__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.bot-own-card {
+  --own: var(--accent);
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 8px 16px 16px;
+  border-radius: 16px;
+  background: var(--ui-raised);
+  transition: opacity 160ms ease;
+}
+.bot-own-card[data-kind='reminder'] { --own: var(--warning); }
+.bot-own-card[data-kind='follow-up'] { --own: var(--status-running); }
+.bot-own-card[data-kind='start'] { --own: var(--success); }
+.bot-own-card__tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--own) 18%, transparent);
+  color: color-mix(in srgb, var(--own) 80%, var(--text-primary));
+}
+.bot-own-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.bot-own-card__title { font-size: 15px; font-weight: 600; line-height: 20px; color: var(--text-primary); overflow-wrap: anywhere; }
+.bot-own-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The schedule as a filled chip. */
+.bot-own-chip { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 10px; border-radius: 999px; background: var(--ui-fill); font-size: 12.5px; font-weight: 500; color: var(--text-primary); }
+.bot-own-card__next { font-size: 12.5px; font-weight: 600; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.bot-own-card__paused { display: inline-flex; color: var(--text-secondary); }
+.bot-own-card__body small { font-size: 12.5px; line-height: 17px; color: var(--text-secondary); }
+.bot-own-card__last { display: inline-flex; align-items: center; gap: 5px; }
+.bot-own-card__last [data-outcome='ok'] { color: var(--success); }
+.bot-own-card__last [data-outcome='failed'] { color: var(--danger); }
+.bot-own-card__actions { flex: none; display: flex; margin: -12px 0 -12px; align-self: center; }
+.bot-own-card__action { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--text-secondary); -webkit-tap-highlight-color: transparent; }
+.bot-own-card__action:active { background: var(--ui-pressed); color: var(--text-primary); }
+.bot-own-card__action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Paused: dimmed, with the paused icon in place of its next run. */
+.bot-own-card.is-paused .bot-own-card__tile,
+.bot-own-card.is-paused .bot-own-card__body { opacity: .55; }
+@media (prefers-reduced-motion: reduce) { .bot-own-card { transition: none; } }
+
+/* What it waits on you for ("Wants to read your Gmail"), or why it is stuck, with the way to it in the chat. */
+.bot-request { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-radius: 16px; background: color-mix(in srgb, var(--warning) 14%, var(--ui-raised)); }
+.bot-request[data-stuck] { background: color-mix(in srgb, var(--danger) 14%, var(--ui-raised)); }
+.bot-request__icon { flex: none; display: inline-flex; color: var(--warning); }
+.bot-request[data-stuck] .bot-request__icon { color: var(--danger); }
+.bot-request__text { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--text-primary); }
+.bot-request__action { flex: none; color: var(--text-primary); }

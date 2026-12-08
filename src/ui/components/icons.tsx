@@ -21,6 +21,7 @@ import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon'
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon'
+import WorkflowCircle03Icon from '@hugeicons/core-free-icons/WorkflowCircle03Icon'
 import ArrowDataTransferHorizontalIcon from '@hugeicons/core-free-icons/ArrowDataTransferHorizontalIcon'
 import Layers01Icon from '@hugeicons/core-free-icons/Layers01Icon'
 import ShuffleIcon from '@hugeicons/core-free-icons/ShuffleIcon'
@@ -159,6 +160,8 @@ export const Sparkles = /* @__PURE__ */ createIcon('Sparkles', SparklesIcon)
 export const Star = /* @__PURE__ */ createIcon('Star', StarIcon)
 /** Send now / Steer: the arrow into the running reply (the desktop's steer mark). */
 export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', ArrowTurnForwardIcon)
+/** The desktop's Automations icon (Settings, a bot's About). */
+export const Automations = /* @__PURE__ */ createIcon('Automations', WorkflowCircle03Icon)
 /** The Queue send mode. */
 export const Layers = /* @__PURE__ */ createIcon('Layers', Layers01Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
