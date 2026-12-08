@@ -123,6 +123,10 @@ h1, h2, h3, p { margin: 0; }
 .m-topbar__side { display: flex; align-items: center; }
 .m-topbar__side--end { justify-content: flex-end; }
 .m-topbar__brand { display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); }
+/* The home bar's mark with the app's name 8 to its right (the desktop's .titlebar-title: 600, tight tracking), at the
+   title bar's 17. The mark keeps its place, centred in the first 48. */
+.m-topbar__brand--word { width: auto; justify-content: flex-start; gap: 8px; padding-left: 12px; }
+.m-topbar__wordmark { color: var(--text-primary); font-size: 17px; font-weight: 600; line-height: 22px; letter-spacing: -0.02em; white-space: nowrap; }
 .m-topbar__title { min-width: 0; text-align: center; }
 .m-topbar__title h1 {
   font-size: 16px;

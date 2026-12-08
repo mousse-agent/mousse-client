@@ -424,6 +424,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
       onCreated={projectCreated}
     />
   )
+  // The app's name beside its mark, the same on every tab (the desktop's title bar brand). Screen readers get the tab's
+  // heading instead, as before.
+  const brand = <span className="m-topbar__brand m-topbar__brand--word"><MousseLogo size={24} /><span className="m-topbar__wordmark" aria-hidden="true">Mousse</span></span>
   // The open tab's name is read, not shown: the bar's lit icon says where you are.
   const title = <span className="m-sr-only">{TAB_META[tab].label}</span>
   // The dock shows with the lists; until then there is nothing for its tabs to show.
@@ -438,7 +441,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     if (pane) return pane
     return (
       <main className="m-screen m-home-screen">
-        <TopBar leading={<span className="m-topbar__brand"><MousseLogo size={24} /></span>} title={title} trailing={settings} />
+        <TopBar leading={brand} title={title} trailing={settings} />
         {home}
         {newBot}
         {newProject}
@@ -451,7 +454,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   return (
     <main className="m-screen m-split m-home-screen">
       <aside className="m-split__list">
-        <TopBar leading={<span className="m-topbar__brand"><MousseLogo size={24} /></span>} title={title} trailing={settings} />
+        <TopBar leading={brand} title={title} trailing={settings} />
         {home}
       </aside>
       <section className="m-split__detail">

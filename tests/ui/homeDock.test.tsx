@@ -43,6 +43,20 @@ describe('home dock', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
   })
 
+  it('names the app beside its mark on every tab, while screen readers get each tab’s heading', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const word = () => document.querySelector('.m-topbar .m-topbar__wordmark')
+    expect(word()).toHaveTextContent('Mousse')
+    expect(word()).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByRole('heading', { level: 1, name: 'Threads' })).toBeInTheDocument()
+    for (const name of ['Bots', 'Usage']) {
+      fireEvent.click(within(dock()).getByRole('tab', { name }))
+      expect(word()).toHaveTextContent('Mousse')
+      expect(screen.getByRole('heading', { level: 1, name })).toBeInTheDocument()
+    }
+  })
+
   it('is not on a thread', async () => {
     renderApp({ signedIn: true })
     fireEvent.click(await screen.findByText('Landing page copy'))
