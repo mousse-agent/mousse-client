@@ -21,6 +21,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_VERSION: 1.99.0  # keep in step with ci.yml; File::lock works on Android from 1.99
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -96,6 +99,28 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Releasing $v (Android version code $code)"
 
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev
+      - name: Install Rust with the Android target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mousse-phone-net/target
+          key: release-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/build-rust-android.sh') }}
+      # The engine library and its Kotlin bindings; without them the app falls back to the old sign-in screen.
+      - name: Build the Rust engine for Android
+        env:
+          PROFILE: release
+          ABIS: arm64-v8a
+        run: bash scripts/build-rust-android.sh
+
       - run: npm ci
 
       - name: Build web bundle
@@ -129,10 +154,12 @@ jobs:
           sh ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
           rm -f "$MOUSSE_KEYSTORE_FILE"
           apk=app/build/outputs/apk/release/app-release.apk
+          aab=app/build/outputs/bundle/release/app-release.aab
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libmousse_phone_net.so' || { echo "::error::APK is missing the engine library"; exit 1; }
+          unzip -l "$aab" | grep -q 'base/lib/arm64-v8a/libmousse_phone_net.so' || { echo "::error::AAB is missing the engine library"; exit 1; }
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs "$apk"
           cp "$apk" "../out/mousse-client-$VERSION.apk"
-          aab=app/build/outputs/bundle/release/app-release.aab
           jarsigner -verify "$aab" | tee /dev/stderr | grep -q 'jar verified'
           cp "$aab" "../out/mousse-client-$VERSION.aab"
 
