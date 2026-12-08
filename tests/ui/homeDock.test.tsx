@@ -20,8 +20,9 @@ describe('home dock', () => {
     // No tab name is shown: the top bar's heading is read only, and the tabs are icons.
     expect(screen.getByRole('heading', { level: 1, name: 'Threads' }).querySelector('.m-sr-only')).not.toBeNull()
     expect(nav).not.toHaveTextContent(/\S/)
-    // One New thread button, the square one over the bar.
+    // One New thread button, the round one beside the tabs in the floating dock.
     expect(screen.getAllByRole('button', { name: 'New thread' })).toHaveLength(1)
+    expect(within(nav).getByRole('button', { name: 'New thread' })).toHaveClass('m-dock__create')
 
     // Projects is the Threads tab grouped by project, from the search row's swap button; the tab stays Threads.
     fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
@@ -37,6 +38,7 @@ describe('home dock', () => {
     // Usage has no create button; back on Threads, the projects view it showed last comes back.
     fireEvent.click(within(tabs).getByRole('tab', { name: 'Usage' }))
     expect(screen.queryByRole('button', { name: /^New / })).not.toBeInTheDocument()
+    expect(within(nav).queryAllByRole('button')).toHaveLength(0)
     fireEvent.click(within(tabs).getByRole('tab', { name: 'Threads' }))
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
   })
