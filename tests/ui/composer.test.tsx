@@ -524,7 +524,7 @@ describe('composer emoji, mentions and recents', () => {
 
   it('fills the welcome mark as the first message is written', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio' }] })
-    await screen.findByRole('group', { name: 'New thread workspace' })
+    await screen.findByRole('group', { name: 'New thread settings' })
     const mark = document.querySelector<HTMLElement>('.m-welcome-mark')!
     expect(mark.style.getPropertyValue('--mark-fill')).toBe('0')
     fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'x'.repeat(50) } })

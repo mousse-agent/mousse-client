@@ -47,7 +47,7 @@ export function EffortIcon({ level, size = 24 }: { level?: string; size?: number
   return <SignalFull size={size} />
 }
 
-function AccessIcon({ mode, size = 24 }: { mode?: PermissionMode; size?: number }) {
+export function AccessIcon({ mode, size = 24 }: { mode?: PermissionMode; size?: number }) {
   if (mode === 'full') return <ShieldOff size={size} />
   if (mode === 'auto') return <Wand2 size={size} />
   if (mode === 'accept_edits') return <Pencil size={size} />
@@ -55,7 +55,7 @@ function AccessIcon({ mode, size = 24 }: { mode?: PermissionMode; size?: number 
 }
 
 /** What each access mode lets the agent do, as the phone app says it. */
-const ACCESS_DETAIL: Record<PermissionMode, string> = {
+export const ACCESS_DETAIL: Record<PermissionMode, string> = {
   ask: 'Ask before making changes.',
   accept_edits: 'Allow edits. Ask for other actions.',
   auto: 'The agent handles routine approvals.',
@@ -205,9 +205,9 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
 }
 
 /** One row of the Thread sheet: icon, name, the current value and a chevron (ThreadSettings.kt's SettingRow). */
-export function SettingRow({ label, value, icon, warning = false, onClick }: { label: string; value: string; icon: ReactNode; warning?: boolean; onClick(): void }) {
+export function SettingRow({ label, value, icon, warning = false, disabled = false, onClick }: { label: string; value: string; icon: ReactNode; warning?: boolean; disabled?: boolean; onClick(): void }) {
   return (
-    <button type="button" className="m-setting-row" aria-label={`${label}, ${value}`} aria-haspopup="dialog" onClick={onClick}>
+    <button type="button" className="m-setting-row" aria-label={`${label}, ${value}`} aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
       <span className={warning ? 'm-setting-row__icon m-settings__warning' : 'm-setting-row__icon'} aria-hidden="true">{icon}</span>
       <span className="m-setting-row__label">{label}</span>
       <span className="m-setting-row__value">{value}</span>

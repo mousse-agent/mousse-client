@@ -1,23 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Computer, ComposerOptions, ComputerSession, ModelSelection } from '../../connection/types'
+import type { Computer, ComposerOptions, ComputerSession, ModelSelection, PermissionMode } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
+import { ACCESS_ORDER } from '../hooks/useThreadSettings'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
-import { shownPermission } from '../components/ComposerSheets'
+import { ModelSheet, PERMISSION_META, SheetOption, effortsOf, modelLabel, modelWithEffort, reasoningLevelLabel, shownPermission, type PermissionView } from '../components/ComposerSheets'
+import { ACCESS_DETAIL, AccessIcon, EffortIcon, SettingRow } from '../components/ThreadTitleBar'
+import { ProviderIcon } from '../components/providerIcons'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { EmptyState } from '../components/EmptyState'
-import { Check, ChevronDown, ChevronLeft, Folder, GitBranch, Monitor } from '../components/icons'
+import { Check, ChevronLeft, Folder, GitBranch, Monitor, Sparkles } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer } from '../lib/composerPrefs'
 import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, sortedProjects, threadComputers, type ProjectGroup } from '../lib/newThread'
 
 /**
- * A new thread, like the desktop's start page: the outline logo and "What should we build?" over the
- * composer, which carries the workspace strip (project, computer, worktree) as a tab on its top edge.
- * The computer starts as the one last used; sending creates the thread on it and opens it. Like the
- * desktop, a project's new thread starts with the model and checkout last picked for one there.
+ * A new thread, as the phone app's empty thread (ThreadWelcome.kt): a plain top bar, the outline Mousse mark and the
+ * welcome line in the middle with the new thread's settings in one card under them (project, computer, worktree, then
+ * model, effort and access), and the thread's one-row composer at the bottom. The computer starts as the one last used;
+ * sending creates the thread on it with these settings and opens it. Like the desktop, a project's new thread starts
+ * with the model and checkout last picked for one there.
  *
  * The project comes first: the project list holds every computer's projects, those of the same name as one
  * choice, and picking one moves to the computer last used for it (else this one, else one online). The
@@ -174,10 +178,11 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const chosen = lists ? defaultProject(projects, askedProject ?? byName, loadLastProject(computer.nodeId)) : askedProject ?? ''
   // What this project's last new thread started with. Picking another project drops the picks made for this one.
   const remembered = useMemo(() => loadProjectChoice(computer.nodeId, chosen), [computer.nodeId, chosen])
-  const composer = useNewThreadControls(session, computer.name, remembered.model)
+  const settings = useNewThreadSettings(session, computer.name, remembered.model)
+  const [open, setOpen] = useState<'model' | 'effort' | 'access'>()
   // A new project choice drops the worktree and model picked for the last one.
   const firstPick = useRef(pick)
-  const clearModelPick = composer.clearPick
+  const clearModelPick = settings.clearPick
   useEffect(() => {
     if (pick === firstPick.current) return
     setWorktreePick(undefined)
@@ -187,7 +192,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   }, [pick])
   // A pick is remembered for the project at once, as the draft is kept, so it is still there when the app comes back
   // from the background or the page reloads, before the thread is made. Each runs only for a new pick.
-  const userPick = composer.userPick
+  const userPick = settings.userPick
   useEffect(() => {
     if (userPick) rememberProjectChoice(computer.nodeId, chosen, { model: userPick })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -212,8 +217,9 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       saveLastComputer(computer.nodeId)
       saveLastProject(computer.nodeId, chosen)
       if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
-      rememberProjectChoice(computer.nodeId, chosen, { worktree, ...(composer.userPick ? { model: composer.userPick } : {}) })
-      if (composer.picked) await session.setThreadModel(created.id, composer.picked)
+      rememberProjectChoice(computer.nodeId, chosen, { worktree, ...(settings.userPick ? { model: settings.userPick } : {}) })
+      if (settings.picked) await session.setThreadModel(created.id, settings.picked)
+      if (settings.accessPick && session.setThreadPermissionMode) await session.setThreadPermissionMode(created.id, settings.accessPick)
       await session.send(created.id, text, extras)
       router.replace({ name: 'thread', nodeId: computer.nodeId, threadId: created.id })
       return true
@@ -230,74 +236,145 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : undefined
 
+  const { options, providerId, modelId } = settings
+  const providers = options?.providers ?? []
+  const label = options ? modelLabel(providers, providerId, modelId) : undefined
+  const modelName = label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Default'
+  const efforts = effortsOf(providers, providerId, modelId)
+  const access = settings.permission?.mode
+  const close = () => setOpen(undefined)
+
   return (
     <div className="m-thread m-new-thread">
       <div className="m-new-thread__stage">
         <div className="m-new-thread__center">
           <ThreadWelcome key={computer.nodeId} seed={computer.nodeId} draftLength={draftLength} />
-          {(status || error) && (
-            <div className="m-new-thread__notices">
-              {status && <Notice tone="info">{status}</Notice>}
-              {error && <Notice>{error}</Notice>}
-            </div>
-          )}
-          <div className="m-new-thread__composer">
-            <div className="m-workspace" role="group" aria-label="New thread workspace">
-              <button type="button" className="m-workspace__item m-workspace__item--project" aria-label={`Project: ${projectLabel}`} aria-haspopup="dialog" disabled={!lists && !canPickProject} onClick={onPickProject}>
-                <Folder size={15} />
-                <span>{projectLabel}</span>
-                <ChevronDown size={12} />
-              </button>
-              <button type="button" className="m-workspace__item" aria-label={`Computer: ${computer.name}`} aria-haspopup="dialog" onClick={onPickComputer}>
-                <Monitor size={15} />
-                <span>{computer.name}</span>
-                <ChevronDown size={12} />
-              </button>
-              <button
-                type="button"
-                className="m-workspace__worktree"
-                aria-label="Start in a worktree"
-                aria-pressed={worktree}
-                title={chosen ? `Worktree: ${worktree ? 'On' : 'Off'}` : 'Select a project to start in a worktree'}
-                disabled={!chosen}
-                onClick={() => setWorktreePick(!worktree)}
-              >
-                <GitBranch size={16} />
-              </button>
-            </div>
-            <Composer
-              active={false}
-              disabled={!session}
-              draftKey={`${computer.nodeId}.new`}
-              controls={composer.controls}
-              speech={session?.speech}
-              onSend={send}
-              onStop={() => undefined}
-              onDraftLength={setDraftLength}
-            />
+          {/* As the phone app's empty thread (ThreadWelcome.kt): the new thread's settings in one card under the mark. */}
+          <div className="m-new-thread__settings" role="group" aria-label="New thread settings">
+            <SettingRow label="Project" value={projectLabel} icon={<Folder size={24} />} disabled={!lists && !canPickProject} onClick={onPickProject} />
+            <SettingRow label="Computer" value={computer.name} icon={<Monitor size={24} />} onClick={onPickComputer} />
+            <button
+              type="button"
+              className="m-setting-row m-setting-row--toggle"
+              aria-label="Start in a worktree"
+              aria-pressed={worktree}
+              title={chosen ? undefined : 'Select a project to start in a worktree'}
+              disabled={!chosen}
+              onClick={() => setWorktreePick(!worktree)}
+            >
+              <span className="m-setting-row__icon" aria-hidden="true"><GitBranch size={24} /></span>
+              <span className="m-setting-row__label">Worktree</span>
+              <span className="m-setting-row__value">{worktree ? 'On' : 'Off'}</span>
+            </button>
+            {options && (
+              <>
+                <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
+                {efforts.levels.length > 0 && (
+                  <SettingRow label="Effort" value={efforts.current ? reasoningLevelLabel(efforts.current) : 'Default'} icon={<EffortIcon level={efforts.current} />} onClick={() => setOpen('effort')} />
+                )}
+                <SettingRow label="Access" value={access ? PERMISSION_META[access].label : 'Default'} icon={<AccessIcon mode={access} />} warning={access === 'full'} onClick={() => setOpen('access')} />
+              </>
+            )}
           </div>
         </div>
       </div>
+      <div className="m-thread__composer">
+        {status && <Notice tone="info">{status}</Notice>}
+        {error && <Notice>{error}</Notice>}
+        <Composer
+          active={false}
+          disabled={!session}
+          draftKey={`${computer.nodeId}.new`}
+          controls={settings.controls}
+          speech={session?.speech}
+          onSend={send}
+          onStop={() => undefined}
+          onDraftLength={setDraftLength}
+          oneRow
+        />
+      </div>
+      {options && (
+        <>
+          <ModelSheet
+            open={open === 'model'}
+            onClose={close}
+            providers={providers}
+            providerId={providerId}
+            modelId={modelId}
+            favorites={settings.favorites}
+            onToggleFavorite={settings.toggleFavorite}
+            onSelect={settings.selectModel}
+            permission={settings.permission}
+          />
+          <Sheet open={open === 'effort'} title="Effort" onClose={close}>
+            <div className="m-options" role="menu" aria-label="Effort">
+              {efforts.levels.map((level) => (
+                <SheetOption
+                  key={level}
+                  selected={efforts.current === level}
+                  leading={<EffortIcon level={level} />}
+                  title={reasoningLevelLabel(level)}
+                  onClick={() => {
+                    close()
+                    if (providerId && modelId && level !== efforts.current) settings.selectModel(providerId, modelWithEffort(providers, providerId, modelId, level))
+                  }}
+                />
+              ))}
+            </div>
+          </Sheet>
+          <Sheet open={open === 'access'} title="Access" onClose={close}>
+            {settings.accessChoices.length ? (
+              <div className="m-options" role="menu" aria-label="Access">
+                {settings.accessChoices.map((mode) => (
+                  <SheetOption
+                    key={mode}
+                    selected={access === mode}
+                    leading={<span className={mode === 'full' ? 'm-settings__warning' : undefined}><AccessIcon mode={mode} /></span>}
+                    title={PERMISSION_META[mode].label}
+                    detail={ACCESS_DETAIL[mode]}
+                    onClick={() => { close(); settings.selectAccess(mode) }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="m-settings__note">{`Change access in Mousse on ${computer.name}.`}</p>
+            )}
+          </Sheet>
+        </>
+      )}
     </div>
   )
 }
 
 /**
- * The new thread's model, before the thread exists: the user's pick, else the project's remembered model
- * while the computer still offers it, else the computer's default. A pick or remembered model is set on
- * the thread when it is created (the desktop keeps a new chat's pick the same way).
+ * The new thread's model and access, before the thread exists: the user's pick, else the project's remembered model
+ * while the computer still offers it, else the computer's default. A pick or remembered model, and a picked access
+ * mode, are set on the thread when it is created (the desktop keeps a new chat's pick the same way).
  */
-function useNewThreadControls(session: ComputerSession | undefined, computerName: string, remembered: ModelSelection | undefined): {
+function useNewThreadSettings(session: ComputerSession | undefined, computerName: string, remembered: ModelSelection | undefined): {
+  options?: ComposerOptions
+  providerId?: string
+  modelId?: string
+  /** Skills and the skill picker for the composer; the model lives in the settings above it. */
   controls?: ComposerControls
   /** The model to set on the new thread; none means the computer's default. */
   picked?: ModelSelection
   /** The model the user picked on this page, to remember for the project. */
   userPick?: ModelSelection
-  /** Drops the pick, for another project: a pick for one project does not carry over. */
+  selectModel(providerId: string, modelId: string): void
+  permission?: PermissionView
+  accessChoices: PermissionMode[]
+  /** The access mode picked on this page, set on the thread once it exists. */
+  accessPick?: PermissionMode
+  selectAccess(mode: PermissionMode): void
+  favorites: Set<string>
+  toggleFavorite(key: string): void
+  /** Drops the model pick, for another project: a pick for one project does not carry over. */
   clearPick(): void
 } {
   const [options, setOptions] = useState<ComposerOptions>()
   const [userPick, setPicked] = useState<ModelSelection>()
+  const [accessPick, setAccessPick] = useState<PermissionMode>()
   const rememberedOffered = remembered && options && offersModel(options.providers, remembered) ? remembered : undefined
   const picked = userPick ?? rememberedOffered
   const [favorites, setFavorites] = useState(() => (session ? loadFavorites(session.nodeId) : new Set<string>()))
@@ -314,27 +391,37 @@ function useNewThreadControls(session: ComputerSession | undefined, computerName
   const providerId = options && selection
     ? options.providers.find((provider) => selection.instanceId && provider.instanceId === selection.instanceId)?.id ?? selection.llmProvider
     : selection?.llmProvider
+  const limit = options?.permission?.limit
+  const accessChoices = session?.setThreadPermissionMode && options?.permission
+    ? ACCESS_ORDER.slice(0, limit ? ACCESS_ORDER.indexOf(limit) + 1 : ACCESS_ORDER.length)
+    : []
   const controls: ComposerControls | undefined = session && options ? {
-    model: {
-      providers: options.providers,
-      providerId,
-      modelId: selection?.model,
-      onSelectModel: (nextProvider, modelId) => {
-        const provider = options.providers.find((entry) => entry.id === nextProvider)
-        setPicked({ ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId })
-      },
-      permission: shownPermission(options.permission, undefined, computerName),
-      favorites,
-      onToggleFavorite: (key) => setFavorites((current) => {
-        const next = new Set(current)
-        if (!next.delete(key)) next.add(key)
-        saveFavorites(session.nodeId, next)
-        return next
-      }),
-    },
     skills: options.skills,
     // A new thread has nothing to stop, steer or start again: only the skill picker applies.
     commands: options.commands.filter((command) => command.name === 'skills'),
   } : undefined
-  return { controls, ...(picked ? { picked } : {}), ...(userPick ? { userPick } : {}), clearPick: () => setPicked(undefined) }
+  return {
+    ...(options ? { options } : {}),
+    ...(providerId ? { providerId } : {}),
+    ...(selection?.model ? { modelId: selection.model } : {}),
+    ...(controls ? { controls } : {}),
+    ...(picked ? { picked } : {}),
+    ...(userPick ? { userPick } : {}),
+    selectModel: (nextProvider, modelId) => {
+      const provider = options?.providers.find((entry) => entry.id === nextProvider)
+      setPicked({ ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId })
+    },
+    ...(options ? { permission: shownPermission(options.permission, accessPick, computerName) } : {}),
+    accessChoices,
+    ...(accessPick ? { accessPick } : {}),
+    selectAccess: setAccessPick,
+    favorites,
+    toggleFavorite: (key) => setFavorites((current) => {
+      const next = new Set(current)
+      if (!next.delete(key)) next.add(key)
+      if (session) saveFavorites(session.nodeId, next)
+      return next
+    }),
+    clearPick: () => setPicked(undefined),
+  }
 }
