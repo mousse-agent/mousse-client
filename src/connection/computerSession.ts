@@ -1151,8 +1151,13 @@ export class RealComputerSession implements ComputerSession {
   }
 }
 
-/** Reads a `git.branches` answer: local branches only, as the desktop's picker (localBranchNames) shows them. */
-export function projectBranches(value: unknown): ProjectBranches | null {
+/**
+ * Reads a `git.branches` answer: local branches only, as the desktop's picker (localBranchNames) shows them. The computer
+ * sends its branch info under `branches` (`{ branches: { current, branches } }`, as its window reads it); the info alone
+ * is read too.
+ */
+export function projectBranches(answer: unknown): ProjectBranches | null {
+  const value = isObject(answer) && isObject(answer.branches) ? answer.branches : answer
   if (!isObject(value) || !Array.isArray(value.branches)) return null
   const current = typeof value.current === 'string' && value.current ? value.current : null
   const branches = value.branches.filter((name): name is string =>
