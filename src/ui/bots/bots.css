@@ -1092,25 +1092,36 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   .bot-page-layer[data-enter], .bot-page-layer[data-state='leaving'] { animation: none; }
 }
 .bot-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* Icons only: each tab's name is its accessible name and tooltip, and the title bar says the open one. */
+/* Icons only: each tab's name is its accessible name and tooltip, and the title bar says the open one. The tabs sit
+   at the bottom, within the thumb's reach, on one raised bar like the home dock's (homeDock.css .m-dock__bar). */
 .bot-page__tabs {
   flex: none;
   display: flex;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 12px 8px;
-  border-bottom: 1px solid var(--ui-line);
+  gap: 4px;
+  height: 64px;
+  margin: 8px 14px max(calc(12px + var(--safe-bottom, 0px)), 24px);
+  padding: 4px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 999px;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  box-shadow: var(--ui-raised-shadow);
 }
+/* With the keyboard up (a field on the page) the tabs step away, as the home dock does. */
+html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-page__tab {
   flex: 1 1 0;
-  max-width: 88px;
   display: grid;
   place-items: center;
-  height: 48px;
+  height: 100%;
   min-width: 48px;
   padding: 0;
   border: 0;
-  border-radius: 14px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-secondary);
   -webkit-tap-highlight-color: transparent;
@@ -1121,7 +1132,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-page__tab.is-selected { background: var(--accent-tint); color: var(--accent-text); }
 .bot-page__tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .bot-page__tab { transition: none; } }
-.bot-page__scroll { padding-bottom: calc(var(--safe-bottom, 0px) + 24px); }
+.bot-page__scroll { flex: 1; min-height: 0; padding-bottom: 16px; }
 .bot-page__panel { max-width: 640px; margin: 0 auto; padding: 14px 16px 0; gap: 14px; }
 .bot-page-section { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 .bot-page-section__title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
