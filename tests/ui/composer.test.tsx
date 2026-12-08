@@ -335,18 +335,18 @@ describe('composer controls', () => {
     expect(bar.querySelector('.m-topbar__title p')?.textContent).not.toMatch(/Working/)
   })
 
-  it('opens the Thread sheet from the title bar, and changes the effort and access there', async () => {
+  it('opens the Thread sheet from the title bar, and changes the effort (through the model picker) and access there', async () => {
     const { session } = await open()
     fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
     const sheet = await screen.findByRole('dialog', { name: 'Thread' })
-    // As the phone app's sheet: Model, Effort and Access, each with its value.
+    // Model and Access, each with its value; the effort is the model picker's Reasoning row, not a row of its own.
     expect(within(sheet).getAllByRole('button', { name: /^(Model|Effort|Access), / }).map((row) => row.getAttribute('aria-label')))
-      .toEqual(['Model, Opus 4.8', 'Effort, High', 'Access, Auto-accept edits'])
+      .toEqual(['Model, Opus 4.8', 'Access, Auto-accept edits'])
 
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Effort, High' }))
-    const efforts = await screen.findByRole('menu', { name: 'Effort' })
-    await waitFor(() => expect(within(efforts).getByRole('menuitemradio', { name: 'Medium' })).toBeEnabled())
-    fireEvent.click(within(efforts).getByRole('menuitemradio', { name: 'Medium' }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Model, Opus 4.8' }))
+    const reasoning = await screen.findByRole('radiogroup', { name: /^Reasoning/ })
+    await waitFor(() => expect(within(reasoning).getByRole('radio', { name: 'Medium' })).toBeEnabled())
+    fireEvent.click(within(reasoning).getByRole('radio', { name: 'Medium' }))
     expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, Medium effort/ })).toBeInTheDocument()
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toMatch(/:medium$/))
 

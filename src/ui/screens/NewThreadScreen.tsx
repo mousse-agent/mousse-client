@@ -22,7 +22,7 @@ import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey
 /**
  * A new thread, as the phone app's empty thread (ThreadWelcome.kt): a plain top bar, the outline Mousse mark and the
  * welcome line in the middle with the new thread's settings in one card under them (project, computer, worktree, then
- * model, effort and access), and the thread's one-row composer at the bottom. The computer starts as the one last used;
+ * model and access; the model picker sets the effort), and the thread's one-row composer at the bottom. The computer starts as the one last used;
  * sending creates the thread on it with these settings and opens it. Like the desktop, a project's new thread starts
  * with the model and checkout last picked for one there.
  *
@@ -190,7 +190,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   // What this project's last new thread started with. Picking another project drops the picks made for this one.
   const remembered = useMemo(() => loadProjectChoice(computer.nodeId, chosen), [computer.nodeId, chosen])
   const settings = useNewThreadSettings(session, computer.name, remembered.model)
-  const [open, setOpen] = useState<'model' | 'effort' | 'access' | 'worktree'>()
+  const [open, setOpen] = useState<'model' | 'access' | 'worktree'>()
   // A new project choice drops the worktree and model picked for the last one.
   const firstPick = useRef(pick)
   const clearModelPick = settings.clearPick
@@ -280,9 +280,6 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             {options && (
               <>
                 <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
-                {efforts.levels.length > 0 && (
-                  <SettingRow label="Effort" value={efforts.current ? reasoningLevelLabel(efforts.current) : 'Default'} icon={<EffortIcon level={efforts.current} />} onClick={() => setOpen('effort')} />
-                )}
                 <SettingRow label="Access" value={access ? PERMISSION_META[access].label : 'Default'} icon={<AccessIcon mode={access} />} warning={access === 'full'} onClick={() => setOpen('access')} />
               </>
             )}
@@ -329,22 +326,6 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             onSelect={settings.selectModel}
             permission={settings.permission}
           />
-          <Sheet open={open === 'effort'} title="Effort" onClose={close}>
-            <div className="m-options" role="menu" aria-label="Effort">
-              {efforts.levels.map((level) => (
-                <SheetOption
-                  key={level}
-                  selected={efforts.current === level}
-                  leading={<EffortIcon level={level} />}
-                  title={reasoningLevelLabel(level)}
-                  onClick={() => {
-                    close()
-                    if (providerId && modelId && level !== efforts.current) settings.selectModel(providerId, modelWithEffort(providers, providerId, modelId, level))
-                  }}
-                />
-              ))}
-            </div>
-          </Sheet>
           <Sheet open={open === 'access'} title="Access" onClose={close}>
             {settings.accessChoices.length ? (
               <div className="m-options" role="menu" aria-label="Access">
