@@ -4,6 +4,7 @@ import type { ComputerBots, ListBot } from '../../src/connection/bots'
 import { BotPage, BOT_PAGE_TABS } from '../../src/ui/bots/BotPage'
 import { resetBotChecklistSettingForTests, useBotChecklistHidden } from '../../src/ui/bots/botChecklistSetting'
 import { swipeOpens } from '../../src/ui/hooks/useSwipeOpen'
+import { nextRunWords, reminderKind } from '../../src/ui/bots/BotAboutSections'
 import { installMatchMedia, renderApp } from './helpers'
 
 function memoryStorage(): Storage {
@@ -181,3 +182,91 @@ describe('BotPage tabs', () => {
     expect(swipeOpens(30, 2, 400)).toBe(false)
   })
 })
+
+describe('Now: what the bot owns, as coloured cards', () => {
+  const bot = (overrides: Partial<ListBot> = {}): ListBot => ({
+    id: 'b1', name: 'Pip', description: '', look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', ...overrides,
+  })
+  const soon = new Date(Date.now() + 3 * 3_600_000).toISOString()
+  const later = new Date(Date.now() + 3 * 86_400_000).toISOString()
+  const page = (overrides: Partial<ListBot> = {}, onClose = vi.fn()) => {
+    const removeSchedule = vi.fn(async () => ({ summary: bot(), permissions: [], runs: [], reminders: [] }))
+    const cancelReminder = vi.fn(async () => ({ summary: bot(), permissions: [], runs: [], reminders: [] }))
+    const bots = {
+      get: vi.fn(async () => ({
+        summary: bot(),
+        permissions: [],
+        runs: [
+          { id: 's1', jobId: 'j1', kind: 'schedule', label: 'every day · 08:00', name: 'Morning inbox sort', nextAt: soon, does: 'Flag anything urgent.', lastAt: new Date(Date.now() - 7_200_000).toISOString(), lastOutcome: 'failed' },
+          { id: 's2', jobId: 'j2', kind: 'schedule', label: 'every Monday · 09:00', name: 'Weekly digest', nextAt: later, paused: true },
+        ],
+        reminders: [
+          { id: 'rem_1', dueAt: later, text: 'Pay the electricity bill' },
+          { id: 'rem_2', dueAt: soon, text: 'Check the deploy', wake: 'when CI finishes' },
+        ],
+      })),
+      memory: vi.fn(async () => []),
+      removeSchedule,
+      cancelReminder,
+    } as unknown as ComputerBots
+    render(<BotPage bot={bot(overrides)} bots={bots} tab="now" live onTab={vi.fn()} onClose={onClose} onError={vi.fn()} onStopWork={vi.fn()} onOpenMemory={vi.fn()} />)
+    return { removeSchedule, cancelReminder }
+  }
+
+  it('shows each automation as a card: its kind’s tile, title, schedule chip and next run, with Remove', async () => {
+    const { removeSchedule } = page()
+    const automations = await screen.findByRole('region', { name: 'Automations' })
+    // A plain heading with the count, no icon.
+    expect(await within(automations).findByRole('heading', { name: /^Automations\s*2$/ })).toBeInTheDocument()
+    expect(within(automations).getByRole('heading').querySelector('svg')).toBeNull()
+    const [morning, weekly] = within(automations).getAllByTestId('bot-own-card')
+    expect(morning).toHaveAttribute('data-kind', 'automation')
+    expect(within(morning!).getByRole('img', { name: 'Automation' })).toBeInTheDocument()
+    expect(morning!.querySelector('.bot-own-card__title')).toHaveTextContent('Morning inbox sort')
+    expect(morning!.querySelector('.bot-own-chip')).toHaveTextContent('Every day · 08:00')
+    expect(morning!.querySelector('.bot-own-card__next')).toHaveTextContent('in 3h')
+    // Its last run's outcome is an icon, not a word.
+    expect(within(morning!).getByRole('img', { name: 'Last run failed' })).toBeInTheDocument()
+    // A paused one is dimmed and shows the paused icon in place of its next run.
+    expect(weekly).toHaveClass('is-paused')
+    expect(within(weekly!).getByRole('img', { name: 'Paused' })).toBeInTheDocument()
+    expect(weekly!.querySelector('.bot-own-card__next')).toBeNull()
+    fireEvent.click(within(morning!).getByRole('button', { name: 'Remove every day · 08:00' }))
+    await waitFor(() => expect(removeSchedule).toHaveBeenCalledWith('b1', 's1'))
+  })
+
+  it('shows reminders and follow-ups as cards of their own kind, with Cancel', async () => {
+    const { cancelReminder } = page()
+    const reminders = await screen.findByRole('region', { name: 'Reminders' })
+    const [bill, deploy] = within(reminders).getAllByTestId('bot-own-card')
+    expect(bill).toHaveAttribute('data-kind', 'reminder')
+    expect(deploy).toHaveAttribute('data-kind', 'follow-up')
+    expect(deploy!.querySelector('.bot-own-chip')).toHaveTextContent('When CI finishes')
+    for (const card of [bill!, deploy!]) {
+      for (const button of within(card).getAllByRole('button')) expect(button).toHaveClass('bot-own-card__action')
+    }
+    fireEvent.click(within(bill!).getByRole('button', { name: 'Cancel reminder: Pay the electricity bill' }))
+    await waitFor(() => expect(cancelReminder).toHaveBeenCalledWith('b1', 'rem_1'))
+  })
+
+  it('keeps what it waits on you for, with its icon and the way to answer it in the chat', async () => {
+    const onClose = vi.fn()
+    render(<BotPage bot={bot({ state: 'needs_you', needsOwner: true, stateText: 'Wants to read your Gmail' })} bots={{ get: vi.fn(async () => ({ summary: bot(), permissions: [], runs: [], reminders: [] })), memory: vi.fn(async () => []) } as unknown as ComputerBots}
+      tab="now" status={{ kind: 'needs', label: 'Wants to read your Gmail' }} live onTab={vi.fn()} onClose={onClose} onError={vi.fn()} onStopWork={vi.fn()} onOpenMemory={vi.fn()} />)
+    const line = screen.getByText('Wants to read your Gmail').closest('.bot-request')!
+    expect(line.querySelector('.bot-request__icon svg')).not.toBeNull()
+    fireEvent.click(within(line as HTMLElement).getByRole('button', { name: 'Answer in the chat' }))
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('says when a run is next: soon as “in”, later as its day and time', () => {
+    const now = Date.parse('2026-12-08T10:00:00.000Z')
+    expect(nextRunWords('2026-12-08T10:25:00.000Z', now)).toBe('in 25 min')
+    expect(nextRunWords('2026-12-08T13:00:00.000Z', now)).toBe('in 3h')
+    expect(nextRunWords('2026-12-11T09:00:00.000Z', now)).toMatch(/^next \S+/)
+    expect(reminderKind({ wake: 'when CI finishes' })).toBe('follow-up')
+    expect(reminderKind({ work: true })).toBe('start')
+    expect(reminderKind({})).toBe('reminder')
+  })
+})
+

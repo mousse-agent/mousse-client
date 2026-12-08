@@ -18,11 +18,16 @@ import {
 } from '../../connection/bots'
 import {
   Activity,
+  ArrowTurnForward,
+  Automations,
   Bell,
   Brain,
   BrowserTab,
   ChevronRight,
+  CircleCheck,
   CircleGauge,
+  CircleMinus,
+  CircleX,
   Clock,
   Coins,
   Cpu,
@@ -44,6 +49,8 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
+  Trash2,
+  X,
   Zap,
   type IconComponent,
 } from '../components/icons'
@@ -152,12 +159,6 @@ function permissionsSummary(detail: BotDetail | undefined): string | undefined {
   const on = detail.permissions.length - off
   if (!detail.permissions.length) return 'Asks when it needs something'
   return off ? `${on} on · ${off} off` : `${on} on`
-}
-
-function automationsSummary(runs: readonly BotRunItem[]): string {
-  if (!runs.length) return 'None'
-  const next = runs.filter((run) => run.nextAt && !run.paused).map((run) => run.nextAt!).sort()[0]
-  return next ? `${runs.length} · next ${nextRunText(next)}` : `${runs.length} · paused`
 }
 
 interface CacheWords { text: string; tone: 'ok' | 'warn' | 'quiet'; line: string }
@@ -455,66 +456,160 @@ export function BotPermissionsSection({ bot, bots, about, onError }: { bot: List
   )
 }
 
+/** What a card on the Now tab is: an automation on a schedule, or a reminder that says, follows up or starts work. */
+export type OwnedKind = 'automation' | 'reminder' | 'follow-up' | 'start'
+
+const OWNED_ICON: Record<OwnedKind, IconComponent> = {
+  automation: Automations,
+  reminder: Bell,
+  'follow-up': ArrowTurnForward,
+  start: Zap,
+}
+
+const OWNED_KIND_LABEL: Record<OwnedKind, string> = {
+  automation: 'Automation',
+  reminder: 'Reminder',
+  'follow-up': 'Follow-up',
+  start: 'Starts work',
+}
+
+export function reminderKind(reminder: Pick<BotReminderItem, 'wake' | 'work'>): OwnedKind {
+  if (reminder.wake !== undefined) return 'follow-up'
+  return reminder.work ? 'start' : 'reminder'
+}
+
+/** When something next runs, in the accent: "in 25 min" or "in 3h" within half a day, else "next Tue 09:00". */
+export function nextRunWords(at: string, now = Date.now()): string {
+  const ms = Date.parse(at) - now
+  if (!Number.isFinite(ms)) return ''
+  if (ms <= 60_000) return 'now'
+  if (ms < 60 * 60_000) return `in ${Math.round(ms / 60_000)} min`
+  if (ms < 12 * 3_600_000) return `in ${Math.round(ms / 3_600_000)}h`
+  return `next ${nextRunText(at, new Date(now))}`
+}
+
+const OUTCOME: Record<NonNullable<BotRunItem['lastOutcome']>, { icon: IconComponent; label: string }> = {
+  ok: { icon: CircleCheck, label: 'went well' },
+  failed: { icon: CircleX, label: 'failed' },
+  stopped: { icon: CircleMinus, label: 'was stopped' },
+}
+
+/**
+ * One thing the bot owns, as a card: a tinted tile with its kind's icon, its title, its schedule as a filled chip and
+ * when it next runs in the accent, and its actions as icon buttons. A paused one is dimmed and says so with its icon.
+ */
+function OwnedCard({ kind, title, chip, next, paused, lines, actions }: {
+  kind: OwnedKind
+  title: string
+  chip?: string
+  next?: string
+  paused?: boolean
+  lines?: ReactNode
+  actions: ReactNode
+}) {
+  const Icon = OWNED_ICON[kind]
+  return (
+    <li className={`bot-own-card${paused ? ' is-paused' : ''}`} data-kind={kind} data-testid="bot-own-card">
+      <span className="bot-own-card__tile" role="img" aria-label={OWNED_KIND_LABEL[kind]}><Icon size={20} aria-hidden /></span>
+      <span className="bot-own-card__body">
+        <span className="bot-own-card__title">{title}</span>
+        {(chip || next || paused) && (
+          <span className="bot-own-card__meta">
+            {chip && <span className="bot-own-chip">{chip}</span>}
+            {paused
+              ? <span className="bot-own-card__paused" role="img" aria-label="Paused"><Pause size={14} aria-hidden /></span>
+              : next && <span className="bot-own-card__next">{next}</span>}
+          </span>
+        )}
+        {lines}
+      </span>
+      <span className="bot-own-card__actions">{actions}</span>
+    </li>
+  )
+}
+
+/** A card's action: an icon button with a 48 px target, named for screen readers and its tooltip. */
+function OwnedAction({ icon: Icon, label, onClick }: { icon: IconComponent; label: string; onClick(): void }) {
+  return (
+    <button type="button" className="bot-own-card__action" aria-label={label} title={label} onClick={onClick}>
+      <Icon size={20} aria-hidden />
+    </button>
+  )
+}
+
+/** A heading of plain words with how many there are. */
+function OwnedHeading({ title, count }: { title: string; count: number }) {
+  return <h3 className="bot-own__heading">{title}<span className="bot-own__count">{count}</span></h3>
+}
+
+/**
+ * Its automations, as cards. Remove is the one action a phone has: pausing one, or running it now, is done in
+ * Automations on its computer, which another device can't reach for a bot's automations (the desktop's
+ * `scheduled.pause`/`scheduled.run` answer only automations it shows other computers, and none of a bot's).
+ */
 export function BotAutomationsSection({ bot, bots, about }: { bot: ListBot; bots: ComputerBots; about: BotAbout }) {
   const { detail, now } = about
   const runs = detail?.runs ?? []
   return (
-    <PageSection icon={Clock} title="Automations" summary={detail ? automationsSummary(runs) : undefined}>
+    <section className="bot-own" aria-label="Automations">
+      <OwnedHeading title="Automations" count={runs.length} />
       {runs.length > 0 ? (
-        <div className="bot-about-surface">
-          {runs.map((run) => (
-            <div key={run.id} className="bot-about__row">
-              <Clock size={15} aria-hidden />
-              <span>
-                <span className="bot-about__title-line">
-                  {run.name ?? scheduleText(run.label)}
-                  {run.paused && <span className="bot-about__badge">Paused</span>}
-                </span>
-                <small>
-                  {scheduleText(run.label)}
-                  {run.nextAt && !run.paused ? ` · next ${nextRunText(run.nextAt)}` : ''}
-                </small>
-                {run.does && <small className="bot-about__clamp">{run.does}</small>}
-                {run.lastAt && (
-                  <small>
-                    Last ran {agoText(run.lastAt, now)}
-                    {run.lastOutcome === 'failed' ? ', failed' : run.lastOutcome === 'stopped' ? ', stopped' : ''}
-                  </small>
-                )}
-              </span>
-              <button type="button" aria-label={`Remove ${run.label}`} onClick={() => void about.change(() => bots.removeSchedule(bot.id, run.id), 'Remove this schedule')}>
-                Remove
-              </button>
-            </div>
-          ))}
-        </div>
+        <ul className="bot-own__list">
+          {runs.map((run) => {
+            const outcome = run.lastOutcome ? OUTCOME[run.lastOutcome] : undefined
+            const OutcomeIcon = outcome?.icon
+            return (
+              <OwnedCard
+                key={run.id}
+                kind="automation"
+                title={run.name ?? scheduleText(run.label)}
+                chip={capital(run.label)}
+                {...(run.nextAt ? { next: nextRunWords(run.nextAt, now) } : {})}
+                paused={run.paused === true}
+                lines={<>
+                  {run.does && <small className="bot-about__clamp">{run.does}</small>}
+                  {run.lastAt && (
+                    <small className="bot-own-card__last">
+                      {OutcomeIcon && <OutcomeIcon size={14} role="img" aria-label={`Last run ${outcome!.label}`} data-outcome={run.lastOutcome} />}
+                      Last ran {agoText(run.lastAt, now)}
+                    </small>
+                  )}
+                </>}
+                actions={<OwnedAction icon={Trash2} label={`Remove ${run.label}`} onClick={() => void about.change(() => bots.removeSchedule(bot.id, run.id), 'Remove this schedule')} />}
+              />
+            )
+          })}
+        </ul>
       ) : (
         <p className="bot-about__empty">{detail ? 'Only when you message it. Ask it to run on a schedule.' : 'Loading…'}</p>
       )}
-    </PageSection>
+    </section>
   )
 }
 
+/** Its reminders and follow-ups, as cards with Cancel. */
 export function BotRemindersSection({ bot, bots, about }: { bot: ListBot; bots: ComputerBots; about: BotAbout }) {
   const reminders = about.detail?.reminders ?? []
   if (!reminders.length) return null
   return (
-    <PageSection icon={Bell} title="Reminders" summary={`${reminders.length} · next ${reminderWhenText(reminders[0]!.dueAt)}`}>
-      <div className="bot-about-surface">
-        {reminders.map((reminder) => (
-          <div key={reminder.id} className="bot-about__row" data-testid="bot-about-reminder">
-            {reminder.wake !== undefined ? <Clock size={15} aria-hidden /> : <Bell size={15} aria-hidden />}
-            <span>
-              <span className="bot-about__clamp">{reminder.text}</span>
-              <small>{reminderWhenLine(reminder)}</small>
-            </span>
-            <button type="button" aria-label={`Cancel reminder: ${reminder.text}`} onClick={() => void about.change(() => bots.cancelReminder(bot.id, reminder.id), 'Cancel this reminder')}>
-              Cancel
-            </button>
-          </div>
-        ))}
-      </div>
-    </PageSection>
+    <section className="bot-own" aria-label="Reminders">
+      <OwnedHeading title="Reminders" count={reminders.length} />
+      <ul className="bot-own__list">
+        {reminders.map((reminder) => {
+          const kind = reminderKind(reminder)
+          return (
+            <OwnedCard
+              key={reminder.id}
+              kind={kind}
+              title={reminder.text}
+              chip={reminder.wake ? capital(reminder.wake) : reminderWhenText(reminder.dueAt)}
+              next={nextRunWords(reminder.dueAt, about.now)}
+              actions={<OwnedAction icon={X} label={`Cancel reminder: ${reminder.text}`} onClick={() => void about.change(() => bots.cancelReminder(bot.id, reminder.id), 'Cancel this reminder')} />}
+            />
+          )
+        })}
+      </ul>
+    </section>
   )
 }
 
