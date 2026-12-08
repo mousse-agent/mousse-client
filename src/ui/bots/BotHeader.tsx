@@ -140,7 +140,7 @@ export function BotHeader({
             <span className="bot-header__glass" aria-hidden="true">
               {bot && (
                 <BotBoundary resetKey={bot.id} fallback={null}>
-                  <BotFace look={bot.look} state={pose} size={FACE} view="head" />
+                  <BotFace look={bot.look} state={pose} size={FACE} view="head" moving />
                 </BotBoundary>
               )}
               {bot && (link ?? 'open') === 'open' && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}

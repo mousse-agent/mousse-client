@@ -3,13 +3,13 @@ import { BOT_COLOUR_HEX, botEyesOf, botKindOf } from '../look'
 import { useMotionScale } from '../motion'
 import { BotBoundary } from '../BotBoundary'
 import { a11y, BakedBotFace, BakedLayers, normalizeFaceProps, PausedZ, type BotFaceProps } from './BotFace'
-import { facePixelRatio, releaseSharedFaceRendererNow, sharedFaceRenderer, sharedFaceRendererStatus, stillFrameKey, subscribeSharedFaceRenderer, type FaceHandle, type FaceSpec } from './faceRenderer'
+import { facePixelRatio, sharedFaceRenderer, sharedFaceRendererStatus, stillFrameKey, subscribeSharedFaceRenderer, type FaceHandle, type FaceSpec } from './faceRenderer'
 import { faceGuardWaiting, faceMode } from './faceGuard'
 import { faceShot } from './faceShots'
 
 // The live 3D face: the shared WebGL renderer (`faceRenderer.ts`) draws it into its own canvas. Its own module, so the
-// renderer, its shader and its guard load only where a live face shows (the bot page's big face, `BotPageFace.tsx`;
-// every face with `LIVE_FACES`), never with the app's main bundle.
+// renderer, its shader and its guard load only with `LIVE_FACES` (which every face then uses), never with the app's
+// main bundle.
 
 /**
  * How a face shows right now:
@@ -116,10 +116,6 @@ function BotFaceCanvas({ spec, onDrawn, onBroken }: { spec: FaceSpec; onDrawn():
   return <canvas ref={canvasRef} className="bot-face-canvas" aria-hidden />
 }
 
-/** Lets the renderer's WebGL context (and Worker) go now if no face shows, instead of after `IDLE_RELEASE_MS`. */
-export function releaseLiveFaces(): void {
-  releaseSharedFaceRendererNow()
-}
 
 /**
  * A face for lists with `LIVE_FACES` (`LazyBotFace`): its picture at once, and the live face only when both are true:

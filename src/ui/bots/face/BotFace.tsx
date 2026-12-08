@@ -5,6 +5,7 @@ import { useMotionScale } from '../motion'
 import { hexToRgb, mousseEyesWhite } from './facePoses'
 import { bakedFaceLayers, bakedFaceUrl, type BakedFaceView } from './bakedFaces'
 import { LIVE_FACES } from './liveFaces'
+import { MovingBotFace } from './MovingBotFace'
 import './face.css'
 
 // The live face (with `LIVE_FACES`) loads with the renderer in a chunk of its own, never with the main bundle.
@@ -31,6 +32,11 @@ export interface BotFaceProps {
   className?: string
   /** Show only the picture for now: the live face is not to start yet (lists wait until it is near the screen). */
   hold?: boolean
+  /**
+   * With the baked pictures, the eyes move over them, as the desktop's performance mode moves them (`MovingBotFace`):
+   * for the faces big enough for it (the chat's header and empty page, the bot page's bar). Others stay pictures.
+   */
+  moving?: boolean
 }
 
 export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
@@ -61,7 +67,16 @@ export function a11y(label: string | undefined) {
 }
 
 export function BotFace(props: BotFaceProps) {
-  return LIVE_FACES ? <Suspense fallback={<BakedBotFace {...props} />}><LiveBotFace {...props} /></Suspense> : <BakedBotFace {...props} />
+  if (LIVE_FACES) return <Suspense fallback={<BakedBotFace {...props} />}><LiveBotFace {...props} /></Suspense>
+  return props.moving ? <MaybeMovingFace {...props} /> : <BakedBotFace {...props} />
+}
+
+/** A `moving` face: its eyes move over its pictures (`MovingBotFace`), unless it is `still` or motion is reduced. */
+function MaybeMovingFace(props: BotFaceProps) {
+  const motionOff = useMotionScale() === 0
+  if (motionOff || props.still) return <BakedBotFace {...props} />
+  const { look, state, size, view } = normalizeFaceProps(props)
+  return <MovingBotFace look={look} state={state} size={size} view={view} {...(props.label ? { label: props.label } : {})} {...(props.className ? { className: props.className } : {})} />
 }
 
 /**

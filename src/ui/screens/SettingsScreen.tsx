@@ -13,10 +13,7 @@ import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { Collapse } from '../components/Collapse'
 
-/**
- * 3D bot faces on or off: every face with `LIVE_FACES`, else the big face on a bot's page, the one live face. The app
- * turns them off by itself when they stopped it last time.
- */
+/** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
   const mode = useSyncExternalStore(subscribeFaceGuard, faceMode, faceMode)
   const tripped = useSyncExternalStore(subscribeFaceGuard, faceGuardTripped, faceGuardTripped)
@@ -26,9 +23,7 @@ function BotFacesSection() {
         title="Bot faces"
         description={tripped
           ? 'Turned off because the 3D faces stopped the app on this phone. Bots show their last 3D picture instead; an update tries again.'
-          : LIVE_FACES
-            ? 'Off shows each bot’s last 3D picture and uses less of the phone.'
-            : 'The big face on a bot’s page moves in 3D. Off shows its picture and uses less of the phone.'}
+          : 'Off shows each bot’s last 3D picture and uses less of the phone.'}
       >
         <Segmented<FaceMode>
           label="Bot faces"
@@ -305,7 +300,7 @@ export function SettingsScreen() {
 
         <VoiceSection />
 
-        <BotFacesSection />
+        {LIVE_FACES && <BotFacesSection />}
 
         <SettingsGroup title="About" icon={Info}>
           <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />
@@ -321,7 +316,7 @@ export function SettingsScreen() {
             <div id={advancedId} className="m-set-rows">
               <SettingsRow title="Mousse ID server" description={<span className="font-mono">{signedIn?.idOrigin || 'Not signed in'}</span>} />
               <SettingsRow title="Account id" description={<span className="font-mono">{signedIn?.account.id ?? '—'}</span>} />
-              <BotFacesDiagnosticsRow />
+              {LIVE_FACES && <BotFacesDiagnosticsRow />}
             </div>
           </Collapse>
         </section>

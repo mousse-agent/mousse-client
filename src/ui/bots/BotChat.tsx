@@ -1330,7 +1330,7 @@ export function BotChat({
               {chat?.loadingOlder && <p className="bot-loading-older">Loading earlier messages…</p>}
               {chat && shown.length === 0 && (
                 <div className="bot-empty">
-                  <BotFace look={bot.look} state={botFaceState(bot)} size={104} view="full" />
+                  <BotFace look={bot.look} state={botFaceState(bot)} size={104} view="full" moving />
                   <h2>{bot.name}</h2>
                   {bot.description && <p>{bot.description}</p>}
                 </div>

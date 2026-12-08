@@ -55,7 +55,7 @@ import {
   type IconComponent,
 } from '../components/icons'
 import { Button, Spinner } from '../components/primitives'
-import { BotPageFace } from './face/BotPageFace'
+import { BotFace } from './face/BotFace'
 import { useBotPose } from './BotHeader'
 import { memorySplitText } from './BotMemorySheet'
 import { threadAge } from '../sidebar/model'
@@ -352,8 +352,8 @@ export function BotHero({ bot, status, now, canEdit, onRename, onLook }: {
   const pose = useBotPose(bot)
   return (
     <div className="bot-about__head">
-      {/* The page's one live face, as the desktop's About panel draws it, happy for a moment after a good run. */}
-      <BotPageFace look={bot.look} state={pose} size={84} view="full" label={bot.name} />
+      {/* A still picture here: the bar above it has the moving face. Happy for a moment after a good run. */}
+      <BotFace look={bot.look} state={pose} size={84} view="full" label={bot.name} />
       <h2>{bot.name}</h2>
       <p className="bot-about__doing">{status && status.kind !== 'free' ? status.label : doingText(bot, now)}</p>
       {bot.description && <p className="bot-about__desc">{bot.description}</p>}

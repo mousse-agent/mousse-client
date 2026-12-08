@@ -1184,3 +1184,4 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-request[data-stuck] .bot-request__icon { color: var(--danger); }
 .bot-request__text { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--text-primary); }
 .bot-request__action { flex: none; color: var(--text-primary); }
+.bot-page__face { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; }
