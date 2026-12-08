@@ -317,7 +317,7 @@ describe('opening threads from the cache', () => {
 })
 
 /** A computer link with no wire: lists from the old polling methods, and one snapshot per thread. */
-function scriptedLink(path: 'relay' | 'direct', threads: Array<{ id: string; updatedAt: number }>) {
+function scriptedLink(path: 'relay' | 'direct' | '', threads: Array<{ id: string; updatedAt: number }>) {
   const snapshots: string[] = []
   const record = (stream: string, seq: number, type: string, body: unknown): StreamRecord => {
     const envelope = { v: 1, minor: 0, id: `e${seq}`, stream, type, crit: false, author: { user: 'u', node: 'n', keyEpoch: 1 }, ts: 0, body }
@@ -368,6 +368,25 @@ describe('prefetching recent threads', () => {
     const seen: Seen = []
     void session.openThread('t4', (items) => seen.push({ items }))
     expect(texts(seen)).toEqual(['Hi from t4'])
+    stop()
+    session.close()
+  })
+
+  it('asks an engine link for its path, and reads ahead once it is direct', async () => {
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    // An engine link does not say its path itself.
+    const { link, snapshots } = scriptedLink('', threads)
+    let path = 'relay'
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: scope, pathOf: async () => path })
+    const stop = session.watchLists({ lists: () => undefined })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(snapshots).toEqual([])
+    path = 'direct'
+    // A later list (the next check) reads ahead now.
+    ;(session as unknown as { prefetch(lists: unknown): void }).prefetch({ threads: threads.map((thread) => ({ ...thread, started: true })) })
+    await until(() => snapshots.length === 3 && !!scope.peek('t3'), 200)
+    expect(snapshots).toEqual(['str_t5', 'str_t4', 'str_t3'])
     stop()
     session.close()
   })
