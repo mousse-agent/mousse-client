@@ -25,21 +25,26 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-/** A one-finger touch event at `x`, `y` (jsdom has no Touch). */
-function touch(type: string, target: Element, x: number, y: number, lifted = false) {
+/** The touches' own clock, so a swipe's speed does not depend on how fast the test machine dispatches them. */
+let clock = 0
+
+/** A one-finger touch event at `x`, `y` (jsdom has no Touch), `after` ms after the one before. */
+function touch(type: string, target: Element, x: number, y: number, lifted = false, after = 16) {
   const event = new Event(type, { bubbles: true, cancelable: true })
+  clock += after
+  Object.defineProperty(event, 'timeStamp', { value: clock })
   const point = { clientX: x, clientY: y, identifier: 0, target }
   Object.defineProperty(event, 'touches', { value: lifted ? [] : [point] })
   Object.defineProperty(event, 'changedTouches', { value: [point] })
   target.dispatchEvent(event)
 }
 
-function swipe(target: Element, from: { x: number; y: number }, to: { x: number; y: number }, steps = 6) {
+function swipe(target: Element, from: { x: number; y: number }, to: { x: number; y: number }, steps = 6, msPerStep = 16) {
   touch('touchstart', target, from.x, from.y)
   for (let step = 1; step <= steps; step += 1) {
-    touch('touchmove', target, from.x + ((to.x - from.x) * step) / steps, from.y + ((to.y - from.y) * step) / steps)
+    touch('touchmove', target, from.x + ((to.x - from.x) * step) / steps, from.y + ((to.y - from.y) * step) / steps, false, msPerStep)
   }
-  touch('touchend', target, to.x, to.y, true)
+  touch('touchend', target, to.x, to.y, true, msPerStep)
 }
 
 const openChat = async () => {
@@ -88,7 +93,7 @@ describe('a bot’s page', () => {
     // Up and down: the chat scrolls.
     swipe(message, { x: 200, y: 500 }, { x: 260, y: 100 })
     // A short drag, let go: the page slides back.
-    swipe(message, { x: 200, y: 300 }, { x: 260, y: 300 }, 1)
+    swipe(message, { x: 200, y: 300 }, { x: 260, y: 300 }, 1, 300)
     // From the left edge: Android's back gesture.
     swipe(message, { x: 8, y: 300 }, { x: 700, y: 300 })
     // In the field: typing and picking text.
