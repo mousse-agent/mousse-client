@@ -238,7 +238,6 @@ function TypingBubble({ bot, offline, status }: { bot: ListBot; offline: boolean
   const still = useMotionScale() === 0
   return (
     <article className="bot-msg bot-msg--bot is-group-start bot-turn" aria-label={offline ? `${bot.name} waiting for internet` : `${bot.name} is working`}>
-      <LazyBotFace look={bot.look} state={bot.state} size={32} view="head" className="bot-msg__face" still />
       <div className="bot-msg__body">
         <div className="bot-typing-bubble" role="status">
           {offline ? (
@@ -447,7 +446,7 @@ const Message = memo(function Message({
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
   const copySource = from ? from.message : cards ? row.text : message.text
-  const faceLook = from ? (sender?.look ?? DEFAULT_BOT_LOOK) : bot.look
+  const faceLook = sender?.look ?? DEFAULT_BOT_LOOK
   const displayName = from ? senderName(from, sender) : bot.name
   const react = onReact && !message.systemLine ? (emoji: string | null) => onReact(message.id, emoji) : undefined
 
@@ -460,26 +459,15 @@ const Message = memo(function Message({
       title={botFullTime(message.at)}
     >
       <SwipeReplyMark />
-      {starts
+      {/* The chat's own bot is named in the header: its replies take the full width, with no face or name. Another
+          bot's message keeps its face and name, so it reads as that bot's. */}
+      {from && (starts
         ? <LazyBotFace look={faceLook} state="idle" size={32} view="head" className="bot-msg__face" still />
-        : <div className="bot-msg__gutter" aria-hidden />}
+        : <div className="bot-msg__gutter" aria-hidden />)}
       <div className="bot-msg__body">
-        {starts && (
-          <div className="bot-msg__meta">
-            <strong className={from ? 'bot-from-name' : undefined}>{displayName}</strong>
-            {label && <span className="bot-message-label">{label}</span>}
-            {(onReply || react) && (
-              <span className="bot-msg__tools">
-                {copySource && <CopyTextButton text={copySource} />}
-                {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
-                {onReply && <ReplyButton onReply={() => onReply(row)} />}
-                <SelectMessageButton id={row.id} className="bot-reply-button" />
-              </span>
-            )}
-          </div>
-        )}
-        {!starts && (label || onReply || react) && (
-          <div className="bot-msg__meta bot-msg__meta--later">
+        {((starts && from) || label || onReply || react) && (
+          <div className={`bot-msg__meta${starts && from ? '' : ' bot-msg__meta--later'}`}>
+            {starts && from && <strong className="bot-from-name">{displayName}</strong>}
             {label && <span className="bot-message-label">{label}</span>}
             {(onReply || react) && (
               <span className="bot-msg__tools">
@@ -587,7 +575,7 @@ const Message = memo(function Message({
 
 function GroupTime({ message, pending }: { message: BotChatMessage; pending: boolean }) {
   return (
-    <div className="bot-group-time" data-author={message.author}>
+    <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
       {pending ? <span>Sending…</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
     </div>
   )

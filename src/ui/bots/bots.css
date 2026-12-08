@@ -176,7 +176,8 @@
 
 .bot-group-time { margin-top: 5px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .bot-group-time[data-author='owner'] { text-align: right; padding-right: 6px; }
-.bot-group-time[data-author='bot'] { padding-left: 42px; }
+/* Under another bot's message the time lines up with its words, past its face; the chat's own bot has no face. */
+.bot-group-time[data-from-bot] { padding-left: 42px; }
 .bot-day { display: flex; justify-content: center; margin-top: 22px; }
 .bot-day > span { padding: 2px 10px; border-radius: 999px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
 .bot-message-label { padding: 1px 7px; border-radius: 6px; font-size: var(--bot-meta); line-height: 18px; font-weight: 500; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 10%, transparent); }
