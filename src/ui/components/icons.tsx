@@ -103,6 +103,7 @@ import CircleIcon from '@hugeicons/core-free-icons/CircleIcon'
 import Coins01Icon from '@hugeicons/core-free-icons/Coins01Icon'
 import ComputerTerminal01Icon from '@hugeicons/core-free-icons/ComputerTerminal01Icon'
 import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon'
+import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon'
 import CpuIcon from '@hugeicons/core-free-icons/CpuIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
@@ -253,6 +254,7 @@ export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
 export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiDisconnected02Icon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
 export const Terminal = /* @__PURE__ */ createIcon('Terminal', TerminalIcon)
+export const FileCode = /* @__PURE__ */ createIcon('FileCode', FileCodeIcon)
 export const TerminalSquare = /* @__PURE__ */ createIcon('TerminalSquare', ComputerTerminal01Icon)
 export const Share = /* @__PURE__ */ createIcon('Share', Share08Icon)
 export const TextSelect = /* @__PURE__ */ createIcon('TextSelect', TextSelectionIcon)

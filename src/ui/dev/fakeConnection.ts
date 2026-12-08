@@ -36,6 +36,7 @@ import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
+import { FakeFiles } from './fakeFiles'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -211,6 +212,8 @@ export class FakeSession implements ComputerSession {
   readonly threadMenu: FakeThreadMenu
   /** The threads' terminals; the redesign thread has one with a little history. */
   readonly terminals: FakeTerminals
+  /** The threads' folders: one small project for every thread. */
+  readonly files: FakeFiles
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
@@ -218,6 +221,7 @@ export class FakeSession implements ComputerSession {
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
+    this.files = new FakeFiles(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
   }
 

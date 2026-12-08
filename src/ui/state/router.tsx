@@ -14,6 +14,8 @@ export type Route =
   | { name: 'settings' }
   /** The terminals of a thread on its computer. */
   | { name: 'terminal'; nodeId: string; threadId: string }
+  /** A thread's folder on its computer: the folder at `path` ('' or absent for the thread's own), or the file `file`. */
+  | { name: 'files'; nodeId: string; threadId: string; path?: string; file?: string }
   /** Account-free mousse-net pairing screen (QR, link + CPace, or Pair with IP). */
   | { name: 'pair' }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */
