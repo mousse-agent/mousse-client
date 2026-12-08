@@ -10,34 +10,72 @@
   --m-accent-text: var(--accent-text);
 }
 html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); }
-/* The search row (the desktop's ThreadFilterBar): the field, then the filter and view buttons, each 48. */
+/*
+ * The search row (the desktop's ThreadFilterBar): the field, then the filter and view buttons. Each shows 40 tall on a
+ * quiet filled pill with no outline, rounded as the bottom bar, and keeps a 48 tap area: the field's input is 48 tall
+ * over its 40 pill, and each button's hit area reaches 4 past its 40 circle. Icons are 18.
+ */
 .m-sidebar__top {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 0 8px;
+  /* The field's 48 input adds 4 below its pill: with this, 8 show between the row and the chips. */
+  padding: 0 0 4px;
 }
-.m-sidebar__top .m-search { flex: 1; min-width: 0; }
-.m-sidebar__top .m-search input { min-height: 48px; border-radius: 12px; }
-.m-sidebar__top .m-search__icon { color: var(--m-text-muted); }
+.m-sidebar__top .m-search { flex: 1; min-width: 0; isolation: isolate; }
+.m-sidebar__top .m-search::before {
+  content: '';
+  position: absolute;
+  inset: 4px 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: var(--ui-raised);
+  pointer-events: none;
+}
+.m-sidebar__top .m-search:focus-within::before { background-image: var(--ui-focus-layer); }
+.m-sidebar__top .m-search input {
+  min-height: 48px;
+  padding-left: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+.m-sidebar__top .m-search input:focus { background-image: none; }
+.m-sidebar__top .m-search__icon { left: 14px; width: 18px; height: 18px; color: var(--m-text-muted); }
 .m-sidebar__top .m-search__clear { width: 48px; height: 48px; color: var(--m-text-muted); }
+.m-sidebar__top .m-search__clear svg { width: 18px; height: 18px; }
 .m-sb-tool {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
-  width: 48px;
-  height: 48px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 12px;
-  background: var(--ui-fill);
+  border-radius: 999px;
+  background: var(--ui-raised);
   color: var(--text-secondary);
   -webkit-tap-highlight-color: transparent;
   transition: background-color 100ms, color 100ms;
 }
-.m-sb-tool:active { background-color: var(--ui-fill-strong); color: var(--text-primary); }
-.m-sb-tool.is-set,
-.m-sb-tool[aria-expanded='true'] { color: var(--m-accent-text); background-color: var(--accent-tint); }
+/* The 48 tap area around the 40 circle. */
+.m-sb-tool::after { content: ''; position: absolute; inset: -4px; border-radius: 999px; }
+.m-sb-tool:active { background-image: linear-gradient(var(--ui-pressed), var(--ui-pressed)); color: var(--text-primary); }
+.m-sb-tool:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+/* A filter is on: the icon takes the accent and a small accent dot sits at the top right. */
+.m-sb-tool.is-set { color: var(--m-accent-text); }
+.m-sb-tool.is-set::before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--ui-raised);
+}
 .m-sheet__section { margin: 8px 0 4px; color: var(--m-text-muted); font-size: 12px; font-weight: 500; letter-spacing: 0.02em; text-transform: uppercase; }
 .m-sidebar__panel { display: flex; flex-direction: column; gap: 0; padding-bottom: 24px; }
 

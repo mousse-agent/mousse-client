@@ -762,11 +762,11 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                 aria-expanded={filterOpen}
                 onClick={() => setFilterOpen(true)}
               >
-                <FilterLines />
+                <FilterLines size={18} />
               </button>
               {onSwapView && (
                 <button type="button" className="m-sb-tool" aria-label={tab === 'projects' ? 'Show as a list' : 'Show by project'} onClick={onSwapView}>
-                  <ArrowLeftRight size={24} strokeWidth={1.75} />
+                  <ArrowLeftRight size={18} strokeWidth={1.9} />
                 </button>
               )}
             </>
