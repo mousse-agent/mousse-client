@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { isBotsUnsupported, parseAttachmentPart, plainBotError, parseBot, parseBotMessage, parseDetail, parseLook, parseMemory, SessionBots } from '../../src/connection/bots'
 import { parseLists } from '../../src/connection/lists'
@@ -234,6 +234,12 @@ describe('the bot chat’s groups, pins and pictures', () => {
 
 describe('bots on the phone', () => {
   it('shows the chat in groups, with labels, pictures and the open ask pinned', async () => {
+    // The demo chat's newest messages are minutes old: pin the clock to midday so they stay "Today" near midnight.
+    const midday = new Date()
+    midday.setHours(12, 0, 0, 0)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(midday)
+    onTestFinished(() => { vi.useRealTimers() })
     // jsdom has no object URLs.
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:picture'), revokeObjectURL: vi.fn() })
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
