@@ -1,6 +1,6 @@
-// The home screen's dock, floating over the bottom of the list: a raised pill of three icon-only tabs, Threads, Bots
-// and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and beside it a round button
-// that makes what the open tab lists (a thread, a project or a bot). Usage has none.
+// The home screen's dock, floating over the bottom of the list: one raised full-width bar holding three icon-only tabs,
+// Threads, Bots and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
+// end a round accent button that makes what the open tab lists (a thread, a project or a bot). Usage has none.
 import { useRef, type KeyboardEvent } from 'react'
 import { Bot, CircleGauge, FolderKanban, MessageSquare, type IconComponent } from '../components/icons'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
@@ -50,7 +50,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
             onClick={() => onChange(tab)}
           >
-            <Icon size={22} strokeWidth={1.75} />
+            <Icon size={26} strokeWidth={1.75} />
           </button>
         )
       })}
@@ -70,13 +70,15 @@ export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: D
   const Icon = action?.icon
   return (
     <nav className="m-dock" aria-label="Home">
+      <div className="m-dock__bar">
       <SidebarTabs value={tab} onChange={onTab} />
       {action && Icon && (
         <button type="button" className="m-dock__create" aria-label={action.label} disabled={action.disabled} onClick={action.onClick}>
           {/* Keyed by tab so the new icon eases in when the tab changes. */}
-          <Icon key={tab} size={22} strokeWidth={1.9} className="m-dock__create-icon" />
+          <Icon key={tab} size={24} strokeWidth={2} className="m-dock__create-icon" />
         </button>
       )}
+      </div>
     </nav>
   )
 }
