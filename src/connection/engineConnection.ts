@@ -280,7 +280,7 @@ export class EngineMousseConnection implements MousseConnection {
     }
     const opening = this.span('session.open', nodeId, async () => {
       const leaf = await this.openLink(nodeId)
-      return new RealComputerSession({ nodeId, leaf, onClose: () => this.sessions.delete(nodeId) }) as ComputerSession
+      return new RealComputerSession({ nodeId, leaf, privateThreadStreams: true, onClose: () => this.sessions.delete(nodeId) }) as ComputerSession
     })
     this.sessions.set(nodeId, opening)
     opening.catch(() => this.sessions.delete(nodeId))

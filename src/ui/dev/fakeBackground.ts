@@ -1,0 +1,97 @@
+// What a thread runs in the background, for the fake connection: the dev preview and UI tests show the rail above the
+// composer without a desktop. It holds the desktop's own shapes (`subagents.list`, `threads.backgroundWork`) and reads
+// them as the real session does.
+import { NetError } from '../../net/errors'
+import { backgroundJobs, type BackgroundAccess, type BackgroundJob, type ThreadBackgroundApi } from '../../connection/backgroundWork'
+
+interface Picture { subagents: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
+
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+const ahead = (ms: number) => new Date(Date.now() + ms).toISOString()
+
+/** The redesign thread's background work: a subagent, a command, a monitor and a wake-up. */
+function seed(): Picture {
+  return {
+    subagents: [{ childThreadId: 't-relay', title: 'Review the tablet layout', state: 'working', model: 'opus', createdAt: ago(134_000), tasks: [] }],
+    work: {
+      providerWork: false,
+      items: [
+        { id: 'bg-tests', kind: 'background', description: 'npm test', command: 'npm test -- --watch=false', startedAt: ago(74_000), until: ahead(3_600_000), latest: 'Test Files  64 passed (64)' },
+        { id: 'mon-deploy', kind: 'url', description: 'Deploy log', url: 'wss://deploy.example/log', startedAt: ago(600_000), until: ahead(1_800_000) },
+        { id: 'wake-ci', kind: 'wake', description: 'Check CI', waitsFor: 'when checks settle', startedAt: ago(120_000), until: ahead(7_200_000) },
+      ],
+    },
+  }
+}
+
+export class FakeBackground implements ThreadBackgroundApi {
+  /** Every Stop and Cancel, for tests. */
+  readonly stops: Array<{ threadId: string; key: string }> = []
+  private readonly pictures = new Map<string, Picture>()
+  private readonly listeners = new Map<string, Set<() => void>>()
+  /** What `access` answers: undefined for a computer that does not send background work to phones. */
+  offered: BackgroundAccess | undefined = { act: true }
+  /** The next Stop fails with this. */
+  failNext?: Error
+
+  constructor(private readonly latencyMs = 0) {
+    this.pictures.set('t-redesign', seed())
+  }
+
+  private wait(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
+  }
+
+  private picture(threadId: string): Picture {
+    return this.pictures.get(threadId) ?? { subagents: [], work: { items: [], providerWork: false } }
+  }
+
+  private changed(threadId: string): void {
+    for (const listener of this.listeners.get(threadId) ?? []) listener()
+  }
+
+  /** Replaces a thread's picture, as the computer would push it (tests). */
+  set(threadId: string, picture: Partial<Picture>): void {
+    this.pictures.set(threadId, { ...this.picture(threadId), ...picture })
+    this.changed(threadId)
+  }
+
+  async access(): Promise<BackgroundAccess | undefined> {
+    await this.wait()
+    return this.offered
+  }
+
+  watch(threadId: string, onJobs: (jobs: BackgroundJob[]) => void): () => void {
+    let live = true
+    const show = () => {
+      const { subagents, work } = this.picture(threadId)
+      void this.wait().then(() => { if (live) onJobs(backgroundJobs({ subagents }, work)) })
+    }
+    let set = this.listeners.get(threadId)
+    if (!set) this.listeners.set(threadId, (set = new Set()))
+    set.add(show)
+    show()
+    return () => {
+      live = false
+      set!.delete(show)
+    }
+  }
+
+  async stop(threadId: string, job: BackgroundJob): Promise<void> {
+    await this.wait()
+    if (this.failNext) {
+      const error = this.failNext
+      this.failNext = undefined
+      throw error
+    }
+    this.stops.push({ threadId, key: job.key })
+    const picture = this.picture(threadId)
+    if (job.childThreadId) {
+      picture.subagents = picture.subagents.filter((entry) => (entry as { childThreadId?: string }).childThreadId !== job.childThreadId)
+    } else if (job.stopId) {
+      picture.work = { ...picture.work, items: picture.work.items.filter((item) => (item as { id?: string }).id !== job.stopId) }
+    } else throw new NetError('not_found', 'It already ended.')
+    this.pictures.set(threadId, picture)
+    this.changed(threadId)
+  }
+}

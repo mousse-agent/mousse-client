@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
+import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { JumpToLatest, Timeline } from '../timeline/Timeline'
@@ -15,6 +16,7 @@ import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
+import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
 
 export interface ThreadViewProps {
   session: ComputerSession
@@ -25,12 +27,17 @@ export interface ThreadViewProps {
   computerName?: string
   /** The title bar: the thread's title and place, with the model button the thread view adds to it. */
   header?: ThreadHeader
+  /** Opens another thread of this computer: a subagent's, from the background work above the composer. */
+  onOpenThread?(threadId: string): void
 }
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
-export function ThreadView({ session, threadId, onActivityChange, computerName, header }: ThreadViewProps) {
+export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread }: ThreadViewProps) {
   const thread = useThread(session, threadId)
+  // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
+  const background = useBackgroundJobs(session, threadId)
+  const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
   const settings = useThreadSettings(session, threadId, computerName, wide && !!header, thread.active)
@@ -204,6 +211,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         <ReadAloudBar />
         {thread.error && <Notice>{thread.error}</Notice>}
         {queue.error && <Notice>{queue.error}</Notice>}
+        <BackgroundRail jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} />
       </div>
     </div>
