@@ -131,7 +131,11 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
 
   const refreshUsage = useCallback(() => {
     const at = scope.current
-    session.contextUsage(threadId).then((value) => { if (alive.current && scope.current === at && value) setUsage(value) }, () => undefined)
+    session.contextUsage(threadId).then((value) => {
+      if (!alive.current || scope.current !== at || !value) return
+      // A poll that reads the same usage changes nothing, so the thread does not render again while a turn runs.
+      setUsage((current) => current && JSON.stringify(current) === JSON.stringify(value) ? current : value)
+    }, () => undefined)
   }, [session, threadId])
 
   // The context grows as turns run: read it on open, when a turn starts or ends, and regularly while one runs (as the

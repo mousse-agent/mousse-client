@@ -876,16 +876,16 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* A bot error notice above the chat already clears the header. */
 .bot-screen__notice ~ .bot-chat .bot-find-bar { margin-top: 0; }
 .bot-screen .m-thread__scroll {
-  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
+  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 10px), transparent);
+  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 10px), transparent);
 }
 /* Below the find bar or an error notice the transcript is clear of the header and the status bar. */
 .bot-screen__notice ~ .bot-chat .m-thread__scroll,
 .bot-screen .bot-find-bar ~ .m-thread__scroll {
   padding-top: 0;
   scroll-padding-top: 0;
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
 }
 .bot-header__side { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 18px; }
 .bot-header__side--end { justify-content: flex-end; }
@@ -977,7 +977,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header__status[data-kind='needs'],
 .bot-header__status[data-kind='offline'] { color: var(--warning); }
 .bot-header__status[data-kind='disconnected'] { color: var(--danger); }
-.bot-header__status[data-kind='connecting'] > svg { animation: m-spin 900ms linear infinite; }
+.bot-header__status[data-kind='connecting'] > svg { animation: m-spin 900ms linear infinite; will-change: transform; }
 
 /* Bot thread banner (BotThreadHeader.tsx). */
 .bot-thread-banner {

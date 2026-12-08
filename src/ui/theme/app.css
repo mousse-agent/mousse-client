@@ -90,7 +90,9 @@ h1, h2, h3, p { margin: 0; }
   color: var(--text-secondary);
 }
 
-.m-spinner { animation: m-spin 900ms steps(12) infinite; }
+/* Spinners turn on the compositor: transform only, on a layer of their own, so a smooth turn repaints nothing (steps
+   made them look like 12 frames a second). Every spinner (m-sb-spin, m-tl-spin, m-speech-spin) works the same way. */
+.m-spinner { animation: m-spin 900ms linear infinite; will-change: transform; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
 /* Shown only when loading takes a moment: a saved thread opens without the spinner flashing. */
 .m-loading--late { animation: m-late 0s linear 250ms both; }
@@ -687,9 +689,9 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* polish.css: the transcript fades out only in the last 12px above the composer. */
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  /* polish.css: the transcript fades out only in the last 10px above the composer. */
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
 }
 .m-transcript {
   max-width: 760px;
@@ -846,6 +848,12 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 
 /* A thread's composer (ThreadComposer.kt): one raised, rounded field with emoji, attach and the microphone, and send
    as its own 48px circle beside it. One line of text is the circle's height. */
+.m-composer--inline {
+  /* The field's top light is quieter than a raised card's: a faint glint and a soft top edge, so it never shines. */
+  --composer-glint: color-mix(in srgb, var(--ui-glint) 30%, transparent);
+  --composer-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.4), 0 10px 32px rgba(0, 0, 0, 0.32);
+}
+html[data-theme='light'] .m-composer--inline { --composer-raised-shadow: var(--ui-raised-shadow); }
 .m-composer.m-composer--inline,
 .m-composer.m-composer--inline:focus-within {
   flex-direction: row;
@@ -867,16 +875,16 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
   border-radius: 24px;
   border: 0;
   background-color: var(--ui-raised);
-  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-image: linear-gradient(90deg, transparent, var(--composer-glint), transparent), var(--ui-sheen);
   background-size: 46% 1px, 100% 100%;
   background-position: 50% 0, 0 0;
   background-repeat: no-repeat;
   /* The edge is drawn inside, so one line is exactly 48 tall. */
-  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow);
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--composer-raised-shadow);
   transition: box-shadow 160ms ease;
 }
 .m-composer__field:focus-within {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 28%, transparent), var(--ui-raised-shadow);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 28%, transparent), var(--composer-raised-shadow);
   animation: m-composer-glint 640ms ease-out;
 }
 .m-composer__field > :not(.m-composer__row) { margin: 0 12px; }
@@ -889,6 +897,24 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
 .m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
 .m-composer--inline .m-composer__mode { padding: 6px; }
+/* While the keyboard is up for the field, the microphone slides out and gives the text its room (the keyboard has
+   its own); it comes back as the keyboard goes. Send stays beside the field. */
+.m-composer--inline .m-composer__dictate {
+  overflow: hidden;
+  transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;
+}
+html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .m-composer__dictate {
+  width: 0;
+  opacity: 0;
+  transform: translateX(16px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: width 200ms ease, opacity 120ms ease, transform 200ms ease, visibility 0s linear 200ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-composer--inline .m-composer__dictate,
+  html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .m-composer__dictate { transition: none; }
+}
 /* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
    accent gradient; Stop is the accent square on the raised circle. */
 .m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; }
@@ -897,7 +923,7 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer.m-composer--inline .m-composer__action:not([data-ready]):not(.m-composer__action--recording) {
   color: var(--text-secondary);
   background: var(--ui-raised);
-  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow);
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--composer-raised-shadow);
 }
 .m-composer.m-composer--inline .m-composer__action--stop { color: var(--accent-text); }
 .m-composer--inline .m-composer__action:active:not(:disabled) { transform: scale(0.97); }
