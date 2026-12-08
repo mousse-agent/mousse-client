@@ -22,6 +22,7 @@ import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
 import { BotActionCard } from '../../src/ui/bots/BotActionCard'
 import { BotAskReplies } from '../../src/ui/bots/BotAskReplies'
+import { resetBotChecklistSettingForTests, setBotChecklistHidden } from '../../src/ui/bots/botChecklistSetting'
 import { BotCards } from '../../src/ui/bots/BotCards'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotHeader } from '../../src/ui/bots/BotHeader'
@@ -123,6 +124,7 @@ function memoryStorage(): Storage {
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
+  resetBotChecklistSettingForTests()
   installMatchMedia()
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -690,7 +692,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
       pause,
     })
 
-    const { rerender } = render(
+    const { rerender, container } = render(
       <BotChat
         bot={pip}
         allBots={[pip, juno]}
@@ -703,6 +705,12 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     // Inter-bot bubble renders sender's name & text.
     expect(await screen.findByText('Electricity bill is paid.')).toBeInTheDocument()
     expect(screen.getByText('Juno')).toBeInTheDocument()
+    // Only another bot's message shows a face and name; Pip's own replies and its typing bubble use the full width.
+    const faces = container.querySelectorAll('.bot-msg__face')
+    expect(faces).toHaveLength(1)
+    expect(faces[0]!.closest('.bot-msg')).toHaveClass('is-from-bot')
+    expect(container.querySelector('.bot-msg--bot:not(.is-from-bot) .bot-msg__gutter')).toBeNull()
+    expect(container.querySelector('.bot-msg--bot:not(.is-from-bot) .bot-msg__meta strong')).toBeNull()
 
     // Working dots show live activity (#1275).
     expect(screen.getByText('Reading your inbox')).toBeInTheDocument()
@@ -848,9 +856,34 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(onAskAbout).toHaveBeenCalledWith('Bank emails arrive on Fridays.')
   })
 
+  it('hides the checklist pill until the owner chooses Show checklist, and remembers the choice', async () => {
+    const onOpenTasks = vi.fn()
+    const busyBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'pending' }] })
+    const { container, unmount } = render(<BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />)
+    await screen.findByPlaceholderText('Message Pip')
+    expect(screen.queryByRole('button', { name: 'Checklist, 1 of 2 done' })).toBeNull()
+    expect(container.querySelector('.bot-transcript')).not.toHaveAttribute('data-tasks-pill')
+    unmount()
+
+    // The menu opens the checklist while the pill is hidden, and offers to show the pill.
+    const onClose = vi.fn()
+    const menu = render(<BotMenuSheet open bot={busyBot} bots={stubBots()} onClose={onClose} onOpenTasks={onOpenTasks} />)
+    fireEvent.click(screen.getByRole('menuitem', { name: /Checklist\s*1 of 2 done/ }))
+    expect(onOpenTasks).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show checklist' }))
+    expect(JSON.parse(localStorage.getItem('mousse.bots.checklistShown') ?? '[]')).toEqual(['bot-1'])
+    menu.unmount()
+
+    // A restart reads the choice back.
+    resetBotChecklistSettingForTests()
+    render(<BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />)
+    expect(await screen.findByRole('button', { name: 'Checklist, 1 of 2 done' })).toBeInTheDocument()
+  })
+
   it('floats the checklist pill above the composer instead of in the header', async () => {
     const onOpenTasks = vi.fn()
     const busyBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'pending' }] })
+    setBotChecklistHidden(busyBot.id, false)
     const { container } = render(
       <>
         <BotHeader bot={busyBot} name={busyBot.name} trailing={<button type="button">Menu</button>} />
@@ -879,6 +912,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       threads: [{ threadId: 'th-42', title: 'Fix billing', status: 'running', startedAt: '2026-11-12T09:50:00.000Z', updatedAt: '2026-11-12T09:55:00.000Z' }],
       tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'in_progress' }],
     })
+    setBotChecklistHidden(busyBot.id, false)
 
     render(
       <>
