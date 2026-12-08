@@ -47,7 +47,7 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
     !needle || thread.title.toLowerCase().includes(needle) || (projectNames.get(thread.projectId ?? '') ?? '').toLowerCase().includes(needle)
   // Subagents sit under their parent, not beside it, while that parent is listed; a side chat opens from its parent only.
   const known = new Set(lists.threads.map((thread) => thread.id))
-  const listed = (thread: ListThread) => !thread.sideChat && !(thread.parentId && known.has(thread.parentId))
+  const listed = (thread: ListThread) => !thread.sideChat && !thread.automationManager && !(thread.parentId && known.has(thread.parentId))
   const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && listed(thread) && matches(thread)).sort(compareThreads)
   const unsettled = visible.filter((thread) => !thread.settled)
   const byProject = new Map<string, ListThread[]>()
@@ -72,6 +72,24 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
     groups: chats.filter((chat) => chat.kind === 'group'),
     direct: chats.filter((chat) => chat.kind === 'direct'),
   }
+}
+
+// ---------- Show (desktop threadFilter.ts) ----------
+
+export const THREAD_SHOWS = ['mine', 'bots', 'all'] as const
+export type ThreadShow = (typeof THREAD_SHOWS)[number]
+export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bots: 'Bot threads', all: 'All' }
+
+/**
+ * Whether a thread belongs under the Show filter, as the desktop's `threadInFilter`: a picked bot shows the threads it
+ * started or answers, hidden or not; My threads leaves out hidden threads that are not archived; Bot threads shows the
+ * bot-started ones; All shows everything.
+ */
+export function matchesThreadShow(thread: ListThread, show: ThreadShow = 'mine', botId?: string): boolean {
+  if (botId) return thread.startedByBot?.botId === botId || thread.answeredAs?.botId === botId
+  if (show === 'mine') return !(thread.hidden && !thread.settled)
+  if (show === 'bots') return Boolean(thread.startedByBot)
+  return true
 }
 
 // ---------- Triage ----------
@@ -230,6 +248,11 @@ export function mergeLists(sources: readonly ListsSource[]): ComputerLists {
       id: key(thread.id),
       ...(thread.projectId ? { projectId: key(thread.projectId) } : {}),
       ...(thread.parentId ? { parentId: key(thread.parentId) } : {}),
+      // Bot ids match `merged.bots`; a redacted bot keeps its empty id, so it never matches a real one.
+      ...(thread.startedByBot
+        ? { startedByBot: { ...thread.startedByBot, botId: thread.startedByBot.botId ? mergedKey(thread.startedByBot.node ?? nodeId, thread.startedByBot.botId) : '' } }
+        : {}),
+      ...(thread.answeredAs ? { answeredAs: { ...thread.answeredAs, botId: key(thread.answeredAs.botId) } } : {}),
     })
     for (const chat of lists.chats)
       merged.chats.push({

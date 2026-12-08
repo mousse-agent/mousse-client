@@ -58,6 +58,10 @@ import {
   triageMatches,
   dockTabOf,
   splitKey,
+  matchesThreadShow,
+  SHOW_LABELS,
+  THREAD_SHOWS,
+  type ThreadShow,
   type SidebarModel,
   type SidebarTab,
   type TriageFilter,
@@ -485,6 +489,17 @@ function FilterLines({ size = 24 }: { size?: number }) {
 interface ThreadScope {
   projectId?: string
   nodeId?: string
+  /** My threads (default), Bot threads or All, as the desktop's Show. */
+  show?: ThreadShow
+  /** One bot (merged id): the threads it started or answers, hidden or not. Overrides `show`. */
+  botId?: string
+}
+
+/** The scope without one of its picks. */
+function without(scope: ThreadScope, ...keys: (keyof ThreadScope)[]): ThreadScope {
+  const next = { ...scope }
+  for (const key of keys) delete next[key]
+  return next
 }
 
 /** Whether a row (by its merged id, and its project's) passes the filter. */
@@ -495,9 +510,13 @@ function inScope(scope: ThreadScope, id: string, projectId: string | undefined):
 }
 
 function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
-  if (!scope.projectId && !scope.nodeId) return model
-  const keep = (thread: ListThread) => inScope(scope, thread.id, thread.projectId)
-  return { ...model, threads: model.threads.filter(keep), settled: model.settled.filter(keep), standalone: scope.projectId ? [] : model.standalone.filter(keep) }
+  const keep = (thread: ListThread) => inScope(scope, thread.id, thread.projectId) && matchesThreadShow(thread, scope.show, scope.botId)
+  const byProject = new Map<string, ListThread[]>()
+  for (const [id, threads] of model.byProject) {
+    const kept = threads.filter(keep)
+    if (kept.length) byProject.set(id, kept)
+  }
+  return { ...model, threads: model.threads.filter(keep), settled: model.settled.filter(keep), byProject, standalone: scope.projectId ? [] : model.standalone.filter(keep) }
 }
 
 /** The computers the rows name, once each, by name. */
@@ -542,13 +561,14 @@ function SheetOption({ selected, onClick, leading, title, detail, role = 'menuit
  * The filter button's sheet (the desktop's filter menu at phone size): Group by status on the Threads list, then pick a
  * project, and a computer when there are several.
  */
-function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers, byStatus, onByStatus }: {
+function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers, bots, byStatus, onByStatus }: {
   open: boolean
   onClose(): void
   scope: ThreadScope
   onScope(scope: ThreadScope): void
   projects: readonly ListProject[]
   computers: readonly { nodeId: string; name: string }[]
+  bots: readonly { id: string; name: string }[]
   /** Set on the Threads list only: whether Group by status is on. */
   byStatus?: boolean
   onByStatus?(on: boolean): void
@@ -567,9 +587,30 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
           />
         </div>
       )}
+      <div className="m-options" role="menu" aria-label="Show">
+        <h3 className="m-sheet__section">Show</h3>
+        {THREAD_SHOWS.map((show) => (
+          <SheetOption
+            key={show}
+            selected={!scope.botId && (scope.show ?? 'mine') === show}
+            onClick={() => onScope({ ...without(scope, 'botId', 'show'), ...(show === 'mine' ? {} : { show }) })}
+            title={SHOW_LABELS[show]}
+            detail={show === 'mine' ? 'Leaves out hidden threads' : show === 'bots' ? 'Threads bots started' : 'Includes hidden threads'}
+          />
+        ))}
+      </div>
+      {bots.length > 0 && (
+        <div className="m-options" role="menu" aria-label="Bot">
+          <h3 className="m-sheet__section">Bot</h3>
+          <SheetOption selected={!scope.botId} onClick={() => onScope(without(scope, 'botId'))} title="Any bot" />
+          {bots.map((bot) => (
+            <SheetOption key={bot.id} selected={scope.botId === bot.id} onClick={() => onScope({ ...without(scope, 'show'), botId: bot.id })} title={bot.name} />
+          ))}
+        </div>
+      )}
       <div className="m-options" role="menu" aria-label="Project">
         <h3 className="m-sheet__section">Project</h3>
-        <SheetOption selected={!scope.projectId} onClick={() => onScope({ ...(scope.nodeId ? { nodeId: scope.nodeId } : {}) })} title="All projects" />
+        <SheetOption selected={!scope.projectId} onClick={() => onScope(without(scope, 'projectId'))} title="All projects" />
         {projects.map((project) => (
           <SheetOption
             key={project.id}
@@ -582,7 +623,7 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
       {computers.length > 1 && (
         <div className="m-options" role="menu" aria-label="Computer">
           <h3 className="m-sheet__section">Computer</h3>
-          <SheetOption selected={!scope.nodeId} onClick={() => onScope({ ...(scope.projectId ? { projectId: scope.projectId } : {}) })} title="All computers" />
+          <SheetOption selected={!scope.nodeId} onClick={() => onScope(without(scope, 'nodeId'))} title="All computers" />
           {computers.map((computer) => (
             <SheetOption key={computer.nodeId} selected={scope.nodeId === computer.nodeId} onClick={() => onScope({ ...scope, nodeId: computer.nodeId })} leading={<Monitor size={20} strokeWidth={1.75} />} title={computer.name} />
           ))}
@@ -705,8 +746,13 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
   // The computers the filter can pick: those the rows name (only when there are several).
   const computers = computerOf ? scopeComputers(lists.threads, computerOf) : []
   const scopeChips: { key: string; label: string; clear(): void }[] = [
-    ...(scope.projectId ? [{ key: 'project', label: model.projectNames.get(scope.projectId) ?? 'Project', clear: () => setScope(({ nodeId }) => (nodeId ? { nodeId } : {})) }] : []),
-    ...(scope.nodeId ? [{ key: 'computer', label: computers.find((entry) => entry.nodeId === scope.nodeId)?.name ?? 'Computer', clear: () => setScope(({ projectId }) => (projectId ? { projectId } : {})) }] : []),
+    ...(scope.projectId ? [{ key: 'project', label: model.projectNames.get(scope.projectId) ?? 'Project', clear: () => setScope((current) => without(current, 'projectId')) }] : []),
+    ...(scope.nodeId ? [{ key: 'computer', label: computers.find((entry) => entry.nodeId === scope.nodeId)?.name ?? 'Computer', clear: () => setScope((current) => without(current, 'nodeId')) }] : []),
+    ...(scope.botId
+      ? [{ key: 'bot', label: lists.bots.find((bot) => bot.id === scope.botId)?.name ?? 'Bot', clear: () => setScope((current) => without(current, 'botId')) }]
+      : scope.show === 'bots' || scope.show === 'all'
+        ? [{ key: 'show', label: scope.show === 'bots' ? 'Bot threads' : 'All threads', clear: () => setScope((current) => without(current, 'show')) }]
+        : []),
   ]
   const card = (thread: ListThread) => (
     <ThreadCard
@@ -795,6 +841,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
           onScope={(next) => { setScope(next); setFilterOpen(false) }}
           projects={allProjects}
           computers={computers}
+          bots={lists.bots ?? []}
           {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
         />
       )}

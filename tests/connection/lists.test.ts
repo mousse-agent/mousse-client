@@ -68,6 +68,24 @@ describe('lists from the desktop', () => {
     expect(parseLists({ kind: 'thread' })).toBeUndefined()
   })
 
+  it('reads hidden, bot-started, answered-as and Automation manager threads', () => {
+    const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
+    const lists = parseLists(desktopLists({ threads: [
+      { id: 'h', name: 'Hidden', hidden: true, startedByBot: { botId: 'b1', name: 'Scout', node: 'n9' }, ...base },
+      { id: 'r', name: 'Redacted', startedByBot: { botId: '', name: 'a bot' }, ...base },
+      { id: 'q', name: 'Answered', answeredAs: { botId: 'b2', name: 'Helper' }, ...base },
+      { id: 'm', name: 'Manager', automationManager: true, hidden: 'yes', answeredAs: { botId: '', name: 'x' }, ...base },
+    ] }), 5)!
+    const [h, r, q, m] = lists.threads
+    expect(h).toMatchObject({ hidden: true, startedByBot: { botId: 'b1', name: 'Scout', node: 'n9' } })
+    expect(r.startedByBot).toEqual({ botId: '', name: 'a bot' })
+    expect(r.hidden).toBeUndefined()
+    expect(q.answeredAs).toEqual({ botId: 'b2', name: 'Helper' })
+    expect(m.automationManager).toBe(true)
+    expect(m.hidden).toBeUndefined()
+    expect(m.answeredAs).toBeUndefined()
+  })
+
   it('reads where a thread sits in its family', () => {
     const base = desktopLists()
     const row = (base.threads as Array<Record<string, unknown>>)[0]
