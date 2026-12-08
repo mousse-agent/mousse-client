@@ -5,7 +5,7 @@ import { loadFavorites, loadThreadSettings, saveFavorites, saveThreadSettings } 
 import { shownPermission, type PermissionView } from '../components/ComposerSheets'
 
 const USAGE_POLL_MS = 5_000
-const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
+export const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 
 /** Options are per computer; reuse them across threads of one session. */
 const optionsCache = new WeakMap<ComputerSession, Promise<ComposerOptions>>()
