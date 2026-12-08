@@ -300,6 +300,7 @@ export class EngineMousseConnection implements MousseConnection {
         leaf,
         privateThreadStreams: true,
         onClose: () => this.sessions.delete(nodeId),
+        pathOf: async () => (await this.plugin.connectionInfo({ identity: nodeId })).path,
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
       }) as ComputerSession
     })
