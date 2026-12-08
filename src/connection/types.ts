@@ -9,6 +9,7 @@ import type { ThreadBackgroundApi } from './backgroundWork'
 import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
 import type { ThreadPicture } from './threadPictures'
+import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 
 export interface Account {
   id: string
@@ -257,6 +258,8 @@ export interface ChatItem {
   /** A plan card: the plan's title and markdown. */
   plan?: { title: string; markdown: string; request?: string }
   images?: ChatImage[]
+  /** Files a reply hands the person (`files_attach`), shown as cards under it. */
+  handedFiles?: HandedFileRef[]
   /** Names of attached files that are not images. */
   files?: string[]
   references?: ChatReference[]
@@ -548,6 +551,19 @@ export interface ComputerSession {
   replyImage?(threadId: string, messageId: string, src: string): Promise<ThreadPicture>
   /** The image at `index` of a message the thread sent without its bytes (`thread.messageImage`). */
   messageImage?(threadId: string, messageId: string, index: number): Promise<ThreadPicture>
+  /**
+   * Reads a file the reply `messageId` hands over (`thread.handedFile`), piece by piece into `sink`, in order. A failed
+   * read throws the computer's error.
+   */
+  handedFile?(
+    threadId: string,
+    messageId: string,
+    file: Pick<HandedFileRef, 'id' | 'size'>,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<{ size: number; mimeType: string }>
+  /** What each file the reply `messageId` hands is now (`thread.handedFileStates`), by id. */
+  handedFileStates?(threadId: string, messageId: string): Promise<Map<string, HandedFileState>>
   /** Dictation and read aloud with the computer's speech models; absent when unavailable. */
   readonly speech?: ComputerSpeech
   /** The owner's personal bots on this computer. */

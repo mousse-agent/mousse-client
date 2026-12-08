@@ -1,0 +1,66 @@
+/* Files a reply hands over (ReplyFiles.tsx): one card each, full width up to a bubble's, 64 tall so the whole card is a
+   comfortable target (rulebook §1), with the type's icon at 24, the name on one line, its size and state under it, and
+   the action at the end. While a file comes, a thin bar along the card's foot shows how far. */
+.m-tl-files { display: flex; flex-direction: column; gap: 8px; max-width: min(100%, 480px); margin: 8px 0; }
+.m-tl-file {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 64px;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-card-radius);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+.m-tl-file.is-blocked { align-items: center; gap: 12px; padding: 8px 16px 8px 12px; }
+.m-tl-file__main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 8px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.m-tl-file__main:active, .m-tl-file__share:active { background: var(--ui-pressed); }
+.m-tl-file__main:focus-visible, .m-tl-file__share:focus-visible { outline: none; background: var(--ui-hover); }
+.m-tl-file__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: color-mix(in srgb, var(--accent) 60%, var(--text-primary));
+}
+.m-tl-file__text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.m-tl-file__name { overflow: hidden; color: var(--text-primary); font-size: 15px; font-weight: 500; line-height: 21px; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-file__meta { overflow: hidden; color: var(--text-secondary); font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-file__why { color: color-mix(in srgb, var(--danger) 70%, var(--text-primary)); }
+.m-tl-file.is-blocked .m-tl-file__why { color: var(--text-secondary); }
+.m-tl-file__action { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 32px; color: var(--text-secondary); }
+.m-tl-file__share {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  border: 0;
+  border-inline-start: 1px solid var(--ui-line);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.m-tl-file__bar { position: absolute; inset: auto 0 0 0; height: 3px; background: var(--ui-line); }
+.m-tl-file__bar > span { display: block; height: 100%; background: var(--accent); transition: width 150ms linear; }
+@media (prefers-reduced-motion: reduce) { .m-tl-file__bar > span { transition: none; } }

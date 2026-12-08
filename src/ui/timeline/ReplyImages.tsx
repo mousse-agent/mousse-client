@@ -32,6 +32,8 @@ export function ThreadPicturesProvider({ session, threadId, computerName, childr
       computer: computerName?.trim() || 'the computer',
       ...(session.replyImage ? { replyImage: (messageId: string, src: string) => session.replyImage!(threadId, messageId, src) } : {}),
       ...(session.messageImage ? { messageImage: (messageId: string, index: number) => session.messageImage!(threadId, messageId, index) } : {}),
+      ...(session.handedFile ? { handedFile: (messageId, file, sink, signal) => session.handedFile!(threadId, messageId, file, sink, signal) } : {}),
+      ...(session.handedFileStates ? { handedFileStates: (messageId: string) => session.handedFileStates!(threadId, messageId) } : {}),
     }),
     [session, threadId, computerName, prefix],
   )

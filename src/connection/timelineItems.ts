@@ -17,6 +17,7 @@ import type {
   TurnEnd,
 } from './types'
 import type { DesktopMessage } from './threadProjection'
+import { handedFilesOf } from './handedFiles'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -414,7 +415,8 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     if (parts && !parts.some((part) => part.type !== 'text')) parts = undefined
     if (parts) text = parts.map((part) => (part.type === 'text' ? part.text : '')).join('').replace(/\n{3,}/g, '\n\n').trim()
   }
-  if (!text.trim() && !parts && !images.length && !files.length && !references.length && !error) return undefined
+  const handedFiles = message.role === 'assistant' ? handedFilesOf(message.handedFiles) : []
+  if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
   const meta = message.role === 'assistant' ? metaOf(message.responseMetadata) : undefined
   return {
     ...base,
@@ -423,6 +425,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     text,
     status: error ? 'error' : streaming ? 'streaming' : 'done',
     ...(images.length ? { images } : {}),
+    ...(handedFiles.length ? { handedFiles } : {}),
     ...(files.length ? { files } : {}),
     ...(references.length ? { references } : {}),
     ...(error ? { error } : {}),

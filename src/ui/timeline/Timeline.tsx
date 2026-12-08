@@ -41,6 +41,7 @@ import { Markdown } from './Markdown'
 import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText, ThreadLinkText } from './NoticeMessage'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
 import { MessageAttachmentImage } from './ReplyImages'
+import { ReplyFiles } from './ReplyFiles'
 import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
@@ -265,6 +266,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
           <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
         </div>
       )}
+      {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
       {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}
       {item.incomplete && !streaming && <div className="m-tl-note">This reply stopped before it finished.</div>}
       {showActions && (

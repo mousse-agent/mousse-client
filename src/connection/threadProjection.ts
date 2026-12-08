@@ -26,6 +26,8 @@ export interface DesktopMessage {
   incomplete?: boolean
   error?: unknown
   images?: unknown
+  /** Files the reply hands the person (`files_attach`). */
+  handedFiles?: unknown
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
