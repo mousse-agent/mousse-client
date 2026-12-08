@@ -326,6 +326,14 @@ export class EngineMousseConnection implements MousseConnection {
     return this.span('probe.direct', identity, () => this.plugin.probeDirectNow({ identity }))
   }
 
+  async directQuic(): Promise<boolean> {
+    return (await this.plugin.directQuic()).on
+  }
+
+  async setDirectQuic(on: boolean): Promise<boolean> {
+    return (await this.plugin.setDirectQuic({ on })).on
+  }
+
   async forgetComputer(identity: string): Promise<void> {
     await this.plugin.forgetComputer({ identity })
     this.dropSession(identity)

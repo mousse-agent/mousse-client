@@ -17,6 +17,7 @@ mod identity;
 mod pairing;
 mod perf;
 pub mod pipe;
+mod quic;
 mod routes;
 mod session;
 mod status;
@@ -46,6 +47,9 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
+
+/// The direct QUIC switch, in the sandbox: `1` on, anything else off.
+const QUIC_FILE: &str = "direct-quic";
 
 /// The linked mousse-net wire protocol, as major.minor.
 #[uniffi::export]
@@ -154,7 +158,7 @@ pub struct EngineConnectionInfo {
     pub path: Option<String>,
     pub connect_ms: Option<u32>,
     pub direct_failed: bool,
-    /// `lan`, `tailnet`, `public` or `tunnel`.
+    /// `lan`, `tailnet`, `public`, `tunnel` or `quic` (a punched UDP path).
     pub direct_kind: Option<String>,
     pub changed_at_ms: Option<u64>,
     /// `connected`, `network_changed`, `found_direct` or `direct_lost`.
@@ -238,6 +242,10 @@ pub struct PhoneNetEngine {
     origin: String,
     events: Arc<dyn PhoneNetEvents>,
     browser: Mutex<Option<Arc<dyn LocalNetworkBrowser>>>,
+    /// Direct QUIC: the switch, kept across `stop` and `start`.
+    quic: Arc<quic::DirectQuic>,
+    /// Where the switch is saved, so the next launch has it before its first dial.
+    quic_file: std::path::PathBuf,
     running: Mutex<Option<Running>>,
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
 }
@@ -290,6 +298,7 @@ fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
                 MobileDirectKind::Tailnet => "tailnet",
                 MobileDirectKind::Internet => "public",
                 MobileDirectKind::Tunnel => "tunnel",
+                MobileDirectKind::Quic => "quic",
             }
             .into()
         }),
@@ -437,8 +446,13 @@ impl PhoneNetEngine {
         webview_origin: String,
         events: Box<dyn PhoneNetEvents>,
     ) -> Result<Arc<Self>, EngineError> {
+        let quic_file = std::path::Path::new(&sandbox).join(QUIC_FILE);
         let identity = MobileIdentity::new(signer, sandbox)?;
         let pairing = MobilePairing::new(identity.clone())?;
+        let quic = Arc::new(quic::DirectQuic::default());
+        if quic::DirectQuic::built() && std::fs::read(&quic_file).is_ok_and(|on| on == b"1") {
+            quic.set_on(true);
+        }
         Ok(Arc::new(Self {
             identity,
             pairing,
@@ -446,6 +460,8 @@ impl PhoneNetEngine {
             origin: webview_origin,
             events: Arc::from(events),
             browser: Mutex::new(None),
+            quic,
+            quic_file,
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
         }))
@@ -457,7 +473,11 @@ impl PhoneNetEngine {
         let mut running = self.running.lock().unwrap();
         if running.is_none() {
             let runtime = pairing::runtime()?;
-            let sessions = MobileSessions::new(self.identity.clone(), self.device_name.clone())?;
+            let sessions = MobileSessions::new(
+                self.identity.clone(),
+                self.device_name.clone(),
+                self.quic.clone(),
+            )?;
             sessions.set_local_network_browser(self.browser.lock().unwrap().clone());
             sessions.set_foreground(true)?;
             let pipe = pipe::start(
@@ -701,6 +721,30 @@ impl PhoneNetEngine {
         if let Ok(sessions) = self.sessions() {
             sessions.network_changed();
         }
+    }
+
+    /// Turn direct QUIC (a punched UDP path from the relay) on or off; off by
+    /// default. The setting is saved, and applies from the next relayed connection
+    /// (a later launch, or a network change); a connection already up is punched
+    /// from with what it has. Off closes QUIC paths at once; their computers go back
+    /// through the relay. Returns whether it is on now: always `false` when not
+    /// built in.
+    pub fn set_direct_quic(&self, on: bool) -> Result<bool, EngineError> {
+        let on = on && quic::DirectQuic::built();
+        mousse_net_io::store::write_atomic(&self.quic_file, if on { b"1" } else { b"0" })
+            .map_err(|error| EngineError::Io {
+                detail: error.to_string(),
+            })?;
+        self.quic.set_on(on);
+        if let Ok(sessions) = self.sessions() {
+            sessions.direct_quic_changed();
+        }
+        Ok(self.quic.on())
+    }
+
+    /// Whether direct QUIC is on.
+    pub fn direct_quic(&self) -> bool {
+        self.quic.on()
     }
 
     /// Tries computers that are not connected again now.

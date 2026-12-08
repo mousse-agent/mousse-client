@@ -16,13 +16,17 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [features]
+default = ["quic"]
 bindgen = ["uniffi/cli"]
+# Direct QUIC (mousse-net Phase 7): a relayed session may move to a punched UDP
+# path. Built in, but off at run time until the app turns it on.
+quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP), matching the desktop's native/net-helper/ENGINE_COMMIT.
-# Switch to tag = "v1.4.0" once it is tagged upstream.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "50936f5271182a3c23ee916eb4416f2902082df3" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "50936f5271182a3c23ee916eb4416f2902082df3" }
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC (mousse-net #68-#75).
+# Switch to a tag once one is cut upstream.
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "ba44fa2c96f66c0e9c9e551584581c62326c501d" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "ba44fa2c96f66c0e9c9e551584581c62326c501d" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -32,6 +36,11 @@ tokio-util = "=0.7.20"
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 zeroize = "=1.9.2"
+# This phone's LAN addresses as punch candidates (the version mousse-net-io uses).
+if-addrs = { version = "=0.15.0", optional = true }
+# quinn logs through `tracing`, which the phone never collects: compiled out of
+# release builds, which keeps the library smaller.
+tracing = { version = "=0.1.44", default-features = false, features = ["release_max_level_off"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }

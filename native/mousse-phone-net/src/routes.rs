@@ -15,7 +15,7 @@ use mousse_net_core::{
 };
 use mousse_net_io::{
     pipe::{self, route_uri, AddrClass, AddrPolicy, BoxPipe, LocalRoute, Resolver, SystemResolver},
-    relay::{dial_call, dial_join, RelayAddr, RelayError},
+    relay::{dial_call_as, dial_join, ObserveToken, RelayAddr, RelayError},
     rng::random_bytes,
     store::{hex, write_atomic},
     Caller, Connection, NetError, StreamReader,
@@ -54,7 +54,7 @@ impl InvitationRoute {
             Self::Direct(route) => caller.open_route(route).await.map(|(pipe, _)| pipe),
             Self::Relay(route) => {
                 let tag = invitation_tag(&ticket.invitation, &ticket.secret);
-                let pipe = dial_relay(caller.addr_policy(), route, None, Some(tag)).await?;
+                let pipe = dial_relay(caller.addr_policy(), route, None, Some(tag), false).await?;
                 Ok(Box::new(pipe))
             }
         }
@@ -192,12 +192,16 @@ impl RelayState {
         fresh
     }
 
+    /// Dial `pin` through its relays. With `observe` (direct QUIC on) each call leg
+    /// offers relay version 2, and the connection comes with the leg's observe
+    /// token when the relay gave one.
     pub(crate) async fn reconnect(
         &self,
         caller: &Caller,
         pin: PublicKey,
         hints: &[String],
-    ) -> Result<Connection, NetError> {
+        observe: bool,
+    ) -> Result<(Connection, Option<ObserveToken>), NetError> {
         let routes = self.routes(&pin, hints, caller.now().0);
         if routes.is_empty() {
             return Err(NetError::Relay(RelayError::Unreachable));
@@ -209,16 +213,18 @@ impl RelayState {
         let key = Self::key(&credentials)?;
         let mut last = NetError::Relay(RelayError::Unreachable);
         for route in routes {
-            let pipe =
-                match dial_relay(caller.addr_policy(), &route, Some(&key), credentials.tag).await {
+            let policy = caller.addr_policy();
+            let mut pipe =
+                match dial_relay(policy, &route, Some(&key), credentials.tag, observe).await {
                     Ok(pipe) => pipe,
                     Err(error) => {
                         last = error;
                         continue;
                     }
                 };
+            let token = pipe.take_observe_token();
             match tokio::time::timeout(WITHIN, caller.dial(pipe, pin)).await {
-                Ok(Ok(connection)) => return Ok(connection),
+                Ok(Ok(connection)) => return Ok((connection, token)),
                 Ok(Err(error @ NetError::Version { .. })) => return Err(error),
                 Ok(Err(error)) => last = error,
                 Err(_) => last = NetError::Timeout("peer TLS through relay"),
@@ -316,6 +322,7 @@ async fn dial_relay(
     route: &RelayRoute,
     key: Option<&RelayClientKey>,
     tag: Option<[u8; 32]>,
+    observe: bool,
 ) -> Result<mousse_net_io::relay::WsPipe, NetError> {
     let attempt = async {
         let endpoint = &route.endpoint;
@@ -341,13 +348,14 @@ async fn dial_relay(
                 name: name.clone(),
             };
             let failure = match key {
-                Some(key) => match dial_call(
+                Some(key) => match dial_call_as(
                     &addr,
                     route.relay,
                     route.handle,
                     key,
                     Class::Interactive,
                     WITHIN,
+                    observe,
                 )
                 .await
                 {

@@ -86,6 +86,8 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun reaches(call: PluginCall) { if (needs(call, "identity")) run(call, "reaches") }
     @PluginMethod fun forgetComputer(call: PluginCall) { if (needs(call, "identity")) run(call, "forgetComputer") }
     @PluginMethod fun probeDirectNow(call: PluginCall) { if (needs(call, "identity")) run(call, "probeDirectNow") }
+    @PluginMethod fun directQuic(call: PluginCall) = run(call, "directQuic")
+    @PluginMethod fun setDirectQuic(call: PluginCall) = run(call, "setDirectQuic")
     @PluginMethod fun parsePairingInput(call: PluginCall) { if (needs(call, "raw")) run(call, "parsePairingInput") }
     @PluginMethod fun startPairing(call: PluginCall) { if (needs(call, "raw")) run(call, "startPairing") }
     @PluginMethod fun pairWithIp(call: PluginCall) { if (needs(call, "host", "code")) run(call, "pairWithIp") }

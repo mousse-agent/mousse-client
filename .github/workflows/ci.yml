@@ -58,6 +58,8 @@ jobs:
             native/mousse-phone-net/target
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock') }}
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # Direct QUIC is a cargo feature: the library must build without it too.
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked
 
   android:
