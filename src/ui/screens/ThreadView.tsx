@@ -150,8 +150,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   return (
     <SpeechProvider speech={session.speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
-    {header && <ThreadTitleBar header={header} settings={settings} state={liveState} wide={wide} />}
     <div className="m-thread m-thread--timeline">
+      {header && <ThreadTitleBar header={header} settings={settings} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"

@@ -135,21 +135,44 @@ h1, h2, h3, p { margin: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A thread's title bar (ThreadScreen.kt's DetailBar): 56 tall on a solid canvas; Back, then the title (17/600) and
-   Working and where the thread is (13) starting after it, as on Android; the thread settings button (the provider's
-   mark) and the screen's actions at the end, each 48 with a 24 icon. A hairline only while the conversation scrolls
-   under it. */
+/* A thread's title bar (ThreadScreen.kt's DetailBar): 56 tall; Back, then the title (17/600) and Working and where the
+   thread is (13) starting after it, as on Android; the thread settings button (the provider's mark) and the screen's
+   actions at the end, each 48 with a 24 icon. It floats over the conversation (.m-thread-top), with no fill or line
+   of its own. */
 .m-topbar.m-topbar--thread {
   --touch-target: 48px;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0;
   min-height: calc(56px + var(--safe-top));
   padding: var(--safe-top) 4px 0;
-  border-bottom-color: transparent;
-  background: var(--app-window-bg);
-  transition: border-color 150ms ease;
+  border-bottom: 0;
+  background: transparent;
 }
-.m-topbar--thread[data-scrolled] { border-bottom-color: var(--ui-line); }
+/* The title bar and the bar under it lie over the top of the conversation, which scrolls under them. A scrim from the
+   page colour fades out a little below them, as the composer's fade at the bottom, so the title stays readable over a
+   reply without a hard edge. The transcript starts below them by their height (--m-thread-top, set from the bar). */
+.m-thread-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.m-thread-top > * { pointer-events: auto; }
+.m-thread-top::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -24px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    var(--app-window-bg) 0,
+    var(--app-window-bg) calc(var(--safe-top) + 24px),
+    color-mix(in srgb, var(--app-window-bg) 80%, transparent) calc(100% - 24px),
+    transparent
+  );
+}
 .m-topbar--thread .m-topbar__side:first-child:empty { width: 12px; }
 .m-topbar--thread .m-icon-button { width: 48px; height: 48px; border-radius: 24px; }
 .m-topbar--thread .m-icon-button > svg:not(.m-provider-icon) { width: 24px; height: 24px; }
@@ -689,6 +712,8 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Whatever is scrolled to stops below the floating title bar. */
+  scroll-padding-top: var(--m-thread-top, 0px);
   /* polish.css: the transcript fades out only in the last 10px above the composer. */
   -webkit-mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
   mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
@@ -696,8 +721,8 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
 .m-transcript {
   max-width: 760px;
   margin: 0 auto;
-  /* At the end the last line sits just above the composer, clear of the fade. */
-  padding: 16px 16px 16px;
+  /* At the end the last line sits just above the composer, clear of the fade; at the start, below the title bar. */
+  padding: calc(16px + var(--m-thread-top, 0px)) 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;

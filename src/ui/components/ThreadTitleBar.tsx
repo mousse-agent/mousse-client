@@ -84,23 +84,30 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
   const ring = wide && settings.usage && !isPlanless(settings.providerId)
   const disabled = !settings.ready
 
-  // The bar shows its hairline only while the conversation scrolls under it.
-  const bar = useRef<HTMLElement>(null)
-  const [scrolled, setScrolled] = useState(false)
+  // The bar floats over the conversation: the transcript scrolls under it, and starts below it by the height written
+  // here on the thread around it (the bar, plus the bot's bar under it when there is one).
+  const top = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const scroller = bar.current?.parentElement?.querySelector<HTMLElement>('.m-thread__scroll')
-    if (!scroller) return undefined
-    const update = () => setScrolled(scroller.scrollTop > 0)
+    const element = top.current
+    const thread = element?.parentElement
+    if (!element || !thread) return undefined
+    const update = () => thread.style.setProperty('--m-thread-top', `${element.offsetHeight}px`)
     update()
-    scroller.addEventListener('scroll', update, { passive: true })
-    return () => scroller.removeEventListener('scroll', update)
+    if (typeof ResizeObserver === 'undefined') return () => thread.style.removeProperty('--m-thread-top')
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+      thread.style.removeProperty('--m-thread-top')
+    }
   }, [])
 
   const fast = runSettingsOf(providers, providerId, modelId).fast
   const summary = [fast ? `${modelName} Fast` : modelName, efforts.current ? `${effortName} effort` : '', access ? accessName : ''].filter(Boolean).join(', ')
   return (
     <>
-      <header ref={bar} className="m-topbar m-topbar--thread" data-scrolled={scrolled || undefined}>
+      <div ref={top} className="m-thread-top">
+      <header className="m-topbar m-topbar--thread">
         <div className="m-topbar__side">{header.leading}</div>
         <div className="m-topbar__title">
           <h1>{header.title}</h1>
@@ -131,6 +138,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
         </div>
       </header>
       {header.below}
+      </div>
       {options && (
         <>
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
