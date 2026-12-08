@@ -50,7 +50,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
             onClick={() => onChange(tab)}
           >
-            <Icon size={24} strokeWidth={1.75} />
+            <Icon size={22} strokeWidth={1.75} />
           </button>
         )
       })}
@@ -74,7 +74,7 @@ export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: D
       {action && Icon && (
         <button type="button" className="m-dock__create" aria-label={action.label} disabled={action.disabled} onClick={action.onClick}>
           {/* Keyed by tab so the new icon eases in when the tab changes. */}
-          <Icon key={tab} size={24} strokeWidth={1.9} className="m-dock__create-icon" />
+          <Icon key={tab} size={22} strokeWidth={1.9} className="m-dock__create-icon" />
         </button>
       )}
     </nav>
