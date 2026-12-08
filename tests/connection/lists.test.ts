@@ -52,6 +52,11 @@ function records(remote: ReturnType<typeof fakeComputer>, stream: string, value:
 }
 
 describe('lists from the desktop', () => {
+  it('keeps Waiting and Paused where a computer reports them', () => {
+    const lists = parseLists(desktopLists({ status: { t1: { state: 'waiting', since: at }, ct: { state: 'paused' } } }), 5)!
+    expect(lists.status).toEqual({ t1: { state: 'waiting', since: Date.parse(at) }, ct: { state: 'paused' } })
+  })
+
   it('reads the desktop lists and drops what it does not understand', () => {
     const lists = parseLists(desktopLists(), 5)!
     expect(lists.receivedAt).toBe(5)

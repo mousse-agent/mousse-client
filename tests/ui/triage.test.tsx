@@ -86,6 +86,47 @@ describe('triage filters', () => {
     expect(screen.queryByRole('button', { name: /Archived/ })).toBeNull()
   })
 
+  it('offers All, Idle, Unread, Needs you, Working and Waiting, in that order', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const filters = screen.getByRole('group', { name: 'Show threads' })
+    expect(within(filters).getAllByRole('button').map((chip) => chip.firstChild?.textContent)).toEqual(['All', 'Idle', 'Unread', 'Needs you', 'Working', 'Waiting'])
+  })
+
+  it('Idle keeps what is neither at work nor waiting on the person, finished ones included', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Show threads' })).getByRole('button', { name: /^Idle, / }))
+    expect(titles()).toContain('Landing page copy')
+    expect(titles()).toContain('Relay reconnect backoff')
+    expect(titles()).not.toContain('Phone app redesign')
+    expect(titles()).not.toContain('Fetch extra Kokoro voices on first use')
+    // Archived threads belong to All only.
+    expect(screen.queryByRole('button', { name: /Archived/ })).toBeNull()
+  })
+
+  it('Waiting keeps a thread blocked on something that is not the person, and it folds into Working too', async () => {
+    const at = Date.now() - 60_000
+    // A computer that reports Waiting (its lists as this phone saved them while it is offline).
+    localStorage.setItem('mousse.lists.v1:acct-demo@mousse.dev:node-laptop', JSON.stringify({
+      projects: [], chats: [], bots: [], receivedAt: at,
+      threads: [{ id: 't-watch', title: 'Watch the deploy', createdAt: at, updatedAt: at, order: 0, pinned: false, settled: false, started: true }],
+      status: { 't-watch': { state: 'waiting' } },
+    }))
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const filters = screen.getByRole('group', { name: 'Show threads' })
+    // At work with Phone app redesign, under Group by status.
+    expect(screen.getByRole('button', { name: 'Working · 2' })).toBeInTheDocument()
+    fireEvent.click(within(filters).getByRole('button', { name: 'Waiting, 1 thread' }))
+    expect(titles()).toEqual(['Watch the deploy'])
+    expect(within(card('Watch the deploy')).getByLabelText('Waiting')).toBeInTheDocument()
+    fireEvent.click(within(filters).getByRole('button', { name: 'Working, 1 thread' }))
+    expect(titles()).toEqual(['Phone app redesign'])
+    fireEvent.click(within(filters).getByRole('button', { name: /^Idle, / }))
+    expect(titles()).not.toContain('Watch the deploy')
+  })
+
   it('marks a finished thread seen when it opens', async () => {
     const connection = renderGranted()
     await screen.findByText('Relay reconnect backoff')

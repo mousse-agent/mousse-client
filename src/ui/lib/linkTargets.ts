@@ -53,6 +53,8 @@ function statusWords(status: ThreadStatus | undefined): { status?: string; tone:
     case 'awaiting_input': return { status: 'Waiting', tone: 'waiting' }
     case 'completed': return { status: 'Done', tone: 'done' }
     case 'failed': return { status: 'Failed', tone: 'failed' }
+    case 'waiting': return { status: 'Working', tone: 'working' }
+    case 'paused': return { status: 'Paused', tone: 'neutral' }
     default: return { tone: 'neutral' }
   }
 }
