@@ -375,6 +375,10 @@ describe('Bot page → Models and usage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Light work, Haiku 5.5' }))
     fireEvent.click(within(screen.getByRole('menu', { name: 'Light work model' })).getByRole('menuitemradio', { name: /Opus 5\.5/ }))
     const levels = screen.getByRole('menu', { name: 'Effort' })
+    // The levels take the models' place in the same sheet, fading in as the desktop picker's list does.
+    expect(screen.queryByRole('menu', { name: 'Light work model' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(levels).toHaveClass('is-switched')
     expect(within(levels).getByRole('menuitemradio', { name: /High/ })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(within(levels).getByRole('menuitemradio', { name: /Low/ }))
     await waitFor(() => expect(setModelSlots).toHaveBeenLastCalledWith('bot-release', { light: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'low' } }))

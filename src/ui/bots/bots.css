@@ -1121,3 +1121,8 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-page-pause { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
 .bot-runs-on { margin: 0; }
 .bot-runs-on__models .bot-sheet-heading { margin: 10px 4px 4px; }
+/* The model sheet's second step (Effort) fades in where the models were, as the desktop picker's list does when it
+   switches (composer-run-controls.css, model-picker-list-in: opacity, 110ms); the sheet itself stays put. */
+.bot-runs-on__step.is-switched { animation: bot-runs-on-step-in 110ms ease-out both; }
+@keyframes bot-runs-on-step-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .bot-runs-on__step.is-switched { animation: none; } }
