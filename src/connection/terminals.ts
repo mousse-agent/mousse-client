@@ -64,10 +64,19 @@ const isHead = (value: unknown): value is StreamHead =>
   isObject(value) && Number.isSafeInteger(value.epoch) && Number.isSafeInteger(value.seq)
 const bad = (what: string) => new NetError('bad_request', `The computer sent an unexpected answer to ${what}.`)
 
-/** Answers a routed call: `{ ok: true, result }` or `{ ok: false, error }`. */
+/** Whether a reply is a routed envelope (`{ ok: true, result }`, `{ ok: true, paged }`, `{ ok: false, error }`). */
+export function isRoutedEnvelope(reply: Record<string, unknown>): boolean {
+  return (reply.ok === true && ('result' in reply || 'paged' in reply)) || (reply.ok === false && 'error' in reply)
+}
+
+/**
+ * Answers a routed call. A Mousse net link hands over the envelope (`{ ok: true, result }` or `{ ok: false, error }`);
+ * an engine link (RoutedSessionLink) has already unwrapped it, and hands over the result itself or throws the refusal.
+ */
 export async function routedCall(link: Pick<Link, 'rpc'>, method: string, params: Record<string, unknown>, options?: RpcOptions): Promise<Record<string, unknown>> {
   const reply = await link.rpc(`routed.${method}`, params, options)
   if (!isObject(reply)) throw bad(method)
+  if (!isRoutedEnvelope(reply)) return reply
   if (reply.ok === false) {
     const error = isObject(reply.error) ? reply.error : {}
     const code = typeof error.code === 'string' ? error.code : 'internal'

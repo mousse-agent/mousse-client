@@ -48,6 +48,11 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpc('threads.get', { threadId: 'x' })).rejects.toMatchObject({ code: 'not_found', reason: 'not_found', message: 'That thread is gone.' })
   })
 
+  it('keeps the reason a refusal gives, such as a phone without the grant', async () => {
+    const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'forbidden', reason: 'capability' } } }))
+    await expect(link.rpc('routed.pty.list', { threadId: 'x' })).rejects.toMatchObject({ code: 'forbidden', reason: 'capability' })
+  })
+
   it('reassembles a paged reply fetching four pages at once and checks its hash', async () => {
     const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: { big: 'x'.repeat(50) } }))
     const pageSize = 8

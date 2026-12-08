@@ -111,9 +111,11 @@ interface Paged {
 }
 
 function refusal(error: unknown): NetError {
-  const { code, message } = obj(error)
+  const { code, message, reason } = obj(error)
   const word = typeof code === 'string' && /^[a-z_]{1,64}$/.test(code) ? code : 'bad_request'
-  return new NetError(word, typeof message === 'string' && message.trim() ? message : word, { reason: word })
+  // Why a refusal happened when the computer says (a `forbidden` one's `capability`, `work_off`), else its code.
+  const why = typeof reason === 'string' && /^[a-z_]{1,64}$/.test(reason) ? reason : word
+  return new NetError(word, typeof message === 'string' && message.trim() ? message : word, { reason: why })
 }
 
 function pagedOf(value: Record<string, unknown>): Paged | undefined {
