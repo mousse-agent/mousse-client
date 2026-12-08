@@ -1,15 +1,16 @@
 /*
  * The home dock: one raised bar across the bottom of the list (the composer's material, app.css .m-composer: raised
- * surface, thin line, top-edge glint, raised shadow), 64 tall. It holds three icon-only tabs that share the width (no
- * tab name is shown; the open one is a tinted pill behind an accent icon) and, at its right end, the create button: a
- * flat 56 accent circle with --accent-ink (set by applyAppearance) for its icon. Usage has no create button.
+ * surface, thin line, top-edge glint, raised shadow), 56 tall, just above the gesture bar. It holds three icon-only tabs
+ * that share the width, each at least 48×48 with a 24 icon (no tab name is shown; the open one is a tinted pill behind
+ * an accent icon) and, at its right end, the create button: a 48 accent circle with --accent-ink (set by
+ * applyAppearance) for its icon. Usage has no create button.
  */
 
 .m-home {
-  --m-dock-size: 64px;
-  /* Below the dock: the home indicator's inset plus a gap, and never less than an Android gesture bar needs,
-     since an edge-to-edge Android WebView can report no bottom inset while the bar is drawn over the page. */
-  --m-dock-lift: max(calc(12px + var(--safe-bottom, 0px)), 24px);
+  --m-dock-size: 56px;
+  /* Below the dock: the system gesture bar's inset (the Android app passes the real one in as --safe-bottom, tokens.css)
+     plus a small gap, so the bar sits just above the gesture area and never over it. */
+  --m-dock-lift: max(calc(6px + var(--safe-bottom, 0px)), 8px);
   /* From the bottom of the screen to the top of the dock. */
   --m-dock-space: calc(var(--m-dock-size) + var(--m-dock-lift));
   position: relative;
