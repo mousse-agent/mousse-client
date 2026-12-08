@@ -134,7 +134,7 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
   const Icon = KIND_ICONS[job.kind]
   return (
     <span className="m-bg-ring" data-tone={toneOf(job)} data-turning={turning || undefined} style={{ width: size, height: size }} aria-hidden="true">
-      <svg viewBox="0 0 20 20" width={size} height={size}>
+      <svg className="m-bg-ring__svg" viewBox="0 0 20 20" width={size} height={size}>
         <circle className="m-bg-ring__track" cx="10" cy="10" r={r} />
         <circle
           className="m-bg-ring__arc"

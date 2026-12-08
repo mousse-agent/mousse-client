@@ -1860,11 +1860,12 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-bg-pill__meta { flex: none; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The ring: a faint track and the tone's arc, turning while the job works. */
 .m-bg-ring { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--bg-tone); }
-.m-bg-ring svg { display: block; transform: rotate(-90deg); }
-.m-bg-ring circle { fill: none; stroke-width: 2.4; }
+.m-bg-ring__svg { display: block; transform: rotate(-90deg); }
+.m-bg-ring__svg circle { fill: none; stroke-width: 2.4; }
 .m-bg-ring__track { stroke: color-mix(in srgb, var(--bg-tone) 28%, transparent); }
 .m-bg-ring__arc { stroke: var(--bg-tone); stroke-linecap: round; }
-.m-bg-ring[data-turning] svg { animation: m-bg-turn 1s linear infinite; }
+/* Only the ring turns: the kind's icon sits on its own layer above it, still. */
+.m-bg-ring[data-turning] > .m-bg-ring__svg { animation: m-bg-turn 1s linear infinite; }
 @keyframes m-bg-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 .m-bg-ring__icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 /* The sheet's list: a ring with the kind's icon, the title and what it runs, its time, and Open and Stop or Cancel. */
@@ -1881,5 +1882,5 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-bg-row__stop { color: var(--danger); }
 .m-bg-note { margin: 0; font-size: 13px; color: var(--text-secondary); }
 @media (prefers-reduced-motion: reduce) {
-  .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] svg { animation: none; }
+  .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
 }
