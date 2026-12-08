@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { closeTopLayer, useBackLayer } from './backLayers'
+import { beginThreadOpen } from '../../perf/threadOpen'
 
 /** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
 export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
@@ -60,15 +61,24 @@ const ROOT: Route = { name: 'home' }
 export function RouterProvider({ children, initial = [ROOT] }: { children: ReactNode; initial?: Route[] }) {
   const [stack, setStack] = useState<Route[]>(initial.length ? initial : [ROOT])
 
-  const push = useCallback((route: Route) => setStack((current) => [...current, route]), [])
+  const push = useCallback((route: Route) => {
+    if (route.name === 'thread' && !route.panel) beginThreadOpen(route.threadId)
+    setStack((current) => [...current, route])
+  }, [])
   const pop = useCallback(() => setStack((current) => (current.length > 1 ? current.slice(0, -1) : current)), [])
-  const replace = useCallback((route: Route) => setStack((current) => [...current.slice(0, -1), route]), [])
+  const replace = useCallback((route: Route) => {
+    if (route.name === 'thread' && !route.panel) beginThreadOpen(route.threadId)
+    setStack((current) => [...current.slice(0, -1), route])
+  }, [])
   const reset = useCallback((route: Route = ROOT) => setStack(route.name === 'home' ? [route] : [ROOT, route]), [])
-  const unwind = useCallback((match: (route: Route) => boolean, next?: Route) => setStack((current) => {
+  const unwind = useCallback((match: (route: Route) => boolean, next?: Route) => {
+    if (next?.name === 'thread' && !next.panel) beginThreadOpen(next.threadId)
+    setStack((current) => {
     let end = current.length
     while (end > 1 && match(current[end - 1]!)) end -= 1
     return next ? [...current.slice(0, end), next] : current.slice(0, end)
-  }), [])
+    })
+  }, [])
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return

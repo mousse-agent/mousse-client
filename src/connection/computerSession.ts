@@ -15,6 +15,7 @@ import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { ListsWatch } from './lists'
 import { ThreadProjection } from './threadProjection'
 import type { CachedThread, ThreadCacheScope } from './threadCache'
+import { markThreadOpen } from '../perf/threadOpen'
 import type { BotChatCacheScope } from './botChatCache'
 import { BotReadAhead } from './botReadAhead'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
@@ -327,6 +328,7 @@ class ThreadWatch {
     let opened: unknown
     try {
       opened = await this.leaf.rpc('bridge.thread.open', { threadId: this.threadId })
+      markThreadOpen(this.threadId, 'open')
     } catch (error) {
       if (error instanceof NetError && GONE.has(error.code)) this.cache?.remove(this.threadId)
       throw error
@@ -399,7 +401,9 @@ class ThreadWatch {
     if (this.closed) return
     if (!isHead(snapshot.target)) badAnswer('snapshot.get')
     // A saved copy on screen is replaced in one step: the snapshot's end record swaps every message.
+    markThreadOpen(this.threadId, 'firstRecord', 'computer')
     const changed = this.projection.apply(snapshot.records)
+    markThreadOpen(this.threadId, 'caughtUp')
     this.head = { epoch: snapshot.target.epoch, seq: snapshot.target.seq }
     this.changed()
     if (changed) this.emit()
@@ -420,6 +424,7 @@ class ThreadWatch {
       },
       caughtUp: () => {
         this.caught = true
+        markThreadOpen(this.threadId, 'caughtUp')
         // A gap the replay did not fill: records are missing, so the state cannot follow on.
         if (this.early.size) return this.resync()
         if (resumed) this.markReady()
@@ -434,6 +439,7 @@ class ThreadWatch {
 
   /** Applies records in stream order, exactly once; a record the stream skipped reads the thread again. */
   private receive(records: StreamRecord[]): void {
+    if (records.length) markThreadOpen(this.threadId, 'firstRecord')
     let head = this.head!
     const ready: StreamRecord[] = []
     for (const record of records) {
@@ -770,14 +776,15 @@ export class RealComputerSession implements ComputerSession {
       if (entry.restored && watch.size) watch.giveUp(`Could not update this thread: ${reason(error)}. Open it again to retry.`)
       watch.close()
     }
-    const restore = (saved: CachedThread | undefined): boolean => {
+    const restore = (saved: CachedThread | undefined, from: 'memory' | 'saved'): boolean => {
       entry.restored = !!saved && watch.restore(saved)
+      if (entry.restored) markThreadOpen(threadId, 'saved', from)
       if (entry.restored) watch.start().catch(fail)
       return entry.restored
     }
     // Memory first, without waiting, so a recent thread draws on the first frame.
-    if (restore(this.cache?.peek(threadId))) return entry
-    const opening = this.savedCopy(threadId).then((saved) => (restore(saved) ? undefined : watch.start()))
+    if (restore(this.cache?.peek(threadId), 'memory')) return entry
+    const opening = this.savedCopy(threadId).then((saved) => (restore(saved, 'saved') ? undefined : watch.start()))
     entry.opening = opening
     opening.then(
       () => {

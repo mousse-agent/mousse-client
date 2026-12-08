@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ChatItem, ComputerSession, QuestionAnswers, SendOptions, ThreadDisplayState } from '../../connection/types'
 import { errorMessage } from './useAsync'
+import { markThreadOpen } from '../../perf/threadOpen'
 
 export interface ThreadState {
   items: ChatItem[]
@@ -94,7 +95,9 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   // A layout effect: a thread the session holds in memory draws on the first frame, with no spinner.
   useLayoutEffect(() => {
     alive.current = true
+    markThreadOpen(threadId, 'route')
     if (!session) return
+    markThreadOpen(threadId, 'session')
     let unsubscribe: (() => void) | undefined
     let cancelled = false
     setLoading(true)
@@ -105,6 +108,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setDisplay(NO_DISPLAY)
     session.openThread(threadId, (next, state) => {
       if (cancelled) return
+      if (next.length) requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
       setItems(next)
       if (state) { waiting.current = state.questions; setDisplay(state) }
       setLoading(false)

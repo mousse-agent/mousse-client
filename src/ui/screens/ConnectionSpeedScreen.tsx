@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { EngineConnectionInfo, EnginePerfSpan, EngineReach } from '../../net/engine/contract'
 import type { EngineMousseConnection, JsPerfSpan } from '../../connection/engineConnection'
+import { threadOpenReport } from '../../perf/threadOpen'
 import { errorMessage } from '../hooks/useAsync'
 import { Button, IconButton, Notice, SectionHeading, TopBar } from '../components/primitives'
 import { ChevronLeft, Copy, Trash2, Zap } from '../components/icons'
@@ -105,7 +106,7 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
       ])
       setInfo(nextInfo)
       setReaches(nextReaches)
-      setReport(perfReport(spans.engine, spans.js))
+      setReport([perfReport(spans.engine, spans.js), ...threadOpenReport()].filter(Boolean).join('\n'))
     } catch (cause) {
       setError(errorMessage(cause))
     }
