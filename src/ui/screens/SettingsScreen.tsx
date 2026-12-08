@@ -13,6 +13,7 @@ import { subscribeFaceDiagnostics } from '../bots/face/faceRenderer'
 import { currentFaceDiagnosticsLines } from '../bots/face/faceDiagnosticsText'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { Collapse } from '../components/Collapse'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -312,13 +313,13 @@ export function SettingsScreen() {
             <span>Advanced</span>
             <ChevronRight size={16} className="m-set-fold__chevron" aria-hidden="true" />
           </button>
-          {advanced && (
+          <Collapse open={advanced}>
             <div id={advancedId} className="m-set-rows">
               <SettingsRow title="Mousse ID server" description={<span className="font-mono">{signedIn?.idOrigin || 'Not signed in'}</span>} />
               <SettingsRow title="Account id" description={<span className="font-mono">{signedIn?.account.id ?? '—'}</span>} />
               {LIVE_FACES && <BotFacesDiagnosticsRow />}
             </div>
-          )}
+          </Collapse>
         </section>
       </div></div>
     </main>

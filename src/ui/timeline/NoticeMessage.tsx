@@ -12,6 +12,7 @@ import { Bell, Bot, ChevronDown, Info, MessageSquare, SteerIcon, Terminal } from
 import { Markdown } from './Markdown'
 import { foldRepeats, noticeRows, type NoticeIcon, type NoticePart, type NoticeRow } from './mousseContent'
 import '../theme/notices.css'
+import { Collapse } from '../components/Collapse'
 
 /** Most rows a notice shows before "N more", as on the desktop. */
 const NOTICE_ROWS = 5
@@ -99,7 +100,7 @@ function NoticeRowView({ row }: { row: NoticeRow }) {
         </span>
         {opens && <ChevronDown size={14} className="m-notice__chevron" aria-hidden />}
       </button>
-      {open && <NoticeBody row={row} />}
+      <Collapse open={open}><NoticeBody row={row} /></Collapse>
     </div>
   )
 }

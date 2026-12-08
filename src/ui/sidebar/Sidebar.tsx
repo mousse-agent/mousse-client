@@ -64,6 +64,7 @@ import {
 } from './model'
 import { Sheet } from '../components/Sheet'
 import './sidebar.css'
+import { Collapse } from '../components/Collapse'
 
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
 export function StatusIcon({ status }: { status?: ThreadStatus }) {
@@ -275,7 +276,7 @@ function Collapsible({ title, count, open, onToggle, icon, label, children }: { 
         <span>{title}</span>
         <span className="m-sb-section__count">{count}</span>
       </button>
-      {open && children}
+      <Collapse open={open}>{children}</Collapse>
     </section>
   )
 }
@@ -311,7 +312,7 @@ function ProjectGroup({ project, threads, lists, selectedId, computer, expanded,
           </button>
         )}
       </div>
-      {expanded && (
+      <Collapse open={expanded}>
         <div className="m-sb-children">
           {threads.length === 0 && <p className="m-sb-empty">No threads yet.</p>}
           {shown.map((thread) => (
@@ -321,7 +322,7 @@ function ProjectGroup({ project, threads, lists, selectedId, computer, expanded,
             <button type="button" className="m-sb-more" onClick={() => setAll((value) => !value)}>{all ? 'Show less' : `Show ${threads.length - PROJECT_PREVIEW_LIMIT} more`}</button>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }
@@ -888,7 +889,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
               <BotBoundary fallback={<p className="m-sb-empty">Bots can't be shown right now.</p>}>
                 <section aria-label="Bots">
                   <FoldableChatHeading title="Bots" open={botsOpen} onToggle={() => toggleChatSection('bots')} />
-                  {botsOpen && (
+                  <Collapse open={botsOpen}>{
                     bots.length > 0 ? (
                       <div className="m-chat-list bot-list">
                         {bots.map((bot) => (
@@ -921,7 +922,8 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                         )}
                       </div>
                     )
-                  )}
+                  }
+                  </Collapse>
                 </section>
               </BotBoundary>
             )}
@@ -934,20 +936,20 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
             {model.groups.length > 0 && (
               <section aria-label="Groups">
                 <FoldableChatHeading title="Groups" open={groupsOpen} onToggle={() => toggleChatSection('groups')} />
-                {groupsOpen && (
+                <Collapse open={groupsOpen}>
                   <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
-                )}
+                </Collapse>
               </section>
             )}
             {recent.length > 0 && (
               <section aria-label="Recent">
                 <FoldableChatHeading title="Recent" open={recentOpen} onToggle={() => toggleChatSection('recent')} />
-                {recentOpen && (
+                <Collapse open={recentOpen}>
                   <>
                     <div className="m-chat-list">{recent.slice(0, recentShown).map((entry) => entry.row())}</div>
                     {recent.length > recentShown && <MoreRows key={recentShown} onNear={() => setRecentShown((shown) => shown + RECENT_PAGE)} />}
                   </>
-                )}
+                </Collapse>
               </section>
             )}
           </>

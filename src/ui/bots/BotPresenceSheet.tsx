@@ -33,6 +33,7 @@ import {
   type LaunchedTone,
 } from './botChatShape'
 import { botDayLabel, botGroupTime } from './messageGroups'
+import { Collapse } from '../components/Collapse'
 
 /** How long work has run: "just now", "4 min", "1 h 20 min". */
 export function workElapsed(startedAt: string, now = Date.now()): string {
@@ -223,13 +224,13 @@ export function BotPresenceList({ bot, status, onStopWork, onOpenThread }: {
           ) : (
             <h3 className="bot-sheet-heading">Recent</h3>
           )}
-          {recentShown && (
+          <Collapse open={recentShown}>
             <ul className="bot-presence-list">
               {ended.map((thread) => (
                 <ThreadRow key={thread.threadId} thread={thread} now={now} onOpen={onOpenThread} />
               ))}
             </ul>
-          )}
+          </Collapse>
         </section>
       )}
 

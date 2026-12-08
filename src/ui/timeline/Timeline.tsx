@@ -50,6 +50,7 @@ import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, Swip
 import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
+import { Collapse } from '../components/Collapse'
 
 // ---- Message actions ----
 
@@ -482,7 +483,7 @@ function EditSummary({ replies }: { replies: ChatItem[] }) {
         <DiffStat added={edits.added} removed={edits.removed} />
         <ChevronRight size={14} className="m-tl-row__chevron" />
       </button>
-      {open && (
+      <Collapse open={open}>
         <ul className="m-tl-edits__list">
           {edits.files.map((file) => (
             <li key={file.path} className="m-tl-edits__file">
@@ -494,7 +495,7 @@ function EditSummary({ replies }: { replies: ChatItem[] }) {
             </li>
           ))}
         </ul>
-      )}
+      </Collapse>
     </div>
   )
 }
@@ -626,22 +627,33 @@ const TurnView = memo(function TurnView({
           />
         )}
         <div className="m-tl-answer">
-          {segments.map((segment, index) => {
-            if (folded[index] && !workOpen) return null
-            if (segment.kind === 'cards')
-              return (
-                <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
-                  <SubagentGroup items={segment.items} live={live} nested={nested} />
+          {(() => {
+            const drawSegment = (segment: (typeof segments)[number]) => {
+              if (segment.kind === 'cards')
+                return (
+                  <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
+                    <SubagentGroup items={segment.items} live={live} nested={nested} />
+                  </div>
+                )
+              return segment.kind === 'item' ? (
+                <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
+              ) : (
+                <div key={`${segment.items[0].id}-group`} data-testid="chat-item" data-role="tool">
+                  {renderGroup(segment.items)}
                 </div>
               )
-            return segment.kind === 'item' ? (
-              <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
-            ) : (
-              <div key={`${segment.items[0].id}-group`} data-testid="chat-item" data-role="tool">
-                {renderGroup(segment.items)}
-              </div>
-            )
-          })}
+            }
+            // The work behind "Worked for" folds as one piece when it is one run of segments, as it usually is.
+            const first = folded.indexOf(true)
+            const last = folded.lastIndexOf(true)
+            const oneRun = first >= 0 && folded.slice(first, last + 1).every(Boolean)
+            if (!oneRun) return segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment)))
+            return [
+              ...segments.slice(0, first).map(drawSegment),
+              <Collapse key="worked-fold" open={workOpen}>{segments.slice(first, last + 1).map(drawSegment)}</Collapse>,
+              ...segments.slice(last + 1).map(drawSegment),
+            ]
+          })()}
           {live && <TurnProgressRow replies={flow} phase={phase} waiting={waiting} />}
         </div>
         {!live && <EditSummary replies={turn.replies} />}
