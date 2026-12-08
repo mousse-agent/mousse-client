@@ -104,6 +104,8 @@ export function saveSendMode(key: string, mode: SendMode): void {
 export interface ProjectChoice {
   model?: ModelSelection
   worktree?: boolean
+  /** The branch a new worktree starts from; '' for the project folder's own branch. */
+  baseBranch?: string
 }
 
 const choiceKey = (nodeId: string, projectId: string) => `mousse.newThread.choice.${nodeId}.${projectId}`
@@ -113,10 +115,11 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
   try {
     const parsed: unknown = JSON.parse(read(choiceKey(nodeId, projectId)) ?? '{}')
     if (typeof parsed !== 'object' || parsed === null) return {}
-    const { model, worktree } = parsed as Record<string, unknown>
+    const { model, worktree, baseBranch } = parsed as Record<string, unknown>
     const choice: ProjectChoice = {}
     if (isModelSelection(model)) choice.model = model
     if (typeof worktree === 'boolean') choice.worktree = worktree
+    if (typeof baseBranch === 'string') choice.baseBranch = baseBranch
     return choice
   } catch {
     return {}

@@ -486,7 +486,14 @@ export interface ComputerSession {
    */
   projectIcon?(projectId: string): Promise<string | null>
   listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
-  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary>
+  /** `baseBranch`: the branch a new worktree starts from; none means the project folder's own branch. */
+  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary>
+  /**
+   * A Git project's local branches and the one its folder is on (`git.branches`), as the desktop's new-thread branch
+   * picker lists them: remote and Mousse's own `mousse/` branches left out. Null when the project has no Git, or
+   * the computer does not answer this phone.
+   */
+  projectBranches?(projectId: string): Promise<ProjectBranches | null>
   /**
    * Asks the computer to open one of its folders, named by its full path, as a project (`projects.open`).
    * The computer checks the path and answers why it refuses; a failed call throws.
@@ -579,4 +586,10 @@ export interface MousseConnection {
   /** Accepts the text of a `mousse://net/join?...` QR code. */
   enrollFromQr(payload: string, onProgress: (progress: EnrollmentProgress) => void): Promise<void>
   openComputer(nodeId: string): Promise<ComputerSession>
+}
+
+/** A project's branches for the new-thread picker. */
+export interface ProjectBranches {
+  current: string | null
+  branches: string[]
 }

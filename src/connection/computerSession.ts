@@ -3,7 +3,7 @@
 // display stream.
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
-import { SessionTerminals, type ThreadTerminals } from './terminals'
+import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
 import { newId } from '../net/canonical'
@@ -18,6 +18,7 @@ import type { BotChatCacheScope } from './botChatCache'
 import { BotReadAhead } from './botReadAhead'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
 import type {
+  ProjectBranches,
   ChatItem,
   ChatMode,
   ComposerOptions,
@@ -671,13 +672,22 @@ export class RealComputerSession implements ComputerSession {
     return out
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary> {
+  async projectBranches(projectId: string): Promise<ProjectBranches | null> {
+    try {
+      const reply = await routedCall(this.leaf, 'git.branches', { projectId })
+      return projectBranches(reply)
+    } catch {
+      return null
+    }
+  }
+
+  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary> {
     // The computer names a thread from its first message only while it has its default name, which is
     // exactly "New Thread": any other name counts as one the person chose and is kept.
     const name = input.title?.trim() || DEFAULT_THREAD_NAME
     const value = await this.leaf.rpc(
       'threads.create',
-      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true } : {}) } : {}) },
+      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}) },
       { idem: crypto.randomUUID() },
     )
     if (isObject(value) && value.kind === 'bridge.artifact.result.v1') {
@@ -1139,4 +1149,13 @@ export class RealComputerSession implements ComputerSession {
       () => undefined,
     )
   }
+}
+
+/** Reads a `git.branches` answer: local branches only, as the desktop's picker (localBranchNames) shows them. */
+export function projectBranches(value: unknown): ProjectBranches | null {
+  if (!isObject(value) || !Array.isArray(value.branches)) return null
+  const current = typeof value.current === 'string' && value.current ? value.current : null
+  const branches = value.branches.filter((name): name is string =>
+    typeof name === 'string' && !!name && !name.startsWith('remotes/') && !name.toLowerCase().startsWith('mousse/'))
+  return { current, branches }
 }

@@ -221,7 +221,9 @@ export class FakeSession implements ComputerSession {
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
-  readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean }> = []
+  readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
+  /** What `projectBranches` answers; null as a computer without the call. */
+  branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
@@ -307,7 +309,12 @@ export class FakeSession implements ComputerSession {
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary> {
+  async projectBranches(_projectId: string): Promise<{ current: string | null; branches: string[] } | null> {
+    await sleep(this.opts.latencyMs)
+    return this.branches
+  }
+
+  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary> {
     await sleep(this.opts.latencyMs)
     this.created.push({ ...input })
     const thread: ThreadSummary = {

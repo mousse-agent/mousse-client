@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Computer, ComposerOptions, ComputerSession, ModelSelection, PermissionMode } from '../../connection/types'
+import type { Computer, ComposerOptions, ComputerSession, ModelSelection, PermissionMode, ProjectBranches } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { ACCESS_ORDER } from '../hooks/useThreadSettings'
@@ -170,6 +170,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const { lists, session, link, error: linkError } = useComputer(computer.nodeId)
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
   const [worktreePick, setWorktreePick] = useState<boolean>()
+  // The branch a new worktree starts from, as picked here ('' for the folder's own branch).
+  const [branchPick, setBranchPick] = useState<string>()
   const [error, setError] = useState<string>()
   const [draftLength, setDraftLength] = useState(0)
 
@@ -179,13 +181,14 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   // What this project's last new thread started with. Picking another project drops the picks made for this one.
   const remembered = useMemo(() => loadProjectChoice(computer.nodeId, chosen), [computer.nodeId, chosen])
   const settings = useNewThreadSettings(session, computer.name, remembered.model)
-  const [open, setOpen] = useState<'model' | 'effort' | 'access'>()
+  const [open, setOpen] = useState<'model' | 'effort' | 'access' | 'worktree'>()
   // A new project choice drops the worktree and model picked for the last one.
   const firstPick = useRef(pick)
   const clearModelPick = settings.clearPick
   useEffect(() => {
     if (pick === firstPick.current) return
     setWorktreePick(undefined)
+    setBranchPick(undefined)
     clearModelPick()
     // Only a new choice resets; clearPick is a fresh function each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -198,10 +201,15 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userPick])
   useEffect(() => {
-    if (worktreePick !== undefined) rememberProjectChoice(computer.nodeId, chosen, { worktree: worktreePick })
+    if (worktreePick !== undefined) rememberProjectChoice(computer.nodeId, chosen, { worktree: worktreePick, ...(branchPick !== undefined ? { baseBranch: branchPick } : {}) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [worktreePick])
+  }, [worktreePick, branchPick])
   const worktree = !!chosen && (worktreePick ?? remembered.worktree ?? false)
+  const branches = useProjectBranches(session, chosen)
+  // A remembered branch the project no longer has starts from the folder's branch instead.
+  const wanted = branchPick ?? remembered.baseBranch ?? ''
+  const baseBranch = wanted && (!branches || branches.branches.includes(wanted)) && wanted !== branches?.current ? wanted : ''
+  const worktreeLabel = workspaceLabel(worktree, branches?.current ?? null, baseBranch)
   const project = projects.find((entry) => entry.id === chosen)
   const projectLabel = project?.name ?? (chosen && !lists ? 'Project' : 'No project')
   const projectName = project?.name
@@ -213,11 +221,11 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     if (!session) return false
     setError(undefined)
     try {
-      const created = await session.createThread({ projectId: chosen, ...(worktree ? { worktreeEnabled: true } : {}) })
+      const created = await session.createThread({ projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}) })
       saveLastComputer(computer.nodeId)
       saveLastProject(computer.nodeId, chosen)
       if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
-      rememberProjectChoice(computer.nodeId, chosen, { worktree, ...(settings.userPick ? { model: settings.userPick } : {}) })
+      rememberProjectChoice(computer.nodeId, chosen, { worktree, baseBranch, ...(settings.userPick ? { model: settings.userPick } : {}) })
       if (settings.picked) await session.setThreadModel(created.id, settings.picked)
       if (settings.accessPick && session.setThreadPermissionMode) await session.setThreadPermissionMode(created.id, settings.accessPick)
       await session.send(created.id, text, extras)
@@ -253,19 +261,13 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           <div className="m-new-thread__settings" role="group" aria-label="New thread settings">
             <SettingRow label="Project" value={projectLabel} icon={<Folder size={24} />} disabled={!lists && !canPickProject} onClick={onPickProject} />
             <SettingRow label="Computer" value={computer.name} icon={<Monitor size={24} />} onClick={onPickComputer} />
-            <button
-              type="button"
-              className="m-setting-row m-setting-row--toggle"
-              aria-label="Start in a worktree"
-              aria-pressed={worktree}
-              title={chosen ? undefined : 'Select a project to start in a worktree'}
+            <SettingRow
+              label="Worktree"
+              value={chosen ? worktreeLabel : 'Pick a project first'}
+              icon={<GitBranch size={24} />}
               disabled={!chosen}
-              onClick={() => setWorktreePick(!worktree)}
-            >
-              <span className="m-setting-row__icon" aria-hidden="true"><GitBranch size={24} /></span>
-              <span className="m-setting-row__label">Worktree</span>
-              <span className="m-setting-row__value">{worktree ? 'On' : 'Off'}</span>
-            </button>
+              onClick={() => setOpen('worktree')}
+            />
             {options && (
               <>
                 <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
@@ -293,6 +295,18 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           oneRow
         />
       </div>
+      <Sheet open={open === 'worktree'} title="Where to work" onClose={close}>
+        <WorktreeOptions
+          branches={branches}
+          worktree={worktree}
+          baseBranch={baseBranch}
+          onPick={(nextWorktree, branch) => {
+            close()
+            setWorktreePick(nextWorktree)
+            if (nextWorktree) setBranchPick(branch)
+          }}
+        />
+      </Sheet>
       {options && (
         <>
           <ModelSheet
@@ -424,4 +438,68 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
     }),
     clearPick: () => setPicked(undefined),
   }
+}
+
+/**
+ * The text on the Worktree row, as the desktop's branch button (workspaceChoiceLabel): the branch a new worktree starts
+ * from (`main (new)`), or the project folder's own branch. Before the branches are read it names the choice instead.
+ */
+export function workspaceLabel(worktree: boolean, current: string | null, baseBranch: string): string {
+  if (worktree) {
+    const base = baseBranch || current
+    return base ? `${base} (new)` : 'New worktree'
+  }
+  return current ?? 'Current checkout'
+}
+
+/** The project's branches, read when the project changes; null while unknown or when the computer has no answer. */
+function useProjectBranches(session: ComputerSession | undefined, projectId: string): ProjectBranches | null {
+  const [found, setFound] = useState<{ key: string; branches: ProjectBranches | null }>()
+  const key = `${session?.nodeId ?? ''}\u0000${projectId}`
+  useEffect(() => {
+    if (!session?.projectBranches || !projectId) return undefined
+    let live = true
+    session.projectBranches(projectId).then((branches) => { if (live) setFound({ key, branches }) }, () => { if (live) setFound({ key, branches: null }) })
+    return () => { live = false }
+  }, [session, projectId, key])
+  return found?.key === key ? found.branches : null
+}
+
+/**
+ * Where the new thread works, as the desktop's branch picker: a new worktree from one of the project's branches
+ * (`main (new)`, the folder's branch first), then, past a line, the project folder as it is. Without the branch list
+ * (an older computer, or one that does not answer this phone) it offers the two choices alone.
+ */
+export function WorktreeOptions({ branches, worktree, baseBranch, onPick }: {
+  branches: ProjectBranches | null
+  worktree: boolean
+  baseBranch: string
+  onPick(worktree: boolean, baseBranch: string): void
+}) {
+  const current = branches?.current ?? null
+  const names = branches ? [...(current && branches.branches.includes(current) ? [current] : []), ...branches.branches.filter((name) => name !== current)] : []
+  return (
+    <div className="m-options" role="menu" aria-label="Where to work">
+      {names.length ? names.map((name) => (
+        <SheetOption
+          key={name}
+          selected={worktree && (baseBranch || current) === name}
+          leading={<GitBranch size={20} />}
+          title={`${name} (new)`}
+          detail={name === current ? 'A new worktree from the folder’s branch' : 'A new worktree from this branch'}
+          onClick={() => onPick(true, name === current ? '' : name)}
+        />
+      )) : (
+        <SheetOption selected={worktree} leading={<GitBranch size={20} />} title="New worktree" detail="On a new branch" onClick={() => onPick(true, '')} />
+      )}
+      <div className="m-options__separator" role="separator" />
+      <SheetOption
+        selected={!worktree}
+        leading={<Folder size={20} />}
+        title="current"
+        detail={current ? `The project folder, on ${current}` : 'The project folder as it is'}
+        onClick={() => onPick(false, '')}
+      />
+    </div>
+  )
 }
