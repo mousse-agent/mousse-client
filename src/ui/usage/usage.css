@@ -44,7 +44,7 @@
 .usage-reading__words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .usage-foot { margin: 0; padding: 4px 8px; font-size: 13px; line-height: 18px; color: var(--an-foreground-muted, var(--ui-faint)); }
-.usage-link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; min-height: 24px; }
+.usage-link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-text); text-decoration: underline; cursor: pointer; min-height: 24px; }
 
 .usage-skeleton { display: flex; flex-direction: column; }
 .usage-skeleton__row { display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; }

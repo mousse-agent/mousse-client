@@ -64,13 +64,13 @@
 /* A larger hit area than the icon. */
 .m-read-aloud__button::after { content: ''; position: absolute; inset: -8px; }
 .m-read-aloud__button:active { transform: scale(0.97); background: var(--ui-pressed); }
-.m-read-aloud__button[data-active] { opacity: 1; color: var(--accent); }
+.m-read-aloud__button[data-active] { opacity: 1; color: var(--accent-text); }
 .m-read-aloud__error { font-size: 12.5px; color: var(--danger); }
 
 /* Model chooser (read-aloud-picker). */
 .m-speech-empty { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 14px; }
 .m-speech-empty--text { flex-direction: column; align-items: stretch; gap: 8px; }
-.m-speech-link { border: 0; padding: 0; background: transparent; color: var(--accent); font: inherit; text-decoration: none; }
+.m-speech-link { border: 0; padding: 0; background: transparent; color: var(--accent-text); font: inherit; text-decoration: none; }
 .m-speech-model { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 10px; }
 .m-speech-model__main {
   display: flex;
@@ -99,9 +99,9 @@
   gap: 6px;
   min-width: 32px;
   height: 32px;
-  border: 1px solid var(--ui-line-strong);
+  border: 0;
   border-radius: 8px;
-  background: transparent;
+  background: var(--ui-fill);
   color: var(--text-primary);
   font-size: 13px;
 }
@@ -139,7 +139,7 @@
 .m-voice__indicator .m-speech-wave { height: 16px; gap: 3px; }
 .m-voice__indicator .m-speech-wave__bar { width: 3px; }
 .m-voice[data-voice-state='listening'] .m-voice__indicator { color: var(--danger); }
-.m-voice[data-voice-state='speaking'] .m-voice__indicator { color: var(--accent); }
+.m-voice[data-voice-state='speaking'] .m-voice__indicator { color: var(--accent-text); }
 .m-voice[data-voice-state='speaking'] .m-voice__indicator .m-speech-wave__bar { animation: m-voice-speak 0.9s ease-in-out infinite; }
 .m-voice[data-voice-state='speaking'] .m-voice__indicator .m-speech-wave__bar:nth-child(2) { animation-delay: 0.15s; }
 .m-voice[data-voice-state='speaking'] .m-voice__indicator .m-speech-wave__bar:nth-child(3) { animation-delay: 0.3s; }
@@ -170,7 +170,7 @@
   background: color-mix(in srgb, var(--text-primary) 7%, var(--surface-base));
   color: var(--text-primary);
 }
-.m-read-aloud-bar__icon { flex: none; display: inline-flex; color: var(--accent); }
+.m-read-aloud-bar__icon { flex: none; display: inline-flex; color: var(--accent-text); }
 .m-read-aloud-bar__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .m-read-aloud-bar__status { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
 .m-read-aloud-bar__excerpt { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -7,9 +7,9 @@
 .m-sidebar {
   /* The native textMuted: meta lines, times and empty notes (4.5:1 on the canvas). */
   --m-text-muted: #969696;
-  --m-accent-text: var(--accent);
+  --m-accent-text: var(--accent-text);
 }
-html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); --m-accent-text: #6b4f8a; }
+html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); }
 /* The search row (the desktop's ThreadFilterBar): the field, then the filter and view buttons, each 48. */
 .m-sidebar__top {
   display: flex;
@@ -28,16 +28,16 @@ html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); --m-ac
   width: 48px;
   height: 48px;
   padding: 0;
-  border: 1px solid var(--ui-line);
+  border: 0;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  background: var(--ui-fill);
   color: var(--text-secondary);
   -webkit-tap-highlight-color: transparent;
   transition: background-color 100ms, color 100ms;
 }
-.m-sb-tool:active { background-color: var(--ui-pressed); color: var(--text-primary); }
+.m-sb-tool:active { background-color: var(--ui-fill-strong); color: var(--text-primary); }
 .m-sb-tool.is-set,
-.m-sb-tool[aria-expanded='true'] { color: var(--text-primary); background-color: color-mix(in srgb, var(--text-primary) 9%, transparent); }
+.m-sb-tool[aria-expanded='true'] { color: var(--m-accent-text); background-color: var(--accent-tint); }
 .m-sheet__section { margin: 8px 0 4px; color: var(--m-text-muted); font-size: 12px; font-weight: 500; letter-spacing: 0.02em; text-transform: uppercase; }
 .m-sidebar__panel { display: flex; flex-direction: column; gap: 0; padding-bottom: 24px; }
 
@@ -262,7 +262,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   padding: 0 10px;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--m-accent-text);
   font: inherit;
   font-size: 13.5px;
   cursor: pointer;
@@ -396,7 +396,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 /* ---------- Threads tab: triage filters, selection and swipe to archive ---------- */
 .m-sb-triage { display: flex; align-items: center; gap: 8px; padding: 0 0 8px; }
 .m-sb-triage .m-sb-triage__chips { flex: 1; min-width: 0; margin-right: 0; padding-right: 0; }
-/* Chips: 32 to see, 48 to tap, 8 apart; the picked one on the accent tint without a border. */
+/* Chips: 32 to see, 48 to tap, 8 apart; filled like every chip (app.css .m-chip). */
 .m-sb-triage__chips,
 .m-sb-scope { gap: 8px; padding-top: 8px; padding-bottom: 8px; margin-top: -8px; margin-bottom: -8px; }
 .m-sb-scope { margin-bottom: 0; }
@@ -407,16 +407,13 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   gap: 6px;
   min-height: 32px;
   padding: 0 12px;
-  border: 1px solid var(--ui-line-strong);
   font-size: 14px;
   font-weight: 500;
   line-height: 19px;
 }
 .m-sb-triage__chips .m-chip::after,
 .m-sb-scope .m-chip::after { inset: -8px 0; }
-.m-sb-triage__chips .m-chip[aria-pressed='true'],
-.m-sb-scope .m-chip[aria-pressed='true'] { border-color: transparent; background: rgba(var(--accent-rgb), 0.16); color: var(--text-primary); }
-.m-sb-scope-chip svg { flex: none; color: var(--text-secondary); }
+.m-sb-scope-chip svg { flex: none; color: currentColor; }
 .m-sb-triage__count {
   min-width: 20px;
   padding: 0 6px;
@@ -496,7 +493,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 }
 .m-select-bar__done { width: 48px; height: 48px; flex: none; color: var(--text-secondary); }
 .m-select-bar__action { flex: none; gap: 5px; height: 48px; min-width: 48px; padding: 0 10px; }
-.m-select-bar__action svg { color: var(--accent); }
+.m-select-bar__action svg { color: var(--accent-text); }
 .m-select-bar__action:active:not(:disabled),
 .m-select-bar__done:active { background-color: var(--ui-pressed); }
 .m-select-bar__action:disabled { opacity: 0.38; }

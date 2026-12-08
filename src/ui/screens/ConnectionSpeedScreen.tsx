@@ -156,7 +156,7 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
         </section>
 
         {info?.path !== 'direct' && (
-          <Button block icon={<Zap size={18} />} busy={probing} onClick={() => void onProbe()}>Try direct now</Button>
+          <Button variant="primary" block icon={<Zap size={18} />} busy={probing} onClick={() => void onProbe()}>Try direct now</Button>
         )}
 
         <section aria-label="Saved reaches">

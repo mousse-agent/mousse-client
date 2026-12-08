@@ -191,10 +191,10 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
             }}>Add this phone again</Button>
           )}
           {engine ? (
-            <Button block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
+            <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
           ) : (
             <>
-              <Button block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
+              <Button variant="primary" block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
               <AddPhoneSheet
                 open={scanning}
                 onClose={() => setScanning(false)}

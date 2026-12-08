@@ -71,7 +71,7 @@
 
   --ui-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
   --ui-pressed: color-mix(in srgb, var(--text-primary) 10%, transparent);
-  --ui-selected: rgba(var(--accent-rgb), 0.15);
+  --ui-selected: var(--accent-tint);
   --ui-line: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --ui-line-strong: color-mix(in srgb, var(--text-primary) 14%, transparent);
   --ui-faint: color-mix(in srgb, var(--text-primary) 48%, transparent);
@@ -88,9 +88,24 @@
   --ui-focus-fill: var(--ui-pressed);
   --ui-focus-layer: linear-gradient(var(--ui-focus-fill), var(--ui-focus-fill));
   --ui-aura-strength: 0.12;
-  --ui-on-accent: #15121b;
   /* The icon ink on a solid accent fill; applyAppearance() picks it for the chosen accent. */
   --accent-ink: #15121b;
+  /* Text and icons on any accent fill take the same ink, so they stay readable in both themes. */
+  --ui-on-accent: var(--accent-ink);
+
+  /* One colour system for every screen:
+     - primary actions (Pair, Sign in, Send, Save, Create): the accent itself under a soft top light, in --accent-ink;
+     - secondary actions and chips: a neutral fill of the text colour, never a bare outline;
+     - picked chips, icon tiles and accent words: --accent-tint with --accent-text (4.5:1 in both themes);
+     - destructive actions: --danger-tint with --danger-text. */
+  --accent-fill-light: linear-gradient(180deg, rgba(255, 255, 255, 0.18), transparent 60%);
+  --accent-text: color-mix(in srgb, var(--accent) 80%, #ffffff);
+  --accent-tint: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-tint-strong: color-mix(in srgb, var(--accent) 28%, transparent);
+  --ui-fill: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 17%, transparent);
+  --danger-text: var(--danger);
+  --danger-tint: color-mix(in srgb, var(--danger) 15%, transparent);
 
   --success: #4fd08a;
   --warning: #f2b84b;
@@ -225,7 +240,12 @@ html[data-theme='light'] {
   --hue-4: #c07d14;
   --hue-5: #3f6edb;
   --hue-6: #d34f6c;
-  --ui-on-accent: #ffffff;
+  --accent-text: color-mix(in srgb, var(--accent) 55%, #000000);
+  --accent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-tint-strong: color-mix(in srgb, var(--accent) 26%, transparent);
+  --ui-fill: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  --danger-text: color-mix(in srgb, var(--danger) 80%, #000000);
 }
 
 ::selection {

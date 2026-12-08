@@ -52,7 +52,7 @@
 .bot-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .bot-row-head .m-chat-row__name { flex: 1; min-width: 0; }
 .bot-row-time { flex: none; font-size: 11.5px; color: var(--ui-faint); font-variant-numeric: tabular-nums; }
-.bot-row-state[data-tone='working'] { color: var(--accent); }
+.bot-row-state[data-tone='working'] { color: var(--accent-text); }
 .bot-row-state[data-tone='needs'] { color: var(--status-waiting, #e5a94c); }
 .bot-row-state[data-tone='idle'] { color: var(--ui-faint); }
 .bot-row-computer { color: var(--ui-faint); }
@@ -237,12 +237,11 @@
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 13px;
-  background: var(--ui-raised);
-  border: 1px solid var(--ui-line);
+  background: var(--ui-fill);
 }
 .bot-you-bubble .bot-reaction { position: absolute; right: 6px; bottom: -14px; margin: 0; }
 button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
-.bot-reaction.is-mine { border-color: rgba(var(--accent-rgb), .45); background: rgba(var(--accent-rgb), .12); }
+.bot-reaction.is-mine { background: var(--accent-tint); color: var(--accent-text); }
 .bot-reaction.is-pending { opacity: .6; }
 .bot-react-picker {
   display: flex;
@@ -320,7 +319,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 
 /* First load state. */
 .bot-load-state { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40vh; font-size: 13px; color: var(--text-secondary); }
-.bot-load-state > svg { color: var(--accent); }
+.bot-load-state > svg { color: var(--accent-text); }
 .bot-load-state.is-failed button { min-height: 36px; padding: 6px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-loading-older { margin: 4px 0 0; text-align: center; font-size: var(--bot-meta); color: var(--text-secondary); }
 
@@ -387,8 +386,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   border-radius: 7px;
   font-size: 12px;
   font-weight: 550;
-  color: var(--accent);
-  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent-text);
+  background: var(--accent-tint);
 }
 .bot-memory-tag {
   display: inline-flex;
@@ -413,15 +412,15 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   font-size: 13.5px;
   color: var(--text-primary);
 }
-.bot-bubble-ask svg { flex: none; margin-top: 2px; color: var(--accent); }
+.bot-bubble-ask svg { flex: none; margin-top: 2px; color: var(--accent-text); }
 .bot-ask-replies { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .bot-ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .bot-ask-buttons > button {
   min-height: 38px;
   padding: 7px 14px;
   border-radius: 12px;
-  border: 1px solid var(--ui-line-strong) !important;
-  background: var(--ui-raised) !important;
+  border: 0 !important;
+  background: var(--ui-fill) !important;
   color: var(--text-primary);
   font-size: 13.5px;
   font-weight: 550;
@@ -432,9 +431,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   gap: 2px;
 }
 .bot-ask-buttons > button.is-primary {
-  border-color: transparent !important;
-  color: var(--ui-on-accent, #fff);
-  background: var(--gradient-accent, var(--accent)) !important;
+  color: var(--accent-ink);
+  background: var(--accent-fill-light), var(--accent) !important;
 }
 .bot-ask-buttons > button:disabled { opacity: 0.5; }
 .bot-ask-buttons > button:active:not(:disabled) { filter: brightness(1.08); }
@@ -510,13 +508,13 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-facts-row { display: flex; gap: 10px; font-size: 13.5px; line-height: 1.4; }
 .bot-facts-row dt { flex: none; width: 34%; max-width: 120px; color: var(--text-secondary); font-weight: 500; overflow-wrap: anywhere; }
 .bot-facts-row dd { flex: 1; min-width: 0; margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
-.bot-facts-row dd a { color: var(--accent); text-decoration: underline; }
+.bot-facts-row dd a { color: var(--accent-text); text-decoration: underline; }
 .bot-card-code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-checklist ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .bot-checklist li { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; line-height: 1.4; }
 .bot-checklist li svg { flex: none; margin-top: 2px; color: var(--text-secondary); }
 .bot-checklist li.is-done svg { color: var(--success, #4fc283); }
-.bot-checklist li.is-doing svg { color: var(--accent); }
+.bot-checklist li.is-doing svg { color: var(--accent-text); }
 .bot-checklist li.is-skipped { opacity: 0.65; text-decoration: line-through; }
 .bot-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 6px; font-size: 13.5px; }
 .bot-progress-label { font-weight: 550; }
@@ -543,7 +541,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   height: 30px;
   border-radius: 9px;
   background: rgba(var(--accent-rgb), 0.14);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .bot-started-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bot-started-card__head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -573,19 +571,19 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* Composer pins, jump pill, error notice. */
 .bot-chat__composer { position: relative; }
 .bot-pins { display: flex; flex-direction: column; gap: 6px; }
-.bot-pinned { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 12px 6px 11px; border-radius: 12px; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-primary); background: rgba(var(--accent-rgb), .12); }
-.bot-pinned > svg { flex: none; color: var(--accent); }
+.bot-pinned { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 12px 6px 11px; border-radius: 12px; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-primary); background: var(--accent-tint); }
+.bot-pinned > svg { flex: none; color: var(--accent-text); }
 .bot-pinned > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-pinned:not(:disabled):active { background: rgba(var(--accent-rgb), .2); }
+.bot-pinned:not(:disabled):active { background: var(--accent-tint-strong); }
 .bot-pinned[data-kind='error'] { color: var(--error, #e79090); background: color-mix(in srgb, var(--error, #e79090) 12%, transparent); }
 .bot-pinned[data-kind='error'] > svg { color: inherit; }
 .bot-jump { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .bot-chat .bot-jump { color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); }
-.bot-jump > svg { color: var(--accent); }
+.bot-jump > svg { color: var(--accent-text); }
 /* The checklist pill (BotTasksSheet.tsx) floats at the composer's top-right edge, beside the centered
    jump pill, so the header stays symmetrical; it wears the header's glass (see the BotHeader section). */
 .bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 8px); right: 12px; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
-.bot-tasks-pill > svg { color: var(--accent); }
+.bot-tasks-pill > svg { color: var(--accent-text); }
 .bot-tasks-pill:active { background-color: var(--ui-pressed); }
 /* At the end of the chat the last message stays clear of the pill (36px tall, 8px above the composer);
    BotChat.tsx keeps a chat that was at its end pinned there when the pill appears. */
@@ -611,7 +609,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-error span { flex: 1; }
 .bot-error button { flex: none; min-height: 34px; color: var(--text-primary); font-weight: 500; font-size: 13px; padding: 6px 12px; border-radius: 8px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
 .bot-paused-line { margin: 12px 0 0; font-size: 13px; color: var(--text-secondary); }
-.bot-paused-line button { color: var(--accent); font-weight: 500; padding: 6px 2px; }
+.bot-paused-line button { color: var(--accent-text); font-weight: 500; padding: 6px 2px; }
 
 .bot-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 40px 16px 8px; }
 .bot-empty h2 { margin: 8px 0 0; font-size: 18px; font-weight: 600; }
@@ -621,7 +619,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-work { list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
 .bot-work-line { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 8px; font-size: 13px; color: var(--text-secondary); }
 .bot-work-line svg { flex: none; }
-.bot-work-line.is-running > svg { color: var(--accent); }
+.bot-work-line.is-running > svg { color: var(--accent-text); }
 .bot-work-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--text-secondary) 45%, transparent); margin: 0 3px; }
 .bot-work-title { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .bot-work-doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -632,7 +630,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-about { display: flex; flex-direction: column; gap: 10px; }
 .bot-about__head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-line); }
 .bot-about__head h2 { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
-.bot-about__doing { margin: 0; font-size: 13px; color: var(--accent); font-weight: 500; }
+.bot-about__doing { margin: 0; font-size: 13px; color: var(--accent-text); font-weight: 500; }
 .bot-about__desc { margin: 2px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--text-secondary); }
 .bot-about__quick { display: flex; gap: 8px; margin-top: 6px; }
 .bot-about__quick > button {
@@ -765,7 +763,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
 }
-.bot-memory-actions > button.is-strong { color: var(--accent); background: rgba(var(--accent-rgb), 0.14); }
+.bot-memory-actions > button.is-strong { color: var(--accent-text); background: var(--accent-tint); }
 .bot-memory-actions > button.is-danger { color: var(--danger, #e79090); background: color-mix(in srgb, var(--danger, #e79090) 14%, transparent); }
 .bot-memory-ask { font-size: 12.5px; color: var(--text-secondary); }
 .bot-memory-error { margin: 0; font-size: 12.5px; color: var(--danger, #e79090); }
@@ -835,7 +833,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 .bot-tasks-item > svg { flex: none; margin-top: 2px; color: var(--text-secondary); }
 .bot-tasks-item.is-completed > svg { color: var(--success, #4fc283); }
-.bot-tasks-item.is-in_progress > svg { color: var(--accent); }
+.bot-tasks-item.is-in_progress > svg { color: var(--accent-text); }
 .bot-tasks-item.is-failed > svg { color: var(--danger, #e79090); }
 .bot-tasks-item__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bot-tasks-item__note { font-size: 12.5px; color: var(--text-secondary); }
@@ -928,7 +926,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   place-items: center;
   background: var(--ui-raised);
   border: 1px solid var(--ui-line-strong);
-  color: var(--accent);
+  color: var(--accent-text);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 .bot-sticker[data-kind='paused'] { color: var(--text-secondary); }
