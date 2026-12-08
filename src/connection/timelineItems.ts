@@ -385,6 +385,11 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const turnEnd = message.role === 'system' ? turnEndOf(message) : undefined
   if (turnEnd) return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done', turnEnd }
 
+  // Mousse's other lines are kept for agents (thread_read) and not shown, as on the desktop (mousseToUI.ts and
+  // OrchestratorService.addSystemMessage): "Created thread «…» in project …", "Changed by an agent in thread «…»". The
+  // agent's own reply names what it did. A line with an error, or the names of secrets the person shared, still shows.
+  if (message.role === 'system' && !error && !isObject(message.secretShare) && !isObject(message.ownerRelay)) return undefined
+
   // Mousse's notices to the agent show as rows drawn from what they carry (mousse/src/renderer/chat/adapters/mousseToUI.ts).
   const notice = message.role === 'user' ? noticeOf(message) : undefined
   if (notice === 'answers') return undefined

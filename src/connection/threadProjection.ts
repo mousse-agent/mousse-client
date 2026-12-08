@@ -42,6 +42,9 @@ export interface DesktopMessage {
   settleNotice?: unknown
   backgroundNotice?: unknown
   origin?: unknown
+  /** On Mousse's line of secrets the person shared (`/secform`), and of an owner's answer a bot relayed: those show. */
+  secretShare?: unknown
+  ownerRelay?: unknown
   toolCall?: { title?: string; summary?: string; toolName?: string; status?: string; details?: unknown; response?: unknown; input?: unknown }
 }
 
