@@ -322,8 +322,12 @@ describe('read aloud on the phone', () => {
     fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
 
     const sheet = await screen.findByRole('dialog', { name: 'Choose a read aloud voice' })
+    // The confirm button sits in the sheet's footer, always in view, not below the list.
+    expect(within(sheet).getByRole('button', { name: 'Use model and read' }).closest('.m-sheet__footer')).not.toBeNull()
+    // A tap on a voice chooses it and reads at once: no second step.
     fireEvent.click(await within(sheet).findByRole('radio', { name: /GPT-4o mini TTS/ }))
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and read' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose a read aloud voice' })).not.toBeInTheDocument())
+    expect(session.speech.selections.readAloud).toMatchObject({ modelId: 'gpt-4o-mini-tts' })
 
     const stop = await within(replies[0]).findByRole('button', { name: 'Stop reading' })
     // The button turns to stop while the voice loads, before the computer has the text.
@@ -331,6 +335,11 @@ describe('read aloud on the phone', () => {
     await waitFor(() => expect(play).toHaveBeenCalled())
     fireEvent.click(stop)
     expect(await within(replies[0]).findByRole('button', { name: 'Read aloud' })).toBeInTheDocument()
+
+    // The choice is saved: the next Read aloud reads without the chooser.
+    fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
+    expect(await within(replies[0]).findByRole('button', { name: 'Stop reading' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Choose a read aloud voice' })).not.toBeInTheDocument()
   })
 
   it('shows a bar for the message being read with pause, resume and stop, and pauses when the app is hidden', async () => {

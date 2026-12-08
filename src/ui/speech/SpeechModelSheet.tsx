@@ -117,12 +117,12 @@ export function SpeechModelSheet({ open, kind, speech, continues, onClose, onCho
     ).finally(() => { if (downloads.current.get(model.id) === controller) downloads.current.delete(model.id) })
   }
 
-  const confirm = async () => {
-    if (!draft) return
+  const confirm = async (choice: SpeechChoice | null = draft) => {
+    if (!choice || saving) return
     setSaving(true)
     setError(undefined)
     try {
-      const selection = await speech.choose(kind, draft)
+      const selection = await speech.choose(kind, choice)
       if (mounted.current) onChosen(selection)
     } catch (cause) {
       if (mounted.current) setError(errorMessage(cause))
@@ -131,8 +131,27 @@ export function SpeechModelSheet({ open, kind, speech, continues, onClose, onCho
     }
   }
 
+  // A tap on a voice that is ready picks it and goes on at once (reads, or records): the tick is never a dead end.
+  // The button stays in the sheet's footer, always in view, for the choice already ticked.
+  const choose = (choice: SpeechChoice) => {
+    setDraft(choice)
+    void confirm(choice)
+  }
+
   return (
-    <Sheet open={open} title={text.title} onClose={onClose}>
+    <Sheet
+      open={open}
+      title={text.title}
+      onClose={onClose}
+      footer={
+        <div className="m-speech-sheet__footer">
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={saving} disabled={!draft || !options} onClick={() => void confirm()}>
+            {continues ? text.action : 'Use model'}
+          </Button>
+        </div>
+      }
+    >
       <p className="m-sheet__lead">{text.lead}</p>
       {loadError && <Notice>{loadError}</Notice>}
       {!options && !loadError && <div className="m-speech-empty" role="status"><Spinner size={16} /> Loading models</div>}
@@ -145,7 +164,7 @@ export function SpeechModelSheet({ open, kind, speech, continues, onClose, onCho
             options={[{ value: 'provider', label: 'Providers' }, { value: 'local', label: 'Local' }]}
           />
           {shownTab === 'provider' ? (
-            <ProviderList models={options.providers} draft={draft} onSelect={setDraft} empty={text} onShowLocal={() => setTab('local')} />
+            <ProviderList models={options.providers} draft={draft} onSelect={choose} empty={text} onShowLocal={() => setTab('local')} />
           ) : (
             <div className="m-options" role="radiogroup" aria-label="Local models">
               {options.local.map((model) => (
@@ -154,7 +173,7 @@ export function SpeechModelSheet({ open, kind, speech, continues, onClose, onCho
                   model={model}
                   state={states[model.id] ?? model.state}
                   selected={draft?.source === 'local' && draft.modelId === model.id}
-                  onSelect={() => setDraft({ source: 'local', modelId: model.id })}
+                  onSelect={() => choose({ source: 'local', modelId: model.id })}
                   onDownload={() => download(model)}
                   onCancel={() => downloads.current.get(model.id)?.abort()}
                 />
@@ -164,12 +183,6 @@ export function SpeechModelSheet({ open, kind, speech, continues, onClose, onCho
         </>
       )}
       {error && <Notice>{error}</Notice>}
-      <div className="m-speech-sheet__footer">
-        <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button variant="primary" busy={saving} disabled={!draft || !options} onClick={() => void confirm()}>
-          {continues ? text.action : 'Use model'}
-        </Button>
-      </div>
     </Sheet>
   )
 }
