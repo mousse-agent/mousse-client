@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { TerminalAttachment, TerminalRow, ThreadTerminals } from '../../connection/terminals'
 import { terminalMessage } from '../../connection/terminals'
 import { useComputer } from '../hooks/connection'
-import { useRouter } from '../state/router'
-import { ArrowUp, ChevronLeft, Plus, X } from '../components/icons'
+import { ArrowUp, Plus, X } from '../components/icons'
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
 import { TerminalText } from '../terminal/terminalText'
 
@@ -156,9 +155,11 @@ function TerminalView({ terminals, threadId, row }: { terminals: ThreadTerminals
   )
 }
 
-/** A thread's terminals on its computer: one open at a time, opened and closed from the tabs. */
-export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId: string }) {
-  const router = useRouter()
+/**
+ * A thread's terminals on its computer, as a panel of the thread's page (ThreadPanels.tsx): one open at a time, opened
+ * and closed from the tabs. `leading` and `trailing` are the page's own buttons for its title bar.
+ */
+export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId: string; threadId: string; leading: ReactNode; trailing?: ReactNode }) {
   const { session, lists, link, error: linkError, store } = useComputer(nodeId)
   const terminals = session?.terminals
   const thread = lists?.threads.find((entry) => entry.id === threadId)
@@ -222,7 +223,6 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
   }
 
   const active = rows?.find((entry) => entry.id === selected)
-  const back = <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
   const add = terminals && <IconButton label="New terminal" onClick={() => void create()} disabled={busy}>{busy ? <Spinner size={18} /> : <Plus />}</IconButton>
 
   let body
@@ -250,8 +250,8 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
   }
 
   return (
-    <main className="m-screen m-terminal">
-      <TopBar leading={back} title="Terminal" subtitle={chat?.name ?? thread?.title} trailing={add} />
+    <div className="m-screen m-terminal">
+      <TopBar leading={leading} title="Terminal" subtitle={chat?.name ?? thread?.title} trailing={<>{add}{trailing}</>} />
       {body ?? (
         <>
           <div className="m-terminal__tabs" role="tablist" aria-label="Terminals">
@@ -266,6 +266,6 @@ export function TerminalScreen({ nodeId, threadId }: { nodeId: string; threadId:
           {active && <TerminalView key={active.id} terminals={terminals!} threadId={threadId} row={active} />}
         </>
       )}
-    </main>
+    </div>
   )
 }

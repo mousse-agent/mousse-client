@@ -1,6 +1,7 @@
 import type { ComputerBots, ListBot } from './bots'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
+import type { ThreadPanelsApi } from './threadPanels'
 // The boundary between the phone UI and the connection layer. The UI only
 // talks to MousseConnection; the Net and Mousse ID implementation lives in src/net and
 // src/mousseId. Keep this file small and stable: both sides depend on it.
@@ -116,6 +117,8 @@ export interface ListThread {
   parentId?: string
   /** A side chat, opened from its parent's side panel only: never listed. */
   sideChat?: boolean
+  /** A side chat's parent thread, whose Side chats panel lists it. */
+  sideOf?: string
   /** How many pull requests the thread is linked to (`threadPullRequestsOf` on the desktop), for its row. */
   prCount?: number
   /** The provider instance its model was picked from (`modelOverride`), for its row's provider mark. */
@@ -542,6 +545,8 @@ export interface ComputerSession {
   readonly terminals?: ThreadTerminals
   /** The files of a thread's folder on this computer: list a folder, preview a file. */
   readonly files?: ThreadFiles
+  /** The reads behind a thread's Changes, Pull request and Browser panels. */
+  readonly panels?: ThreadPanelsApi
   close(): void
 }
 

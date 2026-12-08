@@ -5,7 +5,7 @@ import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
-import { useRouter, type BotPageTab } from '../state/router'
+import { useRouter, type BotPageTab, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
@@ -29,6 +29,7 @@ import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
+import { lastPanel, rememberPanel, ThreadPanelPage, type PanelOffers } from './ThreadPanels'
 import { ThreadOptionsHost } from '../sidebar/ThreadOptionsHost'
 import { useThreadBatch } from '../sidebar/ThreadBatch'
 import type { ThreadOptionsResult } from '../sidebar/ThreadOptionsSheet'
@@ -78,12 +79,18 @@ function JoinLine() {
   )
 }
 
+/** The thread shown, with its page open at `panel` (ThreadPanels.tsx); in Files, at the folder `path` or the `file`. */
+export interface SelectedThread { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string }
+
+/** Takes a chat shown beside the list off the stack, with any page open over it: wide, a chat opens in its place. */
+const besideList = (route: Route) => route.name === 'thread' || route.name === 'bot'
+
 /**
  * The home screen: one list of threads from all the user's computers, like the desktop sidebar.
  * Each row names its computer; a computer that is offline keeps its threads listed from the lists
  * saved on this phone. Opening a thread shows it on its computer, side by side at 768px and wider.
  */
-export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: string; threadId: string }; selectedBot?: { nodeId: string; botId: string; panel?: BotPageTab } }) {
+export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThread; selectedBot?: { nodeId: string; botId: string; panel?: BotPageTab } }) {
   const router = useRouter()
   const wide = useIsWide()
   const computers = useComputers()
@@ -184,14 +191,14 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const show = useCallback((nodeId: string, threadId: string) => {
     saveLastComputer(nodeId)
     const route = { name: 'thread' as const, nodeId, threadId }
-    if (open && wide) router.replace(route)
+    if (open && wide) router.unwind(besideList, route)
     else router.push(route)
   }, [open, wide, router])
   const openBot = useCallback((bot: ListBot) => {
     const key = splitKey(bot.id)
     if (!key) return
     const route = { name: 'bot' as const, nodeId: key.nodeId, botId: key.id }
-    if (open && wide) router.replace(route)
+    if (open && wide) router.unwind(besideList, route)
     else router.push(route)
   }, [open, wide, router])
   // New bot and new project are made on the computer last used, or the first one online.
@@ -207,7 +214,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     setNewBotOpen(false)
     if (!createComputer) return
     const route = { name: 'bot' as const, nodeId: createComputer.nodeId, botId: bot.id }
-    if (open && wide) router.replace(route)
+    if (open && wide) router.unwind(besideList, route)
     else router.push(route)
   }, [createComputer, open, wide, router])
 
@@ -372,7 +379,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const selectedComputer = selected ? byNode.get(selected.nodeId) : undefined
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
-    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
+    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
     : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} panel={selectedBot.panel} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
@@ -500,8 +507,26 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
   return offered
 }
 
-/** One thread on its computer: the timeline and composer once connected, or why it cannot open. */
-function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId: string; name: string; wide: boolean }) {
+/** The panels asked about once a thread's page shows (Changes, Pull request, Browser), as the computer answers. */
+function usePanelOffers(session: ComputerSession | undefined, threadId: string, active: boolean): PanelOffers {
+  const [offers, setOffers] = useState<PanelOffers>({})
+  const api = session?.panels
+  useEffect(() => { setOffers({}) }, [api, threadId])
+  useEffect(() => {
+    if (!api || !active) return undefined
+    let live = true
+    for (const kind of ['browser', 'changes', 'pullRequest'] as const) {
+      api.offer(kind, threadId).then((offer) => {
+        if (live && offer !== undefined) setOffers((current) => (current[kind] === offer ? current : { ...current, [kind]: offer }))
+      }, () => undefined)
+    }
+    return () => { live = false }
+  }, [api, threadId, active])
+  return offers
+}
+
+/** One thread on its computer: the timeline and composer once connected, or why it cannot open; its page (ThreadPanels.tsx) opens over it at `panel`. */
+function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
@@ -523,16 +548,71 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   const projectName = thread?.projectId ? lists?.projects.find((entry) => entry.id === thread.projectId)?.name : undefined
   const subtitle = chat ? `Chat · ${name}` : projectName ? `${projectName} · ${name}` : name
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
-  // The thread's files and terminals, when this computer lets phones use them (as the desktop's panels).
+
+  // The page is a step of its own over the thread: Back (and Android's back) closes it, and a panel picked takes the
+  // place of the one shown; in Files each folder and file is a step of its own, so Back goes up one.
+  const pageOf = useCallback((route: Route) => route.name === 'thread' && route.nodeId === nodeId && route.threadId === threadId && Boolean(route.panel), [nodeId, threadId])
+  const showPanel = useCallback((view: ThreadPanelView) => {
+    if (view !== 'choose') rememberPanel(nodeId, threadId, view)
+    router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: view })
+  }, [router, pageOf, nodeId, threadId])
+  const closePage = useCallback(() => router.unwind(pageOf), [router, pageOf])
+  const step = useCallback((view: ThreadPanelView, at: { path?: string; file?: string }) => {
+    router.push({ name: 'thread', nodeId, threadId, panel: view, ...(at.path ? { path: at.path } : {}), ...(at.file ? { file: at.file } : {}) })
+  }, [router, nodeId, threadId])
+  const openThread = useCallback((other: string) => router.push({ name: 'thread', nodeId, threadId: other }), [router, nodeId, threadId])
+
+  // The panels this computer offers this phone, as the desktop's panels beside a thread.
   const filesOffered = useOffered(session?.files, session, threadId)
   const terminalsOffered = useOffered(session?.terminals, session, threadId)
+  const screen = useRef<HTMLElement>(null)
+  const pageReady = Boolean(session) && link !== 'removed'
+  const open = useMemo(() => (panel ? { view: panel, path, file } : undefined), [panel, path, file])
+  const swipePage = useSwipePage(screen, open, pageReady, () => showPanel(lastPanel(nodeId, threadId) ?? 'choose'))
+  // The rest are asked about once the page shows, not on every thread opened: a pull request's lookup asks GitHub.
+  const asked = usePanelOffers(session, threadId, swipePage.present)
+  const offers = useMemo((): PanelOffers => ({
+    ...asked,
+    ...(terminalsOffered ? { terminal: true } : {}),
+    ...(filesOffered ? { files: true } : {}),
+    // Side chats are threads of the lists: a computer that lists them offers them.
+    ...(lists ? { sideChats: true } : {}),
+  }), [asked, terminalsOffered, filesOffered, lists])
+  const openPanel = (kind: ThreadPanelKind) => () => showPanel(kind)
   const filesButton = filesOffered
-    ? <IconButton label="Files" onClick={() => router.push({ name: 'files', nodeId, threadId })}><Folder size={20} /></IconButton>
+    ? <IconButton label="Files" onClick={openPanel('files')}><Folder size={20} /></IconButton>
     : undefined
   const terminalButton = terminalsOffered
-    ? <IconButton label="Terminal" onClick={() => router.push({ name: 'terminal', nodeId, threadId })}><Terminal size={20} /></IconButton>
+    ? <IconButton label="Terminal" onClick={openPanel('terminal')}><Terminal size={20} /></IconButton>
     : undefined
   const actions = filesButton || terminalButton ? <>{filesButton}{terminalButton}</> : undefined
+
+  // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
+  // panel last used here, or on the list of panels.
+  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
+  const page = swipePage.present && pageReady ? (
+    <div className="m-page-layer thread-page-layer" {...swipePage.layerProps}>
+      <ErrorBoundary what="this panel" resetKey={shownView}>
+        <ThreadPanelPage
+          key={`${nodeId}/${threadId}`}
+          nodeId={nodeId}
+          threadId={threadId}
+          threadTitle={title}
+          view={shownView}
+          path={swipePage.shown?.path}
+          file={swipePage.shown?.file}
+          offers={offers}
+          {...(session?.panels ? { panels: session.panels } : {})}
+          onShow={showPanel}
+          onClose={closePage}
+          onBack={router.pop}
+          onStep={(at) => step(shownView, at)}
+          onOpenThread={openThread}
+        />
+      </ErrorBoundary>
+    </div>
+  ) : null
+
   // If a bot started this thread, show a breadcrumb bar back to that bot's chat (desktop BotThreadHeader).
   const launcher = lists?.bots?.find((entry) => entry.threads?.some((launched) => launched.threadId === threadId))
   const launchedThread = launcher?.threads?.find((launched) => launched.threadId === threadId)
@@ -570,11 +650,13 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   }
 
   const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
-  if (wide) return <>{bar}{body}</>
+  // While the page is open the thread under it is out of reach: no taps, focus or screen reader.
+  const threadLayer = <div className="thread-screen__chat" {...(panel ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
+  if (wide) return <div className="thread-screen" ref={screen as RefObject<HTMLDivElement>}>{threadLayer}{page}</div>
   return (
-    <main className="m-screen">
-      {bar}
-      {body}
+    <main className="m-screen thread-screen" ref={screen}>
+      {threadLayer}
+      {page}
     </main>
   )
 }

@@ -78,10 +78,10 @@ function rowExtras(value: Record<string, unknown>): Pick<ListThread, 'prCount' |
 }
 
 /** Where a thread sits in its family (`Thread.lineage`): under a parent (a subagent, a helper mirror) or a side chat. */
-function lineageOf(value: Record<string, unknown>): Pick<ListThread, 'parentId' | 'sideChat'> {
+function lineageOf(value: Record<string, unknown>): Pick<ListThread, 'parentId' | 'sideChat' | 'sideOf'> {
   const lineage = value.lineage
   if (!isObject(lineage)) return {}
-  if (lineage.relationship === 'side') return { sideChat: true }
+  if (lineage.relationship === 'side') return { sideChat: true, ...(text(lineage.parentThreadId) ? { sideOf: lineage.parentThreadId as string } : {}) }
   if ((lineage.relationship === 'subagent' || lineage.relationship === 'native') && text(lineage.parentThreadId)) return { parentId: lineage.parentThreadId as string }
   return {}
 }
