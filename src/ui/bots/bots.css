@@ -111,7 +111,7 @@
 
 /* ---------- A bot's chat ---------- */
 .bot-chat { --bot-text: var(--chat-font-size); --bot-meta: 12.5px; }
-.bot-transcript { max-width: 760px; margin: 0 auto; padding: 8px 14px 20px; display: flex; flex-direction: column; }
+.bot-transcript { max-width: 760px; margin: 0 auto; padding: 8px 14px var(--edge-fade-reach); display: flex; flex-direction: column; }
 
 /* Find in chat bar: one raised row floating over the top of the transcript, just below the bot's header (an error
    notice above the chat already clears it), so opening or closing it never moves the messages. The transcript keeps
@@ -916,16 +916,17 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-screen .bot-find-bar { top: var(--bot-header-h); }
 /* A bot error notice above the chat already clears the header. */
 .bot-screen__notice ~ .bot-chat .bot-find-bar { top: 4px; }
+/* The bottom fades under the composer's scrim (app.css .m-thread__composer::before), as in a thread. */
 .bot-screen .m-thread__scroll {
-  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 10px), transparent);
-  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 10px), transparent);
+  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
+  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
 }
 /* Below an error notice the transcript is clear of the header and the status bar. */
 .bot-screen__notice ~ .bot-chat .m-thread__scroll {
   padding-top: 0;
   scroll-padding-top: 0;
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 /* While the find bar floats over its top, the transcript's first message and the match it scrolls to stay below it. */
 .bot-screen .bot-find-bar ~ .m-thread__scroll {

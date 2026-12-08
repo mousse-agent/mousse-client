@@ -154,6 +154,13 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --keyboard-inset: 0px;
+  /* The scrim where the conversation meets a floating bar: the floating title bar at the top and the composer at the
+     bottom use the same one, mirrored. The page colour stays solid to --edge-fade-inset inside the bar's edge, is
+     --edge-fade-mid-alpha strong --edge-fade-mid past it, and gone --edge-fade-reach past it. */
+  --edge-fade-reach: 24px;
+  --edge-fade-inset: 4px;
+  --edge-fade-mid: 8px;
+  --edge-fade-mid-alpha: 80%;
   /* The keyboard's full height the last time it opened (useVisualViewport); until then, a typical phone keyboard's. */
   --keyboard-height: 290px;
   --chat-font-size: 16px;

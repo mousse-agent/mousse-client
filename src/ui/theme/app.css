@@ -161,8 +161,8 @@ h1, h2, h3, p { margin: 0; }
   background: transparent;
 }
 /* The title bar and the bar under it lie over the top of the conversation, which scrolls under them. A scrim from the
-   page colour fades out a little below them, as the composer's fade at the bottom, so the title stays readable over a
-   reply without a hard edge. The transcript starts below them by their height (--m-thread-top, set from the bar). */
+   page colour fades out a little below them (the --edge-fade tokens, mirrored above the composer), so the title stays
+   readable over a reply without a hard edge. The transcript starts below them by their height (--m-thread-top, set from the bar). */
 .m-thread-top {
   position: absolute;
   top: 0;
@@ -175,13 +175,13 @@ h1, h2, h3, p { margin: 0; }
 .m-thread-top::before {
   content: '';
   position: absolute;
-  inset: 0 0 -24px;
+  inset: 0 0 calc(-1 * var(--edge-fade-reach));
   z-index: -1;
   pointer-events: none;
   background: linear-gradient(
     var(--app-window-bg) 0,
-    var(--app-window-bg) calc(100% - 28px),
-    color-mix(in srgb, var(--app-window-bg) 80%, transparent) calc(100% - 16px),
+    var(--app-window-bg) calc(100% - var(--edge-fade-reach) - var(--edge-fade-inset)),
+    color-mix(in srgb, var(--app-window-bg) var(--edge-fade-mid-alpha), transparent) calc(100% - var(--edge-fade-reach) + var(--edge-fade-mid)),
     transparent
   );
 }
@@ -727,7 +727,7 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
 }
 
 /* ---------- Thread ---------- */
-.m-thread { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-thread { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-x: clip; }
 .m-thread__scroll {
   flex: 1;
   min-height: 0;
@@ -735,15 +735,12 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   overscroll-behavior: contain;
   /* Whatever is scrolled to stops below the floating title bar. */
   scroll-padding-top: var(--m-thread-top, 0px);
-  /* polish.css: the transcript fades out only in the last 10px above the composer. */
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
 }
 .m-transcript {
   max-width: 760px;
   margin: 0 auto;
-  /* At the end the last line sits just above the composer, clear of the fade; at the start, below the title bar. */
-  padding: calc(16px + var(--m-thread-top, 0px)) 16px 16px;
+  /* At the end the last line sits just above the composer, clear of its fade; at the start, below the title bar. */
+  padding: calc(16px + var(--m-thread-top, 0px)) 16px var(--edge-fade-reach);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -758,8 +755,29 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* Its own layer, so the fade above it lies under the rails, pills and lists it floats over the conversation. */
+  isolation: isolate;
 }
 html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
+/* The conversation scrolls under the title bar's scrim mirrored: from the composer's top edge (with its background-work
+   rail) up, the page colour fades out over --edge-fade-reach, so text goes under it the same way at both ends. It
+   spans the screen's width (.m-thread clips it) even where the composer is narrower. */
+.m-thread__composer::before {
+  content: '';
+  position: absolute;
+  left: -100vw;
+  right: -100vw;
+  bottom: calc(100% - var(--edge-fade-inset));
+  height: calc(var(--edge-fade-reach) + var(--edge-fade-inset));
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    var(--app-window-bg) 0,
+    color-mix(in srgb, var(--app-window-bg) var(--edge-fade-mid-alpha), transparent) calc(var(--edge-fade-inset) + var(--edge-fade-mid)),
+    transparent
+  );
+}
 
 /* Timeline rows live in timeline.css. */
 
