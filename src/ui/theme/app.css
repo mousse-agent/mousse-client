@@ -582,6 +582,11 @@ h1, h2, h3, p { margin: 0; }
 .m-notice--info { background: color-mix(in srgb, var(--status-running) 12%, transparent); color: var(--text-primary); }
 .m-notice--success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--text-primary); }
 .m-notice > .mousse-icon { flex: none; margin-top: 1px; }
+/* An error that can be put away (DismissibleNotice): its text, then a 48 close button at its end. */
+.m-notice--dismissible { align-items: center; padding-right: 0; cursor: pointer; }
+.m-notice__text { flex: 1; min-width: 0; }
+.m-notice__close { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin: -10px 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; -webkit-tap-highlight-color: transparent; }
+.m-notice__close:active { background: color-mix(in srgb, currentColor 12%, transparent); }
 
 .m-actions-row { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
 .m-actions-row > .m-button { flex: 1 1 140px; }

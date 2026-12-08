@@ -14,6 +14,7 @@ import { QueuedMessages } from '../components/QueuedMessages'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
+import { DismissibleNotice } from '../components/DismissibleNotice'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
@@ -210,8 +211,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         {thread.items.length > 0 && <JumpToLatest live={thread.active} shown={away} onClick={jump} />}
         <ReadAloudBar />
         <SelectionActions source={scroller} />
-        {thread.error && <Notice>{thread.error}</Notice>}
-        {queue.error && <Notice>{queue.error}</Notice>}
+        {thread.error && <DismissibleNotice onDismiss={thread.clearError} needsAction={thread.errorNeedsAction}>{thread.error}</DismissibleNotice>}
+        {queue.error && <DismissibleNotice onDismiss={queue.clearError}>{queue.error}</DismissibleNotice>}
         <BackgroundRail jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} />
       </div>
