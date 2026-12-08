@@ -1,14 +1,16 @@
 /*
- * The home dock: the tab pill and the create button float over the bottom of the list. Both wear the
- * composer's material (app.css .m-composer: raised surface, thin line, top-edge glint, raised shadow);
- * the create button is the accent itself, with --accent-ink (set by applyAppearance) for its icon.
+ * The home dock: one raised bar across the bottom of the list (the composer's material, app.css .m-composer: raised
+ * surface, thin line, top-edge glint, raised shadow), 56 tall, just above the gesture bar. It holds three icon-only tabs
+ * that share the width, each at least 48×48 with a 24 icon (no tab name is shown; the open one is a tinted pill behind
+ * an accent icon) and, at its right end, the create button: a 48 accent circle with --accent-ink (set by
+ * applyAppearance) for its icon. Usage has no create button.
  */
 
 .m-home {
-  --m-dock-size: 52px;
-  /* Below the dock: the home indicator's inset plus a gap, and never less than an Android gesture bar needs,
-     since an edge-to-edge Android WebView can report no bottom inset while the bar is drawn over the page. */
-  --m-dock-lift: max(calc(12px + var(--safe-bottom)), 24px);
+  --m-dock-size: 56px;
+  /* Below the dock: the system gesture bar's inset (the Android app passes the real one in as --safe-bottom, tokens.css)
+     plus a small gap, so the bar sits just above the gesture area and never over it. */
+  --m-dock-lift: max(calc(6px + var(--safe-bottom, 0px)), 8px);
   /* From the bottom of the screen to the top of the dock. */
   --m-dock-space: calc(var(--m-dock-size) + var(--m-dock-lift));
   position: relative;
@@ -20,6 +22,8 @@
 /* The last row can scroll clear of the dock; rows fade as they pass under it, as the transcript does above the composer. */
 .m-home[data-dock] .m-content { padding-bottom: calc(var(--m-dock-space) + 20px); }
 .m-home[data-dock] .m-home__scroll {
+  flex: 1;
+  min-height: 0;
   -webkit-mask-image: linear-gradient(#000 calc(100% - var(--m-dock-space) - 4px), transparent calc(100% - var(--m-dock-lift) - 12px));
   mask-image: linear-gradient(#000 calc(100% - var(--m-dock-space) - 4px), transparent calc(100% - var(--m-dock-lift) - 12px));
 }
@@ -35,8 +39,7 @@ html[data-keyboard='open'] .m-home[data-dock] .m-home__scroll { -webkit-mask-ima
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 0 16px var(--m-dock-lift);
+  padding: 0 14px var(--m-dock-lift);
   pointer-events: none;
   transition: opacity 160ms ease, transform 160ms ease, visibility 0s linear 0s;
 }
@@ -48,13 +51,15 @@ html[data-keyboard='open'] .m-dock {
   transition: opacity 120ms ease, transform 120ms ease, visibility 0s linear 120ms;
 }
 
-/* ---------- Tab pill (threads-sidebar.css .threads-sidebar-tabs, raised like the composer) ---------- */
-.m-sidebar-tabs {
+/* ---------- The bar: one raised pill across the width (composer material) holding the tabs and the create button ---------- */
+.m-dock__bar {
   display: flex;
-  flex-shrink: 0;
-  width: fit-content;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
   height: var(--m-dock-size);
-  gap: 2px;
+  gap: 4px;
   padding: 4px;
   border: 1px solid var(--ui-line-strong);
   border-radius: 999px;
@@ -66,13 +71,20 @@ html[data-keyboard='open'] .m-dock {
   background-clip: padding-box;
   box-shadow: var(--ui-raised-shadow);
 }
+.m-sidebar-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: 2px;
+}
 .m-sidebar-tab {
-  position: relative;
   display: grid;
   place-items: center;
-  flex: none;
-  width: 50px;
+  flex: 1 1 0;
+  min-width: 48px;
   height: 100%;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -80,56 +92,45 @@ html[data-keyboard='open'] .m-dock {
   color: var(--text-secondary);
   font: inherit;
   cursor: pointer;
-  transition: background-color 0.15s, color 0.15s;
+  transition: background-color 150ms cubic-bezier(.2, 0, 0, 1), color 150ms cubic-bezier(.2, 0, 0, 1);
   -webkit-tap-highlight-color: transparent;
 }
-.m-sidebar-tab:active:not(.is-active) { color: var(--text-primary); background-color: var(--ui-hover); }
 .m-sidebar-tab svg { flex-shrink: 0; }
+.m-sidebar-tab:active:not(.is-active) { color: var(--text-primary); background-color: var(--ui-pressed); }
+.m-sidebar-tab:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .m-sidebar-tab.is-active {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  width: auto;
-  padding: 0 16px 0 14px;
-  white-space: nowrap;
-  color: var(--text-primary);
-  font-size: 14.5px;
-  font-weight: 600;
-  background-color: color-mix(in srgb, var(--text-primary) 9%, var(--ui-raised));
-  box-shadow: var(--ui-specular);
+  color: var(--accent-text, var(--accent));
+  background-color: var(--accent-tint, rgba(var(--accent-rgb), 0.16));
 }
-.m-sidebar-tab.is-active svg { color: var(--accent); }
-.m-sidebar-tab.is-active > span { animation: m-dock-label 180ms ease-out; }
-@keyframes m-dock-label { from { opacity: 0; } }
 
-/* ---------- Create button ---------- */
+/* ---------- Create button: an accent circle at the bar's right end, lit on top and haloed in the accent ---------- */
 .m-dock__create {
   display: grid;
   place-items: center;
   flex: none;
-  width: var(--m-dock-size);
-  height: var(--m-dock-size);
+  width: calc(var(--m-dock-size) - 8px);
+  height: calc(var(--m-dock-size) - 8px);
   padding: 0;
-  border: 1px solid color-mix(in srgb, #000 16%, var(--accent));
+  border: 0;
   border-radius: 50%;
   background-color: var(--accent);
+  /* A light on its top edge and a soft accent halo around it, as Send has when it is ready (--accent-glow-strong);
+     no dark shadow under it. */
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 45%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), var(--accent-glow-strong);
   color: var(--accent-ink);
-  box-shadow: var(--ui-specular-accent), var(--ui-raised-shadow);
   transition: transform 120ms ease, filter 120ms ease;
   -webkit-tap-highlight-color: transparent;
 }
 .m-dock__create:active:not(:disabled) { transform: scale(0.94); filter: brightness(1.06); }
-.m-dock__create:disabled { opacity: 0.45; }
+.m-dock__create:disabled { opacity: 0.45; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); }
 .m-dock__create-icon { animation: m-dock-icon 180ms ease-out; }
 @keyframes m-dock-icon { from { opacity: 0; transform: scale(0.7) rotate(-45deg); } }
-
 @media (prefers-reduced-motion: reduce) {
   .m-dock,
   html[data-keyboard='open'] .m-dock { transition: none; transform: none; }
   .m-sidebar-tab,
   .m-dock__create { transition: none; }
-  .m-sidebar-tab.is-active > span,
   .m-dock__create-icon { animation: none; }
   .m-dock__create:active:not(:disabled) { transform: none; }
 }
@@ -138,7 +139,7 @@ html[data-keyboard='open'] .m-dock {
 .m-new-project__recents { display: flex; flex-direction: column; gap: 2px; }
 .m-new-project__recents h3 { margin-bottom: 4px; }
 .m-new-project__recent {
-  min-height: 40px;
+  min-height: 48px;
   padding: 0 10px;
   border: 0;
   border-radius: var(--ui-row-radius);
@@ -153,10 +154,6 @@ html[data-keyboard='open'] .m-dock {
 }
 .m-new-project__recent:active { background-color: var(--ui-pressed); color: var(--text-primary); }
 
-/* A narrow list (the split view on a tablet): the tabs shrink and the open tab's label is read, not shown, so all four
-   tabs and the create button fit. The dock needs about 352 px with a label showing. */
-.m-dock { container-type: inline-size; container-name: m-dock; }
-@container m-dock (max-width: 355px) {
-  .m-sidebar-tab, .m-sidebar-tab.is-active { width: 44px; padding: 0; gap: 0; }
-  .m-sidebar-tab.is-active > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-}
+/* The home screen's top bar: the logo and Settings, no visible title (the open tab is read, not shown) and no line
+   under it at rest. */
+.m-home-screen .m-topbar { border-bottom-color: transparent; }

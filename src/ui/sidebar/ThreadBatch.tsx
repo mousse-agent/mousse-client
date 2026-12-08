@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import { OLDER_ARCHIVE, ThreadBusyError, type ThreadActions } from '../../connection/threadActions'
 import type { ComputerLists, ListThread } from '../../connection/types'
-import { Archive, Check, Pin, PinOff, X } from '../components/icons'
+import { Archive, Check, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
 import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
@@ -56,11 +56,13 @@ interface Outcome {
   busyNote?: string
 }
 
-export function useThreadBatch({ lists, views, computerOf, onResult }: {
+export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }: {
   lists?: ComputerLists
   views: ReadonlyMap<string, ComputerView>
   computerOf(key: string): RowComputer | undefined
   onResult(result: Result): void
+  /** Opens one thread's options sheet: the bar offers it while exactly one thread is picked. */
+  onOptions?(thread: ListThread): void
 }) {
   const { computer } = useConnectionContext()
   const [selection, setSelection] = useState<ReadonlySet<string>>()
@@ -195,26 +197,31 @@ export function useThreadBatch({ lists, views, computerOf, onResult }: {
   const canArchive = archivePlan(targets)
   // Mark read shows when a picked thread's computer offers it.
   const offersMarkRead = targets.some((target) => markSeen.has(target.nodeId))
+  const single = targets.length === 1 ? targets[0] : undefined
 
   const bar = selection ? (
     <div className="m-dock m-select-bar" role="toolbar" aria-label={`${threadCount(targets.length)} selected`}>
       <div className="m-select-bar__panel">
         <button type="button" className="m-select-bar__done" aria-label="Done selecting" onClick={stop}><X size={18} /></button>
-        <span className="m-select-bar__count" aria-live="polite">{targets.length ? `${targets.length} selected` : 'Select threads'}</span>
+        {/* Icons first: the count alone, read as "N threads selected". */}
+        <span className="m-select-bar__count" aria-live="polite" aria-label={`${threadCount(targets.length)} selected`}>{targets.length}</span>
         <button type="button" className="m-select-bar__action" aria-label={`${pinLabel} ${threadCount(pinTargets.targets.length)}`} disabled={!pinTargets.targets.length} onClick={() => void pin()}>
           {pinLabel === 'Pin' ? <Pin size={18} /> : <PinOff size={18} />}
-          <span>{pinLabel}</span>
         </button>
         {offersMarkRead && (
           <button type="button" className="m-select-bar__action" aria-label={`Mark ${threadCount(unread)} read`} disabled={!unread} onClick={() => void markRead()}>
             <Check size={18} />
-            <span>Read</span>
           </button>
         )}
         <button type="button" className="m-select-bar__action" aria-label={`Archive ${threadCount(canArchive.idle.length + canArchive.working.length)}`} disabled={!canArchive.idle.length && !canArchive.working.length} onClick={archiveSelected}>
           <Archive size={18} />
-          <span>Archive</span>
         </button>
+        {/* A held card starts selection rather than opening its options, so the one picked thread's options are here. */}
+        {onOptions && single && (
+          <button type="button" className="m-select-bar__action m-select-bar__more" aria-label={`Options for ${single.thread.title}`} onClick={() => { stop(); onOptions(single.thread) }}>
+            <MoreHorizontal size={20} />
+          </button>
+        )}
       </div>
     </div>
   ) : null

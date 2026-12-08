@@ -153,8 +153,10 @@ describe('archive and mark seen as a desktop takes them from a phone', () => {
     expect(await notFound.menu.support()).toMatchObject({ markSeen: true })
 
     // Any other answer is not a yes.
-    for (const reply of [{ ok: true, result: { seen: true } }, { ok: true, result: {} }, { ok: false, error: { code: 'forbidden' } }, { ok: false }, { seen: false }])
+    for (const reply of [{ ok: true, result: { seen: true } }, { ok: true, result: {} }, { ok: false, error: { code: 'forbidden' } }, { ok: false }, { seen: true }])
       expect(await desktop(() => reply).menu.support()).toMatchObject({ markSeen: false, archiveGuard: true })
+    // An engine link hands over the routed result itself, already unwrapped.
+    expect(await desktop(() => ({ seen: false })).menu.support()).toMatchObject({ markSeen: true })
 
     const notListed = actions((method) => (method === 'net.info' ? { v: 1, remote: [], routed: {} } : {}))
     expect(await notListed.menu.support()).toMatchObject({ markSeen: false })

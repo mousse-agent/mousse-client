@@ -1,0 +1,562 @@
+// The phone's side of an engine connection: calls, subscriptions, blob reads and staged writes to one paired
+// computer, on the labels desktop's `EngineClient` (`src/mms/netEngine/session/client.ts`) uses.
+import { fromUtf8 } from '../bytes'
+import { newId } from '../canonical'
+import { NetError } from '../errors'
+import type { Envelope, StreamHead, StreamRecord, StreamSnapshot, SubscriptionHandlers } from '../session'
+import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
+import { encodeMessage, MessageReader, type EngineMessage } from './frame'
+
+export const ENGINE_FEATURES = ['one-way'] as const
+export const ENGINE_LIMITS = {
+  helloDeadlineMs: 10_000,
+  rpcDeadlineMs: 30_000,
+  cancelDeadlineMs: 5_000,
+  blobDeadlineMs: 60_000,
+  uploadIdleMs: 60_000,
+  snapshotIdleMs: 60_000,
+  blobChunkBytes: 48 * 1024,
+}
+
+/** A bot call rides on the bot label (its own places and credit); every other on the thread one. */
+export function isBotMethod(method: string | undefined): boolean {
+  return method !== undefined && (method.startsWith('bots.') || method === 'bridge.bots.open' || method === 'bridge.bot.open')
+}
+
+const rpcLabel = (method: string | undefined): EngineLabel => (isBotMethod(method) ? 'mousse.botrpc' : 'mousse.rpc')
+
+/** An error as it crosses the engine: `{ code, reason? }`. */
+export function fromEngineError(error: unknown): NetError {
+  const wire = error as { code?: unknown; reason?: unknown; message?: unknown } | undefined
+  const code = typeof wire?.code === 'string' ? wire.code : 'internal'
+  const reason = typeof wire?.reason === 'string' && /^[a-z_]{1,64}$/.test(wire.reason) ? wire.reason : undefined
+  const message = typeof wire?.message === 'string' && wire.message ? wire.message : reason ? `${code} (${reason})` : code
+  return new NetError(code, message, reason ? { reason } : undefined)
+}
+
+function linkLost(reason: string | undefined): NetError {
+  return reason === 'unresponsive'
+    ? new NetError('peer_offline', 'The other computer stopped answering.', { reason })
+    : reason
+      ? new NetError('peer_offline', `peer_offline (stream ended: ${reason})`)
+      : new NetError('peer_offline')
+}
+
+/** Messages over one engine stream. */
+export class Channel {
+  private readonly reader = new MessageReader()
+  private readonly listeners = new Set<(message: EngineMessage) => void>()
+  private readonly endListeners = new Set<(reason?: string) => void>()
+  private ended = false
+  private writable = true
+  constructor(readonly stream: EngineStream) {
+    stream.onData((bytes) => {
+      let messages: EngineMessage[]
+      try {
+        messages = this.reader.push(bytes)
+      } catch {
+        this.reset('bad_message')
+        return
+      }
+      for (const message of messages) for (const listener of [...this.listeners]) listener(message)
+    })
+    stream.onEnd((reason) => {
+      if (reason !== undefined) this.writable = false
+      if (this.ended) return
+      this.ended = true
+      for (const listener of [...this.endListeners]) listener(reason)
+    })
+  }
+  send(header: EngineMessage['header'], parts: readonly Uint8Array[] = []): void {
+    if (!this.writable) throw new NetError('peer_offline')
+    this.stream.write(encodeMessage(header, parts))
+  }
+  async drained(): Promise<void> {
+    await this.stream.ready?.()
+  }
+  onMessage(listener: (message: EngineMessage) => void): void {
+    this.listeners.add(listener)
+  }
+  onEnd(listener: (reason?: string) => void): void {
+    this.endListeners.add(listener)
+  }
+  end(): void {
+    if (!this.writable) return
+    this.writable = false
+    this.stream.end()
+  }
+  reset(reason?: string): void {
+    this.writable = false
+    this.stream.reset(reason)
+  }
+  isOpen(): boolean {
+    return this.writable && !this.ended
+  }
+}
+
+export interface EngineRpcOptions {
+  id?: string
+  idem?: string
+  deadlineMs?: number
+  signal?: AbortSignal
+  onProgress?: (data: unknown) => void
+}
+
+export interface EngineSubscribeOptions {
+  /** A bot stream (the bots feed, a bot's chat) rides on `mousse.botsub`. */
+  lane?: 'bot'
+  /** The stream's epoch, as its open reply gave it. A read starts there; without it, at the first epoch (1). */
+  epoch?: number
+}
+
+export interface StagedBytes {
+  byteLength: number
+  chunks(): AsyncIterable<Uint8Array>
+}
+
+interface ExchangeOptions {
+  deadlineMs: number
+  signal?: AbortSignal
+  onProgress?: (data: unknown) => void
+  onMessage?: (message: EngineMessage) => void
+  until?: string
+  keepOpen?: boolean
+  priority?: PipePriority
+  idle?: boolean
+  after?: (channel: Channel) => void | Promise<void>
+}
+
+/** Parses an engine record: the pinned channel is the proof, so no signature check here. */
+function recordsOf(stream: string, message: EngineMessage): StreamRecord[] {
+  const rows = message.header.records
+  if (!Array.isArray(rows) || message.parts.length !== rows.length * 2) throw new NetError('bad_request')
+  return rows.map((row: { epoch: number; seq: number; recvTs: number }, index) => {
+    const bytes = message.parts[index * 2]!
+    let envelope: Envelope
+    try {
+      envelope = JSON.parse(fromUtf8(bytes)) as Envelope
+    } catch {
+      throw new NetError('bad_request', 'Unreadable stream envelope.')
+    }
+    if (!envelope || envelope.stream !== stream) throw new NetError('bad_request', 'Envelope does not belong to this stream.')
+    return { epoch: Number(row.epoch), seq: Number(row.seq), recvTs: Number(row.recvTs), bytes, envelope }
+  })
+}
+
+export class EngineClient {
+  private readonly closedListeners = new Set<(error?: Error) => void>()
+  private readonly running = new Set<(reason: string) => void>()
+  private readonly subscriptions = new Set<LiveSubscription>()
+  private closed = false
+  private closeError?: Error
+
+  constructor(readonly connection: EngineConnection) {
+    connection.onClose((reason) => {
+      for (const fail of [...this.running]) fail(reason)
+      this.markClosed(linkLost(reason))
+    })
+  }
+
+  get peer(): string {
+    return this.connection.peer
+  }
+
+  state(): 'open' | 'closed' {
+    return !this.closed && this.connection.isOpen() ? 'open' : 'closed'
+  }
+
+  get closeReason(): Error | undefined {
+    return this.closeError
+  }
+
+  onClosed(listener: (error?: Error) => void): () => void {
+    this.closedListeners.add(listener)
+    return () => this.closedListeners.delete(listener)
+  }
+
+  close(reason = 'closed'): void {
+    for (const subscription of [...this.subscriptions]) subscription.close()
+    this.connection.close(reason)
+    this.markClosed(new NetError('cancelled', 'Session closed.'))
+  }
+
+  async hello(name: string, deadlineMs = ENGINE_LIMITS.helloDeadlineMs): Promise<{ name: string; features: string[]; role?: string }> {
+    const reply = await this.exchange(
+      'mousse.hello',
+      { t: 'hello', proto: 1, name, deviceKind: 'phone', features: [...ENGINE_FEATURES] },
+      [],
+      { deadlineMs, until: 'hello', keepOpen: true },
+    )
+    const features = Array.isArray(reply.header.features)
+      ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
+      : []
+    const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
+    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+  }
+
+  rpc(method: string, params: unknown, options: EngineRpcOptions = {}): Promise<unknown> {
+    const deadlineMs = options.deadlineMs ?? ENGINE_LIMITS.rpcDeadlineMs
+    return this.exchange(
+      rpcLabel(method),
+      {
+        t: 'call',
+        id: options.id ?? newId('rpc'),
+        ...(options.idem === undefined ? {} : { idem: options.idem }),
+        method,
+        params: params ?? null,
+        deadline: deadlineMs,
+      },
+      [],
+      { ...options, deadlineMs },
+    ).then((reply) => reply.header.result)
+  }
+
+  /** The result of an earlier call by its id; `method` puts a bot call's ask on the bot label. */
+  rpcResult(id: string, options: { deadlineMs?: number; signal?: AbortSignal; method?: string } = {}): Promise<unknown> {
+    const deadlineMs = options.deadlineMs ?? ENGINE_LIMITS.rpcDeadlineMs
+    return this.exchange(rpcLabel(options.method), { t: 'result.get', id, deadline: deadlineMs }, [], {
+      deadlineMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+    }).then((reply) => reply.header.result)
+  }
+
+  async rpcCancel(id: string, method?: string): Promise<void> {
+    const deadlineMs = ENGINE_LIMITS.cancelDeadlineMs
+    await this.exchange(rpcLabel(method), { t: 'cancel', id, deadline: deadlineMs }, [], { deadlineMs })
+  }
+
+  async getBlob(stream: string, blob: string, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
+    const chunks: Uint8Array[] = []
+    let size = -1
+    await this.exchange('mousse.blob', { t: 'get', stream, blob }, [], {
+      deadlineMs: ENGINE_LIMITS.blobDeadlineMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+      priority: PIPE_PRIORITY.BULK,
+      until: 'done',
+      onMessage: (message) => {
+        if (message.header.t === 'blob') size = Number(message.header.bytes)
+        else if (message.header.t === 'bytes' && message.parts[0]) chunks.push(message.parts[0])
+      },
+    })
+    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+    if (total !== size) throw new NetError('bad_request')
+    const out = new Uint8Array(total)
+    let at = 0
+    for (const chunk of chunks) {
+      out.set(chunk, at)
+      at += chunk.byteLength
+    }
+    return out
+  }
+
+  /**
+   * Sends the bytes of a staged value (`routed.send.open` / `routed.stage.open`) from `offset` on the bulk lane.
+   * Answers how much the other computer holds at the end.
+   */
+  async putStaged(
+    stage: string,
+    offset: number,
+    bytes: Uint8Array | StagedBytes,
+    options: { signal?: AbortSignal; onHeld?: (received: number) => void } = {},
+  ): Promise<number> {
+    const reply = await this.exchange('mousse.put', { t: 'stage.put', stage, offset, bytes: bytes.byteLength }, [], {
+      deadlineMs: ENGINE_LIMITS.uploadIdleMs,
+      idle: true,
+      priority: PIPE_PRIORITY.BULK,
+      ...(options.signal ? { signal: options.signal } : {}),
+      until: 'stored',
+      onMessage: (message) => {
+        if (message.header.t === 'held') options.onHeld?.(Number(message.header.received))
+      },
+      after: async (channel) => {
+        const chunk = ENGINE_LIMITS.blobChunkBytes
+        let sent = 0
+        for await (const read of ArrayBuffer.isView(bytes) ? [bytes] : bytes.chunks()) {
+          if (!channel.isOpen()) return
+          for (let at = 0; at < read.byteLength; at += chunk) {
+            const part = read.subarray(at, at + chunk)
+            sent += part.byteLength
+            if (sent > bytes.byteLength) throw new NetError('bad_request')
+            channel.send({ t: 'bytes' }, [part])
+            await channel.drained()
+            if (!channel.isOpen()) return
+          }
+        }
+        if (!channel.isOpen()) return
+        if (sent !== bytes.byteLength) throw new NetError('bad_request')
+        channel.send({ t: 'commit' })
+      },
+    })
+    const received = Number(reply.header.received)
+    if (!Number.isSafeInteger(received)) throw new NetError('bad_request')
+    return received
+  }
+
+  /** Follows `stream` after `after`; returns the unsubscribe. */
+  subscribe(stream: string, after: StreamHead, handlers: SubscriptionHandlers, options: EngineSubscribeOptions = {}): () => void {
+    if (this.state() !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    const subscription = new LiveSubscription(this, stream, after, handlers, options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub', () =>
+      this.subscriptions.delete(subscription),
+    )
+    this.subscriptions.add(subscription)
+    subscription.start()
+    return () => subscription.close()
+  }
+
+  /**
+   * Reads a stream's whole current state on a sub stream. A computer accepts only `subscribe` first there, so this
+   * subscribes from the start: the replay up to `caughtUp` is the state. When the computer no longer keeps the full
+   * history it answers `snapshotRequired`, and `snapshot.get` on the same stream reads its snapshot instead.
+   */
+  snapshot(stream: string, options: EngineSubscribeOptions = {}): Promise<StreamSnapshot> {
+    let target: StreamHead | undefined
+    let records: StreamRecord[] = []
+    let mode: 'replay' | 'snapshot' = 'replay'
+    let channel: Channel | undefined
+    const head = (value: unknown): StreamHead => {
+      const h = value as StreamHead | undefined
+      if (!h || typeof h.epoch !== 'number' || typeof h.seq !== 'number') throw new NetError('bad_request')
+      return { epoch: h.epoch, seq: h.seq }
+    }
+    const finish = (): never => {
+      try {
+        channel?.send({ t: 'unsubscribe' })
+      } catch {
+        /* The stream ends next anyway. */
+      }
+      throw new SnapshotDone()
+    }
+    return this.exchange(
+      options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub',
+      // Epochs start at 1 and a computer refuses 0. A stream on a later epoch answers `snapshotRequired`.
+      { t: 'subscribe', stream, after: { epoch: Number.isSafeInteger(options.epoch) && options.epoch! >= 1 ? options.epoch! : 1, seq: 0 } },
+      [],
+      {
+        deadlineMs: ENGINE_LIMITS.snapshotIdleMs,
+        idle: true,
+        until: 'snapshot.done',
+        after: (opened) => {
+          channel = opened
+        },
+        onMessage: (message) => {
+          const h = message.header
+          switch (h.t) {
+            case 'subscribed':
+              if (mode !== 'replay') return
+              target = head(h.head)
+              if (target.seq === 0) finish()
+              return
+            case 'records':
+              if (mode === 'replay') records.push(...recordsOf(stream, message))
+              return
+            case 'caughtUp':
+              if (mode === 'replay' && target) finish()
+              return
+            case 'snapshotRequired':
+              mode = 'snapshot'
+              target = undefined
+              records = []
+              channel?.send({ t: 'snapshot.get', stream })
+              return
+            case 'snapshot': {
+              const at = head(h.target)
+              if (target && (target.epoch !== at.epoch || target.seq !== at.seq))
+                throw new NetError('bad_request', 'Snapshot target changed mid-transfer.')
+              target = at
+              records.push(...recordsOf(stream, message))
+              if (h.done === true) finish()
+              return
+            }
+            default:
+              return
+          }
+        },
+      },
+    ).then(() => {
+      if (!target) throw new NetError('bad_request', 'A snapshot without a target.')
+      return { target, records }
+    })
+  }
+
+  /** @internal */
+  open(label: EngineLabel, priority?: PipePriority): Channel {
+    return new Channel(this.connection.open(label, priority === undefined ? {} : { priority }))
+  }
+
+  private markClosed(error: Error): void {
+    if (this.closed) return
+    this.closed = true
+    this.closeError = error
+    for (const listener of [...this.closedListeners]) {
+      try {
+        listener(error)
+      } catch {
+        /* Independent listeners. */
+      }
+    }
+  }
+
+  /** Opens a stream, sends one request and waits for its answer (`result`, or the message named in `until`). */
+  private exchange(label: EngineLabel, header: EngineMessage['header'], parts: Uint8Array[], options: ExchangeOptions): Promise<EngineMessage> {
+    if (this.state() !== 'open') return Promise.reject(this.closeError ?? new NetError('peer_offline'))
+    if (options.signal?.aborted) return Promise.reject(new NetError('cancelled'))
+    return new Promise<EngineMessage>((resolve, reject) => {
+      let channel: Channel | undefined
+      let settled = false
+      const lost = (reason: string): void => finish(linkLost(reason))
+      this.running.add(lost)
+      const finish = (error: Error | undefined, message?: EngineMessage): void => {
+        if (settled) return
+        settled = true
+        this.running.delete(lost)
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', abort)
+        if (error) {
+          if (channel?.isOpen()) channel.reset(error instanceof NetError ? error.code : 'internal')
+          reject(error)
+        } else {
+          if (!options.keepOpen) channel?.end()
+          resolve(message!)
+        }
+      }
+      const abort = (): void => finish(new NetError('cancelled'))
+      const expire = (): void => finish(new NetError('deadline_exceeded'))
+      let timer = setTimeout(expire, options.deadlineMs)
+      options.signal?.addEventListener('abort', abort, { once: true })
+      try {
+        channel = this.open(label, options.priority)
+      } catch (error) {
+        return finish(error instanceof Error ? error : new NetError('internal'))
+      }
+      const opened = channel
+      opened.onEnd((reason) => finish(reason === 'refused' || reason === 'refused_stream' ? new NetError('rate_limited') : linkLost(reason)))
+      opened.onMessage((message) => {
+        if (settled) return
+        if (options.idle) {
+          clearTimeout(timer)
+          timer = setTimeout(expire, options.deadlineMs)
+        }
+        const t = message.header.t
+        if (t === 'error') return finish(fromEngineError(message.header.error))
+        // A sub stream that the computer ends with an error (a refused read) says why before it closes.
+        if (t === 'end' && message.header.error) return finish(fromEngineError(message.header.error))
+        if (t === 'progress') {
+          try {
+            options.onProgress?.(message.header.data)
+          } catch {
+            /* A progress listener does not end the call. */
+          }
+          return
+        }
+        if (t === (options.until ?? 'result')) return finish(undefined, message)
+        try {
+          options.onMessage?.(message)
+        } catch (error) {
+          if (error instanceof SnapshotDone) return finish(undefined, message)
+          finish(error instanceof Error ? error : new NetError('internal'))
+        }
+      })
+      try {
+        opened.send(header, parts)
+      } catch (error) {
+        return finish(error instanceof Error ? error : new NetError('internal'))
+      }
+      void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
+        if (opened.isOpen()) finish(error instanceof Error ? error : new NetError('internal'))
+      })
+    })
+  }
+}
+
+/** Ends a snapshot read at its last chunk without an extra message. */
+class SnapshotDone extends Error {}
+
+class LiveSubscription {
+  private channel?: Channel
+  private stopped = false
+  private readonly offClosed: () => void
+  constructor(
+    private readonly client: EngineClient,
+    readonly stream: string,
+    private after: StreamHead,
+    private readonly handlers: SubscriptionHandlers,
+    private readonly label: EngineLabel,
+    private readonly gone: () => void,
+  ) {
+    this.offClosed = client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
+  }
+
+  start(): void {
+    const channel = this.client.open(this.label)
+    this.channel = channel
+    channel.onEnd((reason) => {
+      if (this.channel !== channel) return
+      this.fail(
+        reason === undefined
+          ? new NetError('cancelled')
+          : reason === 'refused' || reason === 'refused_stream'
+            ? new NetError('rate_limited')
+            : linkLost(reason),
+      )
+    })
+    channel.onMessage((message) => this.handle(message))
+    channel.send({ t: 'subscribe', stream: this.stream, after: this.after })
+  }
+
+  close(): void {
+    if (this.stopped) return
+    this.stopped = true
+    this.offClosed()
+    this.gone()
+    const channel = this.channel
+    if (!channel?.isOpen()) return
+    try {
+      channel.send({ t: 'unsubscribe' })
+      channel.end()
+    } catch {
+      channel.reset('cancelled')
+    }
+  }
+
+  private fail(error: Error): void {
+    if (this.stopped) return
+    this.stopped = true
+    this.offClosed()
+    this.gone()
+    if (this.channel?.isOpen()) this.channel.reset(error instanceof NetError ? error.code : 'internal')
+    this.handlers.ended?.(error)
+  }
+
+  private handle(message: EngineMessage): void {
+    if (this.stopped) return
+    const h = message.header
+    try {
+      switch (h.t) {
+        case 'subscribed':
+          return this.handlers.subscribed?.(h.head as StreamHead)
+        case 'records': {
+          const records = recordsOf(this.stream, message)
+          const last = records.at(-1)
+          if (last) this.after = { epoch: last.epoch, seq: last.seq }
+          return this.handlers.records(records, h.replay === true)
+        }
+        case 'caughtUp':
+          return this.handlers.caughtUp?.()
+        case 'snapshotRequired': {
+          const handler = this.handlers.snapshotRequired
+          this.close()
+          return handler?.(typeof h.reason === 'string' ? h.reason : 'snapshot_required', h.head as StreamHead)
+        }
+        case 'delta':
+          return this.handlers.delta?.(h.data)
+        case 'end':
+        case 'error':
+          return this.fail(fromEngineError(h.error))
+        default:
+          throw new NetError('bad_request', `Unexpected ${h.t} on a subscription.`)
+      }
+    } catch (error) {
+      this.fail(error instanceof Error ? error : new NetError('internal'))
+    }
+  }
+}

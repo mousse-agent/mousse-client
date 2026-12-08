@@ -52,7 +52,7 @@ export function NewProjectSheet({ open, computerName, openProject, projectPaths,
       onClose={onClose}
       dismissible={!busy}
       footer={
-        <Button disabled={!ready} onClick={() => void submit()}>
+        <Button variant="primary" disabled={!ready} onClick={() => void submit()}>
           {busy ? <><Spinner size={14} /> Opening…</> : 'Open folder'}
         </Button>
       }

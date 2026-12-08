@@ -52,6 +52,11 @@ function records(remote: ReturnType<typeof fakeComputer>, stream: string, value:
 }
 
 describe('lists from the desktop', () => {
+  it('keeps Waiting and Paused where a computer reports them', () => {
+    const lists = parseLists(desktopLists({ status: { t1: { state: 'waiting', since: at }, ct: { state: 'paused' } } }), 5)!
+    expect(lists.status).toEqual({ t1: { state: 'waiting', since: Date.parse(at) }, ct: { state: 'paused' } })
+  })
+
   it('reads the desktop lists and drops what it does not understand', () => {
     const lists = parseLists(desktopLists(), 5)!
     expect(lists.receivedAt).toBe(5)
@@ -61,6 +66,35 @@ describe('lists from the desktop', () => {
     expect(lists.chats).toEqual([{ id: 'c1', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: Date.parse(at), preview: 'Hi' }])
     expect(parseLists({ ...desktopLists(), version: 2 })).toBeUndefined()
     expect(parseLists({ kind: 'thread' })).toBeUndefined()
+  })
+
+  it('reads where a thread sits in its family', () => {
+    const base = desktopLists()
+    const row = (base.threads as Array<Record<string, unknown>>)[0]
+    const lists = parseLists({
+      ...base,
+      threads: [
+        { ...row, id: 's1', lineage: { relationship: 'subagent', parentThreadId: 't1', rootThreadId: 't1' } },
+        { ...row, id: 's2', lineage: { relationship: 'side', parentThreadId: 't1' } },
+        { ...row, id: 's3', lineage: { relationship: 'fork', parentThreadId: 't1' } },
+      ],
+    }, 5)!
+    expect(lists.threads.map((thread) => [thread.parentId, thread.sideChat])).toEqual([['t1', undefined], [undefined, true], [undefined, undefined]])
+  })
+
+  it("reads a thread's pull request count and its model's provider", () => {
+    const base = desktopLists()
+    const row = (base.threads as Array<Record<string, unknown>>)[0]
+    const pr = (number: number) => ({ number, url: `https://github.com/o/r/pull/${number}`, nameWithOwner: 'o/r' })
+    const lists = parseLists({
+      ...base,
+      threads: [
+        { ...row, id: 'a', pullRequests: [pr(1), pr(2)], pullRequest: { url: pr(3).url }, modelOverride: { instanceId: 'claude', name: 'Opus' } },
+        { ...row, id: 'b', pullRequests: [pr(1)], pullRequest: { url: pr(1).url }, modelOverride: { llmProvider: 'codex' } },
+        { ...row, id: 'c' },
+      ],
+    }, 5)!
+    expect(lists.threads.map((thread) => [thread.prCount, thread.provider])).toEqual([[3, 'claude'], [1, 'codex'], [undefined, undefined]])
   })
 
   it('follows the live lists stream: snapshot, live replacements, and a full read when asked', async () => {

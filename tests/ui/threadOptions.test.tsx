@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ComputerLists } from '../../src/connection/types'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
-import { LONG_PRESS_MS } from '../../src/ui/hooks/useLongPress'
+import { LONG_PRESS_MS, SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
 import { installMatchMedia, renderApp } from './helpers'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
@@ -60,7 +60,21 @@ async function hold(element: HTMLElement) {
   fireEvent.click(document.querySelector('.m-sheet') ?? element)
 }
 
+/**
+ * Opens a row's options as a finger does: a project-view row by holding it; a Threads-tab card by holding it, which
+ * picks it, then the selection bar's options for the one picked thread.
+ */
+async function options(element: HTMLElement) {
+  await hold(element)
+  if (!element.classList.contains('m-sb-card')) return
+  const title = element.querySelector('.m-sb-card__title')?.textContent ?? ''
+  fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: `Options for ${title}` }))
+  // As long as a hold's sheet has been open by the time the finger lifts: the computer's offers have arrived.
+  await wait(60)
+}
+
 const sheet = () => screen.queryByRole('dialog')
+const bar = () => screen.queryByRole('toolbar')
 const option = (name: string | RegExp) => within(screen.getByRole('dialog')).getByRole('menuitem', { name })
 
 async function studio(connection: FakeMousseConnection): Promise<FakeSession> {
@@ -69,42 +83,83 @@ async function studio(connection: FakeMousseConnection): Promise<FakeSession> {
 }
 
 describe('pressing and holding a thread', () => {
-  it('opens its options, titled with its name, and the lift does not open the thread', async () => {
+  it('starts selection with the held thread picked, and the lift does not open it or show the options', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
+    // No Select button: holding a card is how selection starts.
+    expect(screen.queryByRole('button', { name: 'Select threads' })).toBeNull()
     await hold(card('Landing page copy'))
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
-    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'Regenerate title', 'SelectPick more threads to change together', 'Rename', 'Delete after'])
-    // Still on the list: the thread did not open under the sheet.
+    expect(screen.getByRole('toolbar', { name: '1 thread selected' })).toBeInTheDocument()
+    expect(card('Landing page copy')).toHaveAttribute('aria-pressed', 'true')
+    expect(sheet()).toBeNull()
+    // Still on the list: the thread did not open.
     expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Threads' })).toBeInTheDocument()
+    // Taps now pick and drop threads.
+    fireEvent.click(card('Relay reconnect backoff'))
+    expect(screen.getByRole('toolbar', { name: '2 threads selected' })).toBeInTheDocument()
+    fireEvent.click(card('Landing page copy'))
+    expect(card('Landing page copy')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('toolbar', { name: '1 thread selected' })).toBeInTheDocument()
   })
 
-  it('does not open when the finger moves (a scroll), lifts early, or the browser takes the touch', async () => {
+  it('takes after the selection hold time, sooner than the options hold', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
     const row = card('Landing page copy')
-    // The finger drifts past the slop before the time is up, and is still down when it would have opened.
+    fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 100 })
+    await wait(SELECT_PRESS_MS - 100)
+    expect(bar()).toBeNull()
+    await wait(160)
+    expect(bar()).not.toBeNull()
+    fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
+    fireEvent.click(row)
+    expect(SELECT_PRESS_MS).toBeLessThan(LONG_PRESS_MS)
+  })
+
+  it('offers the one picked thread’s options on the selection bar, which ends selection', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    await hold(card('Landing page copy'))
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Options for Landing page copy' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
+    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'Regenerate title', 'SelectPick more threads to change together', 'Rename', 'Delete after'])
+    expect(bar()).toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(sheet()).toBeNull())
+
+    // With two picked, the bar has no options: they are for one thread.
+    await hold(card('Landing page copy'))
+    fireEvent.click(card('Relay reconnect backoff'))
+    expect(within(screen.getByRole('toolbar')).queryByRole('button', { name: /^Options for / })).toBeNull()
+  })
+
+  it('does not take when the finger moves (a scroll), lifts early, or the browser takes the touch', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const row = card('Landing page copy')
+    // The finger drifts past the slop before the time is up, and is still down when it would have taken.
     fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 100 })
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 124 })
     await wait(LONG_PRESS_MS + 60)
+    expect(bar()).toBeNull()
     expect(sheet()).toBeNull()
     fireEvent.pointerUp(row)
 
     fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 10, clientY: 10 })
     fireEvent.pointerCancel(row)
     await wait(LONG_PRESS_MS + 60)
-    expect(sheet()).toBeNull()
+    expect(bar()).toBeNull()
 
     fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 10, clientY: 10 })
-    await wait(LONG_PRESS_MS / 2)
+    await wait(SELECT_PRESS_MS / 2)
     fireEvent.pointerUp(row)
     await wait(LONG_PRESS_MS)
+    expect(bar()).toBeNull()
     expect(sheet()).toBeNull()
   })
 
-  it('opens from the keyboard and from the system long press, never showing the system menu', async () => {
+  it('opens the options from the keyboard and a right-click; the system long press selects; never the system menu', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
     fireEvent.keyDown(card('Landing page copy'), { key: 'F10', shiftKey: true })
@@ -112,10 +167,19 @@ describe('pressing and holding a thread', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(sheet()).toBeNull())
 
-    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    const rightClick = new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'mouse' })
+    act(() => { card('Landing page copy').dispatchEvent(rightClick) })
+    expect(rightClick.defaultPrevented).toBe(true)
+    expect(within(await screen.findByRole('dialog')).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(sheet()).toBeNull())
+
+    // Android's own long press arrives as a context menu event from a finger.
+    const menu = new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'touch' })
     act(() => { card('Relay reconnect backoff').dispatchEvent(menu) })
     expect(menu.defaultPrevented).toBe(true)
-    expect(within(await screen.findByRole('dialog')).getByRole('heading', { name: 'Relay reconnect backoff' })).toBeInTheDocument()
+    expect(sheet()).toBeNull()
+    expect(card('Relay reconnect backoff')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('is reachable by screen readers through a hidden Options button after the row', async () => {
@@ -130,7 +194,7 @@ describe('pressing and holding a thread', () => {
   it('works the same on a thread under a project and in Recent chats', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
-    fireEvent.click(screen.getByRole('tab', { name: 'Projects' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     fireEvent.click(screen.getByRole('button', { name: /^website/ }))
     await hold(screen.getByText('Landing page copy').closest('button')!)
     expect(within(await screen.findByRole('dialog')).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
@@ -148,13 +212,13 @@ describe('each option', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Pin'))
     expect(sheet()).toBeNull()
     await waitFor(() => expect(within(card('Landing page copy')).getByLabelText('Pinned')).toBeInTheDocument())
     expect(session.threadMenu.calls).toEqual([{ method: 'threads.pin', threadId: 't-landing', value: true }])
 
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Unpin'))
     await waitFor(() => expect(within(card('Landing page copy')).queryByLabelText('Pinned')).not.toBeInTheDocument())
     expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.pin', threadId: 't-landing', value: false })
@@ -164,7 +228,7 @@ describe('each option', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Archive'))
     expect(await screen.findByText('Archived “Landing page copy”.')).toBeInTheDocument()
     expect(within(document.querySelector('.m-sb-feed')!).queryByText('Landing page copy')).toBeNull()
@@ -176,7 +240,7 @@ describe('each option', () => {
 
     // An archived thread offers Unarchive, no Pin or Delete after, and Delete only on its computer.
     fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
-    await hold(card('Swap lucide for Hugeicons'))
+    await options(card('Swap lucide for Hugeicons'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getAllByRole('menuitem').map((item) => item.querySelector('.m-option__title')?.textContent)).toEqual(['Unarchive', 'Regenerate title', 'Select', 'Rename', 'Delete…'])
     expect(option(/Delete…/)).toBeDisabled()
@@ -189,7 +253,7 @@ describe('each option', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Rename'))
     const input = screen.getByLabelText('Name')
     expect(input).toHaveValue('Landing page copy')
@@ -205,7 +269,7 @@ describe('each option', () => {
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
     session.threadMenu.failNext = 'The computer couldn’t confirm this. Check the thread list, then try again.'
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Rename'))
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Other' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -215,7 +279,7 @@ describe('each option', () => {
     await waitFor(() => expect(sheet()).toBeNull())
 
     session.threadMenu.failNext = 'This thread is gone from the computer.'
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Archive'))
     expect(await screen.findByText('This thread is gone from the computer.')).toBeInTheDocument()
     expect(within(document.querySelector('.m-sb-feed')!).getByText('Landing page copy')).toBeInTheDocument()
@@ -225,7 +289,7 @@ describe('each option', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Regenerate title'))
     expect(option('Writing a new title…')).toHaveAttribute('aria-busy', 'true')
     await waitFor(() => expect(sheet()).toBeNull(), { timeout: 3000 })
@@ -237,7 +301,7 @@ describe('each option', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     fireEvent.click(option('Delete after'))
     expect(within(screen.getByRole('dialog')).queryByRole('menuitem', { name: 'Keep it' })).toBeNull()
     const before = Date.now()
@@ -249,7 +313,7 @@ describe('each option', () => {
     expect(at - before).toBeGreaterThanOrEqual(7 * 86_400_000 - 1000)
     expect(at - before).toBeLessThan(7 * 86_400_000 + 5000)
 
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     expect(option(/Delete after/)).toHaveTextContent('Deletes in 7 days')
     fireEvent.click(option(/Delete after/))
     fireEvent.click(option('Keep it'))
@@ -261,7 +325,7 @@ describe('each option', () => {
     const connection = renderFake()
     connection.setThreadMenuSupport('node-studio', { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: true })
     await screen.findByText('Landing page copy')
-    await hold(card('Landing page copy'))
+    await options(card('Landing page copy'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'SelectPick more threads to change together', 'Rename'])
   })
@@ -286,7 +350,7 @@ describe('threads of several computers', () => {
     saveLaptopLists()
     renderApp({ signedIn: true })
     await screen.findByText('Hotel wifi notes')
-    await hold(card('Hotel wifi notes'))
+    await options(card('Hotel wifi notes'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('On Travel laptop')).toBeInTheDocument()
     expect(within(dialog).getByText('Travel laptop is offline. Change this thread when it is back.')).toBeInTheDocument()
@@ -302,7 +366,7 @@ describe('threads of several computers', () => {
     await waitFor(() => expect([...document.querySelectorAll('.m-sb-card')].filter((element) => element.textContent?.includes('Landing page copy'))).toHaveLength(2), { timeout: 40_000 })
     const laptop = connection.sessions.get('node-laptop')!
     const studioSession = connection.sessions.get('node-studio')!
-    await hold(card('Landing page copy', 'Travel laptop'))
+    await options(card('Landing page copy', 'Travel laptop'))
     expect(within(await screen.findByRole('dialog')).getByText('On Travel laptop')).toBeInTheDocument()
     fireEvent.click(option('Pin'))
     await waitFor(() => expect(within(card('Landing page copy', 'Travel laptop')).getByLabelText('Pinned')).toBeInTheDocument())

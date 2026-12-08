@@ -11,7 +11,7 @@ describe('sign in', () => {
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'hunter22' } })
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByRole('heading', { name: 'Threads' })).toBeInTheDocument()
-    expect(await screen.findByText('Phone app redesign')).toBeInTheDocument()
+    expect(await screen.findByText('Landing page copy')).toBeInTheDocument()
   })
 
   it('shows the error when the password is rejected', async () => {

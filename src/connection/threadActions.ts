@@ -6,6 +6,7 @@
 // grant (OwnerRoutes.methodFor), which a phone does not get by default: the phone offers it only once a harmless
 // call shows the computer lets it through. Its answer is `{ ok: true, result }` or `{ ok: false, error }`.
 // Deleting is not here: only the computer that runs a thread deletes it.
+import { isRoutedEnvelope } from './terminals'
 
 /** Which of the menu's actions a computer offers phones, from its `net.info`. Rename, pin and archive are always there. */
 export interface ThreadActionSupport {
@@ -150,11 +151,13 @@ export class SessionThreadActions implements ThreadActions {
     try {
       const value = await this.rpc('routed.threads.markSeen', { threadId: MARK_SEEN_PROBE })
       if (!isObject(value)) return false
-      // Let through: the unknown thread is not found, or was not there to clear. Anything else is not a yes.
+      // Let through: the unknown thread is not found, or was not there to clear. Anything else is not a yes. An engine
+      // link hands over the result itself, and throws the refusal.
+      if (!isRoutedEnvelope(value)) return value.seen === false
       if (value.ok === true) return isObject(value.result) && value.result.seen === false
       return value.ok === false && isObject(value.error) && value.error.code === 'thread_not_found'
-    } catch {
-      return false
+    } catch (error) {
+      return isObject(error) && (error as { code?: unknown }).code === 'thread_not_found'
     }
   }
 
@@ -176,6 +179,8 @@ export class SessionThreadActions implements ThreadActions {
     } catch (error) {
       throw plainThreadError(error)
     }
+    // An engine link (RoutedSessionLink) hands over the result itself, already unwrapped, and throws a refusal.
+    if (isObject(value) && !isRoutedEnvelope(value)) return value
     if (!isObject(value) || typeof value.ok !== 'boolean') throw new Error('The computer sent an answer this phone doesn’t read.')
     if (value.ok) return value.result
     const error = isObject(value.error) ? value.error : {}

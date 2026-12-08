@@ -26,6 +26,8 @@ export interface DesktopMessage {
   incomplete?: boolean
   error?: unknown
   images?: unknown
+  /** Files the reply hands the person (`files_attach`). */
+  handedFiles?: unknown
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
@@ -33,6 +35,16 @@ export interface DesktopMessage {
   presentationParts?: unknown
   /** On the line a Stop, a restart or a crash wrote as it cut a turn off: why it ended. */
   turnEnd?: unknown
+  /** On a user message sent into a reply already running (Steer). */
+  steered?: unknown
+  /** Mousse's notices carried with the message (src/connection/mousseNotices.ts), and who sent it when an agent did. */
+  subagentNotice?: unknown
+  settleNotice?: unknown
+  backgroundNotice?: unknown
+  origin?: unknown
+  /** On Mousse's line of secrets the person shared (`/secform`), and of an owner's answer a bot relayed: those show. */
+  secretShare?: unknown
+  ownerRelay?: unknown
   toolCall?: { title?: string; summary?: string; toolName?: string; status?: string; details?: unknown; response?: unknown; input?: unknown }
 }
 
@@ -374,6 +386,16 @@ export class ThreadProjection {
       case 'thread.messages': {
         const messages = messagesOf(data.messages)
         if (!messages) return false
+        // The rows a turn added or changed (`partial`): each goes where it belongs, by its id or its time. They are
+        // not the transcript, and may include an older row the phone does not hold (a steer the turn touched).
+        if (data.partial === true) {
+          let changed = false
+          for (const message of messages) {
+            this.overlaid.delete(message.id)
+            changed = this.upsert(message) || changed
+          }
+          return changed
+        }
         if (data.replace === true) {
           this.messages = messages
           this.overlaid.clear()
@@ -423,10 +445,28 @@ export class ThreadProjection {
     this.earlierBefore = this.earlier && isObject(value) && typeof value.before === 'string' && value.before ? value.before : undefined
   }
 
+  /**
+   * Puts a message where it belongs. A known one is replaced in place, or moved when its time changed (the computer
+   * re-times a held steer so it reads after the rows written since). A new one goes after the last row no newer than
+   * it: at the end for what was just written, as the desktop orders rows by time. One older than every row the phone
+   * holds, while older pages are still on the computer, belongs to those pages: it is left for them to bring.
+   */
   private upsert(message: DesktopMessage): boolean {
     const index = this.messages.findIndex((entry) => entry.id === message.id)
-    if (index < 0) this.messages = [...this.messages, message]
-    else this.messages = this.messages.map((entry, i) => (i === index ? message : entry))
+    const at = messageTime(message)
+    if (index >= 0) {
+      if (at === undefined || messageTime(this.messages[index]!) === at) {
+        this.messages = this.messages.map((entry, i) => (i === index ? message : entry))
+        return true
+      }
+      const rest = this.messages.filter((_, i) => i !== index)
+      this.messages = placeByTime(rest, message, at)
+      return true
+    }
+    const first = this.messages[0]
+    const firstAt = first ? messageTime(first) : undefined
+    if (this.earlier > 0 && at !== undefined && firstAt !== undefined && at < firstAt) return false
+    this.messages = at === undefined ? [...this.messages, message] : placeByTime(this.messages, message, at)
     return true
   }
 
@@ -441,6 +481,23 @@ export class ThreadProjection {
     const tail = this.messages.slice(lastKnown + 1).filter((message) => !ids.has(message.id))
     return [...messages, ...tail]
   }
+}
+
+/** A message's time (ms), or undefined when it has none the phone can read. */
+function messageTime(message: DesktopMessage): number | undefined {
+  const at = Date.parse(message.timestamp)
+  return Number.isFinite(at) ? at : undefined
+}
+
+/** `messages` with `message` after the last row no newer than `at` (rows without a time count as older). */
+function placeByTime(messages: readonly DesktopMessage[], message: DesktopMessage, at: number): DesktopMessage[] {
+  let index = messages.length
+  while (index > 0) {
+    const before = messageTime(messages[index - 1]!)
+    if (before === undefined || before <= at) break
+    index -= 1
+  }
+  return [...messages.slice(0, index), message, ...messages.slice(index)]
 }
 
 function earlierCount(value: unknown): number {

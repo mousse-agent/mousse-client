@@ -11,21 +11,32 @@ import { Mascot } from '../bots/Mascot'
 import { botRowLine } from '../bots/botChatShape'
 import { botGroupTime, botDayLabel } from '../bots/messageGroups'
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Check,
   CircleAlert,
   CircleCheck,
+  CircleDotDashed,
   Folder,
   FolderOpen,
   GitBranch,
+  GitPullRequest,
   Loader2,
   MessageSquarePlus,
   Monitor,
+  Pause,
   Pin,
+  AlertTriangle,
+  ArrowLeftRight,
+  Archive,
+  ArchiveRestore,
+  WifiOff,
+  X,
 } from '../components/icons'
 import { Button, SearchField, SectionHeading } from '../components/primitives'
-import { useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
+import { ProviderIcon } from '../components/providerIcons'
+import { LONG_PRESS_MS, SELECT_PRESS_MS, useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
 import { SWIPE_COMMIT_PX, useSwipe, type SwipeHandlers } from '../hooks/useSwipe'
 import {
   chatColor,
@@ -37,12 +48,23 @@ import {
   threadAge,
   TRIAGE_FILTERS,
   TRIAGE_LABELS,
+  saveGroupByStatus,
+  savedGroupByStatus,
+  savedWorkingOpen,
+  saveWorkingOpen,
+  rolledUpStates,
+  threadsAtWork,
   triageCounts,
   triageMatches,
+  dockTabOf,
+  splitKey,
+  type SidebarModel,
   type SidebarTab,
   type TriageFilter,
 } from './model'
+import { Sheet } from '../components/Sheet'
 import './sidebar.css'
+import { Collapse } from '../components/Collapse'
 
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
 export function StatusIcon({ status }: { status?: ThreadStatus }) {
@@ -50,37 +72,58 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
     case 'processing':
       return <Loader2 size={15} className="m-sb-status m-sb-status--running m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label="Agent has a question" />
+      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label="Needs you" />
     case 'completed':
       return <CircleCheck size={15} className="m-sb-status m-sb-status--done" aria-label="Agent finished" />
     case 'failed':
-      return <CircleAlert size={15} className="m-sb-status m-sb-status--error" aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+      return <AlertTriangle size={15} className="m-sb-status m-sb-status--error" aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+    case 'waiting':
+      return <CircleDotDashed size={15} className="m-sb-status m-sb-status--running" aria-label="Waiting" />
+    case 'paused':
+      return <Pause size={15} className="m-sb-status" aria-label="Paused" />
     default:
       return null
   }
 }
 
-/** The right side of a card's meta line: Working 3m, Waiting, Done, Failed, or the age. */
-function CardStatus({ thread, status, now }: { thread: ListThread; status?: ThreadStatus; now: number }) {
+/** A card's status mark, before its time: Working, Needs you, Done, Failed, Waiting or Paused (labelled for screen readers); idle shows none. */
+function CardStatus({ status }: { status?: ThreadStatus }) {
   switch (status?.state) {
-    case 'processing': {
-      const age = threadAge(status.since ?? thread.updatedAt, now)
-      return (
-        <span className="m-sb-card__status m-sb-card__status--working">
-          <Loader2 size={12} strokeWidth={2} className="m-sb-spin" aria-hidden="true" />
-          Working{age && age !== 'now' ? ` ${age}` : ''}
-        </span>
-      )
-    }
+    case 'processing':
+      return <Loader2 size={15} strokeWidth={1.75} className="m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <span className="m-sb-card__status m-sb-card__status--waiting"><CircleAlert size={12} strokeWidth={2} aria-hidden="true" />Waiting</span>
+      return <CircleAlert size={15} strokeWidth={1.75} aria-label="Needs you" />
     case 'completed':
-      return <span className="m-sb-card__status m-sb-card__status--done"><CircleCheck size={12} strokeWidth={2} aria-hidden="true" />Done</span>
+      return <CircleCheck size={15} strokeWidth={1.75} aria-label="Done" />
     case 'failed':
-      return <span className="m-sb-card__status m-sb-card__status--error" title={status.error}><CircleAlert size={12} strokeWidth={2} aria-hidden="true" />Failed</span>
+      return <AlertTriangle size={15} strokeWidth={1.75} aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+    // The desktop's Waiting (its dashed circle) and Paused (a usage limit), where the computer reports them.
+    case 'waiting':
+      return <CircleDotDashed size={15} strokeWidth={1.75} aria-label="Waiting" />
+    case 'paused':
+      return <Pause size={15} strokeWidth={1.75} aria-label="Paused" />
     default:
-      return <span className="m-sb-card__age">{threadAge(thread.updatedAt, now)}</span>
+      return null
   }
+}
+
+const STATUS_TONES: Partial<Record<ThreadStatus['state'], string>> = { processing: 'working', waiting: 'working', awaiting_input: 'waiting', completed: 'done', failed: 'error' }
+
+/**
+ * A project's picture, 40 round (the native app's row avatar, a step smaller): its icon from the computer, else its
+ * initials on its colour, or a folder for a thread in no project. Decorative: the row says the project in words.
+ */
+export function ProjectAvatar({ projectId, name, icon }: { projectId?: string; name?: string; icon?: string }) {
+  const [broken, setBroken] = useState<string>()
+  if (icon && broken !== icon) {
+    return (
+      <span className="m-sb-avatar m-sb-avatar--image" aria-hidden="true">
+        <img src={icon} alt="" draggable={false} onError={() => setBroken(icon)} />
+      </span>
+    )
+  }
+  if (!projectId || !name) return <span className="m-sb-avatar m-sb-avatar--empty" aria-hidden="true"><Folder size={20} strokeWidth={1.75} /></span>
+  return <span className="m-sb-avatar" style={{ ['--avatar-hue' as string]: `var(--hue-${projectHue(projectId)})` }} aria-hidden="true">{projectInitials(name)}</span>
 }
 
 /** Which computer a row is on, as the desktop marks a thread of another computer. */
@@ -91,22 +134,23 @@ export interface RowComputer {
 }
 
 /**
- * Pressing and holding a thread row opens its options; screen readers reach them through a hidden button after the
- * row, outside the tab order (keyboards use the context-menu key or Shift+F10 on the row).
+ * A thread row's options: screen readers reach them through a hidden button after the row, outside the tab order;
+ * keyboards use the context-menu key or Shift+F10 on the row, and a mouse its right-click. Pressing and holding a
+ * project-view row opens them too; a held Threads-tab card starts selection instead, whose bar offers them again.
  */
 function OptionsButton({ thread, onOptions }: { thread: ListThread; onOptions?(): void }) {
   if (!onOptions) return null
   return <button type="button" className="m-sr-only" tabIndex={-1} onClick={onOptions}>{`Options for ${thread.title}`}</button>
 }
 
-/** The computer's name beside its icon, and "offline" when the row comes from the saved lists. */
+/** The computer's name beside its icon, and the offline mark when the row comes from the saved lists. */
 function ComputerMark({ computer }: { computer: RowComputer }) {
   const title = computer.offline ? `Runs on ${computer.name} · Offline` : `Runs on ${computer.name}`
   return (
     <span className="m-sb-computer" data-state={computer.offline ? 'offline' : 'online'} title={title}>
-      <Monitor size={11} strokeWidth={2} aria-hidden="true" />
+      <Monitor size={14} strokeWidth={1.5} aria-hidden="true" />
       <span className="m-sb-computer__name">{computer.name}</span>
-      {computer.offline && <span className="m-sb-computer__state">offline</span>}
+      {computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-computer__state" aria-label="Offline" />}
     </span>
   )
 }
@@ -122,9 +166,11 @@ function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongP
   }
 }
 
-function ThreadCard({ thread, projectName, status, active, now, computer, selected, onOpen, onOptions, onSwipe }: {
+function ThreadCard({ thread, projectName, projectIcon, status, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
   thread: ListThread
   projectName?: string
+  /** The project's picture from its computer, when it has one. */
+  projectIcon?: string
   status?: ThreadStatus
   active: boolean
   now: number
@@ -133,20 +179,30 @@ function ThreadCard({ thread, projectName, status, active, now, computer, select
   selected?: boolean
   onOpen(): void
   onOptions?(): void
+  /** Pressing and holding the row: starts selection with this row picked. Without it a hold opens the options. */
+  onHoldSelect?(): void
   /** Swiping the row to the left (archive or unarchive). */
   onSwipe?(): void
 }) {
   const selecting = selected !== undefined
   const swipe = useSwipe(selecting ? undefined : onSwipe)
-  // Once a hold opens the options, the same finger moving on can no longer archive the row behind the sheet.
-  const hold = useLongPress(selecting || !onOptions ? undefined : () => { swipe.cancel(); onOptions() })
+  // Once a hold takes, the same finger moving on can no longer archive the row (or the one behind the options sheet).
+  const onHold = onHoldSelect ?? onOptions
+  const hold = useLongPress(selecting || !onHold ? undefined : () => { swipe.cancel(); onHold() }, {
+    ms: onHoldSelect ? SELECT_PRESS_MS : LONG_PRESS_MS,
+    ...(onOptions ? { onMenu: onOptions } : {}),
+  })
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
+  const since = status?.state === 'processing' ? status.since ?? thread.updatedAt : thread.updatedAt
+  const age = threadAge(since, now)
+  const tone = status ? STATUS_TONES[status.state] : undefined
+  const third = !!computer || !!thread.worktree || !!thread.prCount
   return (
     <div className="m-sb-swipe">
-    {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{swipeLabel}</span>}
+    {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
     <button
       type="button"
-      className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${selected ? ' is-selected' : ''}`}
+      className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
       style={swipe.offset > 0 ? { transform: `translateX(${-swipe.offset}px)` } : undefined}
       aria-current={active && !selecting ? 'true' : undefined}
       aria-pressed={selecting ? selected : undefined}
@@ -155,25 +211,32 @@ function ThreadCard({ thread, projectName, status, active, now, computer, select
       {...bothGestures(hold, swipe.handlers)}
     >
       {selecting ? (
-        <span className={`m-sb-card__mark m-sb-check${selected ? ' is-on' : ''}`} aria-hidden="true">{selected && <Check size={13} strokeWidth={2.4} />}</span>
-      ) : projectName && thread.projectId ? (
-        <span className="m-sb-card__mark" style={{ color: `var(--hue-${projectHue(thread.projectId)})` }} aria-hidden="true">{projectInitials(projectName)}</span>
+        <span className="m-sb-avatar m-sb-avatar--check" aria-hidden="true">
+          <span className={`m-sb-check${selected ? ' is-on' : ''}`}>{selected && <Check size={16} strokeWidth={2.4} />}</span>
+        </span>
       ) : (
-        <span className="m-sb-card__mark m-sb-card__mark--empty" aria-hidden="true"><Folder size={13} strokeWidth={1.8} /></span>
+        <ProjectAvatar projectId={thread.projectId} name={projectName} icon={projectIcon} />
       )}
       <span className="m-sb-card__body">
         <span className="m-sb-card__meta">
           <span className="m-sb-card__project">{projectName ?? 'No project'}</span>
-          <CardStatus thread={thread} status={status} now={now} />
+          <span className="m-sb-card__end" data-tone={tone}>
+            {thread.pinned && <Pin size={14} strokeWidth={1.5} className="m-sb-card__pin" aria-label="Pinned" />}
+            <CardStatus status={status} />
+            {age && <span className="m-sb-card__age">{age}</span>}
+            {thread.provider && <span className="m-sb-card__provider" aria-hidden="true"><ProviderIcon providerId={thread.provider} size={14} /></span>}
+          </span>
         </span>
-        <span className="m-sb-card__title">
-          {thread.pinned && <Pin size={11} strokeWidth={2} aria-label="Pinned" />}
-          {thread.title}
-        </span>
-        {(thread.worktree || computer) && (
+        <span className="m-sb-card__title">{thread.title}</span>
+        {third && (
           <span className="m-sb-card__sub">
             {computer && <ComputerMark computer={computer} />}
-            {thread.worktree && <><GitBranch size={11} strokeWidth={2} aria-hidden="true" />Worktree</>}
+            {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
+            {!!thread.prCount && (
+              <span className="m-sb-card__prs" aria-label={`${thread.prCount} pull ${thread.prCount === 1 ? 'request' : 'requests'}`}>
+                <GitPullRequest size={14} strokeWidth={1.5} aria-hidden="true" />{thread.prCount}
+              </span>
+            )}
           </span>
         )}
       </span>
@@ -204,15 +267,16 @@ function ThreadRow({ thread, status, active, onOpen, onOptions }: { thread: List
   )
 }
 
-function Collapsible({ title, count, open, onToggle, children }: { title: string; count: number; open: boolean; onToggle(): void; children: ReactNode }) {
+function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
   return (
-    <section className="m-sb-section">
-      <button type="button" className="m-sb-section__toggle" aria-expanded={open} onClick={onToggle}>
+    <section className="m-sb-section" aria-label={label}>
+      <button type="button" className="m-sb-section__toggle" aria-expanded={open} aria-label={label} onClick={onToggle}>
         <ChevronDown size={14} className={`m-sb-chevron${open ? ' is-open' : ''}`} aria-hidden="true" />
+        {icon}
         <span>{title}</span>
         <span className="m-sb-section__count">{count}</span>
       </button>
-      {open && children}
+      <Collapse open={open}>{children}</Collapse>
     </section>
   )
 }
@@ -248,7 +312,7 @@ function ProjectGroup({ project, threads, lists, selectedId, computer, expanded,
           </button>
         )}
       </div>
-      {expanded && (
+      <Collapse open={expanded}>
         <div className="m-sb-children">
           {threads.length === 0 && <p className="m-sb-empty">No threads yet.</p>}
           {shown.map((thread) => (
@@ -258,7 +322,7 @@ function ProjectGroup({ project, threads, lists, selectedId, computer, expanded,
             <button type="button" className="m-sb-more" onClick={() => setAll((value) => !value)}>{all ? 'Show less' : `Show ${threads.length - PROJECT_PREVIEW_LIMIT} more`}</button>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }
@@ -275,10 +339,10 @@ function ChatRow({ chat, active, computer, onOpen }: { chat: ListChat; active: b
       <ChatAvatar chat={chat} />
       <span className="m-chat-row__text">
         <span className="m-chat-row__name">{chat.name}</span>
-        <span className="m-chat-row__preview">{computer && <span>{`${computer.name}${computer.offline ? ' (offline)' : ''} · `}</span>}{chatPreview(chat)}</span>
+        <span className="m-chat-row__preview">{computer && <span>{computer.name}{computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-offline" aria-label="Offline" />}{' · '}</span>}{chatPreview(chat)}</span>
       </span>
       {working && <span className="m-chat-working-dot" role="img" aria-label="Working" />}
-      {!working && chat.run?.state === 'failed' && <CircleAlert size={14} className="m-sb-status m-sb-status--error" aria-label="Failed" />}
+      {!working && chat.run?.state === 'failed' && <AlertTriangle size={14} className="m-sb-status m-sb-status--error" aria-label="Failed" />}
     </button>
   )
 }
@@ -383,7 +447,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
           <LazyBotFace
             look={bot.look}
             state={line.resting ? 'paused' : bot.state}
-            size={40}
+            size={48}
             view="head"
             still={bot.state === 'idle' || bot.state === 'paused'}
           />
@@ -396,7 +460,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
             {time && <span className="bot-row-time">{time}</span>}
           </span>
           <span className="m-chat-row__preview bot-row-state" data-tone={preview ? 'idle' : line.tone}>
-            {computer && <span className="bot-row-computer">{`${computer.name}${computer.offline ? ' (offline)' : ''} · `}</span>}
+            {computer && <span className="bot-row-computer">{computer.name}{computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-offline" aria-label="Offline" />}{' · '}</span>}
             {preview ?? line.text}
           </span>
         </span>
@@ -405,6 +469,126 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
         <button type="button" className="m-sr-only" tabIndex={-1} onClick={onOptions}>{`Options for ${bot.name}`}</button>
       )}
     </>
+  )
+}
+
+/** The desktop's filter mark (ThreadFilterBar's FilterLines): three lines, each shorter. */
+function FilterLines({ size = 24 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+      <path d="M4 7h16M7 12h10M10 17h4" />
+    </svg>
+  )
+}
+
+/** What the filter button narrows the threads to: one project (merged id), one computer (node id), or both. */
+interface ThreadScope {
+  projectId?: string
+  nodeId?: string
+}
+
+/** Whether a row (by its merged id, and its project's) passes the filter. */
+function inScope(scope: ThreadScope, id: string, projectId: string | undefined): boolean {
+  if (scope.projectId && projectId !== scope.projectId) return false
+  if (scope.nodeId && splitKey(id)?.nodeId !== scope.nodeId) return false
+  return true
+}
+
+function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
+  if (!scope.projectId && !scope.nodeId) return model
+  const keep = (thread: ListThread) => inScope(scope, thread.id, thread.projectId)
+  return { ...model, threads: model.threads.filter(keep), settled: model.settled.filter(keep), standalone: scope.projectId ? [] : model.standalone.filter(keep) }
+}
+
+/** The computers the rows name, once each, by name. */
+function scopeComputers(threads: readonly ListThread[], computerOf: (id: string) => RowComputer | undefined): { nodeId: string; name: string }[] {
+  const found = new Map<string, string>()
+  for (const thread of threads) {
+    const nodeId = splitKey(thread.id)?.nodeId
+    const name = nodeId && !found.has(nodeId) ? computerOf(thread.id)?.name : undefined
+    if (nodeId && name) found.set(nodeId, name)
+  }
+  return [...found].map(([nodeId, name]) => ({ nodeId, name })).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function ScopeChips({ chips }: { chips: { key: string; label: string; clear(): void }[] }) {
+  return (
+    <div className="m-chips m-sb-scope" role="group" aria-label="Filters">
+      {chips.map((chip) => (
+        <button key={chip.key} type="button" className="m-chip m-sb-scope-chip" aria-pressed="true" aria-label={`Clear filter: ${chip.label}`} onClick={chip.clear}>
+          {chip.label}
+          <X size={14} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** One choice in the filter sheet, in the sheets' option row (ComposerSheets.tsx). */
+function SheetOption({ selected, onClick, leading, title, detail, role = 'menuitemradio' }: { selected: boolean; onClick(): void; leading?: ReactNode; title: string; detail?: string; role?: 'menuitemradio' | 'menuitemcheckbox' }) {
+  return (
+    <button type="button" role={role} aria-checked={selected} className={`m-option${selected ? ' m-option--selected' : ''}`} onClick={onClick}>
+      {leading && <span className="m-option__leading">{leading}</span>}
+      <span className="m-option__body">
+        <span className="m-option__title">{title}</span>
+        {detail && <span className="m-option__detail">{detail}</span>}
+      </span>
+      {selected && <Check size={20} className="m-option__check" />}
+    </button>
+  )
+}
+
+/**
+ * The filter button's sheet (the desktop's filter menu at phone size): Group by status on the Threads list, then pick a
+ * project, and a computer when there are several.
+ */
+function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers, byStatus, onByStatus }: {
+  open: boolean
+  onClose(): void
+  scope: ThreadScope
+  onScope(scope: ThreadScope): void
+  projects: readonly ListProject[]
+  computers: readonly { nodeId: string; name: string }[]
+  /** Set on the Threads list only: whether Group by status is on. */
+  byStatus?: boolean
+  onByStatus?(on: boolean): void
+}) {
+  return (
+    <Sheet open={open} title="Filter threads" onClose={onClose}>
+      {byStatus !== undefined && onByStatus && (
+        <div className="m-options" role="menu" aria-label="List">
+          <h3 className="m-sheet__section">List</h3>
+          <SheetOption
+            role="menuitemcheckbox"
+            selected={byStatus}
+            onClick={() => onByStatus(!byStatus)}
+            title="Group by status"
+            detail="Working threads fold into a section at the bottom"
+          />
+        </div>
+      )}
+      <div className="m-options" role="menu" aria-label="Project">
+        <h3 className="m-sheet__section">Project</h3>
+        <SheetOption selected={!scope.projectId} onClick={() => onScope({ ...(scope.nodeId ? { nodeId: scope.nodeId } : {}) })} title="All projects" />
+        {projects.map((project) => (
+          <SheetOption
+            key={project.id}
+            selected={scope.projectId === project.id}
+            onClick={() => onScope({ ...scope, projectId: project.id })}
+            title={project.name}
+          />
+        ))}
+      </div>
+      {computers.length > 1 && (
+        <div className="m-options" role="menu" aria-label="Computer">
+          <h3 className="m-sheet__section">Computer</h3>
+          <SheetOption selected={!scope.nodeId} onClick={() => onScope({ ...(scope.projectId ? { projectId: scope.projectId } : {}) })} title="All computers" />
+          {computers.map((computer) => (
+            <SheetOption key={computer.nodeId} selected={scope.nodeId === computer.nodeId} onClick={() => onScope({ ...scope, nodeId: computer.nodeId })} leading={<Monitor size={20} strokeWidth={1.75} />} title={computer.name} />
+          ))}
+        </div>
+      )}
+    </Sheet>
   )
 }
 
@@ -431,6 +615,11 @@ export interface SidebarProps {
   banner?: ReactNode
   /** For lists merged from several computers: the computer of a row, by its id. Rows then name their computer. */
   computerOf?(id: string): RowComputer | undefined
+  /**
+   * The computer a thread card names on its third line, even with one computer paired (the native app's row).
+   * Falls back to `computerOf`.
+   */
+  threadComputerOf?(id: string): RowComputer | undefined
   /** `recent` orders the Threads tab by activity, for merged lists. */
   order?: 'desktop' | 'recent'
   /** Opens a thread's options (press and hold, right-click, or the context-menu key on a row). */
@@ -439,12 +628,16 @@ export interface SidebarProps {
   selection?: ReadonlySet<string>
   /** Picks or drops a thread in selection mode. */
   onToggleSelect?(thread: ListThread): void
-  /** Starts selection mode; without it the Threads tab offers no Select. */
-  onStartSelect?(): void
+  /** Starts selection mode with this thread picked (a held card); without it a held card opens its options. */
+  onStartSelect?(thread: ListThread): void
   /** Swiping a Threads tab card to the left archives (or unarchives) it. */
   onSwipeArchive?(thread: ListThread): void
   /** What the Usage tab shows. */
   usage?: ReactNode
+  /** Each project's picture from its computer (merged project id → data URL). */
+  projectIcons?: ReadonlyMap<string, string>
+  /** Switches the Threads tab between the list and the projects (the search row's swap button). */
+  onSwapView?(): void
 }
 
 function useNow(ms = 30_000): number {
@@ -456,15 +649,21 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage }: SidebarProps) {
+export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [settledOpen, setSettledOpen] = useState(false)
   const [standaloneOpen, setStandaloneOpen] = useState(false)
   const [chatsCollapsed, setChatsCollapsed] = useState<Record<string, boolean>>(readChatsCollapsed)
+  // The filter button's picks (ThreadFilterBar's Project and Computer): one project, one computer, or neither.
+  const [scope, setScope] = useState<ThreadScope>({})
+  const [filterOpen, setFilterOpen] = useState(false)
+  // Group by status (the desktop's `threadFeedGroupByStatus`): the threads at work fold into a Working section.
+  const [byStatus, setByStatus] = useState(savedGroupByStatus)
+  const [workingOpen, setWorkingOpen] = useState(savedWorkingOpen)
   const now = useNow()
-  const model = useMemo(() => sidebarModel(lists, query, order), [lists, query, order])
+  const model = useMemo(() => scopedModel(sidebarModel(lists, query, order), scope), [lists, query, order, scope])
 
   const searching = !!query.trim()
   const needle = query.trim().toLowerCase()
@@ -501,24 +700,63 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
     .sort((a, b) => b.at - a.at)
   const [recentShown, setRecentShown] = useState(RECENT_PAGE)
   useEffect(() => setRecentShown(RECENT_PAGE), [tab, needle])
-  const projects = [...lists.projects].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+  const allProjects = [...lists.projects].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+  const projects = allProjects.filter((project) => inScope(scope, project.id, project.id))
+  // The computers the filter can pick: those the rows name (only when there are several).
+  const computers = computerOf ? scopeComputers(lists.threads, computerOf) : []
+  const scopeChips: { key: string; label: string; clear(): void }[] = [
+    ...(scope.projectId ? [{ key: 'project', label: model.projectNames.get(scope.projectId) ?? 'Project', clear: () => setScope(({ nodeId }) => (nodeId ? { nodeId } : {})) }] : []),
+    ...(scope.nodeId ? [{ key: 'computer', label: computers.find((entry) => entry.nodeId === scope.nodeId)?.name ?? 'Computer', clear: () => setScope(({ projectId }) => (projectId ? { projectId } : {})) }] : []),
+  ]
   const card = (thread: ListThread) => (
     <ThreadCard
       key={thread.id}
       thread={thread}
       projectName={thread.projectId ? model.projectNames.get(thread.projectId) : undefined}
+      projectIcon={thread.projectId ? projectIcons?.get(thread.projectId) : undefined}
       status={lists.status[thread.id]}
       active={thread.id === selectedId}
       now={now}
-      computer={computerOf?.(thread.id)}
+      computer={(threadComputerOf ?? computerOf)?.(thread.id)}
       {...(selection ? { selected: selection.has(thread.id) } : {})}
       onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
       {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})}
+      {...(onStartSelect ? { onHoldSelect: () => onStartSelect(thread) } : {})}
       {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
-  const counts = triageCounts(model.threads, lists.status)
-  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter))
+  // Every chip reads a thread's state with its subagents counted, as the Working section does, so the Working and
+  // Waiting chips together list what that section holds.
+  const rolled = useMemo(() => rolledUpStates(lists), [lists])
+  const stateOf = (thread: ListThread) => (rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state)
+  const atWork = useMemo(() => threadsAtWork(lists), [lists])
+  const counts = triageCounts(model.threads, stateOf)
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter))
+  // With Group by status on, All lists the threads free for a next task, and the ones at work (Working or Waiting, as
+  // on the desktop) fold into a Working section under them, above Archived; a thread moves back up, to its place, once
+  // its work ends. The Working and Waiting chips list them plainly. The open thread (beside the list on a wide screen)
+  // stays in its section until another opens, so a send from it does not fold it away.
+  const grouping = byStatus && filter === 'all'
+  const lastWorking = useRef<ReadonlySet<string>>(new Set())
+  const { feedRows, workingRows } = useMemo(() => {
+    if (!grouping) return { feedRows: filtered, workingRows: [] as ListThread[] }
+    const idle: ListThread[] = []
+    const working: ListThread[] = []
+    for (const thread of filtered) {
+      const held = thread.id === selectedId
+      ;((held ? lastWorking.current.has(thread.id) : atWork.has(thread.id)) ? working : idle).push(thread)
+    }
+    return { feedRows: idle, workingRows: working }
+    // `filtered` is new each render; what it holds follows these.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [grouping, model, filter, atWork, selectedId, lists.status])
+  useEffect(() => {
+    lastWorking.current = new Set(workingRows.map((thread) => thread.id))
+  }, [workingRows])
+  const toggleWorking = () => setWorkingOpen((open) => {
+    saveWorkingOpen(!open)
+    return !open
+  })
   const emptyLine = searching
     ? `No threads match “${query.trim()}”.`
     : filter === 'all' ? 'No threads yet.' : `No ${TRIAGE_LABELS[filter].toLowerCase()} threads.`
@@ -527,11 +765,42 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
     <div className="m-sidebar">
       {tab !== 'usage' && (
         <div className="m-sidebar__top">
-          <SearchField value={query} onChange={setQuery} placeholder={tab === 'chats' ? 'Search chats' : 'Search threads'} />
+          <SearchField value={query} onChange={setQuery} placeholder={tab === 'chats' ? 'Search bots and chats' : 'Search threads'} />
+          {tab !== 'chats' && (
+            <>
+              <button
+                type="button"
+                className={`m-sb-tool${scopeChips.length ? ' is-set' : ''}`}
+                aria-label={scopeChips.length ? `Filter threads, ${scopeChips.map((chip) => chip.label).join(', ')}` : 'Filter threads'}
+                aria-haspopup="dialog"
+                aria-expanded={filterOpen}
+                onClick={() => setFilterOpen(true)}
+              >
+                <FilterLines size={18} />
+              </button>
+              {onSwapView && (
+                <button type="button" className="m-sb-tool" aria-label={tab === 'projects' ? 'Show as a list' : 'Show by project'} onClick={onSwapView}>
+                  <ArrowLeftRight size={18} strokeWidth={1.9} />
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
+      {tab !== 'chats' && tab !== 'usage' && (
+        <ThreadFilterSheet
+          open={filterOpen}
+          onClose={() => setFilterOpen(false)}
+          scope={scope}
+          onScope={(next) => { setScope(next); setFilterOpen(false) }}
+          projects={allProjects}
+          computers={computers}
+          {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
+        />
+      )}
       {banner}
-      <div className="m-sidebar__panel" role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${tab}`}>
+      <div className="m-sidebar__panel" role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${dockTabOf(tab)}`}>
+        {tab === 'projects' && scopeChips.length > 0 && <ScopeChips chips={scopeChips} />}
         {tab === 'usage' && usage}
         {tab === 'projects' && (
           <>
@@ -584,13 +853,28 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                     {entry !== 'all' && counts[entry] > 0 && <span className="m-sb-triage__count" aria-hidden="true">{counts[entry]}</span>}
                   </button>
                 ))}
+                {scopeChips.map((chip) => (
+                  <button key={chip.key} type="button" className="m-chip m-sb-scope-chip" aria-pressed="true" aria-label={`Clear filter: ${chip.label}`} onClick={chip.clear}>
+                    {chip.label}
+                    <X size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                ))}
               </div>
-              {onStartSelect && !selection && (model.threads.length > 0 || model.settled.length > 0) && (
-                <button type="button" className="m-sb-triage__select" aria-label="Select threads" onClick={onStartSelect}>Select</button>
-              )}
             </div>
             {filtered.length === 0 && <p className="m-sb-empty">{emptyLine}</p>}
-            <div className="m-sb-feed">{filtered.map(card)}</div>
+            <div className="m-sb-feed">{feedRows.map(card)}</div>
+            {workingRows.length > 0 && (
+              <Collapsible
+                title="Working"
+                count={workingRows.length}
+                open={searching || workingOpen}
+                onToggle={toggleWorking}
+                label={`Working · ${workingRows.length}`}
+                icon={<Activity size={14} strokeWidth={1.75} aria-hidden="true" />}
+              >
+                <div className="m-sb-feed">{workingRows.map(card)}</div>
+              </Collapsible>
+            )}
             {filter === 'all' && model.settled.length > 0 && (
               <Collapsible title="Archived" count={model.settled.length} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
                 <div className="m-sb-feed">{model.settled.map(card)}</div>
@@ -605,7 +889,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
               <BotBoundary fallback={<p className="m-sb-empty">Bots can't be shown right now.</p>}>
                 <section aria-label="Bots">
                   <FoldableChatHeading title="Bots" open={botsOpen} onToggle={() => toggleChatSection('bots')} />
-                  {botsOpen && (
+                  <Collapse open={botsOpen}>{
                     bots.length > 0 ? (
                       <div className="m-chat-list bot-list">
                         {bots.map((bot) => (
@@ -638,7 +922,8 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                         )}
                       </div>
                     )
-                  )}
+                  }
+                  </Collapse>
                 </section>
               </BotBoundary>
             )}
@@ -651,20 +936,20 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
             {model.groups.length > 0 && (
               <section aria-label="Groups">
                 <FoldableChatHeading title="Groups" open={groupsOpen} onToggle={() => toggleChatSection('groups')} />
-                {groupsOpen && (
+                <Collapse open={groupsOpen}>
                   <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
-                )}
+                </Collapse>
               </section>
             )}
             {recent.length > 0 && (
               <section aria-label="Recent">
                 <FoldableChatHeading title="Recent" open={recentOpen} onToggle={() => toggleChatSection('recent')} />
-                {recentOpen && (
+                <Collapse open={recentOpen}>
                   <>
                     <div className="m-chat-list">{recent.slice(0, recentShown).map((entry) => entry.row())}</div>
                     {recent.length > recentShown && <MoreRows key={recentShown} onNear={() => setRecentShown((shown) => shown + RECENT_PAGE)} />}
                   </>
-                )}
+                </Collapse>
               </section>
             )}
           </>

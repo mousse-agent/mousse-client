@@ -1,28 +1,36 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Clock, FileText, Image, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Clock, FileText, Image, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Square, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { formatDuration, useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
 import { SpeechWave } from '../speech/SpeechWave'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { extractFamilyLabel, parseModelVariant, parseThinkingSuffixFromModelId, shortModelName } from '../lib/modelVariants'
-import { loadBotTokens, loadDraft, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, type SendMode } from '../lib/composerPrefs'
+import { loadBotTokens, loadDraft, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
+import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
-import { EmojiSheet } from './EmojiSheet'
+import { EmojiPanel } from './EmojiPanel'
+import { useKeyboardOpen } from '../hooks/useVisualViewport'
+import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
 import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
 import { nativePhotoSources, photoCancelled, pickPhotos, takePhoto } from '../lib/nativePhotos'
 import { ListRow } from './primitives'
-import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, runSettingsOf, type PermissionView } from './ComposerSheets'
+import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { expandQuotes, quotesOfMessage, registerQuote } from '../lib/composerQuotes'
 
-/** What the computer's composer offers; without it the composer is a plain text box. */
-export interface ComposerControls {
+/** How long a closing emoji panel waits for the soft keyboard to take its place before it goes anyway. */
+const KEYBOARD_WAIT_MS = 600
+
+/**
+ * The model button in the composer's footer, with the context ring (a new thread). A thread leaves it out: its title
+ * bar holds the model button (ThreadTitleBar), as the phone app's thread settings, and the composer is one row.
+ */
+export interface ComposerModelControls {
   providers: LlmProviderOption[]
   /** The thread's model, or the computer's default. */
   providerId?: string
@@ -34,11 +42,17 @@ export interface ComposerControls {
   onOpenSettings?(): void
   /** The thread's settings are being read: the model sheet takes no change until they are in. */
   settingsLoading?: boolean
-  skills: ComposerSkill[]
-  commands: ComposerCommand[]
   usage?: ContextUsage
   favorites: Set<string>
   onToggleFavorite(key: string): void
+}
+
+/** What the computer's composer offers; without it the composer is a plain text box. */
+export interface ComposerControls {
+  /** The model button and context ring in a footer under the text; without it the composer is one row. */
+  model?: ComposerModelControls
+  skills: ComposerSkill[]
+  commands: ComposerCommand[]
 }
 
 export interface SendExtras {
@@ -83,8 +97,6 @@ export interface ComposerProps {
   sendMode?: { mode: SendMode; onSwitch(): void }
   /** Extra slash commands when `controls` is absent (for example, a bot chat's `/stop`, `/status`, `/pause`). */
   slashCommands?: ComposerCommand[]
-  /** The reader scrolled up: an empty, unfocused composer folds to its one input line. */
-  folded?: boolean
   /**
    * Files of any type, sent as they are: attach sits left of the microphone, and each file shows as a chip (a thumbnail
    * for an image) until it is sent or removed. Without it, the controls' footer attaches images only.
@@ -94,6 +106,11 @@ export interface ComposerProps {
   taggableBots?: readonly TaggableBot[]
   /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
   onDraftLength?(length: number): void
+  /**
+   * One row, as the phone app's composer (a thread's and a bot chat's): the field with emoji, attach and the microphone,
+   * and send beside it. A thread's title bar holds the model button, so `controls.model` is left out.
+   */
+  oneRow?: boolean
 }
 
 /** One row of the list above the composer. */
@@ -105,10 +122,13 @@ type Suggestion =
 /** Skills an `@` word shows next to bots and files. */
 const MENTION_SKILLS = 5
 
-/** How long a scroll-driven fold animates; the CSS transition takes 200ms. */
-const FOLD_MOTION_MS = 260
-
 const MAX_HEIGHT = 168
+
+/** Grows the text box to its text, up to MAX_HEIGHT. */
+function fitField(element: HTMLTextAreaElement): void {
+  element.style.height = 'auto'
+  element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
+}
 /** Commands the phone runs itself, or that only make sense on the desktop. */
 const DESKTOP_ONLY_COMMANDS = new Set(['usage'])
 
@@ -122,25 +142,15 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
   return command ? { name: command.name, args: (match[2] ?? '').trim() } : undefined
 }
 
-/** The model button's name and variant ("Opus 4.8", "1M"), as the desktop's grouped button parts. */
-function modelLabel(controls: ComposerControls): { title: string; context?: string } | undefined {
-  const { providerId, modelId, providers } = controls
-  if (!providerId || !modelId) return undefined
-  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
-  const base = parseThinkingSuffixFromModelId(modelId).baseId
-  const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === base)
-  if (!model) return { title: base }
-  return { title: shortModelName(extractFamilyLabel(model.label)), context: parseModelVariant(model).context }
-}
-
 /**
- * The desktop composer at phone size: the raised text box, then a footer with the model button
- * (model, speed and reasoning level, as the desktop's ComposerFooter), the context ring, attach, and
- * send / queue / stop. The model sheet holds the reasoning levels, speed and permission mode, like
- * the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
+ * The desktop composer at phone size. A thread's is one row, as the phone app's: the raised field with emoji, attach
+ * and the microphone, and send beside it; its model button is in the title bar. A new thread's has the raised text
+ * box, then a footer with the model button (model, speed and reasoning level, as the desktop's ComposerFooter), the
+ * context ring, attach, and send / queue / stop. The model sheet holds the reasoning levels, speed and permission mode,
+ * like the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
  * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, folded = false, files: fileOptions, taggableBots: botsToTag, onDraftLength }: ComposerProps) {
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, taggableBots: botsToTag, onDraftLength, oneRow = false }: ComposerProps) {
   const [text, setText] = useState(() => (draftKey ? loadDraft(draftKey) : ''))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
@@ -151,15 +161,38 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const composing = useRef(false)
   const latestText = useRef(text)
   latestText.current = text
-  const [emojiOpen, setEmojiOpen] = useState(false)
+  // The emoji panel takes the keyboard's place under the composer. 'leaving': the keyboard is coming back into its
+  // space, and the panel stays (shrinking as the keyboard rises) until it is up, so the composer does not jump.
+  const [emoji, setEmoji] = useState<'closed' | 'open' | 'leaving'>('closed')
   const emojiRange = useRef<{ start: number; end: number }>()
+  const emojiPanelId = useId()
+  const wrap = useRef<HTMLDivElement>(null)
   const [images, setImages] = useState<PendingImage[]>([])
   const [files, setFiles] = useState<PendingFile[]>([])
   // Thumbnails are object URLs: the files still here when the composer goes give theirs back.
   const filesRef = useRef(files)
   filesRef.current = files
   useEffect(() => () => filesRef.current.forEach(releaseFile), [])
-  const [skill, setSkill] = useState<ComposerSkill>()
+  // The skill, images and files wait with the draft, so they are still here when the app comes back or the page
+  // reloads (the text and quotes are kept the same way). Nothing is saved until the kept ones are read back.
+  const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey ? loadDraftSkill(draftKey) : undefined))
+  useEffect(() => { if (draftKey) saveDraftSkill(draftKey, skill) }, [draftKey, skill])
+  const [attachmentsRead, setAttachmentsRead] = useState(!draftKey)
+  useEffect(() => {
+    if (!draftKey) return undefined
+    let live = true
+    void loadDraftAttachments(draftKey).then((kept) => {
+      if (!live) return
+      // Picked while they were read: those stay first.
+      if (kept.images.length) setImages((current) => [...current, ...kept.images.filter((image) => !current.some((entry) => entry.id === image.id))].slice(0, MAX_IMAGES))
+      if (kept.files.length) setFiles((current) => [...current, ...kept.files.filter((file) => !current.some((entry) => entry.id === file.id))])
+      setAttachmentsRead(true)
+    })
+    return () => { live = false }
+  }, [draftKey])
+  useEffect(() => {
+    if (draftKey && attachmentsRead) void saveDraftAttachments(draftKey, { images, files })
+  }, [draftKey, attachmentsRead, images, files])
   const [error, setError] = useState<string>()
   const [sheet, setSheet] = useState<'model' | 'skills' | 'context'>()
   const [skillQuery, setSkillQuery] = useState('')
@@ -173,10 +206,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const [attaching, setAttaching] = useState(false)
   const native = useMemo(nativePhotoSources, [])
   const finePointer = useFinePointer()
-  const [focused, setFocused] = useState(false)
-  const [foldMotion, setFoldMotion] = useState(false)
-  const foldTimer = useRef<ReturnType<typeof setTimeout>>()
-  const firstFold = useRef(true)
   // Reply quotes from text selected in the conversation (ComposerQuotes.tsx); they go out before the typed words.
   const { quotes, setQuotes } = useComposerQuotes(field, draftKey)
 
@@ -214,23 +243,25 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       }
     : undefined
 
-  // Only a scroll-driven fold animates; focus and typing switch at once, and reduced motion always does.
   useEffect(() => {
-    if (firstFold.current) { firstFold.current = false; return undefined }
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined
-    setFoldMotion(true)
-    clearTimeout(foldTimer.current)
-    foldTimer.current = setTimeout(() => setFoldMotion(false), FOLD_MOTION_MS)
-    return undefined
-  }, [folded])
-  useEffect(() => () => clearTimeout(foldTimer.current), [])
-
+    if (field.current) fitField(field.current)
+  }, [text])
+  // A restored draft is measured before the buttons beside it and the font settle; fit it again when its width or the
+  // font changes, so a draft that wraps is not cut to one line.
   useEffect(() => {
     const element = field.current
     if (!element) return
-    element.style.height = 'auto'
-    element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
-  }, [text])
+    let width = element.clientWidth
+    let live = true
+    void document.fonts?.ready.then(() => { if (live) fitField(element) })
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
+      if (element.clientWidth === width) return
+      width = element.clientWidth
+      fitField(element)
+    })
+    observer?.observe(element)
+    return () => { live = false; observer?.disconnect() }
+  }, [])
 
   useEffect(() => { if (draftKey) saveDraft(draftKey, text) }, [draftKey, text])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
@@ -537,16 +568,47 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setFiles((current) => current.filter((entry) => entry.id !== id))
   }
 
-  // Stable, so a pick that changes the text does not move focus back to the sheet's panel.
-  const closeEmoji = useCallback(() => setEmojiOpen(false), [])
+  const closeEmoji = useCallback(() => setEmoji('closed'), [])
 
+  /** Emoji in the keyboard's place: the keyboard goes down and the panel opens in its space. */
   function openEmoji() {
     const element = field.current
     emojiRange.current = element ? { start: element.selectionStart, end: element.selectionEnd } : undefined
-    setEmojiOpen(true)
+    if (element && document.activeElement === element) element.blur()
+    setEmoji('open')
   }
 
-  /** An emoji goes where the caret (or selection) was when the sheet opened; the next one follows it. */
+  /** The keyboard back in the panel's place, with the caret after the last emoji. */
+  function showKeyboard() {
+    const element = field.current
+    if (!element) return
+    setEmoji('leaving')
+    element.focus()
+    const range = emojiRange.current
+    if (range) element.setSelectionRange(range.start, range.end)
+  }
+
+  // Leaving, the panel goes once the keyboard is up; without a soft keyboard (a hardware one, a desktop), soon after.
+  const keyboardOpen = useKeyboardOpen()
+  useEffect(() => {
+    if (emoji !== 'leaving') return undefined
+    if (keyboardOpen) { setEmoji('closed'); return undefined }
+    const timer = window.setTimeout(() => setEmoji('closed'), KEYBOARD_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [emoji, keyboardOpen])
+  // Back, or a tap outside the composer (on the transcript), closes the panel.
+  useBackHandler(emoji === 'open', closeEmoji)
+  useEffect(() => {
+    if (emoji !== 'open') return undefined
+    const onDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || wrap.current?.contains(event.target)) return
+      setEmoji('closed')
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [emoji])
+
+  /** An emoji goes where the caret (or selection) was when the panel opened; the next one follows it. */
   function insertEmoji(emoji: string) {
     const range = emojiRange.current
     const start = range ? Math.min(range.start, text.length) : text.length
@@ -565,22 +627,120 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     else void addFiles(pasted)
   }
 
-  const label = controls ? modelLabel(controls) : undefined
-  const run = controls ? runSettingsOf(controls.providers, controls.providerId, controls.modelId) : undefined
+  const model = controls?.model
+  const label = model ? modelLabel(model.providers, model.providerId, model.modelId) : undefined
+  const run = model ? runSettingsOf(model.providers, model.providerId, model.modelId) : undefined
   const modelText = [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run?.fast ? 'Fast' : '', run?.level].filter(Boolean).join(' ')
   const steersText = steers && !images.length && !files.length && !skill
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
-  const shownPlaceholder = placeholder ?? (active ? (steers ? 'Running… send steers the reply' : 'Running… send queues next') : 'Message')
+  const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
   const modeShown = !!sendMode && !!onSteer && active && !dictation.isRecording
   // As the desktop's ComposerFooter: the microphone sits left of send whenever no reply runs, with or without
   // text, so dictation can add to a message already started. Recording puts Stop recording in send's place.
   const dictateShown = !!voice && !active && !voice.recording
-  // Folded: the reader scrolled up and nothing here needs the footer (no text, focus, attachment or notice).
-  const isFolded = folded && !!controls && !hasContent && !skill && !focused && !suggestions.length && !error && !dictation.error &&
-    !dictation.isRecording && !dictation.transcribing && !dictation.notice && !dictation.onlineConsent.open
+  // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, the send mode,
+  // attach and the microphone at its end, and send as its own circle beside it. Unlike the phone app, emoji and the
+  // microphone stay while there is text: both add at the caret, as on the desktop.
+  const inline = oneRow
+  const top = (
+    <>
+      {error && <p className="m-composer__error" role="alert">{error}</p>}
+      {dictation.error && (
+        <div className="m-composer__voice-error" role="alert">
+          <p>{dictation.error}</p>
+          <button type="button" disabled={disabled || dictation.recordingPending || dictation.transcribing} onClick={dictation.start}>Retry microphone</button>
+          <button type="button" onClick={dictation.dismissError}>Dismiss</button>
+        </div>
+      )}
+      {dictation.onlineConsent.open && (
+        <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
+          <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
+          <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
+          <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
+        </div>
+      )}
+      {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
+      {(images.length > 0 || files.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
+        <div className="m-composer__attachments">
+          {dictation.isRecording && (
+            <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
+              <Mic size={13} strokeWidth={2} />
+              {dictation.partial ? <span className="m-attachment__heard">{dictation.partial}</span> : <SpeechWave levels={dictation.levels} />}
+              <span>{formatDuration(dictation.recordingDuration)}</span>
+              <button type="button" aria-label="Discard recording" onClick={dictation.cancel}><X size={13} /></button>
+            </span>
+          )}
+          {dictation.transcribing && (
+            <span className="m-attachment m-attachment--transcribing" role="status">
+              <Loader2 size={13} strokeWidth={2} className="m-speech-spin" />
+              <span>{dictation.partial ? dictation.partial : 'Transcribing…'}</span>
+              <button type="button" aria-label="Stop transcribing" onClick={dictation.cancel}><X size={13} /></button>
+            </span>
+          )}
+          {skill && (
+            <span className="m-attachment m-attachment--skill">
+              <Sparkles size={14} />
+              <span>{skill.name}</span>
+              <button type="button" aria-label={`Remove skill ${skill.name}`} onClick={() => setSkill(undefined)}><X size={13} /></button>
+            </span>
+          )}
+          {images.map((image) => (
+            <span key={image.id} className="m-attachment">
+              <img src={image.preview} alt="" />
+              <span>{image.name}</span>
+              <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={13} /></button>
+            </span>
+          ))}
+          {files.map((file) => (
+            <span key={file.id} className={file.preview ? 'm-attachment' : 'm-attachment m-attachment--file'}>
+              {file.preview ? <img src={file.preview} alt="" /> : <FileText size={14} aria-hidden="true" />}
+              <span>{file.name}</span>
+              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={13} /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
+    </>
+  )
+  const input = (
+    <textarea
+      ref={field}
+      className="m-composer__input"
+      rows={1}
+      value={text}
+      placeholder={shownPlaceholder}
+      aria-label="Message"
+      enterKeyHint={finePointer ? 'send' : 'enter'}
+      disabled={disabled}
+      onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setDismissedFor(undefined) }}
+      onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+      onCompositionStart={() => { composing.current = true }}
+      onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      // A tap on the box while the emoji panel is open brings the keyboard back in its place.
+      onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
+    />
+  )
+  const modeButton = modeShown && (
+    <button
+      type="button"
+      className="m-composer__icon m-composer__mode"
+      data-steer={sendMode.mode === 'steer' || undefined}
+      aria-label={sendMode.mode === 'steer' ? 'Send mode: Steer' : 'Send mode: Queue'}
+      title={sendMode.mode === 'steer' ? 'Steer: send goes into the running reply. Tap to queue instead.' : 'Queue: send waits for the reply to end. Tap to steer instead.'}
+      // Switching keeps the keyboard up and the caret in the box. It never sends.
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={sendMode.onSwitch}
+      disabled={disabled}
+    >
+      {sendMode.mode === 'steer' ? <ArrowTurnForward size={18} /> : <Layers size={18} />}
+    </button>
+  )
 
   return (
-    <div className="m-composer-wrap">
+    <div ref={wrap} className="m-composer-wrap">
       {suggestions.length > 0 && (
         <div className="m-command-suggestions" role="listbox" aria-label={commandQuery !== undefined ? 'Commands' : 'Suggestions'}>
           {suggestions.map((item, index) => (
@@ -602,145 +762,71 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         </div>
       )}
       <form
-        className="m-composer"
+        className={inline ? 'm-composer m-composer--inline' : 'm-composer'}
         onSubmit={submit}
         data-active={active || undefined}
         data-controls={controls ? '' : undefined}
-        data-folded={isFolded || undefined}
-        data-fold-motion={foldMotion || undefined}
-        onFocus={() => setFocused(true)}
-        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false) }}
       >
-        {error && <p className="m-composer__error" role="alert">{error}</p>}
-        {dictation.error && (
-          <div className="m-composer__voice-error" role="alert">
-            <p>{dictation.error}</p>
-            <button type="button" disabled={disabled || dictation.recordingPending || dictation.transcribing} onClick={dictation.start}>Retry microphone</button>
-            <button type="button" onClick={dictation.dismissError}>Dismiss</button>
-          </div>
-        )}
-        {dictation.onlineConsent.open && (
-          <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
-            <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
-            <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
-            <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
-          </div>
-        )}
-        {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
-        {(images.length > 0 || files.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
-          <div className="m-composer__attachments">
-            {dictation.isRecording && (
-              <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
-                <Mic size={13} strokeWidth={2} />
-                {dictation.partial ? <span className="m-attachment__heard">{dictation.partial}</span> : <SpeechWave levels={dictation.levels} />}
-                <span>{formatDuration(dictation.recordingDuration)}</span>
-                <button type="button" aria-label="Discard recording" onClick={dictation.cancel}><X size={13} /></button>
-              </span>
-            )}
-            {dictation.transcribing && (
-              <span className="m-attachment m-attachment--transcribing" role="status">
-                <Loader2 size={13} strokeWidth={2} className="m-speech-spin" />
-                <span>{dictation.partial ? dictation.partial : 'Transcribing…'}</span>
-                <button type="button" aria-label="Stop transcribing" onClick={dictation.cancel}><X size={13} /></button>
-              </span>
-            )}
-            {skill && (
-              <span className="m-attachment m-attachment--skill">
-                <Sparkles size={14} />
-                <span>{skill.name}</span>
-                <button type="button" aria-label={`Remove skill ${skill.name}`} onClick={() => setSkill(undefined)}><X size={13} /></button>
-              </span>
-            )}
-            {images.map((image) => (
-              <span key={image.id} className="m-attachment">
-                <img src={image.preview} alt="" />
-                <span>{image.name}</span>
-                <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={13} /></button>
-              </span>
-            ))}
-            {files.map((file) => (
-              <span key={file.id} className={file.preview ? 'm-attachment' : 'm-attachment m-attachment--file'}>
-                {file.preview ? <img src={file.preview} alt="" /> : <FileText size={14} aria-hidden="true" />}
-                <span>{file.name}</span>
-                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={13} /></button>
-              </span>
-            ))}
-          </div>
-        )}
-        <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
-        <div className="m-composer__row">
-          <textarea
-            ref={field}
-            className="m-composer__input"
-            rows={1}
-            value={text}
-            placeholder={shownPlaceholder}
-            aria-label="Message"
-            enterKeyHint={finePointer ? 'send' : 'enter'}
-            disabled={disabled}
-            onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setDismissedFor(undefined) }}
-            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-            onCompositionStart={() => { composing.current = true }}
-            onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-          />
-          {!controls && (
-            <>
-              <EmojiButton disabled={disabled} onOpen={openEmoji} />
-              {fileOptions && (
-                <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
-                  <Paperclip size={18} />
-                </button>
-              )}
-              {dictateShown && <DictateButton voice={voice} />}
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
-            </>
-          )}
-          {controls && isFolded && (
-            <span className="m-composer__folded-action">
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} micInSlot={!onVoiceChat} onVoiceChat={onVoiceChat} />
-            </span>
-          )}
-        </div>
-        {controls && (
-          <div className="m-composer__fold" aria-hidden={isFolded || undefined} {...(isFolded ? { inert: '' } as Record<string, string> : {})}>
-          <div className="m-composer__footer">
-            <div className="m-composer__pills">
-              <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => { setSheet('model'); controls.onOpenSettings?.() }}>
-                {controls.providerId && <ProviderIcon providerId={controls.providerId} size={14} />}
-                <span className="m-pill__model">{label?.title ?? 'Select model'}</span>
-                {label?.context && <span className="m-pill__context">· {label.context}</span>}
-                {run?.fast && <Zap size={12} className="m-pill__speed" aria-hidden="true" />}
-                {run?.level && <span className="m-pill__level">{run.level}</span>}
-              </button>
+        {inline ? (
+          <>
+            <div className="m-composer__field">
+              {top}
+              <div className="m-composer__row">
+                <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+                {input}
+                {modeButton}
+                {(controls || fileOptions) && (
+                  <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={fileOptions ? 'Attach files' : 'Attach images'} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                    <Paperclip size={20} />
+                  </button>
+                )}
+                {dictateShown && <DictateButton voice={voice} />}
+              </div>
             </div>
-            <div className="m-composer__tools">
-              {controls.usage && !isPlanless(controls.providerId) && <ContextRing usage={controls.usage} onClick={() => setSheet('context')} />}
-              <EmojiButton disabled={disabled} onOpen={openEmoji} />
-              <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
-                <Paperclip size={18} />
-              </button>
-              {modeShown && (
-                <button
-                  type="button"
-                  className="m-composer__icon m-composer__mode"
-                  data-steer={sendMode.mode === 'steer' || undefined}
-                  aria-label={sendMode.mode === 'steer' ? 'Send mode: Steer' : 'Send mode: Queue'}
-                  title={sendMode.mode === 'steer' ? 'Steer: send goes into the running reply. Tap to queue instead.' : 'Queue: send waits for the reply to end. Tap to steer instead.'}
-                  // Switching keeps the keyboard up and the caret in the box. It never sends.
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={sendMode.onSwitch}
-                  disabled={disabled}
-                >
-                  {sendMode.mode === 'steer' ? <ArrowTurnForward size={18} /> : <Layers size={18} />}
-                </button>
+            <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
+          </>
+        ) : (
+          <>
+            {top}
+            <div className="m-composer__row">
+              {input}
+              {!controls && (
+                <>
+                  <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+                  {fileOptions && (
+                    <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                      <Paperclip size={18} />
+                    </button>
+                  )}
+                  {dictateShown && <DictateButton voice={voice} />}
+                  <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
+                </>
               )}
-              {dictateShown && <DictateButton voice={voice} />}
-              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
-          </div>
-          </div>
+            {model && (
+              <div className="m-composer__footer">
+                <div className="m-composer__pills">
+                  <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => { setSheet('model'); model.onOpenSettings?.() }}>
+                    {model.providerId && <ProviderIcon providerId={model.providerId} size={14} />}
+                    <span className="m-pill__model">{label?.title ?? 'Select model'}</span>
+                    {label?.context && <span className="m-pill__context">· {label.context}</span>}
+                    {run?.fast && <Zap size={12} className="m-pill__speed" aria-hidden="true" />}
+                    {run?.level && <span className="m-pill__level">{run.level}</span>}
+                  </button>
+                </div>
+                <div className="m-composer__tools">
+                  {model.usage && !isPlanless(model.providerId) && <ContextRing usage={model.usage} onClick={() => setSheet('context')} />}
+                  <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+                  <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                    <Paperclip size={18} />
+                  </button>
+                  {modeButton}
+                  {dictateShown && <DictateButton voice={voice} />}
+                  <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
+                </div>
+              </div>
+            )}
+          </>
         )}
         {/* Camera opens the camera at once; Photos the picture library; Files any document (a bot chat only). */}
         <input
@@ -785,7 +871,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
         </div>
       </Sheet>
-      <EmojiSheet open={emojiOpen} onClose={closeEmoji} onPick={insertEmoji} />
+      <EmojiPanel id={emojiPanelId} open={emoji !== 'closed'} onClose={closeEmoji} onPick={insertEmoji} />
       {speech && (
         <SpeechModelSheet
           open={dictation.chooser.open}
@@ -796,24 +882,24 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           onChosen={dictation.chooser.chosen}
         />
       )}
-      {controls && (
+      {model && (
         <>
           <ModelSheet
             open={sheet === 'model'}
             onClose={() => setSheet(undefined)}
-            providers={controls.providers}
-            providerId={controls.providerId}
-            modelId={controls.modelId}
-            favorites={controls.favorites}
-            onToggleFavorite={controls.onToggleFavorite}
-            onSelect={controls.onSelectModel}
-            permission={controls.permission}
-            disabled={controls.settingsLoading}
+            providers={model.providers}
+            providerId={model.providerId}
+            modelId={model.modelId}
+            favorites={model.favorites}
+            onToggleFavorite={model.onToggleFavorite}
+            onSelect={model.onSelectModel}
+            permission={model.permission}
+            disabled={model.settingsLoading}
           />
-          <SkillSheet key={sheetKey} open={sheet === 'skills'} onClose={() => setSheet(undefined)} skills={controls.skills} initialQuery={skillQuery} onSelect={(picked) => { setSkill(picked); field.current?.focus() }} />
-          <ContextSheet open={sheet === 'context'} onClose={() => setSheet(undefined)} usage={controls.usage} />
+          <ContextSheet open={sheet === 'context'} onClose={() => setSheet(undefined)} usage={model.usage} />
         </>
       )}
+      {controls && <SkillSheet key={sheetKey} open={sheet === 'skills'} onClose={() => setSheet(undefined)} skills={controls.skills} initialQuery={skillQuery} onSelect={(picked) => { setSkill(picked); field.current?.focus() }} />}
     </div>
   )
 }
@@ -850,11 +936,23 @@ function SuggestionBody({ item }: { item: Suggestion }) {
   }
 }
 
-/** Opens the emoji sheet; the box keeps its caret, so the emoji go where it was. */
-function EmojiButton({ disabled, onOpen }: { disabled: boolean; onOpen(): void }) {
+/**
+ * Opens the emoji panel in the keyboard's place; the box keeps its caret, so the emoji go where it was. While the
+ * panel is open it is the keyboard button, which brings the keyboard back in the same space.
+ */
+function EmojiButton({ disabled, panel, open, onOpen, onKeyboard }: { disabled: boolean; panel: string; open: boolean; onOpen(): void; onKeyboard(): void }) {
   return (
-    <button type="button" className="m-composer__icon" aria-label="Emoji" aria-haspopup="dialog" disabled={disabled} onPointerDown={(event) => event.preventDefault()} onClick={onOpen}>
-      <Smile size={18} />
+    <button
+      type="button"
+      className="m-composer__icon"
+      aria-label={open ? 'Show keyboard' : 'Emoji'}
+      aria-expanded={open}
+      aria-controls={open ? panel : undefined}
+      disabled={disabled}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={open ? onKeyboard : onOpen}
+    >
+      {open ? <Keyboard size={18} /> : <Smile size={18} />}
     </button>
   )
 }
@@ -885,20 +983,12 @@ function DictateButton({ voice }: { voice: VoiceAction }) {
   )
 }
 
-function ActionButton({ label, hasContent, active, canSend, onStop, voice, micInSlot = false, onVoiceChat }: { label: string; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; micInSlot?: boolean; onVoiceChat?(): void }) {
-  // As on the desktop: recording turns the send slot into a stop square. The folded composer has room for one
-  // button, so there an empty, idle composer offers the microphone in send's place.
+function ActionButton({ label, hasContent, active, canSend, onStop, voice, onVoiceChat }: { label: string; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; onVoiceChat?(): void }) {
+  // As on the desktop: recording turns the send slot into a stop square.
   if (voice?.recording) {
     return (
       <button type="button" className="m-composer__action m-composer__action--recording" aria-label="Stop recording" onPointerDown={(event) => event.preventDefault()} onClick={voice.onStop}>
         <Square size={15} strokeWidth={2} fill="currentColor" />
-      </button>
-    )
-  }
-  if (micInSlot && !hasContent && !active && voice) {
-    return (
-      <button type="button" className="m-composer__action" aria-label="Voice input" aria-busy={voice.busy || undefined} disabled={voice.disabled} onClick={voice.onStart}>
-        {voice.busy ? <Loader2 size={18} className="m-speech-spin" /> : <Mic size={18} />}
       </button>
     )
   }

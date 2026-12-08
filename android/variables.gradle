@@ -13,4 +13,8 @@ ext {
     androidxJunitVersion = '1.2.1'
     androidxEspressoCoreVersion = '3.6.1'
     cordovaAndroidVersion = '10.1.1'
+    jnaVersion = '5.14.0'
+    kotlinxCoroutinesVersion = '1.8.1'
+    // Keep in step with rustls-platform-verifier-android in native/mousse-phone-net/Cargo.lock.
+    rustlsPlatformVerifierVersion = '0.2.0'
 }

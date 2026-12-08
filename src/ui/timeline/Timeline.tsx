@@ -14,12 +14,15 @@ import {
   formatTimestamp,
   formatTokens,
   formatTokensPerSecond,
+  formatDurationLong,
+  formatSpanShort,
   formatWorkedFor,
   formatWorkingFor,
   groupTurns,
   isActivity,
   isLiveThought,
   isRunningCall,
+  isSteered,
   recoveredFailures,
   segmentReplies,
   settleFinishedTurn,
@@ -27,15 +30,19 @@ import {
   threadImages,
   toolFailed,
   turnEdits,
+  workGroupHeading,
   workGroupIcon,
-  workGroupTitle,
   type FoldRow,
   type Segment,
   type Turn,
 } from './format'
-import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, X } from './icons'
+import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
+import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText, ThreadLinkText } from './NoticeMessage'
 import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
+import { MessageAttachmentImage } from './ReplyImages'
+import { ReplyFiles } from './ReplyFiles'
+import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
@@ -44,6 +51,7 @@ import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, Swip
 import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
+import { Collapse } from '../components/Collapse'
 
 // ---- Message actions ----
 
@@ -124,7 +132,12 @@ function useTallEnoughToFold(ref: RefObject<HTMLElement | null>, text: string): 
   return tall
 }
 
-const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
+/** A message in a user's place: yours, another thread's agent's, or Mousse's notice to the agent. */
+function UserMessage({ item }: { item: ChatItem }) {
+  return isNoticeItem(item) ? <NoticeMessage item={item} /> : <PersonMessage item={item} />
+}
+
+const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) {
   const [viewing, setViewing] = useState<{ src: string; name: string }>()
   const [expanded, setExpanded] = useState(false)
   const textRef = useRef<HTMLDivElement>(null)
@@ -133,8 +146,14 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
   const images = item.images ?? []
   const row = useMessageRow(item.id)
   return (
-    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id}>
+    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined}>
       <SwipeReplyMark />
+      {item.steered && (
+        <div className="m-tl-steer" title="Sent into the reply while it ran">
+          <SteerIcon size={14} aria-hidden="true" />
+          <span className="m-sr-only">Steered: sent into the reply while it ran</span>
+        </div>
+      )}
       {images.length > 0 && (
         <div className="m-tl-user__images">
           {images.map((image, index) =>
@@ -143,9 +162,8 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
                 <img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} />
               </button>
             ) : (
-              <span key={index} className="m-tl-pill">
-                <ImageIcon size={14} /> {image.name}
-              </span>
+              // Sent by name and type only (an older image of a long thread): read from the computer (ReplyImages.tsx).
+              <MessageAttachmentImage key={index} messageId={item.id} index={index} name={image.name} onOpen={(src) => setViewing({ src, name: image.name })} />
             ),
           )}
         </div>
@@ -168,9 +186,10 @@ const UserMessage = memo(function UserMessage({ item }: { item: ChatItem }) {
         </div>
       )}
       {item.text.trim() && (
-        <div className="m-tl-user__bubble">
+        <div className={`m-tl-user__bubble${item.agent ? ' m-tl-user__bubble--agent' : ''}`}>
+          {item.agent && <AgentSender agent={item.agent} />}
           <div ref={textRef} className={`m-tl-user__text${folded ? ' m-tl-user__text--folded' : ''}`}>
-            <WithSentQuotes text={item.text} render={(part) => part} />
+            <WithSentQuotes text={item.text} render={(part) => <ThreadLinkText text={part} />} />
           </div>
           {foldable && (
             <button type="button" className="m-tl-user__fold" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
@@ -227,6 +246,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
   const row = useMessageRow(item.id)
   return (
+    <ReplyImageMessage.Provider value={item.id}>
     <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
       {item.parts ? (
@@ -246,6 +266,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
           <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
         </div>
       )}
+      {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
       {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}
       {item.incomplete && !streaming && <div className="m-tl-note">This reply stopped before it finished.</div>}
       {showActions && (
@@ -257,8 +278,36 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
         </div>
       )}
     </div>
+    </ReplyImageMessage.Provider>
   )
 })
+
+/**
+ * A model switch or a thread transfer (the desktop's ContextHandoffMarker): what happened in small type, then the
+ * models by name. A change of only the reasoning level is one line ("Reasoning: Medium → High").
+ */
+function HandoffRow({ item }: { item: ChatItem }) {
+  const handoff = item.handoff
+  const status = handoff?.status ?? 'Model changed'
+  const to = handoff?.to || 'Model'
+  const label = handoff?.from ? `${status}: ${handoff.from} to ${to}` : `${status}: ${to}`
+  if (status === 'Reasoning' && handoff?.from)
+    return (
+      <div className="m-tl-handoff" role="status" aria-label={label} data-testid="chat-item" data-role="system">
+        <span className="m-tl-handoff__status">Reasoning:</span>
+        <span className="m-tl-handoff__models"><span>{handoff.from}</span><span aria-hidden>→</span><span>{to}</span></span>
+      </div>
+    )
+  return (
+    <div className="m-tl-handoff m-tl-handoff--stacked" role="status" aria-label={label} data-testid="chat-item" data-role="system">
+      <span className="m-tl-handoff__status">{status}</span>
+      <span className="m-tl-handoff__models">
+        {handoff?.from && <><span>{handoff.from}</span><span aria-hidden>→</span></>}
+        <span>{to}</span>
+      </span>
+    </div>
+  )
+}
 
 function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
   switch (item.kind) {
@@ -276,11 +325,7 @@ function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
     }
     case 'handoff':
       return (
-        <div className="m-tl-handoff" data-testid="chat-item" data-role="system">
-          <span>{item.handoff?.from || 'Model'}</span>
-          <ChevronRight size={12} />
-          <span>{item.handoff?.to || 'Model'}</span>
-        </div>
+        <HandoffRow item={item} />
       )
     case 'warning':
       return (
@@ -297,7 +342,7 @@ function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
     default:
       return (
         <div className={`m-tl-system${item.status === 'error' ? ' m-tl-system--error' : ''}`} data-testid="chat-item" data-role="system">
-          {item.text}
+          <SystemLineText text={item.text} />
         </div>
       )
   }
@@ -314,6 +359,7 @@ function withTool(item: ChatItem): ChatItem {
 }
 
 function ReplyItem({ item: raw, live, nested }: { item: ChatItem; live: boolean; nested?: ChatItem[] }) {
+  if (raw.role === 'user') return <UserMessage item={raw} />
   const item = withTool(raw)
   if (item.kind === 'plan' && item.plan)
     return <PlanCard id={item.id} title={item.plan.title} markdown={item.plan.markdown} running={item.status === 'streaming' && live} />
@@ -336,14 +382,20 @@ function WorkStatus({
   durationMs,
   fold,
   end,
+  foldedReplies = 0,
+  foldedSubagents = 0,
 }: {
   live: boolean
   startedAt?: number
   durationMs?: number
   /** A finished turn whose work folds behind this line: the line opens it in place ("Worked for 32s ›"). */
   fold?: { open: boolean; onToggle: () => void }
-  /** A finished turn that a Stop, a restart or a crash cut off: " · Stopped" after its time. */
+  /** A finished turn that a Stop, a restart or a crash cut off: "Stopped after 32s". */
   end?: TurnEnd
+  /** How many replies with text the fold hides, so an earlier answer is not missed. */
+  foldedReplies?: number
+  /** How many subagents the fold hides. */
+  foldedSubagents?: number
 }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -352,55 +404,77 @@ function WorkStatus({
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
-  const elapsed = live && startedAt ? Math.max(0, now - startedAt) : durationMs
+  if (live) {
+    const elapsed = startedAt ? Math.max(0, now - startedAt) : undefined
+    if (elapsed === undefined) return null
+    return (
+      <div className="m-tl-work" data-testid="work-status" data-live>
+        <span className="m-tl-work__label" title={`Working for ${formatDurationLong(elapsed)}`}>{formatWorkingFor(elapsed)}</span>
+      </div>
+    )
+  }
   // A turn with work to open always has its line, even with no time to show.
-  const label = elapsed !== undefined ? (live ? formatWorkingFor(elapsed) : formatWorkedFor(elapsed)) : fold && !live ? 'Worked' : undefined
-  const mark = !live && end ? <TurnEndLabel end={end} separate={label !== undefined} /> : null
-  if (label === undefined && !mark) return null
+  if (durationMs === undefined && !end && !fold) return null
+  const finished = <FinishedLabel durationMs={durationMs} end={end} />
   return (
-    <div className="m-tl-work" data-testid="work-status" data-live={live || undefined}>
-      {fold && !live ? (
+    <div className="m-tl-work" data-testid="work-status">
+      {fold ? (
         <button type="button" className="m-tl-work__label m-tl-work__toggle" aria-expanded={fold.open} onClick={fold.onToggle}>
-          {label}
-          {mark}
-          <ChevronRight size={14} className={`m-tl-work__chevron${fold.open ? ' m-tl-work__chevron--open' : ''}`} />
+          {finished}
+          {foldedReplies > 0 && <FoldedCount count={foldedReplies} one="reply" many="replies" Icon={MessageSquare} />}
+          {foldedSubagents > 0 && <FoldedCount count={foldedSubagents} one="subagent" many="subagents" Icon={RowSubagent} />}
+          <ChevronRight size={13} className={`m-tl-work__chevron${fold.open ? ' m-tl-work__chevron--open' : ''}`} />
         </button>
       ) : (
-        <Shimmer active={live} className="m-tl-work__label">
-          {label}
-          {mark}
-        </Shimmer>
+        <span className="m-tl-work__label">{finished}</span>
       )}
-      <div className="m-tl-work__rule" aria-hidden />
     </div>
+  )
+}
+
+/** " · (icon) 3" after a finished turn's time: how many replies or subagents its fold hides; words for screen readers. */
+function FoldedCount({ count, one, many, Icon }: { count: number; one: string; many: string; Icon: typeof MessageSquare }) {
+  const label = `${count} ${count === 1 ? one : many} inside`
+  return (
+    <span className="m-tl-work__count" title={label}>
+      <span aria-hidden>·</span>
+      <Icon size={13} />
+      <span aria-hidden>{count}</span>
+      <span className="m-sr-only">, {label}</span>
+    </span>
   )
 }
 
 const TURN_END_WORDS: Record<TurnEnd['cause'], { word: string; detail: string }> = {
   user: { word: 'Stopped', detail: 'You stopped this turn before it finished.' },
   agent: { word: 'Stopped', detail: 'An agent in another thread stopped this turn.' },
+  launcher: { word: 'Stopped', detail: 'The thread that started this one was stopped, which stopped this turn.' },
   daemon_restart: { word: 'Interrupted', detail: 'Mousse restarted during this turn.' },
   crash: { word: 'Interrupted', detail: 'Mousse quit during this turn.' },
 }
 
-/** " · Stopped" after a cut-off turn's time: one muted word; why goes to its tooltip and to screen readers. */
-function TurnEndLabel({ end, separate }: { end: TurnEnd; separate: boolean }) {
+/**
+ * A finished turn's line (message-list.tsx FinishedLabel): "Worked for 32s", or "Stopped after 32s" for a turn a Stop,
+ * a restart or a crash cut off, with why in its tooltip and for screen readers.
+ */
+function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd }) {
+  if (!end) {
+    if (durationMs === undefined) return <span>Worked</span>
+    return <span title={`Worked for ${formatDurationLong(durationMs)}`}>{formatWorkedFor(durationMs)}</span>
+  }
   const { word, detail } = TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user
-  const title = end.tools?.length ? `${detail} May have run: ${end.tools.join(', ')}` : detail
+  const why = end.tools?.length ? `${detail} May have run: ${end.tools.join(', ')}` : detail
   return (
-    <>
-      {separate ? ' · ' : null}
-      <span className="m-tl-work__end" data-turn-end={end.cause} title={title}>
-        {word}
-        <span className="m-sr-only">: {title}</span>
-      </span>
-    </>
+    <span className="m-tl-work__end" data-turn-end={end.cause} title={why}>
+      {durationMs === undefined ? word : `${word} after ${formatSpanShort(durationMs)}`}
+      <span className="m-sr-only">: {why}</span>
+    </span>
   )
 }
 
 /**
  * The live line at the end of a running turn (turn-progress.tsx): what it does now, in a few words. Thinking shows
- * the turning atom; a running tool its own icon, pulsing; anything else three small dots.
+ * the pulsing brain; a running tool its own icon, pulsing; anything else three small dots.
  */
 function TurnProgressRow({ replies, phase, waiting }: { replies: ChatItem[]; phase?: string; waiting: boolean }) {
   const progress = describeTurnProgress(replies, phase, waiting)
@@ -434,7 +508,7 @@ function EditSummary({ replies }: { replies: ChatItem[] }) {
         <DiffStat added={edits.added} removed={edits.removed} />
         <ChevronRight size={14} className="m-tl-row__chevron" />
       </button>
-      {open && (
+      <Collapse open={open}>
         <ul className="m-tl-edits__list">
           {edits.files.map((file) => (
             <li key={file.path} className="m-tl-edits__file">
@@ -446,7 +520,7 @@ function EditSummary({ replies }: { replies: ChatItem[] }) {
             </li>
           ))}
         </ul>
-      )}
+      </Collapse>
     </div>
   )
 }
@@ -475,6 +549,7 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   // Subagents still working stay in view.
   if (segment.kind === 'cards') return { kind: 'cards', running: segment.items.some((item) => item.status === 'streaming') }
   const item = segment.item
+  if (isSteered(item)) return { kind: 'steer' }
   if (isActivity(item)) return { kind: 'message', toolsOnly: true, keep: unrecovered(item) }
   // Errors, questions, plans, quick actions, notices, Mousse's own markers and applets stay in view.
   if (item.role !== 'assistant' || item.kind !== 'message' || item.error || item.parts) return { kind: 'message', keep: true }
@@ -516,6 +591,17 @@ const TurnView = memo(function TurnView({
     [segments, live, recovered, turn.user],
   )
   const hasFold = folded.some(Boolean)
+  // What the fold hides that is not plain work: replies with text, and subagents.
+  const foldedCounts = useMemo(() => {
+    let replies = 0
+    const subagents = new Set<string>()
+    segments.forEach((segment, index) => {
+      if (!folded[index]) return
+      if (segment.kind === 'cards') segment.items.forEach((item) => subagents.add(item.id))
+      else if (segment.kind === 'item' && segment.item.role === 'assistant' && segment.item.kind === 'message' && segment.item.text.trim()) replies += 1
+    })
+    return { replies, subagents: subagents.size }
+  }, [segments, folded])
   const [workOpen, setWorkOpen] = useState(false)
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
@@ -527,14 +613,16 @@ const TurnView = memo(function TurnView({
     // One finished call left beside the live thought is its own row: it says more than "Read 1 file".
     const single = grouped.length === 1 && !isRunningCall(grouped[0]) ? grouped[0] : undefined
     const icon = workGroupIcon(grouped)
+    const heading = workGroupHeading(grouped)
     return (
       <>
         {single ? (
           <ToolItem item={single} live={live} nested={nested.get(single.id)} />
         ) : grouped.length ? (
           <ToolGroup
-            title={workGroupTitle(grouped)}
-            icon={icon === 'Thinking' ? <ThinkingIcon size={18} /> : <ToolIcon name={icon} state="done" />}
+            title={heading.title}
+            summary={heading.summary}
+            icon={heading.thought || icon === 'Thinking' ? <ThinkingIcon size={18} /> : <ToolIcon name={icon} state="done" />}
             count={grouped.length}
             failed={unrecovered}
             live={live}
@@ -550,7 +638,7 @@ const TurnView = memo(function TurnView({
   }
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
-      <div className="m-tl-turn">
+      <div className="m-tl-turn" data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} />}
         {turn.user && (
           <WorkStatus
@@ -559,25 +647,38 @@ const TurnView = memo(function TurnView({
             durationMs={durationMs}
             fold={hasFold ? { open: workOpen, onToggle: () => setWorkOpen((open) => !open) } : undefined}
             end={hideEnd ? undefined : end}
+            foldedReplies={foldedCounts.replies}
+            foldedSubagents={foldedCounts.subagents}
           />
         )}
         <div className="m-tl-answer">
-          {segments.map((segment, index) => {
-            if (folded[index] && !workOpen) return null
-            if (segment.kind === 'cards')
-              return (
-                <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
-                  <SubagentGroup items={segment.items} live={live} nested={nested} />
+          {(() => {
+            const drawSegment = (segment: (typeof segments)[number]) => {
+              if (segment.kind === 'cards')
+                return (
+                  <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
+                    <SubagentGroup items={segment.items} live={live} nested={nested} />
+                  </div>
+                )
+              return segment.kind === 'item' ? (
+                <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
+              ) : (
+                <div key={`${segment.items[0].id}-group`} data-testid="chat-item" data-role="tool">
+                  {renderGroup(segment.items)}
                 </div>
               )
-            return segment.kind === 'item' ? (
-              <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
-            ) : (
-              <div key={`${segment.items[0].id}-group`} data-testid="chat-item" data-role="tool">
-                {renderGroup(segment.items)}
-              </div>
-            )
-          })}
+            }
+            // The work behind "Worked for" folds as one piece when it is one run of segments, as it usually is.
+            const first = folded.indexOf(true)
+            const last = folded.lastIndexOf(true)
+            const oneRun = first >= 0 && folded.slice(first, last + 1).every(Boolean)
+            if (!oneRun) return segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment)))
+            return [
+              ...segments.slice(0, first).map(drawSegment),
+              <Collapse key="worked-fold" open={workOpen}>{segments.slice(first, last + 1).map(drawSegment)}</Collapse>,
+              ...segments.slice(last + 1).map(drawSegment),
+            ]
+          })()}
           {live && <TurnProgressRow replies={flow} phase={phase} waiting={waiting} />}
         </div>
         {!live && <EditSummary replies={turn.replies} />}
@@ -623,9 +724,50 @@ function quoteWholeMessage(id: string, text: string, timeline: Element | null): 
   window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
 }
 
+/** Same members, so a context value built from it can keep its identity. */
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false
+  for (const value of a) if (!b.has(value)) return false
+  return true
+}
+
+function sameImages(a: Array<{ src: string; name: string }>, b: Array<{ src: string; name: string }>): boolean {
+  return a.length === b.length && a.every((image, index) => image.src === b[index].src && image.name === b[index].name)
+}
+
+/** Keeps the previous value while a new one is structurally the same, so memoized readers skip a render. */
+function useStable<T>(value: T, same: (a: T, b: T) => boolean): T {
+  const ref = useRef(value)
+  if (ref.current !== value && !same(ref.current, value)) ref.current = value
+  return ref.current
+}
+
+/**
+ * Turns whose items did not change keep their object, so a streaming token re-renders only the
+ * turn it lands in (TurnView is memoized on `turn`).
+ */
+function useStableTurns(items: ChatItem[]): Turn[] {
+  const previous = useRef(new Map<string, Turn>())
+  return useMemo(() => {
+    const next = new Map<string, Turn>()
+    const turns = groupTurns(items).map((turn) => {
+      const old = previous.current.get(turn.key)
+      const same = old && old.user === turn.user && old.replies.length === turn.replies.length && old.replies.every((item, index) => item === turn.replies[index])
+      const kept = same ? old : turn
+      next.set(turn.key, kept)
+      return kept
+    })
+    previous.current = next
+    return turns
+  }, [items])
+}
+
+/** A transcript longer than this many turns draws its newest ones first, with a button for earlier ones. */
+export const TURN_WINDOW = 60
+
 export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey }: TimelineProps) {
-  const turns = useMemo(() => groupTurns(items), [items])
-  const approvedPlans = useMemo(() => {
+  const turns = useStableTurns(items)
+  const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
     let open: string[] = []
     for (const item of items) {
@@ -637,14 +779,18 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     }
     return approved
   }, [items])
+  const approvedPlans = useStable<ReadonlySet<string>>(approvedPlansNow, sameSet)
   const actions = useMemo<TimelineActions>(
     () => ({ approvePlan: onApprovePlan, busy: active, approvedPlans, addToDraft: onAddToDraft }),
     [onApprovePlan, active, approvedPlans, onAddToDraft],
   )
-  const images = useMemo(() => threadImages(items, safeHref), [items])
-  const eligible = useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items])
+  const images = useStable(useMemo(() => threadImages(items, safeHref), [items]), sameImages)
+  const eligible = useStable<ReadonlySet<string>>(useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items]), sameSet)
   const selection = useMessageSelection(selectionKey, eligible)
-  const textOf = useCallback((id: string) => items.find((item) => item.id === id)?.text ?? '', [items])
+  // Read through a ref so the reply callback, and with it the selection context, keeps its identity while a reply streams.
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const textOf = useCallback((id: string) => itemsRef.current.find((item) => item.id === id)?.text ?? '', [])
   const timelineRef = useRef<HTMLDivElement>(null)
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
@@ -652,6 +798,21 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
     [items, selection, eligible],
   )
+  // Long transcripts: the newest TURN_WINDOW turns, plus any older turn holding a selected message.
+  const [shownTurns, setShownTurns] = useState(TURN_WINDOW)
+  useEffect(() => setShownTurns(TURN_WINDOW), [selectionKey])
+  const firstShown = Math.max(0, turns.length - shownTurns)
+  const keepMounted = useMemo(() => {
+    const keep = new Set<number>()
+    if (!firstShown) return keep
+    const wanted = new Set(selection.ids)
+    if (selection.textOf) wanted.add(selection.textOf)
+    if (!wanted.size) return keep
+    turns.slice(0, firstShown).forEach((turn, index) => {
+      if ((turn.user && wanted.has(turn.user.id)) || turn.replies.some((item) => wanted.has(item.id))) keep.add(index)
+    })
+    return keep
+  }, [turns, firstShown, selection.ids, selection.textOf])
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
   const stoppedAfterLast = display.phase === 'stopped' && !active
@@ -663,7 +824,13 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
+        {firstShown > 0 && (
+          <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => setShownTurns((count) => count + TURN_WINDOW)}>
+            Show earlier messages ({firstShown})
+          </button>
+        )}
         {turns.map((turn, index) => {
+          if (index < firstShown && !keepMounted.has(index)) return null
           const last = index === turns.length - 1
           return (
             <TurnView

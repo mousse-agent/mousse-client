@@ -201,3 +201,42 @@ export function limitSpeech(limit: BotUsageLimit, now = Date.now()): string {
   const left = Math.round(limit.left)
   return `${limit.label}: ${left} percent left${limit.resetsAt !== undefined ? `, resets ${resetText(limit.resetsAt, now)}` : ''}`
 }
+
+/** Desktop's short age, as the native app words a reading's: "just now", "5m ago", "3h ago", "2d ago", or "on 3 Dec". */
+export function agoWords(at: number, now = Date.now()): string {
+  if (at <= 0) return 'earlier'
+  const minutes = Math.floor((now - at) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes}m ago`
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h ago`
+  if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d ago`
+  return `on ${new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short' })}`
+}
+
+/** When a limit resets, as the native app words it: "in 40m", "in 3h 20m" (minutes only under 6 h), or "Mon 09:00". */
+export function untilWords(at: number, now = Date.now()): string {
+  const minutes = Math.floor((at - now) / 60_000)
+  if (minutes < 1) return 'now'
+  if (minutes < 60) return `in ${minutes}m`
+  if (minutes < 24 * 60) {
+    const rest = minutes % 60
+    return `in ${Math.floor(minutes / 60)}h${rest >= 5 && minutes < 6 * 60 ? ` ${rest}m` : ''}`
+  }
+  const date = new Date(at)
+  return `${date.toLocaleDateString([], { weekday: 'short' })} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`
+}
+
+/** The ink of a share left: red when nearly out, amber when low. */
+export function shareTone(left: number): 'low' | 'tight' | 'ok' {
+  return left <= 10 ? 'low' : left <= 25 ? 'tight' : 'ok'
+}
+
+/** What a reading says when it has no numbers to show. */
+export function stateWords(state: BotTalkUsage['state']): string {
+  switch (state) {
+    case 'reading': return 'Reading…'
+    case 'no_info': return 'This provider reports no limits.'
+    case 'read_failed': return 'Couldn’t read it last time.'
+    default: return 'Nothing to show.'
+  }
+}

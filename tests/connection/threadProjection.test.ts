@@ -165,7 +165,7 @@ describe('timeline items', () => {
     ).toMatchObject({ name: 'Mcp', server: 'github', rawName: 'list_issues' })
     expect(chatItem(message('ho', 'system', 'Switched', 1, { kind: 'context_handoff', contextHandoff: { from: { provider: 'openai', model: 'gpt' }, to: { provider: 'anthropic', model: 'claude' } } }))).toMatchObject({
       kind: 'handoff',
-      handoff: { from: 'openai / gpt', to: 'anthropic / claude' },
+      handoff: { status: 'Model changed', from: 'Gpt', to: 'Claude' },
     })
     expect(chatItem(message('cc', 'assistant', '', 1, { kind: 'context_compaction', streaming: true }))).toMatchObject({ kind: 'compaction', status: 'streaming' })
     expect(chatItem(message('wa', 'assistant', 'Careful', 1, { kind: 'warning' }))).toMatchObject({ kind: 'warning', role: 'system' })
@@ -238,19 +238,56 @@ describe('thread display state', () => {
     projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi')] }))
     const delta = (msg: unknown) => ({ threadId: 't1', type: 'thread.message-updated', data: { threadId: 't1', message: msg } })
 
-    expect(projection.applyDelta(delta(message('m2', 'assistant', 'Par', 2, { streaming: true })))).toBe(true)
+    expect(projection.applyDelta(delta(message('m2', 'assistant', 'Par', 2_000, { streaming: true })))).toBe(true)
     expect(projection.items().at(-1)).toMatchObject({ id: 'm2', text: 'Par', status: 'streaming' })
     // Settled messages arrive in the signed stream; a late streaming delta cannot regress them.
-    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: message('m2', 'assistant', 'Partial done', 2) })])
-    expect(projection.applyDelta(delta(message('m2', 'assistant', 'Par', 2, { streaming: true })))).toBe(false)
+    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: message('m2', 'assistant', 'Partial done', 2_000) })])
+    expect(projection.applyDelta(delta(message('m2', 'assistant', 'Par', 2_000, { streaming: true })))).toBe(false)
     expect(projection.items().at(-1)).toMatchObject({ text: 'Partial done', status: 'done' })
     // Only streaming rows, only this thread.
-    expect(projection.applyDelta(delta(message('m3', 'assistant', 'x', 3)))).toBe(false)
-    expect(projection.applyDelta({ threadId: 't2', type: 'thread.message', data: { threadId: 't2', message: message('m4', 'assistant', 'x', 4, { streaming: true }) } })).toBe(false)
+    expect(projection.applyDelta(delta(message('m3', 'assistant', 'x', 3_000)))).toBe(false)
+    expect(projection.applyDelta({ threadId: 't2', type: 'thread.message', data: { threadId: 't2', message: message('m4', 'assistant', 'x', 4_000, { streaming: true }) } })).toBe(false)
 
     expect(projection.applyDelta({ threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [{ requestId: 'q', threadId: 't1', questions: [{ id: 'a', prompt: 'Which?', options: [] }] }] } })).toBe(true)
     expect(projection.state().questions.map((entry) => entry.requestId)).toEqual(['q'])
     expect(projection.applyDelta({ threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [] } })).toBe(true)
     expect(projection.state().questions).toEqual([])
   })
+
+describe('rows the phone does not hold', () => {
+  const steer = (at: number, extra: object = {}) => message('s-old', 'user', 'specular on floating button?', at, { steered: true, ...extra })
+  const newest = () => new ThreadProjection('t1')
+
+  it("keeps a turn's rows where they belong, and leaves an older row it does not hold to the earlier pages", () => {
+    const projection = newest()
+    projection.apply(snapshot('t1', {
+      messages: [message('u1', 'user', 'Earlier ask', 10_000), message('a1', 'assistant', 'Earlier answer', 11_000), message('u2', 'user', 'Hmm', 20_000)],
+      earlier: { before: 'c', count: 300 },
+    }))
+    // The turn's end repeats the rows it changed: an old steer the turn touched (from a page the phone never read), the
+    // prompt, and the answer it wrote.
+    projection.apply([event('t1', 'thread.messages', {
+      threadId: 't1',
+      partial: true,
+      messages: [steer(1_000), message('u2', 'user', 'Hmm', 20_000), message('a2', 'assistant', 'Say go to start it', 21_000)],
+    })])
+    expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'u1', 'a1', 'u2', 'a2'])
+    // A lone update of that old row does not bring it in either.
+    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: steer(1_000, { content: 'edited' }) })])
+    expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'u1', 'a1', 'u2', 'a2'])
+  })
+
+  it('puts an older row in its place by time when the phone holds the whole thread', () => {
+    const projection = newest()
+    projection.apply(snapshot('t1', { messages: [message('u1', 'user', 'First', 1_000), message('u2', 'user', 'Hmm', 20_000), message('a2', 'assistant', 'Answer', 21_000)] }))
+    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: steer(5_000) })])
+    expect(projection.items().map((item) => item.id)).toEqual(['u1', 's-old', 'u2', 'a2'])
+    // A steer the computer re-times to read after the rows written since moves there.
+    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: steer(22_000) })])
+    expect(projection.items().map((item) => item.id)).toEqual(['u1', 'u2', 'a2', 's-old'])
+    // New rows still go last.
+    projection.apply([event('t1', 'thread.message', { threadId: 't1', message: message('a3', 'assistant', 'More', 23_000) })])
+    expect(projection.items().map((item) => item.id)).toEqual(['u1', 'u2', 'a2', 's-old', 'a3'])
+  })
+})
 })

@@ -1,4 +1,4 @@
-/* Message selection (components/MessageSelection.tsx): selected rows, the swipe to reply, and the bar over the top. */
+/* Message selection (components/MessageSelection.tsx): selected rows, the swipe left to reply, and the bar over the top. */
 
 .m-msg-selectable { position: relative; transition: background-color 0.15s ease; border-radius: 12px; }
 /* While a finger drives the page a long press selects the message; its words are picked with Select text. A mouse
@@ -13,7 +13,7 @@
 .m-swipe-reply {
   position: absolute;
   top: 50%;
-  left: 4px;
+  right: 4px;
   display: none;
   width: 28px;
   height: 28px;
@@ -22,7 +22,7 @@
   justify-content: center;
   border-radius: 50%;
   background: rgba(var(--accent-rgb), 0.16);
-  color: var(--accent);
+  color: var(--accent-text);
   opacity: var(--swipe-ready, 0.4);
   transform: none !important;
 }
@@ -61,7 +61,7 @@
   font: inherit;
   -webkit-tap-highlight-color: transparent;
 }
-.m-selection-bar__done { color: var(--accent); font-weight: 600; }
+.m-selection-bar__done { color: var(--accent-text); font-weight: 600; }
 .m-selection-bar__button:disabled { opacity: 0.4; }
 .m-selection-bar__button:active:not(:disabled),
 .m-selection-bar__done:active { background: rgba(var(--accent-rgb), 0.14); }

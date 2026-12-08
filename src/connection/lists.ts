@@ -21,7 +21,7 @@ export const LISTS_POLL_MS = 10_000
 export const LISTS_STREAM_RETRY_MS = 60_000
 const CHUNK_BYTES = 32 * 1024
 const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024
-const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed'])
+const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed', 'waiting', 'paused'])
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -60,8 +60,30 @@ export function listThread(value: unknown): ListThread | undefined {
     // The desktop hides empty drafts: never sent to, still under their default name.
     started: !!value.startedAt || (!!name && !/^new (thread|chat)$/i.test(name)),
     ...(value.worktreeEnabled === true ? { worktree: true } : {}),
+    ...lineageOf(value),
+    ...rowExtras(value),
     ...expiryOf(value),
   }
+}
+
+/** What a thread's row shows beside its title: its pull request count and its model's provider. */
+function rowExtras(value: Record<string, unknown>): Pick<ListThread, 'prCount' | 'provider'> {
+  const listed = Array.isArray(value.pullRequests) ? value.pullRequests.filter(isObject) : []
+  const urls = new Set(listed.map((entry) => entry.url).filter((url): url is string => typeof url === 'string'))
+  const link = isObject(value.pullRequest) && typeof value.pullRequest.url === 'string' ? value.pullRequest.url : undefined
+  const prCount = Math.min(listed.length + (link && !urls.has(link) ? 1 : 0), 99)
+  const override = isObject(value.modelOverride) ? value.modelOverride : undefined
+  const provider = text(override?.instanceId) ?? text(override?.llmProvider)
+  return { ...(prCount ? { prCount } : {}), ...(provider ? { provider: provider.slice(0, 64) } : {}) }
+}
+
+/** Where a thread sits in its family (`Thread.lineage`): under a parent (a subagent, a helper mirror) or a side chat. */
+function lineageOf(value: Record<string, unknown>): Pick<ListThread, 'parentId' | 'sideChat' | 'sideOf'> {
+  const lineage = value.lineage
+  if (!isObject(lineage)) return {}
+  if (lineage.relationship === 'side') return { sideChat: true, ...(text(lineage.parentThreadId) ? { sideOf: lineage.parentThreadId as string } : {}) }
+  if ((lineage.relationship === 'subagent' || lineage.relationship === 'native') && text(lineage.parentThreadId)) return { parentId: lineage.parentThreadId as string }
+  return {}
 }
 
 /** When a thread deletes itself (`Thread.expiresAt`), from computers that list it; a time that is not one is ignored. */

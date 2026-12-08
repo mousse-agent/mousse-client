@@ -3,17 +3,33 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
+import { closeTopLayer, useBackLayer } from './backLayers'
+import { beginThreadOpen } from '../../perf/threadOpen'
+
+/** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
+export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
+
+/** A panel of a thread's page (ThreadPanels.tsx), as the desktop's Add a panel. */
+export type ThreadPanelKind = 'browser' | 'terminal' | 'files' | 'changes' | 'pullRequest' | 'sideChats'
+/** What a thread's page shows: the list of panels to pick from, or one panel. */
+export type ThreadPanelView = 'choose' | ThreadPanelKind
 
 export type Route =
   | { name: 'home' }
-  | { name: 'thread'; nodeId: string; threadId: string }
-  /** A bot's chat on its computer. */
-  | { name: 'bot'; nodeId: string; botId: string }
+  /**
+   * A thread on its computer, with its page open over it at `panel`. In Files, `path` is the folder shown ('' or
+   * absent for the thread's own) and `file` the file; each step into a folder or file is a route of its own.
+   */
+  | { name: 'thread'; nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string }
+  /** A bot's chat on its computer, with its page open over it at `panel` (BotPage.tsx). */
+  | { name: 'bot'; nodeId: string; botId: string; panel?: BotPageTab }
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
   | { name: 'settings' }
-  /** The terminals of a thread on its computer. */
-  | { name: 'terminal'; nodeId: string; threadId: string }
+  /** Account-free mousse-net pairing screen (QR, link + CPace, or Pair with IP). */
+  | { name: 'pair' }
+  /** Live connection path and MoussePerf speed diagnostics for one computer. */
+  | { name: 'speed'; nodeId: string; computerName?: string }
 
 interface RouterValue {
   route: Route
@@ -22,22 +38,53 @@ interface RouterValue {
   pop(): void
   replace(route: Route): void
   reset(route?: Route): void
+  /** Takes off the routes on top for which `match` holds, then shows `next` if given. */
+  unwind(match: (route: Route) => boolean, next?: Route): void
 }
 
 const RouterContext = createContext<RouterValue | null>(null)
+
+/** Gives Back to the newest open thing that takes it; false when none does, so Back leaves the screen. */
+export function takeBack(): boolean {
+  return closeTopLayer()
+}
+
+/**
+ * While `active`, the system Back runs `onBack` instead of leaving the screen (an inline panel that closes on Back).
+ * It shares one stack (backLayers.ts) with sheets and viewers, so Back always closes the newest of them.
+ */
+export function useBackHandler(active: boolean, onBack: () => void): void {
+  useBackLayer(active, onBack)
+}
 const ROOT: Route = { name: 'home' }
 
 export function RouterProvider({ children, initial = [ROOT] }: { children: ReactNode; initial?: Route[] }) {
   const [stack, setStack] = useState<Route[]>(initial.length ? initial : [ROOT])
 
-  const push = useCallback((route: Route) => setStack((current) => [...current, route]), [])
+  const push = useCallback((route: Route) => {
+    if (route.name === 'thread' && !route.panel) beginThreadOpen(route.threadId)
+    setStack((current) => [...current, route])
+  }, [])
   const pop = useCallback(() => setStack((current) => (current.length > 1 ? current.slice(0, -1) : current)), [])
-  const replace = useCallback((route: Route) => setStack((current) => [...current.slice(0, -1), route]), [])
+  const replace = useCallback((route: Route) => {
+    if (route.name === 'thread' && !route.panel) beginThreadOpen(route.threadId)
+    setStack((current) => [...current.slice(0, -1), route])
+  }, [])
   const reset = useCallback((route: Route = ROOT) => setStack(route.name === 'home' ? [route] : [ROOT, route]), [])
+  const unwind = useCallback((match: (route: Route) => boolean, next?: Route) => {
+    if (next?.name === 'thread' && !next.panel) beginThreadOpen(next.threadId)
+    setStack((current) => {
+    let end = current.length
+    while (end > 1 && match(current[end - 1]!)) end -= 1
+    return next ? [...current.slice(0, end), next] : current.slice(0, end)
+    })
+  }, [])
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     const handle = CapacitorApp.addListener('backButton', () => {
+      // A sheet, panel or viewer over the page closes first, one per press.
+      if (closeTopLayer()) return
       setStack((current) => {
         if (current.length > 1) return current.slice(0, -1)
         void CapacitorApp.exitApp()
@@ -47,7 +94,7 @@ export function RouterProvider({ children, initial = [ROOT] }: { children: React
     return () => { void handle.then((listener) => listener.remove()) }
   }, [])
 
-  const value = useMemo<RouterValue>(() => ({ route: stack[stack.length - 1], stack, push, pop, replace, reset }), [stack, push, pop, replace, reset])
+  const value = useMemo<RouterValue>(() => ({ route: stack[stack.length - 1], stack, push, pop, replace, reset, unwind }), [stack, push, pop, replace, reset, unwind])
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>
 }
 

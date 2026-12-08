@@ -1,19 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Reply } from './icons'
+import { Copy, Loader2, Reply, Stop, TextSelect, VolumeHigh } from './icons'
+import { selectAllOf } from '../lib/preselect'
+import type { ComputerSpeech } from '../../connection/speech'
+import { canSpeakOnDevice, readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
+import { showNotice } from '../lib/messageShare'
+import { copyText } from '../timeline/actions'
 import '../theme/quotes.css'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 
 /** Marks a conversation whose selected text can be replied to from its composer. */
 export const QUOTE_SOURCE_ATTRIBUTE = 'data-quote-source'
-
-export interface ReplySpot {
-  left: number
-  top: number
-  text: string
-  sourceId?: string
-  target: HTMLTextAreaElement
-}
 
 export const BUTTON_WIDTH = 88
 export const BUTTON_HEIGHT = 36
@@ -39,37 +36,51 @@ export function composerFor(source: Element): HTMLTextAreaElement | null {
 interface Box { top: number; bottom: number; left: number; right: number }
 
 /**
- * Where the button goes for a selection whose lines are `rects`, inside `view` (the visible conversation, above the
- * composer and the keyboard): under the selection's end, past the handles; else over its start, past Android's menu;
- * else at the bottom of the view. Undefined when the selection is scrolled out of the view.
+ * Where a bar `size` big goes for a selection whose lines are `rects`, inside `view` (the visible conversation, above
+ * the composer and the keyboard): under the selection's end, past the handles, so Android's own menu (which floats
+ * over the selection) never covers it; else over its start, past that menu; else at the bottom of the view. Undefined
+ * when the selection is scrolled out of the view.
  */
-export function placeReplyButton(rects: readonly Box[], view: Box, screenWidth: number): { left: number; top: number } | undefined {
+export function placeReplyButton(rects: readonly Box[], view: Box, screenWidth: number, size = { width: BUTTON_WIDTH, height: BUTTON_HEIGHT }): { left: number; top: number } | undefined {
   // A selection in a conversation that is not shown (a closed pane) has no size: nothing to offer.
   if (!rects.length || view.bottom - view.top <= 0) return undefined
   const first = rects[0]!
   const end = rects[rects.length - 1]!
   if (end.bottom < view.top || first.top > view.bottom) return undefined
-  const left = Math.max(EDGE, Math.min(end.right - BUTTON_WIDTH / 2, screenWidth - BUTTON_WIDTH - EDGE))
+  const left = Math.max(EDGE, Math.min(end.right - size.width / 2, screenWidth - size.width - EDGE))
   const below = end.bottom + HANDLE_CLEARANCE
-  if (below + BUTTON_HEIGHT <= view.bottom - EDGE) return { left, top: below }
-  const above = first.top - MENU_CLEARANCE - BUTTON_HEIGHT
+  if (below + size.height <= view.bottom - EDGE) return { left, top: below }
+  const above = first.top - MENU_CLEARANCE - size.height
   if (above >= view.top + EDGE) return { left, top: above }
-  return { left, top: Math.max(view.top + EDGE, view.bottom - BUTTON_HEIGHT - EDGE) }
+  return { left, top: Math.max(view.top + EDGE, view.bottom - size.height - EDGE) }
 }
 
-function readSpot(): ReplySpot | null {
+/** The bar's size: three 48 buttons in a pill with 4 around them. */
+export const ACTIONS_SIZE = { width: 3 * 48 + 2 * 4, height: 48 + 2 * 4 }
+
+export interface SelectionSpot {
+  left: number
+  top: number
+  text: string
+  sourceId?: string
+  /** The conversation's composer, for Reply; null where there is none. */
+  target: HTMLTextAreaElement | null
+}
+
+/** The selection inside `source` (one conversation's scroller), and where its bar goes; null when there is none. */
+export function readSpot(source: Element | null): SelectionSpot | null {
+  if (!source) return null
   const selection = window.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null
   const text = quoteTextOf(selection.toString())
   if (!text) return null
   const range = selection.getRangeAt(0)
-  const source = elementOf(range.startContainer)?.closest(`[${QUOTE_SOURCE_ATTRIBUTE}]`)
-  if (!source || source !== elementOf(range.endContainer)?.closest(`[${QUOTE_SOURCE_ATTRIBUTE}]`)) return null
+  const start = elementOf(range.startContainer)
+  const end = elementOf(range.endContainer)
+  if (!start || !end || !source.contains(start) || !source.contains(end)) return null
   if (elementOf(range.commonAncestorContainer)?.closest('textarea, input, [contenteditable="true"]')) return null
   if (source.closest('[inert]')) return null
-  const target = composerFor(source)
-  if (!target) return null
-  const sourceId = elementOf(range.startContainer)?.closest<HTMLElement>('[data-item-id], [data-message-id]')
+  const sourceId = start.closest<HTMLElement>('[data-item-id], [data-message-id]')
   const id = sourceId?.dataset.itemId ?? sourceId?.dataset.messageId
   const rects = [...range.getClientRects()].filter((rect) => rect.height > 0)
   const box = source.getBoundingClientRect()
@@ -81,30 +92,42 @@ function readSpot(): ReplySpot | null {
     left: box.left,
     right: box.right
   }
-  const place = placeReplyButton(rects, view, window.innerWidth)
+  const place = placeReplyButton(rects, view, window.innerWidth, ACTIONS_SIZE)
   if (!place) return null
-  return { ...place, text, ...(id && !id.startsWith('pending:') ? { sourceId: id } : {}), target }
+  return { ...place, text, ...(id && !id.startsWith('pending:') ? { sourceId: id } : {}), target: composerFor(source) }
+}
+
+/** The read-aloud key of selected words: the same words keep their key, so the bar shows Stop while they play. */
+export function selectionSpeechKey(text: string): string {
+  let hash = 5381
+  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0
+  return `selection-${(hash >>> 0).toString(36)}-${text.length}`
 }
 
 /**
- * The Reply button beside text selected in a conversation (the desktop's SelectionReplyButton). A long press selects
- * words with Android's own handles and menu; this small button floats near the selection, follows it as the handles
- * move, and puts the words in that conversation's composer as a reply quote.
+ * The bar beside words selected in one conversation (the desktop's SelectionReplyButton, the native app's selection
+ * menu): Reply puts them in this conversation's composer as a reply quote, Read aloud reads just them through the read
+ * aloud bar (Stop while they play), and Copy copies them. A long press on a message picked with Select text selects
+ * words with the phone's own handles; this bar floats under the selection, past the handles and clear of the system's
+ * own menu above it, and follows the handles as they move.
  */
-export function SelectionReplyButton() {
-  const [spot, setSpot] = useState<ReplySpot | null>(null)
+export function SelectionActions({ source, speech: given }: { source: RefObject<HTMLElement | null>; speech?: ComputerSpeech }) {
+  const [spot, setSpot] = useState<SelectionSpot | null>(null)
   const dragging = useRef(false)
+  const fromContext = useComputerSpeech()
+  const speech = given ?? fromContext
+  const reading = useReadAloud()
 
   useEffect(() => {
     let frame = 0
     const update = () => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => setSpot(dragging.current ? null : readSpot()))
+      frame = requestAnimationFrame(() => setSpot(dragging.current ? null : readSpot(source.current)))
     }
-    // With a mouse the button waits until it lets go; a finger moves Android's handles, and the button follows them.
+    // With a mouse the bar waits until it lets go; a finger moves Android's handles, and the bar follows them.
     const down = (event: PointerEvent) => {
       if (event.pointerType !== 'mouse') return
-      if ((event.target as Element | null)?.closest?.('.m-selection-reply')) return
+      if ((event.target as Element | null)?.closest?.('.m-selection-actions')) return
       dragging.current = true
       setSpot(null)
     }
@@ -131,29 +154,68 @@ export function SelectionReplyButton() {
       window.removeEventListener('popstate', update)
       screen?.removeEventListener('resize', update)
     }
-  }, [])
+  }, [source])
 
   if (!spot) return null
-  const reply = () => {
-    const detail: ComposerQuoteDetail = { target: spot.target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}) } }
-    window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
+  const target = spot.target
+  const reply = target
+    ? () => {
+        const detail: ComposerQuoteDetail = { target, quote: { text: spot.text, ...(spot.sourceId ? { sourceId: spot.sourceId } : {}) } }
+        window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
+        window.getSelection()?.removeAllRanges()
+        setSpot(null)
+      }
+    : undefined
+  const speechKey = selectionSpeechKey(spot.text)
+  const canRead = !reading.blocked && (!!speech || canSpeakOnDevice())
+  const status = reading.activeKey === speechKey ? reading.status : 'idle'
+  const speaking = status !== 'idle'
+  const copy = () => {
+    void copyText(spot.text).then((ok) => showNotice(ok ? 'Copied' : 'Could not copy'))
     window.getSelection()?.removeAllRanges()
     setSpot(null)
   }
+  // Android's own menu is hidden over page text (SelectionMenu.java), so Select all lives here: the whole message.
+  const anchor = window.getSelection()?.anchorNode
+  const message = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest<HTMLElement>('.m-msg-selectable')
+  const selectAll = message ? () => { selectAllOf(message) } : undefined
   return createPortal(
-    <button
-      type="button"
-      className="m-selection-reply"
+    <div
+      className="m-selection-actions"
+      role="toolbar"
+      aria-label="Selected text"
       style={{ left: spot.left, top: spot.top }}
-      // Pressing it must not clear the selection it quotes.
+      // Pressing a button must not clear the selection it acts on.
       onPointerDown={(event) => event.preventDefault()}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={reply}
-      aria-label="Reply to the selected text"
     >
-      <Reply size={15} strokeWidth={2} aria-hidden />
-      <span>Reply</span>
-    </button>,
+      {reply && (
+        <button type="button" className="m-selection-actions__button" onClick={reply} aria-label="Reply to the selected text">
+          <Reply size={22} strokeWidth={1.75} aria-hidden />
+        </button>
+      )}
+      {canRead && (
+        <button
+          type="button"
+          className="m-selection-actions__button"
+          // Read aloud keeps the selection, so the bar stays and offers Stop while the words play.
+          onClick={() => readAloud.toggle(speech, speechKey, spot.text)}
+          aria-label={speaking ? 'Stop reading' : 'Read the selected text aloud'}
+          aria-busy={status === 'loading' || undefined}
+          data-read-aloud={status}
+        >
+          {status === 'loading' ? <Loader2 size={22} className="m-speech-spin" aria-hidden /> : speaking ? <Stop size={22} aria-hidden /> : <VolumeHigh size={22} strokeWidth={1.75} aria-hidden />}
+        </button>
+      )}
+      <button type="button" className="m-selection-actions__button" onClick={copy} aria-label="Copy the selected text">
+        <Copy size={22} strokeWidth={1.75} aria-hidden />
+      </button>
+      {selectAll && (
+        <button type="button" className="m-selection-actions__button" onClick={selectAll} aria-label="Select all of the message">
+          <TextSelect size={22} strokeWidth={1.75} aria-hidden />
+        </button>
+      )}
+    </div>,
     document.body
   )
 }

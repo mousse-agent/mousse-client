@@ -97,7 +97,7 @@ describe('replying to selected text in a thread', () => {
   async function open() {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     await screen.findByLabelText('Message')
-    await screen.findByRole('button', { name: /^Model: / })
+    await screen.findByRole('button', { name: /^Thread settings: / })
     return () => (connection as FakeMousseConnection).lastSession!
   }
 
@@ -135,7 +135,7 @@ describe('replying to selected text in a thread', () => {
   it('offers nothing for a selection in the composer or outside the conversation', async () => {
     await open()
     await screen.findByText(/The working tree is clean/)
-    select(screen.getByRole('button', { name: /^Model: / }), 'Opus')
+    select(screen.getByRole('heading', { level: 1, name: /Kokoro/ }), 'Kokoro')
     await new Promise((resolve) => setTimeout(resolve, 40))
     expect(screen.queryByRole('button', { name: 'Reply to the selected text' })).not.toBeInTheDocument()
   })
@@ -173,6 +173,9 @@ describe('replying to selected text in a bot chat', () => {
     })
     const passage = texts.find((text) => text.trim().length > 12)!.trim().slice(0, 12).trim()
     select(log, passage)
+    // The same bar as in a thread: Reply, Read aloud (with the computer's voice), Copy and Select all.
+    const actions = await screen.findByRole('toolbar', { name: 'Selected text' })
+    expect(within(actions).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Reply to the selected text', 'Read the selected text aloud', 'Copy the selected text', 'Select all of the message'])
     await replyToSelection()
     expect(within(screen.getByRole('list', { name: 'Replying to' })).getByText(passage)).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Tell me more' } })

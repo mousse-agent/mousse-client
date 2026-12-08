@@ -2,6 +2,7 @@
 // renderer adapter does (mousse/src/renderer/chat/adapters/mousseToUI.ts): tool names are
 // normalized, composer markers are lifted out of user text, consecutive thoughts merge and
 // repeated assistant text folds. Everything here reads untrusted JSON from the computer.
+import { agentMessageWords, agentOriginOf, noticeOf, parseAgentMessage } from './mousseNotices'
 import { publishedAppletParts, streamingAppletParts } from './applets'
 import type {
   ChatImage,
@@ -16,6 +17,7 @@ import type {
   TurnEnd,
 } from './types'
 import type { DesktopMessage } from './threadProjection'
+import { handedFilesOf } from './handedFiles'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -260,7 +262,8 @@ function imagesOf(value: unknown): ChatImage[] {
     if (!isObject(entry)) continue
     const mimeType = str(entry.mimeType)
     if (!/^image\/(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(mimeType)) continue
-    const data = str(entry.data)
+    // An image sent from a phone is kept as its data URL; the timeline keeps the bytes alone.
+    const data = str(entry.data).replace(/^data:[^,]*;base64,/i, '')
     out.push({ name: str(entry.name) || 'image', mimeType, ...(data && /^[A-Za-z0-9+/=_-]+$/.test(data) ? { data } : {}) })
   }
   return out
@@ -292,7 +295,7 @@ function errorOf(value: unknown): { message: string; code?: string } | undefined
 /** The transcript lines of a turn a Stop or a restart cut off; lines older than `turnEnd` are read by them. */
 const TURN_STOPPED_TEXT = 'Turn stopped.'
 const RESTART_INTERRUPTED_TEXT = 'Turn interrupted by a Mousse restart.'
-const TURN_END_CAUSES = new Set(['user', 'agent', 'daemon_restart', 'crash'])
+const TURN_END_CAUSES = new Set(['user', 'agent', 'launcher', 'daemon_restart', 'crash'])
 
 /** Why a Mousse line says its turn was cut off, or undefined when it says nothing of the kind. */
 function turnEndOf(message: DesktopMessage): TurnEnd | undefined {
@@ -306,8 +309,41 @@ function turnEndOf(message: DesktopMessage): TurnEnd | undefined {
   return undefined
 }
 
-const modelLabel = (value: unknown): string =>
-  isObject(value) ? [str(value.provider), str(value.model)].filter(Boolean).join(' / ') : ''
+/** A reasoning level as the desktop names it (shared/modelVariants.ts formatEffortLabel): "High", "XHigh". */
+const effortLabel = (effort: string): string => (effort === 'xhigh' ? 'XHigh' : effort.charAt(0).toUpperCase() + effort.slice(1))
+
+/** A model's name from its id when nothing names it ("gemini-4-neon" reads "Gemini 4 Neon"). */
+const nameFromId = (id: string): string =>
+  (id.split('/').pop() ?? id).split(/[-_\s]+/).filter(Boolean).map((word) => (/^\d/.test(word) ? word : word.charAt(0).toUpperCase() + word.slice(1))).join(' ')
+
+/**
+ * A model as the desktop's transcript names it (shared/modelChoice.ts modelLabel): the name the computer stored with
+ * the switch ("Claude Opus 5.5"), else one made from its id, then its reasoning level: "Claude Opus 5.5 · High".
+ */
+const modelLabel = (value: unknown): string => {
+  if (!isObject(value)) return ''
+  const name = str(value.name).trim() || nameFromId(str(value.model))
+  const effort = str(value.effort)
+  return name && effort && effort !== 'off' ? `${name} · ${effortLabel(effort)}` : name
+}
+
+/**
+ * What a handoff marker says (message-list.tsx ContextHandoffMarker): a thread transfer names its source ("Forked from
+ * Draft"), a switch of only the reasoning level is "Reasoning" from one level to the other, any other is "Model changed".
+ */
+function handoffOf(handoff: Record<string, unknown>, text: string): NonNullable<ChatItem['handoff']> {
+  const from = isObject(handoff.from) ? handoff.from : {}
+  const to = isObject(handoff.to) ? handoff.to : {}
+  const transfer = handoff.transfer === 'fork' || handoff.transfer === 'merge_back' ? handoff.transfer : undefined
+  const sameModel = str(from.provider) === str(to.provider) && str(from.model) === str(to.model)
+  if (!transfer && sameModel && str(from.effort) !== str(to.effort)) {
+    const level = (value: unknown) => (str(value) ? effortLabel(str(value)) : 'Default')
+    return { status: 'Reasoning', from: level(from.effort), to: level(to.effort) }
+  }
+  const status = transfer ? text.trim() || (transfer === 'fork' ? 'Forked' : 'Merged back') : 'Model changed'
+  // A transfer that kept the model names it once.
+  return { status, ...(sameModel ? {} : { from: modelLabel(from) }), to: modelLabel(to) }
+}
 
 /** One desktop message as a phone item, following the desktop adapter. Hidden or empty rows map to nothing. */
 export function toChatItem(message: DesktopMessage): ChatItem | undefined {
@@ -367,7 +403,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
       role: 'system',
       kind: 'handoff',
       text: message.content,
-      handoff: { from: modelLabel(message.contextHandoff.from), to: modelLabel(message.contextHandoff.to) },
+      handoff: handoffOf(message.contextHandoff, message.content),
       status: 'done',
     }
   }
@@ -382,9 +418,23 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const turnEnd = message.role === 'system' ? turnEndOf(message) : undefined
   if (turnEnd) return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done', turnEnd }
 
+  // Mousse's other lines are kept for agents (thread_read) and not shown, as on the desktop (mousseToUI.ts and
+  // OrchestratorService.addSystemMessage): "Created thread «…» in project …", "Changed by an agent in thread «…»". The
+  // agent's own reply names what it did. A line with an error, or the names of secrets the person shared, still shows.
+  if (message.role === 'system' && !error && !isObject(message.secretShare) && !isObject(message.ownerRelay)) return undefined
+
+  // Mousse's notices to the agent show as rows drawn from what they carry (mousse/src/renderer/chat/adapters/mousseToUI.ts).
+  const notice = message.role === 'user' ? noticeOf(message) : undefined
+  if (notice === 'answers') return undefined
+  if (notice || (message.role === 'user' && /^\s*<mousse_notice(?![\w-])/i.test(message.content)))
+    return { ...base, role: 'user', kind: 'message', text: message.content, status: 'done', ...(notice ? { notice } : {}), ...(message.steered === true ? { steered: true } : {}) }
+
   // Plain user / assistant / system text.
   if (message.role === 'assistant' && streaming && !message.content.trim() && !error) return undefined
-  let text = message.content
+  // Another thread's agent's message: its words, without the header and closing line Mousse wrote for the model.
+  const legacyAgent = message.role === 'user' && !isObject(message.origin) ? parseAgentMessage(message.content) : undefined
+  const agent = message.role === 'user' ? (agentOriginOf(message.origin) ?? legacyAgent?.origin) : undefined
+  let text = legacyAgent ? legacyAgent.words : agent ? agentMessageWords(message.content, message.origin) : message.content
   let files: string[] = []
   let references: ChatReference[] = []
   const images = imagesOf(message.images)
@@ -403,7 +453,8 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     if (parts && !parts.some((part) => part.type !== 'text')) parts = undefined
     if (parts) text = parts.map((part) => (part.type === 'text' ? part.text : '')).join('').replace(/\n{3,}/g, '\n\n').trim()
   }
-  if (!text.trim() && !parts && !images.length && !files.length && !references.length && !error) return undefined
+  const handedFiles = message.role === 'assistant' ? handedFilesOf(message.handedFiles) : []
+  if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
   const meta = message.role === 'assistant' ? metaOf(message.responseMetadata) : undefined
   return {
     ...base,
@@ -412,11 +463,14 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     text,
     status: error ? 'error' : streaming ? 'streaming' : 'done',
     ...(images.length ? { images } : {}),
+    ...(handedFiles.length ? { handedFiles } : {}),
     ...(files.length ? { files } : {}),
     ...(references.length ? { references } : {}),
     ...(error ? { error } : {}),
     ...(meta ? { meta } : {}),
     ...(parts ? { parts } : {}),
+    ...(message.role === 'user' && message.steered === true ? { steered: true } : {}),
+    ...(agent ? { agent } : {}),
   }
 }
 

@@ -1,5 +1,5 @@
-// Bot presence: activity sticker on the face, and bottom sheet listing work, background commands,
-// and launched threads (adapted from mousse/src/renderer/components/bots/BotPresence.tsx).
+// Bot presence: activity sticker on the face, and the list of work, background commands and launched threads on the
+// bot page's first tab (adapted from mousse/src/renderer/components/bots/BotPresence.tsx).
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type { BotChip, BotLaunchedThread, BotWatcherItem, BotWorkItem, ListBot } from '../../connection/bots'
 import {
@@ -15,14 +15,15 @@ import {
   Clock,
   EyeOff,
   FileText,
+  MessageSquare,
   Globe,
   Moon,
   Pencil,
   Search,
+  Shield,
   Terminal,
   X,
 } from '../components/icons'
-import { Sheet } from '../components/Sheet'
 import { threadAge } from '../sidebar/model'
 import {
   launchedGroups,
@@ -34,6 +35,7 @@ import {
   type LaunchedTone,
 } from './botChatShape'
 import { botDayLabel, botGroupTime } from './messageGroups'
+import { Collapse } from '../components/Collapse'
 
 /** How long work has run: "just now", "4 min", "1 h 20 min". */
 export function workElapsed(startedAt: string, now = Date.now()): string {
@@ -126,24 +128,29 @@ function ThreadRow({ thread, now, onOpen }: { thread: BotLaunchedThread; now: nu
   )
 }
 
-export function BotPresenceSheet({ open, bot, status, onClose, onStopWork, onOpenThread }: {
-  open: boolean
+/**
+ * What a bot is doing and owns now: its work and background commands (each with Stop), the threads it started (each
+ * opens), and its recent threads folded under them. The first tab of the bot's page (BotPage.tsx).
+ */
+export function BotPresenceList({ bot, status, request, onShowInChat, onStopWork, onOpenThread }: {
   bot: ListBot
-  /** The header's status in words: its icon opens this sheet, and a touch can't show its tooltip. */
+  /** The header's status in words: its icon opens this tab, and a touch can't show its tooltip. */
   status?: string
-  onClose(): void
+  /**
+   * What the bot waits on the owner for ("Wants to read your Gmail"), or why it is stuck: a line with its icon and the
+   * way to it, the chat, where its ask or error waits pinned above the composer with its buttons (as on the desktop).
+   */
+  request?: { text: string; stuck: boolean }
+  onShowInChat?(): void
   onStopWork(workId: string): void
   onOpenThread?(threadId: string): void
 }) {
   const [now, setNow] = useState(() => Date.now())
   const [showRecent, setShowRecent] = useState(false)
   useEffect(() => {
-    if (!open) return
-    setNow(Date.now())
-    setShowRecent(false)
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
     return () => window.clearInterval(timer)
-  }, [open])
+  }, [])
 
   const work = bot.work ?? []
   const ordered = [...work.filter((item) => item.status !== 'queued'), ...work.filter((item) => item.status === 'queued')]
@@ -153,93 +160,102 @@ export function BotPresenceSheet({ open, bot, status, onClose, onStopWork, onOpe
   const recentShown = !folds || showRecent
 
   return (
-    <Sheet open={open} title={`${bot.name}’s activity`} onClose={onClose}>
-      <div className="bot-presence-sheet">
-        {status && <p className="bot-presence-sheet__status">{status}</p>}
-        {ordered.length > 0 && (
-          <section aria-label="Work">
-            <h3 className="bot-sheet-heading">Work</h3>
-            <ul className="bot-presence-list">
-              {ordered.map((item) => {
-                const running = item.status === 'running'
-                const chip = running && !bot.chat ? bot.activity : undefined
-                const parts: string[] = [
-                  workDoing(item, chip),
-                  ...(item.model ? [item.model.name] : []),
-                  ...(item.subagents?.length ? [item.subagents.length === 1 ? '1 subagent' : `${item.subagents.length} subagents`] : []),
-                  ...(item.status === 'queued' ? [] : [workElapsed(item.startedAt, now)]),
-                ]
-                return (
-                  <li key={item.id} className={`bot-presence-work${running ? ' is-running' : ''}`}>
-                    <span className="bot-presence-work__text">
-                      <strong>{item.title}</strong>
-                      <small>{parts.join(' · ')}</small>
-                    </span>
-                    <button type="button" className="bot-presence-stop" aria-label={`Stop ${item.title}`} onClick={() => onStopWork(item.id)}>
-                      <X size={15} aria-hidden />
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          </section>
-        )}
-
-        {watchers.length > 0 && (
-          <section aria-label="Background work">
-            <h3 className="bot-sheet-heading">Background work</h3>
-            <ul className="bot-presence-list">
-              {watchers.map((item) => (
-                <li key={item.id} className="bot-presence-work is-running" title={item.lastLine ? `${item.command}\n${item.lastLine}` : item.command}>
+    <div className="bot-presence-sheet">
+      {request && (
+        <div className="bot-request" data-stuck={request.stuck || undefined} role="status">
+          <span className="bot-request__icon" aria-hidden>{request.stuck ? <CircleAlert size={20} /> : <Shield size={20} />}</span>
+          <span className="bot-request__text">{request.text}</span>
+          {onShowInChat && (
+            <button type="button" className="bot-own-card__action bot-request__action" aria-label={request.stuck ? 'Show in the chat' : 'Answer in the chat'} title={request.stuck ? 'Show in the chat' : 'Answer in the chat'} onClick={onShowInChat}>
+              <MessageSquare size={20} aria-hidden />
+            </button>
+          )}
+        </div>
+      )}
+      {status && <p className="bot-presence-sheet__status">{status}</p>}
+      {ordered.length > 0 && (
+        <section aria-label="Work">
+          <h3 className="bot-sheet-heading">Work<span className="bot-own__count">{ordered.length}</span></h3>
+          <ul className="bot-presence-list">
+            {ordered.map((item) => {
+              const running = item.status === 'running'
+              const chip = running && !bot.chat ? bot.activity : undefined
+              const parts: string[] = [
+                workDoing(item, chip),
+                ...(item.model ? [item.model.name] : []),
+                ...(item.subagents?.length ? [item.subagents.length === 1 ? '1 subagent' : `${item.subagents.length} subagents`] : []),
+                ...(item.status === 'queued' ? [] : [workElapsed(item.startedAt, now)]),
+              ]
+              return (
+                <li key={item.id} className={`bot-presence-work${running ? ' is-running' : ''}`}>
                   <span className="bot-presence-work__text">
                     <strong>{item.title}</strong>
-                    <small>{runningFor(item.startedAt, now)}{item.lastLine ? ` · ${item.lastLine}` : ''}</small>
+                    <small>{parts.join(' · ')}</small>
                   </span>
                   <button type="button" className="bot-presence-stop" aria-label={`Stop ${item.title}`} onClick={() => onStopWork(item.id)}>
                     <X size={15} aria-hidden />
                   </button>
                 </li>
-              ))}
-            </ul>
-          </section>
-        )}
+              )
+            })}
+          </ul>
+        </section>
+      )}
 
-        {going.length > 0 && (
-          <section aria-label="Threads it started">
-            <h3 className="bot-sheet-heading">Threads</h3>
+      {watchers.length > 0 && (
+        <section aria-label="Background commands">
+          <h3 className="bot-sheet-heading">Background commands<span className="bot-own__count">{watchers.length}</span></h3>
+          <ul className="bot-presence-list">
+            {watchers.map((item) => (
+              <li key={item.id} className="bot-presence-work is-running" title={item.lastLine ? `${item.command}\n${item.lastLine}` : item.command}>
+                <span className="bot-presence-work__text">
+                  <strong>{item.title}</strong>
+                  <small>{runningFor(item.startedAt, now)}{item.lastLine ? ` · ${item.lastLine}` : ''}</small>
+                </span>
+                <button type="button" className="bot-presence-stop" aria-label={`Stop ${item.title}`} onClick={() => onStopWork(item.id)}>
+                  <X size={15} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {going.length > 0 && (
+        <section aria-label="Threads it started">
+          <h3 className="bot-sheet-heading">Threads<span className="bot-own__count">{going.length}</span></h3>
+          <ul className="bot-presence-list">
+            {going.map((thread) => (
+              <ThreadRow key={thread.threadId} thread={thread} now={now} onOpen={onOpenThread} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {ended.length > 0 && (
+        <section aria-label="Recent threads">
+          {folds ? (
+            <button type="button" className="bot-presence-fold-toggle" aria-expanded={showRecent} onClick={() => setShowRecent((was) => !was)}>
+              <ChevronRight size={14} className={showRecent ? 'is-open' : ''} aria-hidden />
+              <span>Recent</span>
+              <span className="bot-presence-count">{ended.length}</span>
+            </button>
+          ) : (
+            <h3 className="bot-sheet-heading">Recent</h3>
+          )}
+          <Collapse open={recentShown}>
             <ul className="bot-presence-list">
-              {going.map((thread) => (
-                <ThreadRow key={thread.threadId} thread={thread} now={now} onOpen={onOpenThread ? (id) => { onClose(); onOpenThread(id) } : undefined} />
+              {ended.map((thread) => (
+                <ThreadRow key={thread.threadId} thread={thread} now={now} onOpen={onOpenThread} />
               ))}
             </ul>
-          </section>
-        )}
+          </Collapse>
+        </section>
+      )}
 
-        {ended.length > 0 && (
-          <section aria-label="Recent threads">
-            {folds ? (
-              <button type="button" className="bot-presence-fold-toggle" aria-expanded={showRecent} onClick={() => setShowRecent((was) => !was)}>
-                <ChevronRight size={14} className={showRecent ? 'is-open' : ''} aria-hidden />
-                <span>Recent</span>
-                <span className="bot-presence-count">{ended.length}</span>
-              </button>
-            ) : (
-              <h3 className="bot-sheet-heading">Recent</h3>
-            )}
-            {recentShown && (
-              <ul className="bot-presence-list">
-                {ended.map((thread) => (
-                  <ThreadRow key={thread.threadId} thread={thread} now={now} onOpen={onOpenThread ? (id) => { onClose(); onOpenThread(id) } : undefined} />
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
-
-        {!ordered.length && !watchers.length && !going.length && !ended.length && (
-          <p className="bot-about__empty">Nothing running right now.</p>
-        )}
-      </div>
-    </Sheet>
+      {!ordered.length && !watchers.length && !going.length && !ended.length && (
+        <p className="bot-about__empty">Nothing running right now.</p>
+      )}
+    </div>
   )
 }

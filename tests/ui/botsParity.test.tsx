@@ -19,19 +19,20 @@ import {
 import type { ComputerLists } from '../../src/connection/types'
 import { botChatCache } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
-import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
+import { BotPage } from '../../src/ui/bots/BotPage'
 import { BotActionCard } from '../../src/ui/bots/BotActionCard'
 import { BotAskReplies } from '../../src/ui/bots/BotAskReplies'
+import { resetBotChecklistSettingForTests, setBotChecklistHidden } from '../../src/ui/bots/botChecklistSetting'
 import { BotCards } from '../../src/ui/bots/BotCards'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotHeader } from '../../src/ui/bots/BotHeader'
 import { BotMemorySheet } from '../../src/ui/bots/BotMemorySheet'
 import { BotMenuSheet } from '../../src/ui/bots/BotMenuSheet'
-import { BotPresenceSheet } from '../../src/ui/bots/BotPresenceSheet'
+import { BotPresenceList } from '../../src/ui/bots/BotPresenceSheet'
 import { BotQuestionReplies } from '../../src/ui/bots/BotQuestionReplies'
 import { BotReminderReplies } from '../../src/ui/bots/BotReminderReplies'
 import { BotSteps } from '../../src/ui/bots/BotSteps'
-import { BotTasksButton, BotTasksSheet } from '../../src/ui/bots/BotTasksSheet'
+import { BotTasksButton, BotTasksList } from '../../src/ui/bots/BotTasksSheet'
 import { BotThreadHeader } from '../../src/ui/bots/BotThreadHeader'
 import { Mascot, mascotEyeOffset } from '../../src/ui/bots/Mascot'
 import { botChatActivity, botHeaderLink, botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
@@ -123,6 +124,7 @@ function memoryStorage(): Storage {
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
+  resetBotChecklistSettingForTests()
   installMatchMedia()
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -607,8 +609,7 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(screen.getByRole('note')).toHaveTextContent(/Snoozed until/)
   })
 
-  it('renders BotCards (facts, checklist, progress, watcher, automation) and BotSteps open thread', () => {
-    const onStopWatcher = vi.fn(async () => undefined)
+  it('renders BotCards (facts, checklist, progress, automation; not watcher) and BotSteps open thread', () => {
     const onOpenAbout = vi.fn()
     const onOpenThread = vi.fn()
     render(
@@ -617,9 +618,7 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
           bots={stubBots()}
           botId="b1"
           messageId="m1"
-          watchers={[{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }]}
           runs={[{ id: 'r1', jobId: 'j1', kind: 'schedule', label: 'every day · 08:00', name: 'Daily digest' }]}
-          onStopWatcher={onStopWatcher}
           onOpenAbout={onOpenAbout}
           cards={[
             { type: 'facts', title: 'Status', rows: [{ label: 'Build', value: 'Green' }] },
@@ -635,8 +634,9 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(screen.getByText('Green')).toBeInTheDocument()
     expect(screen.getByText('Tests')).toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3')
-    fireEvent.click(screen.getByRole('button', { name: 'Stop Wait for deploy' }))
-    expect(onStopWatcher).toHaveBeenCalledWith('w1')
+    // A background command is not a card in the transcript (it is listed above the composer).
+    expect(screen.queryByText('Wait for deploy')).toBeNull()
+    expect(screen.queryByTestId('bot-watcher-card')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Manage' }))
     expect(onOpenAbout).toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
@@ -690,7 +690,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
       pause,
     })
 
-    const { rerender } = render(
+    const { rerender, container } = render(
       <BotChat
         bot={pip}
         allBots={[pip, juno]}
@@ -703,6 +703,12 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     // Inter-bot bubble renders sender's name & text.
     expect(await screen.findByText('Electricity bill is paid.')).toBeInTheDocument()
     expect(screen.getByText('Juno')).toBeInTheDocument()
+    // Only another bot's message shows a face and name; Pip's own replies and its typing bubble use the full width.
+    const faces = container.querySelectorAll('.bot-msg__face')
+    expect(faces).toHaveLength(1)
+    expect(faces[0]!.closest('.bot-msg')).toHaveClass('is-from-bot')
+    expect(container.querySelector('.bot-msg--bot:not(.is-from-bot) .bot-msg__gutter')).toBeNull()
+    expect(container.querySelector('.bot-msg--bot:not(.is-from-bot) .bot-msg__meta strong')).toBeNull()
 
     // Working dots show live activity (#1275).
     expect(screen.getByText('Reading your inbox')).toBeInTheDocument()
@@ -738,7 +744,10 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     )
     const search = screen.getByRole('searchbox', { name: 'Find in chat' })
     fireEvent.change(search, { target: { value: 'Electricity' } })
-    expect(await screen.findByText('1/1')).toBeInTheDocument()
+    expect(await screen.findByText('1 of 1')).toBeInTheDocument()
+    // Another bot's message is searched by what it says, not the header around it.
+    fireEvent.change(search, { target: { value: 'Message from your bot' } })
+    expect(await screen.findByText('No matches')).toBeInTheDocument()
   })
 
   it('folds expired schedule action reviews into a collapsed details row', () => {
@@ -795,10 +804,11 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       setPermission,
     })
 
-    const { rerender: rerenderAbout } = render(<BotAboutSheet open bot={stubBot()} bots={bots} status={{ kind: 'typing', label: 'Typing…' }} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
-    // About says the header's status, so a tap through from its icon never contradicts it.
+    const props = { bots, live: true, onTab: vi.fn(), onClose: vi.fn(), onError: vi.fn(), onStopWork: vi.fn(), onOpenMemory: vi.fn() }
+    const { rerender: rerenderAbout } = render(<BotPage {...props} bot={stubBot()} tab="settings" status={{ kind: 'typing', label: 'Typing…' }} />)
+    // The page says the header's status, so a tap through from its icon never contradicts it.
     expect(document.querySelector('.bot-about__doing')).toHaveTextContent('Typing…')
-    rerenderAbout(<BotAboutSheet open bot={stubBot()} bots={bots} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
+    rerenderAbout(<BotPage {...props} bot={stubBot()} tab="settings" />)
     const webSwitch = await screen.findByRole('switch', { name: 'search the web' })
     expect(webSwitch).toHaveAttribute('aria-checked', 'true')
     // Built-in permission has no Remove button; extra permission does.
@@ -808,9 +818,9 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     fireEvent.click(webSwitch)
     await waitFor(() => expect(setPermission).toHaveBeenCalledWith('bot-1', 'p-builtin', false))
 
-    // Open Context and cache fold.
-    fireEvent.click(screen.getByRole('button', { name: /Context and cache/i }))
-    expect(screen.getByTestId('bot-about-context')).toHaveTextContent('25%')
+    // Context and cache is on the Models and usage tab.
+    rerenderAbout(<BotPage {...props} bot={stubBot()} tab="models" />)
+    expect(await screen.findByTestId('bot-about-context')).toHaveTextContent('25%')
     expect(screen.getByTestId('bot-about-usage')).toHaveTextContent('75% cached')
   })
 
@@ -848,9 +858,60 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(onAskAbout).toHaveBeenCalledWith('Bank emails arrive on Fridays.')
   })
 
+  it('leaves background commands out of the transcript: running ones are listed above the composer', async () => {
+    const stopWork = vi.fn(async () => undefined)
+    const watcherCard = { type: 'watcher' as const, watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }
+    const messages: BotChatMessage[] = [
+      stubMessage({ seq: 1, id: 'o1', author: 'owner', text: 'Tell me when the deploy is done' }),
+      // A reply that only started the command: no row at all.
+      stubMessage({ seq: 2, id: 'b-launch', text: 'Background: Wait for deploy · gh run watch', plainFrom: 0, cards: [watcherCard] }),
+      // A reply with words keeps them; the command is one of its steps.
+      stubMessage({ seq: 3, id: 'b-words', text: 'Watching it now.\n\nBackground: Wait for deploy · gh run watch', plainFrom: 16, cards: [watcherCard] }),
+    ]
+    const bot = stubBot({ watchers: [{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }] })
+    const { container } = render(<BotChat bot={bot} bots={stubBots({ chat: vi.fn(async () => ({ messages })), stopWork })} />)
+    expect(await screen.findByText('Watching it now.')).toBeInTheDocument()
+    const transcript = container.querySelector('.bot-transcript')!
+    expect(transcript.querySelector('[data-message-id="b-launch"]')).toBeNull()
+    expect(within(transcript as HTMLElement).queryByText(/Wait for deploy/)).toBeNull()
+    fireEvent.click(within(transcript as HTMLElement).getByRole('button', { name: 'Steps' }))
+    expect(within(transcript as HTMLElement).getByText('Ran in the background · Wait for deploy')).toBeInTheDocument()
+
+    const work = screen.getByRole('list', { name: "Pip's work" })
+    expect(container.querySelector('.bot-chat__composer')?.contains(work)).toBe(true)
+    expect(within(work).getByText('Wait for deploy')).toBeInTheDocument()
+    fireEvent.click(within(work).getByRole('button', { name: 'Stop Wait for deploy' }))
+    await waitFor(() => expect(stopWork).toHaveBeenCalledWith('bot-1', 'w1'))
+  })
+
+  it('hides the checklist pill until the owner chooses Show checklist, and remembers the choice', async () => {
+    const onOpenTasks = vi.fn()
+    const busyBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'pending' }] })
+    const { container, unmount } = render(<BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />)
+    await screen.findByPlaceholderText('Message Pip')
+    expect(screen.queryByRole('button', { name: 'Checklist, 1 of 2 done' })).toBeNull()
+    expect(container.querySelector('.bot-transcript')).not.toHaveAttribute('data-tasks-pill')
+    unmount()
+
+    // The menu opens the checklist while the pill is hidden, and offers to show the pill.
+    const onClose = vi.fn()
+    const menu = render(<BotMenuSheet open bot={busyBot} bots={stubBots()} onClose={onClose} onOpenTasks={onOpenTasks} />)
+    fireEvent.click(screen.getByRole('menuitem', { name: /Checklist\s*1 of 2 done/ }))
+    expect(onOpenTasks).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show checklist' }))
+    expect(JSON.parse(localStorage.getItem('mousse.bots.checklistShown') ?? '[]')).toEqual(['bot-1'])
+    menu.unmount()
+
+    // A restart reads the choice back.
+    resetBotChecklistSettingForTests()
+    render(<BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />)
+    expect(await screen.findByRole('button', { name: 'Checklist, 1 of 2 done' })).toBeInTheDocument()
+  })
+
   it('floats the checklist pill above the composer instead of in the header', async () => {
     const onOpenTasks = vi.fn()
     const busyBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'pending' }] })
+    setBotChecklistHidden(busyBot.id, false)
     const { container } = render(
       <>
         <BotHeader bot={busyBot} name={busyBot.name} trailing={<button type="button">Menu</button>} />
@@ -879,6 +940,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       threads: [{ threadId: 'th-42', title: 'Fix billing', status: 'running', startedAt: '2026-11-12T09:50:00.000Z', updatedAt: '2026-11-12T09:55:00.000Z' }],
       tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'in_progress' }],
     })
+    setBotChecklistHidden(busyBot.id, false)
 
     render(
       <>
@@ -890,8 +952,8 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
           trailing={<button type="button">Menu</button>}
         />
         <BotTasksButton botId={busyBot.id} tasks={busyBot.tasks} onOpen={vi.fn()} />
-        <BotPresenceSheet open bot={busyBot} status="Busy: Audit inbox +1" onClose={vi.fn()} onStopWork={onStopWork} onOpenThread={onOpenThread} />
-        <BotTasksSheet open botName="Pip" tasks={busyBot.tasks} onClose={vi.fn()} />
+        <BotPresenceList bot={busyBot} status="Busy: Audit inbox +1" onStopWork={onStopWork} onOpenThread={onOpenThread} />
+        <BotTasksList tasks={busyBot.tasks} />
         <BotMenuSheet open bot={busyBot} bots={bots} onClose={vi.fn()} onAbout={vi.fn()} onFind={vi.fn()} />
         <BotThreadHeader bot={busyBot} onBackToBot={onBackToBot} />
       </>,
@@ -901,10 +963,10 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(screen.getAllByRole('button', { name: 'Checklist, 1 of 2 done' })).toHaveLength(1)
     expect(screen.getByText('Reply to Sam')).toBeInTheDocument()
 
-    // The Activity sheet says the header's status in words, as a touch can't show the icon's tooltip.
+    // Now says the header's status in words, as a touch can't show the icon's tooltip.
     expect(screen.getByText('Busy: Audit inbox +1')).toBeInTheDocument()
 
-    // Presence sheet opens thread and stops running work.
+    // Now opens a thread and stops running work.
     fireEvent.click(screen.getByRole('button', { name: /Fix billing/ }))
     expect(onOpenThread).toHaveBeenCalledWith('th-42')
     fireEvent.click(screen.getByRole('button', { name: 'Stop Audit inbox' }))

@@ -1,0 +1,64 @@
+use mousse_net_core::ErrorCode;
+use mousse_net_io::NetError;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ComputerStatusKind {
+    Online,
+    Connecting,
+    Offline,
+    AccessDenied,
+    UpdateNeeded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ComputerStatus {
+    pub identity: String,
+    pub name: String,
+    pub kind: ComputerStatusKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CallFailureKind {
+    Connecting,
+    Offline,
+    Busy,
+    DidNotAnswer,
+    AccessDenied,
+    UpdateNeeded,
+    MayHaveHappened,
+}
+
+impl CallFailureKind {
+    pub(crate) fn from_net(error: &NetError) -> Self {
+        match error {
+            NetError::Closed(reason) => match reason.code() {
+                Some(code) => Self::from_code(code),
+                None => Self::Offline,
+            },
+            NetError::StreamReset(code) => Self::from_code(*code),
+            NetError::StreamLimit => Self::Busy,
+            NetError::Timeout(_) => Self::DidNotAnswer,
+            NetError::Version { .. } => Self::UpdateNeeded,
+            _ => Self::Offline,
+        }
+    }
+
+    fn from_code(code: ErrorCode) -> Self {
+        match code {
+            ErrorCode::NotAuthorized | ErrorCode::GrantRevoked => Self::AccessDenied,
+            ErrorCode::UnsupportedVersion => Self::UpdateNeeded,
+            ErrorCode::RefusedStream => Self::Busy,
+            // The phone moved to a better path: readers open their streams again there.
+            ErrorCode::PathReplaced => Self::Connecting,
+            _ => Self::Offline,
+        }
+    }
+
+    pub(crate) fn status(self) -> ComputerStatusKind {
+        match self {
+            Self::AccessDenied => ComputerStatusKind::AccessDenied,
+            Self::UpdateNeeded => ComputerStatusKind::UpdateNeeded,
+            _ => ComputerStatusKind::Offline,
+        }
+    }
+}

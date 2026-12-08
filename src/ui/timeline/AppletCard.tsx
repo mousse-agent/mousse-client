@@ -6,6 +6,7 @@
 // thread on opening. Its saved state stays on this phone for as long as the app runs; the computer's
 // saved state is not available here.
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
 import { APPLET_STATE_LIMIT } from '../../connection/applets'
 import type { ChatApplet } from '../../connection/types'
@@ -165,6 +166,7 @@ function AppletView({ applet, children, onRestart, onStop, onClose }: {
   const close = useRef<HTMLButtonElement>(null)
   const closing = useRef(onClose)
   closing.current = onClose
+  useBackLayer(true, onClose)
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     close.current?.focus()

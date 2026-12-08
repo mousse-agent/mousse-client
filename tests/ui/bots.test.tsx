@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { isBotsUnsupported, parseAttachmentPart, plainBotError, parseBot, parseBotMessage, parseDetail, parseLook, parseMemory, SessionBots } from '../../src/connection/bots'
 import { parseLists } from '../../src/connection/lists'
@@ -234,6 +234,12 @@ describe('the bot chat’s groups, pins and pictures', () => {
 
 describe('bots on the phone', () => {
   it('shows the chat in groups, with labels, pictures and the open ask pinned', async () => {
+    // The demo chat's newest messages are minutes old: pin the clock to midday so they stay "Today" near midnight.
+    const midday = new Date()
+    midday.setHours(12, 0, 0, 0)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(midday)
+    onTestFinished(() => { vi.useRealTimers() })
     // jsdom has no object URLs.
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:picture'), revokeObjectURL: vi.fn() })
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
@@ -248,16 +254,22 @@ describe('bots on the phone', () => {
     expect(document.querySelectorAll('.bot-msg--bot.is-group-start').length).toBeLessThan(document.querySelectorAll('.bot-msg--bot').length)
   })
 
-  it('lists reminders, permissions, automations and opens Memory from About', async () => {
+  it('lists reminders, permissions, automations and opens Memory from the bot’s page', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    // The name in the header opens the page on Settings: what it can use, and its memory.
     fireEvent.click(await screen.findByRole('button', { name: 'About Pip' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove search the web' }))
+    await waitFor(() => expect(screen.queryByText('Search the web')).not.toBeInTheDocument())
+    // Now holds what it owns: its reminders and automations.
+    fireEvent.click(screen.getByRole('tab', { name: 'Now' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Now' })).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel reminder: Pay the electricity bill' }))
     await waitFor(() => expect(screen.queryByText('Pay the electricity bill')).not.toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Remove search the web' }))
-    await waitFor(() => expect(screen.queryByText('Search the web')).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Remove every day · 08:00' }))
     expect(await screen.findByText(/Only when you message it/)).toBeInTheDocument()
-    // Open the dedicated Memory sheet from About and forget one entry with confirmation.
+    // Open the dedicated Memory sheet from Settings and forget one entry with confirmation.
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }))
     fireEvent.click(screen.getByTestId('bot-about-memory-open'))
     const entryText = await screen.findByText('No em dashes in summaries.')
     const entryRow = entryText.closest('li')!
@@ -268,9 +280,9 @@ describe('bots on the phone', () => {
     expect(screen.getByText('Mail from the bank always needs me.')).toBeInTheDocument()
   })
 
-  it('lists the bots in the Chats tab and opens a bot’s chat', async () => {
+  it('lists the bots in the Bots tab and opens a bot’s chat', async () => {
     renderApp({ signedIn: true })
-    fireEvent.click(await screen.findByRole('tab', { name: 'Chats' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
     const roster = await screen.findByRole('region', { name: 'Bots' })
     expect(within(roster).getByRole('button', { name: 'Message Pip' })).toBeInTheDocument()
     expect(screen.getAllByLabelText('1 unread').length).toBeGreaterThan(0)
@@ -293,7 +305,11 @@ describe('bots on the phone', () => {
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:thumb'), revokeObjectURL: vi.fn() })
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const input = await screen.findByPlaceholderText('Message Juno')
-    expect(screen.getByRole('button', { name: 'Voice input' })).toBeInTheDocument()
+    // One row, as the phone app's: emoji, attach and the microphone in the field, send beside it.
+    const form = input.closest('form')!
+    expect(form).toHaveClass('m-composer--inline')
+    const field = form.querySelector('.m-composer__field')!
+    for (const name of ['Emoji', 'Attach files', 'Voice input']) expect(within(field as HTMLElement).getByRole('button', { name })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Attach files' }))
     // A bot takes documents too: Files beside Camera and Photos.
     const sheet = await screen.findByRole('dialog', { name: 'Attach' })
@@ -340,7 +356,7 @@ describe('bots on the phone', () => {
 
   it('makes a new bot and opens its chat', async () => {
     renderApp({ signedIn: true })
-    fireEvent.click(await screen.findByRole('tab', { name: 'Chats' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
     fireEvent.click(await screen.findByRole('button', { name: 'New bot' }))
     // The sheet loads the first time it opens, which can take a while when the whole suite runs.
     const create = await screen.findByRole('button', { name: 'Create bot' }, { timeout: 5000 })

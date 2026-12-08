@@ -1,10 +1,15 @@
 import type { ComputerBots, ListBot } from './bots'
 import type { ThreadTerminals } from './terminals'
+import type { ThreadFiles } from './workspaceFiles'
+import type { ThreadPanelsApi } from './threadPanels'
+import type { ThreadBackgroundApi } from './backgroundWork'
 // The boundary between the phone UI and the connection layer. The UI only
 // talks to MousseConnection; the Net and Mousse ID implementation lives in src/net and
 // src/mousseId. Keep this file small and stable: both sides depend on it.
 import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
+import type { ThreadPicture } from './threadPictures'
+import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 
 export interface Account {
   id: string
@@ -76,7 +81,12 @@ export interface ThreadSummary {
 }
 
 /** A thread's run status as the desktop sidebar shows it. Idle threads have none. */
-export type RunState = 'processing' | 'awaiting_input' | 'completed' | 'failed'
+/**
+ * A thread's state in the lists. `waiting`: blocked only on something that is not the person (a wait, a monitor, a
+ * subagent's work); `paused`: stopped at a provider's usage limit until it resets. A computer sends those two only
+ * where its lists stream reports them; a phone's stream carries the other four today.
+ */
+export type RunState = 'processing' | 'awaiting_input' | 'completed' | 'failed' | 'waiting' | 'paused'
 
 export interface ThreadStatus {
   state: RunState
@@ -107,6 +117,19 @@ export interface ListThread {
   /** False for empty drafts, which the sidebar hides. */
   started: boolean
   worktree?: boolean
+  /**
+   * The thread this one sits under: a subagent's (or a runtime helper mirror's) parent, from its lineage. Lists leave
+   * it out while that parent is listed, like the desktop sidebar (shared/threadLineage.ts visibleThreads).
+   */
+  parentId?: string
+  /** A side chat, opened from its parent's side panel only: never listed. */
+  sideChat?: boolean
+  /** A side chat's parent thread, whose Side chats panel lists it. */
+  sideOf?: string
+  /** How many pull requests the thread is linked to (`threadPullRequestsOf` on the desktop), for its row. */
+  prCount?: number
+  /** The provider instance its model was picked from (`modelOverride`), for its row's provider mark. */
+  provider?: string
   /** When the thread deletes itself (ISO time), from computers that list it. */
   expiresAt?: string
   /** At that time a running turn is stopped too; kept when the time changes. */
@@ -235,6 +258,8 @@ export interface ChatItem {
   /** A plan card: the plan's title and markdown. */
   plan?: { title: string; markdown: string; request?: string }
   images?: ChatImage[]
+  /** Files a reply hands the person (`files_attach`), shown as cards under it. */
+  handedFiles?: HandedFileRef[]
   /** Names of attached files that are not images. */
   files?: string[]
   references?: ChatReference[]
@@ -242,21 +267,33 @@ export interface ChatItem {
   error?: { message: string; code?: string }
   meta?: ChatResponseMeta
   /** A context handoff between models: "provider/model" labels. */
-  handoff?: { from: string; to: string }
+  handoff?: {
+    /** What happened: "Model changed", "Reasoning", or a transfer's own words ("Forked from Draft"). */
+    status?: string
+    /** Missing when a transfer kept the model: the row names it once. */
+    from?: string
+    to: string
+  }
   /** The reply stopped before it finished. */
   incomplete?: boolean
   /** A reply with applets, in order; `text` then holds only its text parts. */
   parts?: ChatPart[]
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
+  /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
+  steered?: boolean
+  /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
+  notice?: import('./mousseNotices').ChatNotice
+  /** Another thread's agent (or a bot) sent this message: its words only, under who sent it. */
+  agent?: import('./mousseNotices').ChatAgentOrigin
 }
 
 /**
  * Why a turn was cut off before it finished (desktop shared/types.ts). `user`: a person's Stop; `agent`: an agent in
- * another thread stopped it; `daemon_restart`: Mousse restarted; `crash`: Mousse quit. `tools`: what may have run.
+ * another thread stopped it; `launcher`: the thread that started this one was stopped; `daemon_restart`: Mousse restarted; `crash`: Mousse quit. `tools`: what may have run.
  */
 export interface TurnEnd {
-  cause: 'user' | 'agent' | 'daemon_restart' | 'crash'
+  cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
   tools?: string[]
 }
 
@@ -453,8 +490,20 @@ export interface ComputerSession {
   /** The error code the session closed with (such as `quota_exceeded`), when one is known. */
   endCode?(): string | undefined
   listProjects(): Promise<Project[]>
+  /**
+   * A project's icon as the computer finds or was given it (`projects.icon`): an image data URL, or null when it shows
+   * the folder glyph. Computers that do not answer it, or refuse this phone, give null too.
+   */
+  projectIcon?(projectId: string): Promise<string | null>
   listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
-  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary>
+  /** `baseBranch`: the branch a new worktree starts from; none means the project folder's own branch. */
+  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary>
+  /**
+   * A Git project's local branches and the one its folder is on (`git.branches`), as the desktop's new-thread branch
+   * picker lists them: remote and Mousse's own `mousse/` branches left out. Null when the project has no Git, or
+   * the computer does not answer this phone.
+   */
+  projectBranches?(projectId: string): Promise<ProjectBranches | null>
   /**
    * Asks the computer to open one of its folders, named by its full path, as a project (`projects.open`).
    * The computer checks the path and answers why it refuses; a failed call throws.
@@ -484,6 +533,8 @@ export interface ComputerSession {
   getThread(threadId: string): Promise<ThreadDetails>
   /** Stores the thread's model and effort on the computer. */
   setThreadModel(threadId: string, selection: ModelSelection): Promise<void>
+  /** Stores the thread's permission mode on the computer; absent where this phone cannot change it. */
+  setThreadPermissionMode?(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
   steer(threadId: string, text: string): Promise<void>
   /** Queues a message to run after the current turn. */
@@ -499,6 +550,26 @@ export interface ComputerSession {
   /** Moves a queued message into the running turn. */
   steerQueued(threadId: string, itemId: string): Promise<void>
   contextUsage(threadId: string): Promise<ContextUsage | undefined>
+  /**
+   * A picture file the reply `messageId` names by its path on the computer (`![…](/tmp/shot.png)`), read there
+   * (`thread.replyImage`): only one that reply shows. A failed read throws the computer's error.
+   */
+  replyImage?(threadId: string, messageId: string, src: string): Promise<ThreadPicture>
+  /** The image at `index` of a message the thread sent without its bytes (`thread.messageImage`). */
+  messageImage?(threadId: string, messageId: string, index: number): Promise<ThreadPicture>
+  /**
+   * Reads a file the reply `messageId` hands over (`thread.handedFile`), piece by piece into `sink`, in order. A failed
+   * read throws the computer's error.
+   */
+  handedFile?(
+    threadId: string,
+    messageId: string,
+    file: Pick<HandedFileRef, 'id' | 'size'>,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<{ size: number; mimeType: string }>
+  /** What each file the reply `messageId` hands is now (`thread.handedFileStates`), by id. */
+  handedFileStates?(threadId: string, messageId: string): Promise<Map<string, HandedFileState>>
   /** Dictation and read aloud with the computer's speech models; absent when unavailable. */
   readonly speech?: ComputerSpeech
   /** The owner's personal bots on this computer. */
@@ -507,10 +578,21 @@ export interface ComputerSession {
   readonly threadMenu?: ThreadActions
   /** The terminals of a thread on this computer: list, open, close and attach. */
   readonly terminals?: ThreadTerminals
+  /** The files of a thread's folder on this computer: list a folder, preview a file. */
+  readonly files?: ThreadFiles
+  /** The reads behind a thread's Changes, Pull request and Browser panels. */
+  readonly panels?: ThreadPanelsApi
+  /** What a thread runs in the background (subagents, commands, monitors, wake-ups), and its Stop and Cancel. */
+  readonly background?: ThreadBackgroundApi
   close(): void
 }
 
 export interface MousseConnection {
+  /**
+   * The thread as this phone saved it, without a session: drawn while the computer is still connecting. Undefined when
+   * nothing is saved or the connection keeps no copies.
+   */
+  savedThread?(nodeId: string, threadId: string): ChatItem[] | Promise<ChatItem[] | undefined> | undefined
   account(): AccountState
   onAccountChange(listener: (state: AccountState) => void): () => void
   signInWithPassword(email: string, password: string): Promise<void>
@@ -534,4 +616,10 @@ export interface MousseConnection {
   /** Accepts the text of a `mousse://net/join?...` QR code. */
   enrollFromQr(payload: string, onProgress: (progress: EnrollmentProgress) => void): Promise<void>
   openComputer(nodeId: string): Promise<ComputerSession>
+}
+
+/** A project's branches for the new-thread picker. */
+export interface ProjectBranches {
+  current: string | null
+  branches: string[]
 }

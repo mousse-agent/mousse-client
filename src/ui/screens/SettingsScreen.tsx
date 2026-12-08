@@ -1,17 +1,17 @@
-import { useId, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
 import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useConnection } from '../hooks/connection'
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, User, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
-import { subscribeFaceDiagnostics } from '../bots/face/faceRenderer'
-import { currentFaceDiagnosticsLines } from '../bots/face/faceDiagnosticsText'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { Collapse } from '../components/Collapse'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -56,20 +56,21 @@ function VoiceSection() {
   )
 }
 
-function subscribeFaceRow(listener: () => void): () => void {
-  const stopGuard = subscribeFaceGuard(listener)
-  const stopDiagnostics = subscribeFaceDiagnostics(listener)
-  return () => {
-    stopGuard()
-    stopDiagnostics()
-  }
-}
-
-const faceRowText = () => currentFaceDiagnosticsLines().join('\n')
-
 /** Settings → Advanced: what the 3D bot faces are doing on this phone, and why, in a screenshot-ready form. */
 function BotFacesDiagnosticsRow() {
-  const text = useSyncExternalStore(subscribeFaceRow, faceRowText, faceRowText)
+  // The renderer's code loads with the row, never with Settings itself (it is in a chunk of its own).
+  const [text, setText] = useState('Reading…')
+  useEffect(() => {
+    let live = true
+    let stop: (() => void) | undefined
+    void import('../bots/face/faceDiagnosticsText').then((module) => {
+      if (!live) return
+      const update = () => setText(module.currentFaceDiagnosticsLines().join('\n'))
+      update()
+      stop = module.subscribeFaceDiagnosticsLines(update)
+    })
+    return () => { live = false; stop?.() }
+  }, [])
   return (
     <SettingsRow
       title="Bot faces"
@@ -130,9 +131,27 @@ function SettingsRow({ title, description, leading, control, children, testId }:
 
 /** The account's computers and phones, with the QR code as the way in when joining on its own cannot work. */
 function DevicesSection({ computers }: { computers: ReturnType<typeof useComputers> }) {
+  const connection = useConnection()
+  const router = useRouter()
+  const engine = isEngineConnection(connection)
   const join = useAutoJoin()
   const [scanning, setScanning] = useState(false)
   const [rejoining, setRejoining] = useState(false)
+  const [forgetting, setForgetting] = useState<string>()
+  const [forgetError, setForgetError] = useState<string>()
+  async function forget(nodeId: string) {
+    if (!isEngineConnection(connection)) return
+    setForgetting(nodeId)
+    setForgetError(undefined)
+    try {
+      await connection.forgetComputer(nodeId)
+      computers.reload()
+    } catch (cause) {
+      setForgetError(`Could not forget this computer: ${cause instanceof Error && cause.message ? cause.message : String(cause)}`)
+    } finally {
+      setForgetting(undefined)
+    }
+  }
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
@@ -145,6 +164,15 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
         leading={<span className="m-row__icon"><Icon /><StatusDot state={device.online ? 'online' : 'offline'} /></span>}
         title={device.name}
         description={detail}
+        control={
+          engine && device.kind === 'computer' ? (
+            !device.online ? (
+              <Button variant="danger" busy={forgetting === device.nodeId} onClick={() => void forget(device.nodeId)}>Forget</Button>
+            ) : <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+              <CircleGauge size={20} />
+            </IconButton>
+          ) : undefined
+        }
       />
     )
   }
@@ -155,28 +183,35 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       after={
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
-          {computers.data && !list.length && <p className="m-muted">No devices yet. Open Mousse on your computer and sign in with the same Mousse ID.</p>}
+          {computers.data && !list.length && <p className="m-muted">{engine ? 'No paired computers yet.' : 'No devices yet. Open Mousse on your computer and sign in with the same Mousse ID.'}</p>}
           {join.state === 'removed' && (
             <Button block busy={rejoining} onClick={() => {
               setRejoining(true)
               void join.rejoin().finally(() => setRejoining(false))
             }}>Add this phone again</Button>
           )}
-          <Button block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
-          <AddPhoneSheet
-            open={scanning}
-            onClose={() => setScanning(false)}
-            onAdded={() => {
-              setScanning(false)
-              computers.reload()
-            }}
-          />
+          {engine ? (
+            <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
+          ) : (
+            <>
+              <Button variant="primary" block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
+              <AddPhoneSheet
+                open={scanning}
+                onClose={() => setScanning(false)}
+                onAdded={() => {
+                  setScanning(false)
+                  computers.reload()
+                }}
+              />
+            </>
+          )}
         </>
       }
     >
       {list.length > 0 && (
         <>
           {desktops.length > 0 && <div className="m-set-subrows" role="group" aria-label="Computers">{desktops.map(row)}</div>}
+          {forgetError && <Notice>{forgetError}</Notice>}
           {phones.length > 0 && <div className="m-set-subrows" role="group" aria-label="Phones">{phones.map(row)}</div>}
         </>
       )}
@@ -195,6 +230,14 @@ export function SettingsScreen() {
   const email = accountEmail(account)
   const devices = useComputers()
   const usage = deviceUsage(account, devices.data?.length)
+  const engine = isEngineConnection(connection)
+  const [engineProto, setEngineProto] = useState<string>()
+  useEffect(() => {
+    if (!engine) return
+    let live = true
+    connection.engineProtocol().then((p) => { if (live) setEngineProto(p.protocol) }, () => undefined)
+    return () => { live = false }
+  }, [connection, engine])
   const advancedId = useId()
 
   async function signOut() {
@@ -210,29 +253,29 @@ export function SettingsScreen() {
   return (
     <main className="m-screen">
       <TopBar leading={<IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>} title="Settings" />
-      <div className="m-scroll"><div className="m-content m-settings">
+      <div className="m-scroll" data-overscroll=""><div className="m-content m-settings">
         <SettingsGroup
           title="Account"
-          icon={User}
-          after={<Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>}
+          icon={UserCircle}
+          after={signedIn ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button> : undefined}
         >
-          <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : 'Signed out'} />
+          <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : engine ? 'Not signed in · using direct device pairing' : 'Signed out'} />
           {usage && <SettingsRow title="Device limit" description={`${usage.used} of ${usage.limit} devices`} testId="device-usage" />}
         </SettingsGroup>
 
-        {signedIn && <DevicesSection computers={devices} />}
+        {(signedIn || engine) && <DevicesSection computers={devices} />}
 
-        <SettingsGroup title="Colors" icon={Palette}>
-          <SettingsRow title="Color theme">
+        <SettingsGroup title="Appearance" icon={Palette}>
+          <SettingsRow title="Theme">
             <Segmented<ThemePreference>
-              label="Color theme"
+              label="Theme"
               value={appearance.theme}
               onChange={(theme) => setAppearance({ theme })}
-              options={[{ value: 'mousse-dark', label: 'Mousse dark' }, { value: 'light', label: 'Light' }, { value: 'system', label: 'System' }]}
+              options={[{ value: 'mousse-dark', label: 'Dark' }, { value: 'light', label: 'Light' }, { value: 'system', label: 'System' }]}
             />
           </SettingsRow>
-          <SettingsRow title="Accent color">
-            <div className="m-swatches" role="radiogroup" aria-label="Accent color">
+          <SettingsRow title="Accent">
+            <div className="m-swatches" role="radiogroup" aria-label="Accent">
               {ACCENT_COLORS.map((color) => {
                 const selected = color.value.toLowerCase() === appearance.accentColor.toLowerCase()
                 return (
@@ -261,6 +304,7 @@ export function SettingsScreen() {
 
         <SettingsGroup title="About" icon={Info}>
           <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />
+          {engineProto && <SettingsRow title="Networking engine" control={<span className="m-set-row__value font-mono">mousse-net {engineProto}</span>} />}
         </SettingsGroup>
 
         <section className="m-set-fold">
@@ -268,13 +312,13 @@ export function SettingsScreen() {
             <span>Advanced</span>
             <ChevronRight size={16} className="m-set-fold__chevron" aria-hidden="true" />
           </button>
-          {advanced && (
+          <Collapse open={advanced}>
             <div id={advancedId} className="m-set-rows">
               <SettingsRow title="Mousse ID server" description={<span className="font-mono">{signedIn?.idOrigin || 'Not signed in'}</span>} />
               <SettingsRow title="Account id" description={<span className="font-mono">{signedIn?.account.id ?? '—'}</span>} />
               {LIVE_FACES && <BotFacesDiagnosticsRow />}
             </div>
-          )}
+          </Collapse>
         </section>
       </div></div>
     </main>

@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
+import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
+import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
+import { installMatchMedia, renderApp } from './helpers'
+
+beforeEach(() => {
+  forgetPanels()
+  installMatchMedia()
+})
+afterEach(() => vi.restoreAllMocks())
+
+const THREAD = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign' }]
+const pageAt = (panel: string) => [...THREAD, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: panel as 'choose' }]
+const heading = () => document.querySelector('.thread-page-layer h1')?.textContent
+
+let clock = 0
+function touch(type: string, target: Element, x: number, y: number, lifted = false, after = 16) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  clock += after
+  Object.defineProperty(event, 'timeStamp', { value: clock })
+  const point = { clientX: x, clientY: y, identifier: 0, target }
+  Object.defineProperty(event, 'touches', { value: lifted ? [] : [point] })
+  Object.defineProperty(event, 'changedTouches', { value: [point] })
+  target.dispatchEvent(event)
+}
+function swipeRight(target: Element) {
+  touch('touchstart', target, 80, 300)
+  for (let step = 1; step <= 6; step += 1) touch('touchmove', target, 80 + (620 * step) / 6, 300 + step)
+  touch('touchend', target, 700, 306, true)
+}
+const message = () => screen.findByText(/Now add the split view for tablets/)
+/** Closes the page with its Back, and lets its slide out end. */
+function closePage() {
+  fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+  const layer = document.querySelector('.thread-page-layer')
+  if (layer) fireEvent.animationEnd(layer)
+}
+
+describe('a thread’s page', () => {
+  it('opens on a swipe right on the list of panels, and Back returns to the thread', async () => {
+    renderApp({ signedIn: true, routes: THREAD })
+    swipeRight(await message())
+    const list = await screen.findByRole('list', { name: 'Panels' })
+    expect(heading()).toBe('Panels')
+    await waitFor(() => expect(within(list).getAllByRole('button').map((row) => row.textContent)).toEqual(['Browser', 'Terminal', 'Files', 'Changes', 'Pull request', 'Side chats']))
+    // Arrow keys move between the rows.
+    within(list).getByRole('button', { name: 'Browser' }).focus()
+    fireEvent.keyDown(list, { key: 'ArrowDown' })
+    expect(within(list).getByRole('button', { name: 'Terminal' })).toHaveFocus()
+    fireEvent.keyDown(list, { key: 'ArrowUp' })
+    fireEvent.keyDown(list, { key: 'ArrowUp' })
+    expect(within(list).getByRole('button', { name: 'Side chats' })).toHaveFocus()
+    // The thread under the page is out of reach meanwhile.
+    expect(screen.getByLabelText('Message').closest('[inert]')).not.toBeNull()
+    closePage()
+    expect(document.querySelector('.thread-page-layer')).toBeNull()
+    expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
+  })
+
+  it('shows one panel at a time, switches through the list, and opens on the last one used', async () => {
+    const stops: Array<ReturnType<typeof vi.fn>> = []
+    const attach = FakeTerminals.prototype.attach
+    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, ...args) {
+      const attachment = attach.apply(this, args)
+      const stop = vi.fn(attachment.stop)
+      stops.push(stop)
+      return { ...attachment, stop }
+    })
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
+    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
+    expect(heading()).toBe('Terminal')
+
+    // Switching unmounts the terminal, which lets go of it.
+    fireEvent.click(screen.getByRole('button', { name: 'Switch panel' }))
+    fireEvent.click(within(await screen.findByRole('list', { name: 'Panels' })).getByRole('button', { name: 'Changes' }))
+    expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Terminal 1' })).not.toBeInTheDocument()
+    expect(stops.length).toBeGreaterThan(0)
+    for (const stop of stops) expect(stop).toHaveBeenCalled()
+
+    // Swiping again opens Changes, the panel last used.
+    closePage()
+    swipeRight(await message())
+    expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
+  })
+
+  it('lists the thread’s changes and shows a file’s diff, a step back at a time', async () => {
+    renderApp({ signedIn: true, routes: pageAt('changes') })
+    const files = await screen.findByRole('list', { name: 'Changed files' })
+    expect(screen.getByText(/2 files/)).toBeInTheDocument()
+    fireEvent.click(within(files).getByRole('button', { name: /app\.css/ }))
+    const diff = await screen.findByRole('region', { name: 'Changes in app.css' })
+    expect(heading()).toBe('app.css')
+    expect(diff.querySelector('[data-kind="del"] .m-diff__text')?.textContent).toBe('  z-index: 10;')
+    expect(diff.querySelector('[data-kind="add"] .m-diff__text')?.textContent).toBe('  z-index: 20;')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
+    // Uncommitted changes are a tab away.
+    fireEvent.click(screen.getByRole('tab', { name: 'Uncommitted' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Changed files' })).getAllByRole('button')).toHaveLength(1))
+  })
+
+  it('shows the thread’s pull request with its checks and comments', async () => {
+    renderApp({ signedIn: true, routes: pageAt('pullRequest') })
+    expect(await screen.findByRole('heading', { level: 2, name: /Thread panels on the phone/ })).toBeInTheDocument()
+    expect(screen.getByText('Open')).toBeInTheDocument()
+    expect(screen.getByText('mousse/thread-panels → main')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Checks' })).getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.getByText('Could this list be 48px rows?')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
+  })
+
+  it('says when the thread’s branch has no pull request', async () => {
+    vi.spyOn(FakeThreadPanels.prototype, 'pullRequest').mockResolvedValueOnce({ state: 'none' })
+    renderApp({ signedIn: true, routes: pageAt('pullRequest') })
+    expect(await screen.findByText('This thread’s branch has no pull request.')).toBeInTheDocument()
+  })
+
+  it('shows the state of the thread’s browser', async () => {
+    renderApp({ signedIn: true, routes: pageAt('browser') })
+    expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+    expect(screen.getByText('The agent uses it')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('lists the thread’s side chats and opens one', async () => {
+    renderApp({ signedIn: true, routes: pageAt('sideChats') })
+    const list = await screen.findByRole('list', { name: 'Side chats' })
+    fireEvent.click(within(list).getByRole('button', { name: /Try a bottom tab bar/ }))
+    await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+    expect(await screen.findByRole('heading', { level: 1, name: 'Try a bottom tab bar' })).toBeInTheDocument()
+  })
+
+  it('leaves out panels the computer does not offer, and shows a refused one disabled with why', async () => {
+    vi.spyOn(FakeThreadPanels.prototype, 'offer').mockImplementation(async (kind: string) => (kind === 'browser' ? undefined : kind === 'changes' ? 'This computer lets this phone view threads only' : true))
+    renderApp({ signedIn: true, routes: pageAt('choose') })
+    const list = await screen.findByRole('list', { name: 'Panels' })
+    await waitFor(() => expect(within(list).getByRole('button', { name: /Changes/ })).toBeDisabled())
+    expect(within(list).getByText('This computer lets this phone view threads only')).toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: /Browser/ })).not.toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: 'Pull request' })).toBeEnabled()
+  })
+
+  it('asks the computer about its panels only once the page shows', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    await message()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const offer = vi.spyOn(FakeThreadPanels.prototype, 'offer')
+    expect(offer).not.toHaveBeenCalled()
+    swipeRight(await message())
+    await screen.findByRole('list', { name: 'Panels' })
+    await waitFor(() => expect(offer).toHaveBeenCalledTimes(3))
+    expect((connection as FakeMousseConnection).sessions.get('node-studio')!.panels.calls).toEqual([])
+  })
+})

@@ -1,42 +1,46 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { chatPreview, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
 import type { ComputerLists } from '../../src/connection/types'
+import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 
 beforeEach(() => installMatchMedia())
 
 const computer = [{ name: 'home' as const }]
 
 describe('thread list', () => {
-  it('has Projects, Threads and Chats tabs that all work', async () => {
+  it('has Threads (as a list or by project) and Bots tabs that all work', async () => {
     renderApp({ signedIn: true, routes: computer })
-    const tabs = await screen.findByRole('tablist', { name: 'Sidebar view' })
+    const tabs = await screen.findByRole('tablist', { name: 'Home' })
     const threadsTab = within(tabs).getByRole('tab', { name: 'Threads' })
     expect(threadsTab).toHaveAttribute('aria-selected', 'true')
-    // Only the active tab shows its label, as on the desktop.
-    expect(threadsTab).toHaveTextContent('Threads')
-    expect(within(tabs).getByRole('tab', { name: 'Projects' })).toHaveTextContent('')
+    // The tabs are icons: their names are read, not shown.
+    expect(threadsTab).toHaveTextContent('')
 
     // Threads: flat cards with the desktop's statuses; settled threads are folded away.
-    const working = (await screen.findByText('Phone app redesign')).closest('button')!
-    expect(working).toHaveTextContent(/Working/)
-    expect(screen.getByText('Relay reconnect backoff').closest('button')).toHaveTextContent('Done')
-    expect(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')).toHaveTextContent('Waiting')
+    await screen.findByText('Relay reconnect backoff')
+    // A working thread is in the Working section, which starts closed.
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
+    const working = screen.getByText('Phone app redesign').closest('button')!
+    expect(within(working).getByLabelText('Working')).toBeInTheDocument()
+    expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
+    expect(within(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!).getByLabelText('Needs you')).toBeInTheDocument()
     expect(screen.queryByText('Swap lucide for Hugeicons')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
     expect(screen.getByText('Swap lucide for Hugeicons')).toBeInTheDocument()
 
-    // Projects: tap a project to see its threads.
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Projects' }))
+    // Projects: the search row's swap button groups the threads by project; tap a project to see its threads.
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+    expect(threadsTab).toHaveAttribute('aria-selected', 'true')
     const project = screen.getByRole('button', { name: /^mousse Studio Mac( \d+)?$/ })
     expect(project).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(project)
     expect(project).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Relay reconnect backoff')).toBeInTheDocument()
 
-    // Chats: groups and direct chats; a chat opens in the thread view.
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Chats' }))
+    // Bots: bots, groups and direct chats; a chat opens in the thread view.
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Bots' }))
     expect(screen.getByText('Release crew')).toBeInTheDocument()
     expect(screen.getByText('Space conversation')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Team space'))
@@ -66,9 +70,13 @@ describe('thread list', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByText('Tighten the hero copy')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    // At work, it folds into the Working section; once done, it is back among the others.
+    fireEvent.click(await screen.findByRole('button', { name: /^Working · / }))
     const card = () => screen.getByText('Landing page copy').closest('button')!
-    await waitFor(() => expect(card()).toHaveTextContent('Working'))
-    await waitFor(() => expect(card()).toHaveTextContent('Done'), { timeout: 4000 })
+    await waitFor(() => expect(within(card()).getByLabelText('Working')).toBeInTheDocument())
+    expect(card().closest('.m-sb-section')).not.toBeNull()
+    await waitFor(() => expect(within(card()).getByLabelText('Done')).toBeInTheDocument(), { timeout: 4000 })
+    expect(card().closest('.m-sb-section')).toBeNull()
   })
 })
 
@@ -96,6 +104,21 @@ describe('sidebar model', () => {
     expect(sidebarModel(lists, 'sec').threads.map((thread) => thread.id)).toEqual(['b'])
   })
 
+  it('leaves out subagents under a listed parent and side chats, like the desktop', () => {
+    const thread = { createdAt: 0, updatedAt: 0, pinned: false, settled: false, started: true }
+    const model = sidebarModel({
+      ...lists,
+      threads: [
+        ...lists.threads,
+        { ...thread, id: 'sub', title: 'API reviewer', projectId: 'p', order: 4, parentId: 'a' },
+        { ...thread, id: 'orphan', title: 'Orphan', order: 5, parentId: 'gone' },
+        { ...thread, id: 'side', title: 'Side chat', order: 6, sideChat: true },
+      ],
+    })
+    expect(model.threads.map((entry) => entry.id)).toEqual(['a', 'b', 'loose', 'orphan'])
+    expect(model.byProject.get('p')!.map((entry) => entry.id)).toEqual(['a', 'b'])
+  })
+
   it('formats like the desktop', () => {
     const now = 10 * 86_400_000
     expect(threadAge(now - 10_000, now)).toBe('now')
@@ -107,6 +130,25 @@ describe('sidebar model', () => {
     expect(chatPreview({ ...lists.chats[0], run: { id: 'r', state: 'running', startedAt: 0 } })).toBe('Working…')
     expect(chatPreview({ ...lists.chats[0], network: true })).toBe('Space conversation')
     expect(chatPreview(lists.chats[0])).toBe('1 agent')
+  })
+
+  it('names the computer on a thread card even with one computer paired, and leaves chat rows alone', () => {
+    const one: ComputerLists = {
+      projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
+      threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, prCount: 2 }],
+      chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: 0 }],
+      bots: [],
+      status: {},
+      receivedAt: 0,
+    }
+    const where = () => ({ name: 'animatrix-k', offline: false })
+    const { unmount } = render(<Sidebar lists={one} tab="threads" order="recent" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+    const row = screen.getByText('Only thread').closest('button')!
+    expect(within(row).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
+    expect(within(row).getByLabelText('2 pull requests')).toHaveTextContent('2')
+    unmount()
+    render(<Sidebar lists={one} tab="chats" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+    expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()
   })
 
   it('merges several computers into one list ordered by recent activity, pinned first', () => {

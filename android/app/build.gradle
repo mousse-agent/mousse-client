@@ -1,4 +1,10 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+// The Rust engine (native/mousse-phone-net) is built into these folders by its own build step.
+// Without them the app still builds: the engine sources are left out and MousseNet answers "unavailable".
+def mousseNetBindings = file("$buildDir/rust/kotlin")
+def mousseNetBuilt = mousseNetBindings.isDirectory()
 
 android {
     namespace "com.ryspa.mousse.client"
@@ -28,6 +34,24 @@ android {
             }
         }
     }
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs += "$buildDir/rust/jniLibs"
+            if (mousseNetBuilt) {
+                java.srcDirs += ['src/mousseNet/kotlin', mousseNetBindings]
+            }
+        }
+    }
     buildTypes {
         release {
             if (System.getenv("MOUSSE_KEYSTORE_FILE")) {
@@ -35,6 +59,23 @@ android {
             }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            ndk { abiFilters 'arm64-v8a' }
+        }
+        // mousse-net ships arm64 devices and x86_64 emulators (docs/mousse-net-bridge-contract.md);
+        // ABI filters are per build type because defaultConfig filters would merge into every type.
+        debug {
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        }
+        // Slim phone build for sideloading: arm64 only, R8 shrunk, debug-signed.
+        preview {
+            initWith debug
+            debuggable false
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            matchingFallbacks = ['release', 'debug']
+            ndk { abiFilters.clear(); abiFilters 'arm64-v8a' }
         }
     }
 }
@@ -51,6 +92,11 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:$kotlinxCoroutinesVersion"
+    // UniFFI bindings call into the Rust library through JNA.
+    implementation "net.java.dev.jna:jna:$jnaVersion@aar"
+    // Android half of rustls-platform-verifier, which the engine uses to check TLS certificates.
+    implementation "org.rustls:rustls-platform-verifier:$rustlsPlatformVerifierVersion"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

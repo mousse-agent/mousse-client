@@ -1,0 +1,139 @@
+// A thread's page: a full page over the thread, opened by swiping right on it (useSwipePage) or from its title bar,
+// holding one panel at a time, as the desktop's "Add a panel" offers them beside a thread: Browser, Terminal, Files,
+// Changes, Pull request, Side chats. With no panel picked yet it lists them to pick from. Only the panel shown is
+// mounted: switching unmounts the last one, which closes its terminals, streams and reads. Swiping again opens the
+// panel last used in this thread.
+import type { KeyboardEvent, ReactNode } from 'react'
+import type { ThreadPanelKind, ThreadPanelView } from '../state/router'
+import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Terminal, type IconComponent } from '../components/icons'
+import { IconButton, TopBar } from '../components/primitives'
+import type { ThreadPanelsApi } from '../../connection/threadPanels'
+import { TerminalPanel } from './TerminalPanel'
+import { FilesPanel } from './FilesPanel'
+import { BrowserPanel, ChangesPanel, PullRequestPanel, SideChatsPanel } from './ThreadPanelViews'
+
+export type { ThreadPanelKind, ThreadPanelView }
+
+export const THREAD_PANELS: ReadonlyArray<{ kind: ThreadPanelKind; label: string; icon: IconComponent }> = [
+  { kind: 'browser', label: 'Browser', icon: Globe },
+  { kind: 'terminal', label: 'Terminal', icon: Terminal },
+  { kind: 'files', label: 'Files', icon: Folder },
+  { kind: 'changes', label: 'Changes', icon: GitCompare },
+  { kind: 'pullRequest', label: 'Pull request', icon: GitPullRequest },
+  { kind: 'sideChats', label: 'Side chats', icon: MessagesSquare },
+]
+
+export const panelLabel = (kind: ThreadPanelKind) => THREAD_PANELS.find((entry) => entry.kind === kind)!.label
+
+/**
+ * Whether the computer offers a panel to this phone: `true`, or the short reason it cannot be opened (shown under its
+ * name in the list). A panel absent from the map is not offered at all and is left out of the list.
+ */
+export type PanelOffers = Partial<Record<ThreadPanelKind, true | string>>
+
+// The panel last used in each thread, for this run of the app: swiping again opens it.
+const lastPanels = new Map<string, ThreadPanelKind>()
+const panelKey = (nodeId: string, threadId: string) => `${nodeId}/${threadId}`
+export const lastPanel = (nodeId: string, threadId: string) => lastPanels.get(panelKey(nodeId, threadId))
+export const rememberPanel = (nodeId: string, threadId: string, kind: ThreadPanelKind) => { lastPanels.set(panelKey(nodeId, threadId), kind) }
+/** Forgets every thread's last panel (tests). */
+export const forgetPanels = () => lastPanels.clear()
+
+/** The list of panels to pick from, as the desktop's "Add a panel": an icon and a name on each row. */
+function PanelChooser({ offers, onPick }: { offers: PanelOffers; onPick(kind: ThreadPanelKind): void }) {
+  const rows = THREAD_PANELS.filter((entry) => offers[entry.kind] !== undefined)
+  if (!rows.length) return <p className="m-panels__empty">This computer offers no panels to this phone.</p>
+  // Up and Down (Home, End) move between the panels that can be opened.
+  const onKey = (event: KeyboardEvent<HTMLUListElement>) => {
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    if (!buttons.length) return
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : step ? (index + step + buttons.length) % buttons.length : -1
+    if (next < 0) return
+    event.preventDefault()
+    buttons[next]!.focus()
+  }
+  return (
+    <ul className="m-panels__list" aria-label="Panels" onKeyDown={onKey}>
+      {rows.map(({ kind, label, icon: Icon }) => {
+        const offer = offers[kind]
+        const reason = offer === true ? undefined : offer
+        return (
+          <li key={kind}>
+            <button type="button" className="m-panels__row" disabled={Boolean(reason)} onClick={() => onPick(kind)} {...(reason ? { 'aria-description': reason } : {})}>
+              <span className="m-panels__icon" aria-hidden="true"><Icon size={20} /></span>
+              <span className="m-panels__text">
+                <span className="m-panels__name">{label}</span>
+                {reason && <small>{reason}</small>}
+              </span>
+              {!reason && <ChevronRight size={18} className="m-panels__chevron" aria-hidden="true" />}
+            </button>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+export interface ThreadPanelPageProps {
+  nodeId: string
+  threadId: string
+  /** The thread's name, under the list's title. */
+  threadTitle: string
+  view: ThreadPanelView
+  /** In Files: the folder shown and the file; in Changes: the file whose diff shows. */
+  path?: string
+  file?: string
+  offers: PanelOffers
+  /** The computer's reads behind Changes, Pull request and Browser. */
+  panels?: ThreadPanelsApi
+  /** Shows a panel (or the list), in place of the one shown. */
+  onShow(view: ThreadPanelView): void
+  /** Back to the thread. */
+  onClose(): void
+  /** One step back within a panel (a folder up in Files, a diff back to the list in Changes). */
+  onBack(): void
+  /** A step into the panel shown: a folder or file in Files, a file's diff in Changes. */
+  onStep(step: { path?: string; file?: string }): void
+  /** Opens another thread (a side chat). */
+  onOpenThread(threadId: string): void
+}
+
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, offers, panels, onShow, onClose, onBack, onStep, onOpenThread }: ThreadPanelPageProps) {
+  const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
+  const choose = <IconButton label="Switch panel" onClick={() => onShow('choose')}><LayoutGrid size={20} /></IconButton>
+  // Deeper in a panel, Back goes up a step; at its start it goes back to the thread.
+  const stepBack = path || file ? <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton> : toThread
+  const bar = { leading: stepBack, trailing: choose }
+  let content: ReactNode
+  if (view === 'choose') {
+    content = (
+      <div className="m-screen m-panels">
+        <TopBar leading={toThread} title="Panels" subtitle={threadTitle} />
+        <div className="m-scroll" data-overscroll=""><PanelChooser offers={offers} onPick={onShow} /></div>
+      </div>
+    )
+  } else if (view === 'terminal') {
+    content = <TerminalPanel nodeId={nodeId} threadId={threadId} leading={toThread} trailing={choose} />
+  } else if (view === 'files') {
+    content = <FilesPanel nodeId={nodeId} threadId={threadId} path={path} file={file} leading={stepBack} trailing={choose} onOpen={(folder, opened) => onStep({ path: folder, ...(opened ? { file: opened } : {}) })} />
+  } else if (view === 'sideChats') {
+    content = <SideChatsPanel nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} bar={bar} onOpenThread={onOpenThread} />
+  } else if (panels && view === 'changes') {
+    content = <ChangesPanel panels={panels} threadId={threadId} file={file} bar={bar} onOpen={(opened) => onStep({ file: opened })} />
+  } else if (panels && view === 'pullRequest') {
+    content = <PullRequestPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} />
+  } else if (panels && view === 'browser') {
+    content = <BrowserPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} />
+  } else {
+    content = (
+      <div className="m-screen m-panels">
+        <TopBar leading={toThread} title={panelLabel(view)} subtitle={threadTitle} trailing={choose} />
+        <p className="m-panels__empty">{typeof offers[view] === 'string' ? offers[view] : 'This computer does not offer this panel to phones.'}</p>
+      </div>
+    )
+  }
+  const label = view === 'choose' ? 'Panels' : panelLabel(view)
+  return <div className="m-thread-page" role="region" aria-label={`${threadTitle}: ${label}`}>{content}</div>
+}

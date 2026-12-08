@@ -3,7 +3,10 @@
 // display stream.
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
-import { SessionTerminals, type ThreadTerminals } from './terminals'
+import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
+import { SessionFiles, type ThreadFiles } from './workspaceFiles'
+import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
+import { SessionBackground, STREAM_OPENED, type ThreadBackgroundApi, type ThreadNote } from './backgroundWork'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
@@ -12,10 +15,12 @@ import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { ListsWatch } from './lists'
 import { ThreadProjection } from './threadProjection'
 import type { CachedThread, ThreadCacheScope } from './threadCache'
+import { markThreadOpen } from '../perf/threadOpen'
 import type { BotChatCacheScope } from './botChatCache'
 import { BotReadAhead } from './botReadAhead'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
 import type {
+  ProjectBranches,
   ChatItem,
   ChatMode,
   ComposerOptions,
@@ -43,6 +48,8 @@ import type {
   ThreadSummary,
 } from './types'
 import { pendingQuestionsOf } from './timelineItems'
+import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
+import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
 
 /** How long a reply may run before the phone stops waiting for its result. */
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
@@ -206,6 +213,8 @@ export const PREFETCH_THREADS = 3
 /** When to look for a direct path again, after the lists arrive over the relay. */
 const PREFETCH_CHECKS_MS = [5_000, 15_000]
 const PREFETCH_TIMEOUT_MS = 10_000
+/** A thread is read ahead at most this often. */
+const READ_AHEAD_EVERY_MS = 3 * 60_000
 
 /** The longest an open waits for the phone's storage before asking the computer instead. */
 const SAVED_READ_TIMEOUT_MS = 400
@@ -297,6 +306,8 @@ class ThreadWatch {
     private readonly leaf: SessionLink,
     readonly threadId: string,
     private readonly cache?: ThreadCacheScope,
+    /** Gets the notes the stream carries besides the transcript, and when it (re)opens (`STREAM_OPENED`). */
+    private readonly onNote?: (note: ThreadNote) => void,
   ) {
     this.projection = new ThreadProjection(threadId)
     this.ready = new Promise<void>((resolve) => (this.markReady = resolve))
@@ -319,6 +330,7 @@ class ThreadWatch {
     let opened: unknown
     try {
       opened = await this.leaf.rpc('bridge.thread.open', { threadId: this.threadId })
+      markThreadOpen(this.threadId, 'open')
     } catch (error) {
       if (error instanceof NetError && GONE.has(error.code)) this.cache?.remove(this.threadId)
       throw error
@@ -335,6 +347,7 @@ class ThreadWatch {
     if (seed && seed.stream === stream && this.head && (!head || (head.epoch === this.head.epoch && head.seq >= this.head.seq))) {
       this.stream = stream
       this.follow(this.head, true)
+      this.onNote?.({ type: STREAM_OPENED })
       void this.readQuestions()
       return
     }
@@ -390,12 +403,15 @@ class ThreadWatch {
     if (this.closed) return
     if (!isHead(snapshot.target)) badAnswer('snapshot.get')
     // A saved copy on screen is replaced in one step: the snapshot's end record swaps every message.
+    markThreadOpen(this.threadId, 'firstRecord', 'computer')
     const changed = this.projection.apply(snapshot.records)
+    markThreadOpen(this.threadId, 'caughtUp')
     this.head = { epoch: snapshot.target.epoch, seq: snapshot.target.seq }
     this.changed()
     if (changed) this.emit()
     this.markReady()
     this.follow(this.head, false)
+    this.onNote?.({ type: STREAM_OPENED })
   }
 
   private follow(after: StreamHead, resumed: boolean): void {
@@ -406,9 +422,11 @@ class ThreadWatch {
       records: (records) => this.receive(records),
       delta: (data) => {
         if (this.projection.applyDelta(data)) this.emit()
+        else if (this.onNote && isObject(data) && data.threadId === this.threadId && typeof data.type === 'string') this.onNote({ type: data.type, data: data.data })
       },
       caughtUp: () => {
         this.caught = true
+        markThreadOpen(this.threadId, 'caughtUp')
         // A gap the replay did not fill: records are missing, so the state cannot follow on.
         if (this.early.size) return this.resync()
         if (resumed) this.markReady()
@@ -423,6 +441,7 @@ class ThreadWatch {
 
   /** Applies records in stream order, exactly once; a record the stream skipped reads the thread again. */
   private receive(records: StreamRecord[]): void {
+    if (records.length) markThreadOpen(this.threadId, 'firstRecord')
     let head = this.head!
     const ready: StreamRecord[] = []
     for (const record of records) {
@@ -545,8 +564,15 @@ export interface RealSessionOptions {
   endReason?: (error?: Error) => SessionEndReason
   /** Saved thread contents for this account and computer; without it every thread opens from the computer. */
   threadCache?: ThreadCacheScope
+  /** The path the link runs on now, when the link itself does not say (an engine link): read-ahead waits for direct. */
+  pathOf?: () => Promise<string | undefined>
   /** Saved bot chats for this account and computer; without it every bot chat opens from the computer. */
   botChatCache?: BotChatCacheScope
+  /**
+   * A thread's stream is this phone's own (an engine link's `routed.stream.open`), which carries what the thread runs
+   * in the background as it changes; otherwise that is read again every few seconds.
+   */
+  privateThreadStreams?: boolean
 }
 
 /** The desktop's default name for a new thread (mousse/src/shared/threadTitle.ts). */
@@ -558,7 +584,12 @@ export class RealComputerSession implements ComputerSession {
   readonly bots: ComputerBots
   readonly threadMenu: ThreadActions
   readonly terminals: ThreadTerminals
+  readonly files: ThreadFiles
+  readonly panels: ThreadPanelsApi
+  readonly background: ThreadBackgroundApi
   private readonly leaf: SessionLink
+  /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
+  private readonly noteListeners = new Map<string, Set<(note: ThreadNote) => void>>()
   private readonly watches = new Map<string, WatchEntry>()
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
   private readonly runs = new Map<string, string>()
@@ -571,7 +602,9 @@ export class RealComputerSession implements ComputerSession {
   private readonly cache?: ThreadCacheScope
   private warmed = false
   private prefetching = false
-  private prefetched = false
+  /** When each thread was last read ahead, ms. */
+  private readonly readAheadAt = new Map<string, number>()
+  private readonly pathOf?: () => Promise<string | undefined>
   private prefetchChecks = 0
   private prefetchTimer?: ReturnType<typeof setTimeout>
   private prefetchList: ListThread[] = []
@@ -580,10 +613,25 @@ export class RealComputerSession implements ComputerSession {
     this.nodeId = options.nodeId
     this.leaf = options.leaf
     this.cache = options.threadCache
+    if (options.pathOf) this.pathOf = options.pathOf
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache, (stream) => this.leaf.snapshot(stream))
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)
+    this.files = new SessionFiles(this.leaf)
+    this.panels = new SessionThreadPanels(this.leaf)
+    this.background = new SessionBackground(this.leaf, {
+      live: options.privateThreadStreams === true,
+      notes: (threadId, listener) => {
+        let listeners = this.noteListeners.get(threadId)
+        if (!listeners) this.noteListeners.set(threadId, (listeners = new Set()))
+        listeners.add(listener)
+        return () => {
+          listeners!.delete(listener)
+          if (!listeners!.size && this.noteListeners.get(threadId) === listeners) this.noteListeners.delete(threadId)
+        }
+      },
+    })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
       this.endedWith ??= shortMessage(error)
@@ -628,6 +676,17 @@ export class RealComputerSession implements ComputerSession {
     return value.projects.map(project).filter((entry): entry is Project => !!entry)
   }
 
+  async projectIcon(projectId: string): Promise<string | null> {
+    try {
+      const value = await this.leaf.rpc('projects.icon', { projectId })
+      const url = isObject(value) && isObject(value.icon) ? value.icon.dataUrl : undefined
+      // Only a picture: an <img> shows it, and nothing else of the answer is used.
+      return typeof url === 'string' && /^data:image\/(png|jpeg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,/i.test(url) && url.length < 1_500_000 ? url : null
+    } catch {
+      return null
+    }
+  }
+
   async listThreads(filter: { projectId?: string; query?: string } = {}): Promise<ThreadSummary[]> {
     const listParams = filter.projectId ? { projectId: filter.projectId } : {}
     const query = filter.query?.trim()
@@ -653,13 +712,22 @@ export class RealComputerSession implements ComputerSession {
     return out
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean }): Promise<ThreadSummary> {
+  async projectBranches(projectId: string): Promise<ProjectBranches | null> {
+    try {
+      const reply = await routedCall(this.leaf, 'git.branches', { projectId })
+      return projectBranches(reply)
+    } catch {
+      return null
+    }
+  }
+
+  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary> {
     // The computer names a thread from its first message only while it has its default name, which is
     // exactly "New Thread": any other name counts as one the person chose and is kept.
     const name = input.title?.trim() || DEFAULT_THREAD_NAME
     const value = await this.leaf.rpc(
       'threads.create',
-      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true } : {}) } : {}) },
+      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}) },
       { idem: crypto.randomUUID() },
     )
     if (isObject(value) && value.kind === 'bridge.artifact.result.v1') {
@@ -704,7 +772,9 @@ export class RealComputerSession implements ComputerSession {
 
   /** Starts following a thread, from its saved copy when the phone has one. */
   private watchThread(threadId: string): WatchEntry {
-    const watch = new ThreadWatch(this.leaf, threadId, this.cache)
+    const watch = new ThreadWatch(this.leaf, threadId, this.cache, (note) => {
+      for (const listener of [...(this.noteListeners.get(threadId) ?? [])]) listener(note)
+    })
     const entry: WatchEntry = { watch, restored: false }
     this.watches.set(threadId, entry)
     const fail = (error: unknown) => {
@@ -713,14 +783,15 @@ export class RealComputerSession implements ComputerSession {
       if (entry.restored && watch.size) watch.giveUp(`Could not update this thread: ${reason(error)}. Open it again to retry.`)
       watch.close()
     }
-    const restore = (saved: CachedThread | undefined): boolean => {
+    const restore = (saved: CachedThread | undefined, from: 'memory' | 'saved'): boolean => {
       entry.restored = !!saved && watch.restore(saved)
+      if (entry.restored) markThreadOpen(threadId, 'saved', from)
       if (entry.restored) watch.start().catch(fail)
       return entry.restored
     }
     // Memory first, without waiting, so a recent thread draws on the first frame.
-    if (restore(this.cache?.peek(threadId))) return entry
-    const opening = this.savedCopy(threadId).then((saved) => (restore(saved) ? undefined : watch.start()))
+    if (restore(this.cache?.peek(threadId), 'memory')) return entry
+    const opening = this.savedCopy(threadId).then((saved) => (restore(saved, 'saved') ? undefined : watch.start()))
     entry.opening = opening
     opening.then(
       () => {
@@ -753,14 +824,15 @@ export class RealComputerSession implements ComputerSession {
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
     const id = newId('rpc')
     this.runs.set(threadId, id)
+    const idem = crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
-      extras = await this.chatExtras(options)
+      extras = await this.chatExtras(options, 'orchestrator.send', idem)
     } catch (error) {
       if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       throw error
     }
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem: crypto.randomUUID(), deadlineMs: SEND_DEADLINE_MS })
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS })
     let early = true
     const settled = call.then(
       (value) => {
@@ -856,6 +928,11 @@ export class RealComputerSession implements ComputerSession {
       model: { ...(model.instanceId ? { instanceId: model.instanceId } : {}), ...(model.llmProvider ? { llmProvider: model.llmProvider } : {}), model: model.model },
     }
     refusal(await this.leaf.rpc('threads.setModel', params, { idem: crypto.randomUUID() }))
+  }
+
+  /** The thread's access, as the desktop's `threads.setPermissionMode` (its param is `mode`). */
+  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
   }
 
   async steer(threadId: string, text: string): Promise<void> {
@@ -960,6 +1037,33 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
+  replyImage(threadId: string, messageId: string, src: string): Promise<ThreadPicture> {
+    return readReplyImage((method, params) => this.pictureCall(method, params), threadId, messageId, src)
+  }
+
+  messageImage(threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
+    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, messageId, index)
+  }
+
+  handedFile(
+    threadId: string,
+    messageId: string,
+    file: Pick<HandedFileRef, 'id' | 'size'>,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<{ size: number; mimeType: string }> {
+    return readHandedFile((method, params) => this.pictureCall(method, params), threadId, messageId, file, sink, signal)
+  }
+
+  handedFileStates(threadId: string, messageId: string): Promise<Map<string, HandedFileState>> {
+    return readHandedFileStates((method, params) => this.pictureCall(method, params), threadId, messageId)
+  }
+
+  /** A picture read, whole even when the computer pages its answer. */
+  private async pictureCall(method: string, params: Record<string, unknown>): Promise<unknown> {
+    return wholeReply(this.leaf, method, await this.leaf.rpc(method, params))
+  }
+
   close(): void {
     this.leaf.close()
   }
@@ -978,38 +1082,50 @@ export class RealComputerSession implements ComputerSession {
       })()
     }
     this.prefetchList = recent.slice(0, PREFETCH_THREADS)
-    if (this.prefetching || this.prefetched || this.leaf.state !== 'open') return
-    // The path moves to direct a few seconds after opening, when it can; look again then.
-    if ((this.leaf as { path?: string }).path !== 'direct') {
-      if (this.prefetchChecks < PREFETCH_CHECKS_MS.length && this.prefetchTimer === undefined) {
-        this.prefetchTimer = setTimeout(() => {
-          this.prefetchTimer = undefined
-          if (this.lists?.current) this.prefetch(this.lists.current)
-        }, PREFETCH_CHECKS_MS[this.prefetchChecks++])
-      }
-      return
-    }
+    if (this.prefetching || this.leaf.state !== 'open') return
     this.prefetching = true
     void (async () => {
-      for (const thread of this.prefetchList) {
-        if (this.leaf.state !== 'open') break
-        if (this.watches.has(thread.id)) continue
-        const saved = await this.cache!.read(thread.id)
-        if (saved && saved.savedAt >= thread.updatedAt) continue
-        try {
-          const stop = await this.openThread(thread.id, () => undefined)
-          const watch = this.watches.get(thread.id)?.watch
-          let timer: ReturnType<typeof setTimeout> | undefined
-          await Promise.race([watch?.ready, new Promise<void>((resolve) => (timer = setTimeout(resolve, PREFETCH_TIMEOUT_MS)))])
-          clearTimeout(timer)
-          stop()
-        } catch {
-          // Prefetching is a convenience; opening the thread tries again.
+      try {
+        // The path moves to direct a few seconds after opening, when it can; look again then.
+        if ((await this.readAheadPath()) !== 'direct') {
+          if (this.prefetchChecks < PREFETCH_CHECKS_MS.length && this.prefetchTimer === undefined) {
+            this.prefetchTimer = setTimeout(() => {
+              this.prefetchTimer = undefined
+              if (this.lists?.current) this.prefetch(this.lists.current)
+            }, PREFETCH_CHECKS_MS[this.prefetchChecks++])
+          }
+          return
         }
+        for (const thread of this.prefetchList) {
+          if (this.leaf.state !== 'open') break
+          if (this.watches.has(thread.id)) continue
+          // Each thread at most every few minutes, and only when the list says it changed since it was saved.
+          const last = this.readAheadAt.get(thread.id)
+          if (last !== undefined && Date.now() - last < READ_AHEAD_EVERY_MS) continue
+          const saved = await this.cache!.read(thread.id)
+          if (saved && saved.savedAt >= thread.updatedAt) continue
+          this.readAheadAt.set(thread.id, Date.now())
+          try {
+            const stop = await this.openThread(thread.id, () => undefined)
+            const watch = this.watches.get(thread.id)?.watch
+            let timer: ReturnType<typeof setTimeout> | undefined
+            await Promise.race([watch?.ready, new Promise<void>((resolve) => (timer = setTimeout(resolve, PREFETCH_TIMEOUT_MS)))])
+            clearTimeout(timer)
+            stop()
+          } catch {
+            // Prefetching is a convenience; opening the thread tries again.
+          }
+        }
+      } finally {
+        this.prefetching = false
       }
-      this.prefetched = true
-      this.prefetching = false
     })()
+  }
+
+  /** The path the session runs on now: read ahead only where bytes are cheap. */
+  private async readAheadPath(): Promise<string | undefined> {
+    if (this.pathOf) return this.pathOf().catch(() => undefined)
+    return (this.leaf as { path?: string }).path
   }
 
   /** The agent chat a thread belongs to: its messages are sent and stopped through the chat. */
@@ -1028,17 +1144,25 @@ export class RealComputerSession implements ComputerSession {
   }
 
   private async enqueueItem(threadId: string, content: string, options: SendOptions): Promise<string | undefined> {
-    const extras = await this.chatExtras(options)
-    const value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem: crypto.randomUUID() })
+    const idem = crypto.randomUUID()
+    const extras = await this.chatExtras(options, 'queue.enqueue', idem)
+    const value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem })
     refusal(value)
     return isObject(value) && isObject(value.item) && typeof value.item.id === 'string' ? value.item.id : undefined
   }
 
-  /** The mode and staged image ids a send or queued message carries. */
-  private async chatExtras(options: SendOptions): Promise<Record<string, unknown>> {
+  /**
+   * The mode and images a send or queued message carries. An engine link sends the images ahead as one staged value
+   * (`images`, named in `stagedValues`); the older link stages each with `attachments.stage` and names its ids.
+   */
+  private async chatExtras(options: SendOptions, method: string, idem: string): Promise<Record<string, unknown>> {
     const extras: Record<string, unknown> = {}
     if (options.mode !== undefined) extras.mode = options.mode
-    if (options.images?.length) {
+    if (options.images?.length && this.leaf.stageValues) {
+      for (const image of options.images) if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
+      const images = options.images.map((image) => ({ name: image.name.slice(0, 512) || 'image', mimeType: image.mimeType, data: image.data }))
+      extras.stagedValues = await this.leaf.stageValues(method, { images }, idem)
+    } else if (options.images?.length) {
       const ids: string[] = []
       for (const image of options.images) ids.push(await this.stageImage(image))
       extras.attachments = ids
@@ -1094,4 +1218,18 @@ export class RealComputerSession implements ComputerSession {
       () => undefined,
     )
   }
+}
+
+/**
+ * Reads a `git.branches` answer: local branches only, as the desktop's picker (localBranchNames) shows them. The computer
+ * sends its branch info under `branches` (`{ branches: { current, branches } }`, as its window reads it); the info alone
+ * is read too.
+ */
+export function projectBranches(answer: unknown): ProjectBranches | null {
+  const value = isObject(answer) && isObject(answer.branches) ? answer.branches : answer
+  if (!isObject(value) || !Array.isArray(value.branches)) return null
+  const current = typeof value.current === 'string' && value.current ? value.current : null
+  const branches = value.branches.filter((name): name is string =>
+    typeof name === 'string' && !!name && !name.startsWith('remotes/') && !name.toLowerCase().startsWith('mousse/'))
+  return { current, branches }
 }

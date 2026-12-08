@@ -20,6 +20,18 @@ export interface DeviceDictation {
   cancel(): void
   /** The words heard, trimmed; '' when cancelled. Rejects with a DeviceDictationError. */
   readonly done: Promise<string>
+  /**
+   * Settles once the recognizer really listens (the microphone is open), after any permission prompt. Never settles
+   * when it fails or is denied first. Absent: it listens as soon as start() returns.
+   */
+  readonly listening?: Promise<void>
+}
+
+/** A promise that settles once, when `open` is first called. */
+function opened(): { promise: Promise<void>; open(): void } {
+  let open = () => undefined as void
+  const promise = new Promise<void>((resolve) => { open = resolve })
+  return { promise, open: () => open() }
 }
 
 export interface DeviceDictationOptions {
@@ -103,6 +115,7 @@ interface WebRecognition {
   onresult: ((event: WebRecognitionEvent) => void) | null
   onerror: ((event: { error: string }) => void) | null
   onend: (() => void) | null
+  onaudiostart?: (() => void) | null
   start(): void
   stop(): void
   abort(): void
@@ -128,12 +141,16 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
   let interim = ''
   let failure: DeviceDictationError | null = null
   const heard = () => finalText + interim
+  const live = opened()
+  recognition.onaudiostart = live.open
   const end = ending(() => {
+    recognition.onaudiostart = null
     recognition.onresult = null
     recognition.onerror = null
     recognition.onend = null
   })
   recognition.onresult = (event) => {
+    live.open()
     interim = ''
     for (let index = event.resultIndex; index < event.results.length; index += 1) {
       const result = event.results[index]!
@@ -157,6 +174,7 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
     stop: () => { recognition.stop(); end.armStopTimeout(heard) },
     cancel: () => { end.cancel(); recognition.abort() },
     done: end.done,
+    listening: live.promise,
   }
 }
 
@@ -168,7 +186,8 @@ interface MousseSpeechPlugin {
   start(options: { language: string; onDevice: boolean }): Promise<{ text: string; cancelled?: boolean }>
   stop(): Promise<void>
   cancel(): Promise<void>
-  addListener(event: 'partial', listener: (data: { text: string }) => void): Promise<PluginListenerHandle>
+  /** `partial`: words heard so far. `listening`: the recognizer opened the microphone (onReadyForSpeech), after any permission prompt. */
+  addListener(event: 'partial' | 'listening', listener: (data: { text?: string }) => void): Promise<PluginListenerHandle>
 }
 
 let plugin: MousseSpeechPlugin | null = null
@@ -186,9 +205,13 @@ export function nativeError(error: unknown): DeviceDictationError {
 export async function startNative(speech: MousseSpeechPlugin, options: DeviceDictationOptions): Promise<DeviceDictation> {
   let heard = ''
   let partial: PluginListenerHandle | null = null
-  const end = ending(() => { void partial?.remove() })
+  let ready: PluginListenerHandle | null = null
+  const live = opened()
+  const end = ending(() => { void partial?.remove(); void ready?.remove() })
+  ready = await speech.addListener('listening', () => live.open())
   partial = await speech.addListener('partial', (data) => {
-    heard = data.text
+    live.open()
+    heard = data.text ?? ''
     options.onPartial?.(heard.trim())
   })
   speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
@@ -205,6 +228,7 @@ export async function startNative(speech: MousseSpeechPlugin, options: DeviceDic
       speech.cancel().catch(() => undefined)
     },
     done: end.done,
+    listening: live.promise,
   }
 }
 

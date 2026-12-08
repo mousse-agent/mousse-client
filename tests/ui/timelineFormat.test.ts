@@ -25,9 +25,11 @@ import {
   thoughtHeading,
   toolState,
   turnEdits,
+  workGroupHeading,
   workGroupIcon,
   workGroupTitle,
 } from '../../src/ui/timeline/format'
+import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from '../../src/ui/timeline/mousseTools'
 
 const tool = (name: string, extra: Partial<ChatToolCall> = {}): ChatToolCall => ({ name, title: name, summary: '', details: [], input: {}, ...extra })
 const item = (id: string, extra: Partial<ChatItem>): ChatItem => ({ id, role: 'assistant', text: '', createdAt: 0, status: 'done', ...extra })
@@ -89,9 +91,11 @@ describe('timeline format', () => {
   })
 
   it('formats work time and tool states', () => {
-    expect(formatWorkingFor(65_000)).toBe('Working for 1 minute and 5 seconds')
+    expect(formatWorkingFor(65_000)).toBe('Working · 1m 5s')
     expect(formatWorkedFor(126_000)).toBe('Worked for 2m 6s')
     expect(formatWorkedFor(3_600_000)).toBe('Worked for 1h')
+    expect(formatWorkedFor(3_725_000)).toBe('Worked for 1h 2m')
+    expect(formatWorkedFor(400)).toBe('Worked for <1s')
     const running = item('x', { status: 'streaming', tool: tool('Bash') })
     expect(toolState(running, true)).toBe('running')
     expect(toolState(running, false)).toBe('interrupted')
@@ -110,6 +114,17 @@ describe('timeline format', () => {
     expect(workGroupTitle([item('t', { kind: 'thinking', text: '**Plan** it' })])).toBe('Plan it')
     expect(workGroupIcon([call('a', 'Bash'), call('b', 'Bash')])).toBe('Bash')
     expect(workGroupIcon([call('a', 'Bash'), call('b', 'Read')])).toBeUndefined()
+    // A thought before the last call heads the group, with a tag of what the calls did.
+    expect(workGroupHeading([item('t', { kind: 'thinking', text: '**Checking** the relay' }), call('a', 'Bash'), call('b', 'Bash')])).toEqual({
+      title: 'Checking the relay',
+      summary: 'Ran 2 commands',
+      thought: true,
+    })
+    expect(workGroupHeading([item('t', { kind: 'thinking', text: 'Look' }), call('a', 'Bash'), call('b', 'Read')]).summary).toBe('2 actions')
+    expect(workGroupHeading([call('a', 'Bash'), call('b', 'Bash')])).toEqual({ title: 'Ran 2 commands' })
+    // Mousse's own tools take its logo.
+    const mousse = (id: string, rawName: string) => item(id, { kind: 'tool', role: 'tool', tool: tool('Mcp', { rawName, server: 'mousse' }) })
+    expect(workGroupIcon([mousse('a', 'thread_list'), mousse('b', 'thread_read')])).toBe('Mousse')
     // The answer and what must stay stay; the work and narration fold.
     expect(
       foldTurnWork([{ kind: 'message', text: true }, { kind: 'tools' }, { kind: 'tools', keep: true }, { kind: 'cards', running: true }, { kind: 'message', keep: true }, { kind: 'message', text: true }]),
@@ -146,5 +161,24 @@ describe('timeline format', () => {
     expect(subagentState(running, false)).toBe('interrupted')
     expect(subagentState({ ...running, tool: tool('Task', { input: { description: 'x', run_in_background: true } }) }, false)).toBe('working')
     expect(subagentStarted({ ...running, tool: tool('Task') })).toBe(false)
+  })
+
+  it("says what Mousse's own tools do, in words", () => {
+    expect(mousseToolOf(tool('Mcp', { rawName: 'thread_create', server: 'mousse' }))).toBe('thread_create')
+    expect(mousseToolOf(tool('Mcp', { rawName: 'mousse_task_list' }))).toBe('task_list')
+    expect(mousseToolOf(tool('Mcp', { rawName: 'list_issues', server: 'github' }))).toBeNull()
+    expect(mousseToolLabels('thread_create', { title: 'Docs' })).toEqual({
+      running: 'Creating a thread in Mousse',
+      done: 'Created a thread in Mousse',
+      failed: "Couldn't create a thread in Mousse",
+    })
+    expect(mousseToolLabels('thread_create', { kind: 'subagent', title: 'API reviewer' }).done).toBe('Started a subagent in Mousse')
+    expect(mousseToolLabels('browser_click').running).toBe('Using the browser')
+    expect(mousseToolLabels('brand_new').done).toBe('Ran brand new in Mousse')
+    expect(mousseToolSubject('thread_create', { title: 'API reviewer', message: 'Review it' })).toBe('API reviewer')
+    expect(mousseToolSubject('thread_read', { threadId: 'abc' })).toBeUndefined()
+    expect(webSearchSites('Title: Mousse\nURL: https://www.mousse.work/docs\n').map((site) => site.host)).toEqual(['mousse.work'])
+    const live = describeTurnProgress([item('m', { kind: 'tool', role: 'tool', status: 'streaming', tool: tool('Mcp', { rawName: 'web_search', server: 'mousse', input: { query: 'relay backoff' } }) })], 'tool_running', false)
+    expect(live).toMatchObject({ label: 'Searching the web…', detail: 'relay backoff', tool: 'Mousse' })
   })
 })

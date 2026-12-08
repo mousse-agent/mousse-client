@@ -1,7 +1,7 @@
 // Where a thread or bot link leads on this phone, from the lists its computers last sent. Nothing here asks a
 // computer: a link to a thread or bot the lists don't hold says it can't open here instead of guessing.
 import type { ComputerLists, ThreadStatus } from '../../connection/types'
-import type { BotLaunchedThreadStatus } from '../../connection/bots'
+import type { BotLaunchedThreadStatus, BotLook } from '../../connection/bots'
 import type { MousseLink } from './mousseLinks'
 
 /** One of the account's computers this phone can open, with the lists it last sent. */
@@ -30,6 +30,8 @@ export interface LinkTarget {
   /** Shown dimmed: the link doesn't open a screen here. */
   quiet?: boolean
   icon: 'thread' | 'bot' | 'lock' | 'computer'
+  /** A bot this phone knows: the chip shows its face, in its colour, as the desktop's tag does. */
+  look?: BotLook
   /** The screen it opens, else why it can't. */
   open: { route: { name: 'thread'; nodeId: string; threadId: string } | { name: 'bot'; nodeId: string; botId: string } } | { notice: LinkNotice }
 }
@@ -51,18 +53,40 @@ function statusWords(status: ThreadStatus | undefined): { status?: string; tone:
     case 'awaiting_input': return { status: 'Waiting', tone: 'waiting' }
     case 'completed': return { status: 'Done', tone: 'done' }
     case 'failed': return { status: 'Failed', tone: 'failed' }
+    case 'waiting': return { status: 'Working', tone: 'working' }
+    case 'paused': return { status: 'Paused', tone: 'neutral' }
     default: return { tone: 'neutral' }
   }
 }
 
-/** The computers a link may be on: the one it names, else the one whose text holds it, else any. */
-function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[]): LinkSource[] | 'elsewhere' {
+/**
+ * The computer a link's node id (`nod_…`, Mousse's own id for a computer) stands for, by the computer this phone knows
+ * it as. Computers write links to their own threads with their node id (`mousse://thread/<node>:<id>`), which is not
+ * the id the phone pairs with, so the phone learns it from the first such link whose thread or bot a computer lists.
+ */
+const nodeAliases = new Map<string, string>()
+
+/**
+ * The computers a link may be on: the one it names, else the one whose text holds it, else any. A link that names a
+ * node this phone doesn't pair by is on the computer that lists its thread or bot (their ids are unique), and only
+ * when none does is it on another computer.
+ */
+function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource[] | 'elsewhere' {
   const node = link.node ?? from
   if (!node) return [...sources]
-  const source = sources.find((entry) => entry.nodeId === node)
+  const source = sources.find((entry) => entry.nodeId === (link.node ? (nodeAliases.get(link.node) ?? link.node) : node))
   if (source) return [source]
-  return link.node ? 'elsewhere' : [...sources]
+  if (!link.node) return [...sources]
+  const holder = sources.find(holds)
+  if (!holder) return 'elsewhere'
+  nodeAliases.set(link.node, holder.nodeId)
+  return [holder]
 }
+
+const holdsThread = (id: string) => (source: LinkSource): boolean =>
+  !!source.lists && (source.lists.threads.some((thread) => thread.id === id) || source.lists.bots.some((bot) => bot.threads?.some((thread) => thread.threadId === id)))
+
+const holdsBot = (id: string) => (source: LinkSource): boolean => !!source.lists?.bots.some((bot) => bot.id === id)
 
 const ELSEWHERE_THREAD: LinkNotice = {
   title: 'A thread on another computer',
@@ -75,7 +99,7 @@ export function linkTarget(link: MousseLink, label: string | undefined, from: st
 
 function threadTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
   const fallback = label ?? (link.node ? 'A thread on another computer' : 'A thread')
-  const where = candidates(link, from, sources)
+  const where = candidates(link, from, sources, holdsThread(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: ELSEWHERE_THREAD } }
   for (const source of where) {
     const listed = source.lists?.threads.find((thread) => thread.id === link.id)
@@ -114,17 +138,17 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
     title: label ? `@${label}` : 'A bot',
     text: "This bot isn't shared with this phone. Open it in Mousse on your computer, or share it with this phone there.",
   }
-  const where = candidates(link, from, sources)
+  const where = candidates(link, from, sources, holdsBot(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: notShared } }
   for (const source of where) {
     const bot = source.lists?.bots.find((entry) => entry.id === link.id)
     if (!bot) continue
     const name = label ?? bot.name
     if (source.offline) {
-      return { label: name, status: 'Offline', tone: 'neutral', quiet: true, icon: 'bot', open: { notice: { title: bot.name, text: `${source.name} is offline, so ${bot.name}'s chat can't open now.` } } }
+      return { label: name, status: 'Offline', tone: 'neutral', quiet: true, icon: 'bot', look: bot.look, open: { notice: { title: bot.name, text: `${source.name} is offline, so ${bot.name}'s chat can't open now.` } } }
     }
     const busy = bot.chat ? { status: 'Working', tone: 'working' as const } : { tone: 'neutral' as const }
-    return { label: name, ...busy, icon: 'bot', open: { route: { name: 'bot', nodeId: source.nodeId, botId: bot.id } } }
+    return { label: name, ...busy, icon: 'bot', look: bot.look, open: { route: { name: 'bot', nodeId: source.nodeId, botId: bot.id } } }
   }
   const single = where.length === 1 ? where[0] : undefined
   if (single && !single.lists && single.offline) {

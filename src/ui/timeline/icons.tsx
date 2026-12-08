@@ -3,9 +3,9 @@
 import { forwardRef, type ForwardRefExoticComponent, type RefAttributes } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon'
-import Atom01Icon from '@hugeicons/core-free-icons/Atom01Icon'
 import Attachment01Icon from '@hugeicons/core-free-icons/Attachment01Icon'
 import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
+import Brain03Icon from '@hugeicons/core-free-icons/Brain03Icon'
 import BubbleChatQuestionIcon from '@hugeicons/core-free-icons/BubbleChatQuestionIcon'
 import CancelCircleIcon from '@hugeicons/core-free-icons/CancelCircleIcon'
 import Copy01Icon from '@hugeicons/core-free-icons/Copy01Icon'
@@ -38,6 +38,15 @@ import Link01Icon from '@hugeicons/core-free-icons/Link01Icon'
 import ComputerIcon from '@hugeicons/core-free-icons/ComputerIcon'
 import Robot01Icon from '@hugeicons/core-free-icons/Robot01Icon'
 import BubbleChatIcon from '@hugeicons/core-free-icons/BubbleChatIcon'
+import BubbleChatAddIcon from '@hugeicons/core-free-icons/BubbleChatAddIcon'
+import SentIcon from '@hugeicons/core-free-icons/SentIcon'
+import PencilEdit01Icon from '@hugeicons/core-free-icons/PencilEdit01Icon'
+import Search02Icon from '@hugeicons/core-free-icons/Search02Icon'
+import GlobalSearchIcon from '@hugeicons/core-free-icons/GlobalSearchIcon'
+import BotIcon from '@hugeicons/core-free-icons/BotIcon'
+import CheckListIcon from '@hugeicons/core-free-icons/CheckListIcon'
+import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
+import logoOutlineSvg from '../assets/mousse_logo_icon_outline.svg?raw'
 
 export interface TimelineIconProps {
   size?: number
@@ -77,6 +86,8 @@ export const Link = /* @__PURE__ */ icon('Link', Link01Icon)
 export const Logout = /* @__PURE__ */ icon('Logout', Logout01Icon)
 export const MessageQuestion = /* @__PURE__ */ icon('MessageQuestion', BubbleChatQuestionIcon)
 export const MessageSquare = /* @__PURE__ */ icon('MessageSquare', BubbleChatIcon)
+export const MessageSquarePlus = /* @__PURE__ */ icon('MessageSquarePlus', BubbleChatAddIcon)
+export const Send = /* @__PURE__ */ icon('Send', SentIcon)
 export const Monitor = /* @__PURE__ */ icon('Monitor', ComputerIcon)
 export const Pencil = /* @__PURE__ */ icon('Pencil', Edit02Icon)
 export const Paperclip = /* @__PURE__ */ icon('Paperclip', Attachment01Icon)
@@ -89,13 +100,43 @@ export const TextWrap = /* @__PURE__ */ icon('TextWrap', TextWrapIcon)
 export const VolumeHigh = /* @__PURE__ */ icon('VolumeHigh', VolumeHighIcon)
 export const Wrench = /* @__PURE__ */ icon('Wrench', Wrench01Icon)
 export const X = /* @__PURE__ */ icon('X', Cancel01Icon)
+export const Bell = /* @__PURE__ */ icon('Bell', Notification02Icon)
+
+// The work rows' own icons (desktop lib/icons.tsx `Row*`): an edit, a code search, a web search or fetch, a subagent
+// and a to-do list.
+export const RowEdit = /* @__PURE__ */ icon('RowEdit', PencilEdit01Icon)
+export const RowSearch = /* @__PURE__ */ icon('RowSearch', Search02Icon)
+export const RowWeb = /* @__PURE__ */ icon('RowWeb', GlobalSearchIcon)
+export const RowSubagent = /* @__PURE__ */ icon('RowSubagent', BotIcon)
+export const RowTodo = /* @__PURE__ */ icon('RowTodo', CheckListIcon)
 
 /**
- * The thinking icon (Hugeicons Atom 01), as the desktop's ThinkingIcon: its own SVG so the centre
- * circle and the orbits are separate, and only the orbits turn while `active` (timeline.css).
+ * The outline Mousse logo's strokes, read once from the asset (desktop tools/mousse-tool-icon.tsx). Drawn at a row's
+ * 18px they are scaled up so the line is about as heavy as the other row icons' 1.5px-in-24 strokes.
+ */
+const LOGO_STROKE_SCALE = 2.6
+const LOGO_PATHS = [...logoOutlineSvg.matchAll(/<path d="([^"]+)"[^>]*stroke-width="([\d.]+)"/g)].map(([, d, width]) => ({
+  d,
+  width: Number(width) * LOGO_STROKE_SCALE,
+}))
+
+/** The icon of Mousse's own tools in a work row: the outline logo, in the row's colour. */
+export const MousseToolIcon = /* @__PURE__ */ forwardRef<SVGSVGElement, TimelineIconProps>(function MousseToolIcon({ size = 18, className = '' }, ref) {
+  return (
+    <svg ref={ref} width={size} height={size} viewBox="-24 -24 562 562" fill="none" aria-hidden data-icon="mousse" className={`mousse-icon ${className}`.trim()}>
+      {LOGO_PATHS.map((path, index) => (
+        <path key={index} d={path.d} stroke="currentColor" strokeWidth={path.width} strokeLinecap="round" strokeLinejoin="round" />
+      ))}
+    </svg>
+  )
+})
+
+/**
+ * The thinking icon, the desktop's ThinkingIcon (lib/icons.tsx): Hugeicons Brain 03. While `active` it pulses gently,
+ * like a running tool's icon (timeline.css, after the desktop's thinking-icon.css); done, it holds still.
  */
 export function ThinkingIcon({ size = 18, active = false, className = '' }: TimelineIconProps & { active?: boolean }) {
-  const [centre, ...orbits] = Atom01Icon as unknown as Array<[string, Record<string, string>]>
+  const shapes = Brain03Icon as unknown as Array<[string, Record<string, string>]>
   const draw = ([tag, { key, ...attrs }]: [string, Record<string, string>]) => {
     const shape = { ...attrs, stroke: 'currentColor', strokeWidth: 1.5 }
     return tag === 'circle' ? <circle key={key} {...shape} /> : <path key={key} {...shape} />
@@ -112,8 +153,20 @@ export function ThinkingIcon({ size = 18, active = false, className = '' }: Time
       data-thinking={active ? 'active' : 'done'}
       className={`mousse-icon m-thinking-icon${active ? ' is-thinking' : ''} ${className}`.trim()}
     >
-      {draw(centre!)}
-      <g className="m-thinking-icon__orbit">{orbits.map(draw)}</g>
+      {shapes.map(draw)}
+    </svg>
+  )
+}
+
+/**
+ * The steer mark (the native app's `steer` icon, design/mobile-icons.json): an arrow that turns into the reply, over a
+ * message sent into a reply while it ran.
+ */
+export function SteerIcon({ size = 12, className = '' }: TimelineIconProps) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden className={`mousse-icon ${className}`.trim()}>
+      <path d="M5 19.5V15C5 10.6 8.6 7 13 7H19" />
+      <path d="M15.5 3.5L19 7L15.5 10.5" />
     </svg>
   )
 }

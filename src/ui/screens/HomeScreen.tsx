@@ -1,14 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
-import type { Computer, ListChat, ListProject, ListThread, Project } from '../../connection/types'
+import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
-import { useRouter } from '../state/router'
+import { useRouter, type BotPageTab, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
+import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { ChevronLeft, FolderPlus, MessageSquarePlus, MoreHorizontal, Plus, RefreshCw, Settings, Terminal } from '../components/icons'
+import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { UsageTab } from '../usage/UsageTab'
 import type { UsageComputer } from '../usage/usage'
 
@@ -24,10 +25,13 @@ import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../comp
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
-import { mergedKey, mergeLists, savedTab, saveTab, splitKey, type SidebarTab } from '../sidebar/model'
+import { DOCK_TABS, dockTabOf, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
+import { TAB_MS, TAB_SHIFT_PX, useEnterOnChange } from '../lib/transitions'
+import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
+import { lastPanel, rememberPanel, ThreadPanelPage, type PanelOffers } from './ThreadPanels'
 import { ThreadOptionsHost } from '../sidebar/ThreadOptionsHost'
 import { useThreadBatch } from '../sidebar/ThreadBatch'
 import type { ThreadOptionsResult } from '../sidebar/ThreadOptionsSheet'
@@ -37,13 +41,12 @@ import { BotThreadHeader } from '../bots/BotThreadHeader'
 import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
 import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
+import { useSwipePage } from '../hooks/useSwipeOpen'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
-const BotAboutSheet = lazy(() => import('../bots/BotAboutSheet').then((module) => ({ default: module.BotAboutSheet })))
+const BotPage = lazy(() => import('../bots/BotPage').then((module) => ({ default: module.BotPage })))
 const BotMemorySheet = lazy(() => import('../bots/BotMemorySheet').then((module) => ({ default: module.BotMemorySheet })))
-const BotPresenceSheet = lazy(() => import('../bots/BotPresenceSheet').then((module) => ({ default: module.BotPresenceSheet })))
-const BotTasksSheet = lazy(() => import('../bots/BotTasksSheet').then((module) => ({ default: module.BotTasksSheet })))
 const BotMenuSheet = lazy(() => import('../bots/BotMenuSheet').then((module) => ({ default: module.BotMenuSheet })))
 const NewBotSheet = lazy(() => import('../bots/NewBotSheet').then((module) => ({ default: module.NewBotSheet })))
 
@@ -58,6 +61,7 @@ function isOffline(computer: Computer, view: ComputerView | undefined): boolean 
 /** Why the link to a computer is down, as the per-computer screen said it. */
 function lostMessage(name: string, view: ComputerView): string {
   if (view.link === 'error') return view.error ?? `Could not connect to ${name}.`
+  if (view.link === 'open' && view.listsState === 'error') return `Could not load threads from ${name}: ${view.error ?? 'unknown error'}`
   return view.error ? `Lost the connection to ${name}: ${view.error}` : `Lost the connection to ${name}.`
 }
 
@@ -77,18 +81,27 @@ function JoinLine() {
   )
 }
 
+/** The thread shown, with its page open at `panel` (ThreadPanels.tsx); in Files, at the folder `path` or the `file`. */
+export interface SelectedThread { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string }
+
+/** Takes a chat shown beside the list off the stack, with any page open over it: wide, a chat opens in its place. */
+const besideList = (route: Route) => route.name === 'thread' || route.name === 'bot'
+
 /**
  * The home screen: one list of threads from all the user's computers, like the desktop sidebar.
  * Each row names its computer; a computer that is offline keeps its threads listed from the lists
  * saved on this phone. Opening a thread shows it on its computer, side by side at 768px and wider.
  */
-export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: string; threadId: string }; selectedBot?: { nodeId: string; botId: string } }) {
+export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThread; selectedBot?: { nodeId: string; botId: string; panel?: BotPageTab } }) {
   const router = useRouter()
   const wide = useIsWide()
   const computers = useComputers()
   const connection = useConnection()
   const join = useAutoJoin()
   const [tab, setTab] = useState<SidebarTab>(savedTab)
+  // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
+  const listView = useRef<HTMLDivElement>(null)
+  useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
   const [notice, setNotice] = useState<string>()
   const [newBotOpen, setNewBotOpen] = useState(false)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
@@ -151,28 +164,46 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     return { name: computer.name, offline: isOffline(computer, views.get(computer.nodeId)) }
   }, [byNode, views])
 
-  const batch = useThreadBatch({ lists, views, computerOf, onResult: optionsResult })
+  const batch = useThreadBatch({ lists, views, computerOf, onResult: optionsResult, onOptions: openOptions })
   const stopSelecting = batch.stop
+  const { start: startSelecting, toggle: toggleSelected } = batch
+  /** Starts selection with one thread picked: a held card, or Select in its options. */
+  const selectWith = useCallback((thread: ListThread) => { startSelecting(); toggleSelected(thread) }, [startSelecting, toggleSelected])
   const changeTab = useCallback((next: SidebarTab) => {
     stopSelecting()
     setTab(next)
     saveTab(next)
+    if (next === 'projects' || next === 'threads') saveListView(next)
     setNotice(undefined)
     setOptionsNotice(undefined)
   }, [stopSelecting])
+  // The bar's Threads tab opens the list or the projects, whichever it showed last; tapping Usage again reads it again.
+  const pickDockTab = useCallback((next: DockTab) => {
+    if (next === 'usage' && tab === 'usage') setUsageRead((n) => n + 1)
+    if (next === 'threads') {
+      if (tab !== 'threads' && tab !== 'projects') changeTab(savedListView())
+      return
+    }
+    changeTab(next)
+  }, [tab, changeTab])
+  const swapView = useCallback(() => changeTab(tab === 'projects' ? 'threads' : 'projects'), [tab, changeTab])
+  const projectIcons = useProjectIcons(lists?.projects, useCallback((nodeId: string) => {
+    const view = views.get(nodeId)
+    return view?.link === 'open' ? view.session : undefined
+  }, [views]))
 
   const open = selected ?? selectedBot
   const show = useCallback((nodeId: string, threadId: string) => {
     saveLastComputer(nodeId)
     const route = { name: 'thread' as const, nodeId, threadId }
-    if (open && wide) router.replace(route)
+    if (open && wide) router.unwind(besideList, route)
     else router.push(route)
   }, [open, wide, router])
   const openBot = useCallback((bot: ListBot) => {
     const key = splitKey(bot.id)
     if (!key) return
     const route = { name: 'bot' as const, nodeId: key.nodeId, botId: key.id }
-    if (open && wide) router.replace(route)
+    if (open && wide) router.unwind(besideList, route)
     else router.push(route)
   }, [open, wide, router])
   // New bot and new project are made on the computer last used, or the first one online.
@@ -188,7 +219,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     setNewBotOpen(false)
     if (!createComputer) return
     const route = { name: 'bot' as const, nodeId: createComputer.nodeId, botId: bot.id }
-    if (open && wide) router.replace(route)
+    if (open && wide) router.unwind(besideList, route)
     else router.push(route)
   }, [createComputer, open, wide, router])
 
@@ -232,11 +263,12 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
 
   const settings = <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
   // The dock's round button makes what the open tab lists.
-  const actions: Record<typeof tab, DockAction> = {
+  // Usage has none: tapping its tab again reads it again.
+  const actions: Record<typeof tab, DockAction | undefined> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => setNewProjectOpen(true) },
-    threads: { label: 'New thread', icon: MessageSquarePlus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
+    threads: { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
-    usage: { label: 'Read usage again', icon: RefreshCw, disabled: !usageComputers.some((computer) => computer.session), onClick: () => setUsageRead((n) => n + 1) },
+    usage: undefined,
   }
 
   const banner = (
@@ -293,11 +325,14 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         banner={banner}
         order="recent"
         {...(labelled ? { computerOf } : {})}
+        threadComputerOf={computerOf}
         onThreadOptions={openOptions}
         {...(batch.selection ? { selection: batch.selection } : {})}
         onToggleSelect={batch.toggle}
-        onStartSelect={batch.start}
+        onStartSelect={selectWith}
         onSwipeArchive={batch.archiveThread}
+        projectIcons={projectIcons}
+        onSwapView={swapView}
         usage={tab === 'usage' ? <UsageTab key={usageAccount} account={usageAccount} computers={usageComputers} refresh={usageRead} onRefresh={() => setUsageRead((n) => n + 1)} /> : undefined}
       />
       </ErrorBoundary>
@@ -320,11 +355,15 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     // Computers this phone can open, none with lists yet: connecting, or every one failed.
     const failed = enrolled.flatMap((computer) => {
       const view = views.get(computer.nodeId)
-      return view && (view.link === 'error' || view.link === 'closed') ? [{ computer, view }] : []
+      // A link that is up but whose lists cannot be read is a failure too, not an endless "Connecting…".
+      return view && (view.link === 'error' || view.link === 'closed' || (view.link === 'open' && view.listsState === 'error'))
+        ? [{ computer, view }]
+        : []
     })
     const connecting = enrolled.some((computer) => {
       const link = views.get(computer.nodeId)?.link
-      return computer.online && (link === 'connecting' || link === 'idle' || link === 'open')
+      const view = views.get(computer.nodeId)
+      return computer.online && view?.listsState !== 'error' && (link === 'connecting' || link === 'idle' || link === 'open')
     })
     list = (
       <>
@@ -345,8 +384,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const selectedComputer = selected ? byNode.get(selected.nodeId) : undefined
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
-    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
-    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
+    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
+    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} panel={selectedBot.panel} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
       <ThreadOptionsHost
@@ -357,7 +396,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         onResult={optionsResult}
         onClose={closeOptions}
         onArchive={batch.archiveThread}
-        {...(tab === 'threads' ? { onSelect: (thread: ListThread) => { closeOptions(); batch.start(); batch.toggle(thread) } } : {})}
+        {...(tab === 'threads' ? { onSelect: (thread: ListThread) => { closeOptions(); selectWith(thread) } } : {})}
       />
       {batch.confirm}
     </>
@@ -386,20 +425,24 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
       onCreated={projectCreated}
     />
   )
-  const title = TAB_META[tab].label
+  // The app's name beside its mark, the same on every tab (the desktop's title bar brand). Screen readers get the tab's
+  // heading instead, as before.
+  const brand = <span className="m-topbar__brand m-topbar__brand--word"><MousseLogo size={24} /><span className="m-topbar__wordmark" aria-hidden="true">Mousse</span></span>
+  // The open tab's name is read, not shown: the bar's lit icon says where you are.
+  const title = <span className="m-sr-only">{TAB_META[tab].label}</span>
   // The dock shows with the lists; until then there is nothing for its tabs to show.
   const home = (
     <div className="m-home" data-dock={lists ? '' : undefined}>
-      <div className="m-scroll m-home__scroll"><div className="m-content">{list}</div></div>
-      {lists && (batch.bar ?? <HomeDock tab={tab} onTab={changeTab} action={actions[tab]} />)}
+      <div className="m-scroll m-home__scroll" data-overscroll=""><div ref={listView} className="m-content">{list}</div></div>
+      {lists && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )
 
   if (!wide) {
     if (pane) return pane
     return (
-      <main className="m-screen">
-        <TopBar leading={<span className="m-topbar__brand"><MousseLogo size={24} /></span>} title={title} trailing={settings} />
+      <main className="m-screen m-home-screen">
+        <TopBar leading={brand} title={title} trailing={settings} />
         {home}
         {newBot}
         {newProject}
@@ -410,9 +453,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   }
 
   return (
-    <main className="m-screen m-split">
+    <main className="m-screen m-split m-home-screen">
       <aside className="m-split__list">
-        <TopBar leading={<span className="m-topbar__brand"><MousseLogo size={24} /></span>} title={title} trailing={settings} />
+        <TopBar leading={brand} title={title} trailing={settings} />
         {home}
       </aside>
       <section className="m-split__detail">
@@ -445,12 +488,61 @@ function RetryButton({ nodeId }: { nodeId: string }) {
   return <Button variant="ghost" onClick={() => store.retry()}>Try again</Button>
 }
 
-/** One thread on its computer: the timeline and composer once connected, or why it cannot open. */
-function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId: string; name: string; wide: boolean }) {
+/**
+ * Whether a thread's panel (its files, its terminals) is offered to this phone. A check that could not reach the
+ * computer is asked again once the connection is back.
+ */
+function useOffered(panel: { supported(threadId: string): Promise<boolean> } | undefined, session: ComputerSession | undefined, threadId: string): boolean {
+  const [offered, setOffered] = useState(false)
+  useEffect(() => {
+    setOffered(false)
+    if (!panel) return undefined
+    let live = true
+    let settled = false
+    const check = () => {
+      panel.supported(threadId).then((yes) => {
+        settled = true
+        if (live) setOffered(yes)
+      }, () => undefined)
+    }
+    check()
+    const off = session?.onStateChange((state) => { if (state === 'open' && !settled) check() })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [panel, threadId, session])
+  return offered
+}
+
+/** The panels asked about once a thread's page shows (Changes, Pull request, Browser), as the computer answers. */
+function usePanelOffers(session: ComputerSession | undefined, threadId: string, active: boolean): PanelOffers {
+  const [offers, setOffers] = useState<PanelOffers>({})
+  const api = session?.panels
+  useEffect(() => { setOffers({}) }, [api, threadId])
+  useEffect(() => {
+    if (!api || !active) return undefined
+    let live = true
+    for (const kind of ['browser', 'changes', 'pullRequest'] as const) {
+      api.offer(kind, threadId).then((offer) => {
+        if (live && offer !== undefined) setOffers((current) => (current[kind] === offer ? current : { ...current, [kind]: offer }))
+      }, () => undefined)
+    }
+    return () => { live = false }
+  }, [api, threadId, active])
+  return offers
+}
+
+/** One thread on its computer: the timeline and composer once connected, or why it cannot open; its page (ThreadPanels.tsx) opens over it at `panel`. */
+function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
+  const connection = useConnection()
+  const connecting = !session && link !== 'removed' && link !== 'error' && link !== 'closed'
+  const saved = useSavedThread(connection, nodeId, threadId, connecting)
   const unseen = lists?.status[threadId]?.state === 'completed'
+  const runStatus = lists?.status[threadId]
   useEffect(() => {
     const menu = session?.threadMenu
     if (!menu || !unseen) return
@@ -467,31 +559,71 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   const projectName = thread?.projectId ? lists?.projects.find((entry) => entry.id === thread.projectId)?.name : undefined
   const subtitle = chat ? `Chat · ${name}` : projectName ? `${projectName} · ${name}` : name
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
-  // The thread's terminals, when this computer lets phones use them (as the desktop's terminal panel).
-  const terminals = session?.terminals
-  const [terminalsOffered, setTerminalsOffered] = useState(false)
-  useEffect(() => {
-    setTerminalsOffered(false)
-    if (!terminals) return undefined
-    let live = true
-    // A check that could not reach the computer is asked again once the connection is back.
-    let settled = false
-    const check = () => {
-      terminals.supported(threadId).then((yes) => {
-        settled = true
-        if (live) setTerminalsOffered(yes)
-      }, () => undefined)
-    }
-    check()
-    const off = session?.onStateChange((state) => { if (state === 'open' && !settled) check() })
-    return () => {
-      live = false
-      off?.()
-    }
-  }, [terminals, threadId, session])
-  const terminalButton = terminalsOffered
-    ? <IconButton label="Terminal" onClick={() => router.push({ name: 'terminal', nodeId, threadId })}><Terminal size={20} /></IconButton>
+
+  // The page is a step of its own over the thread: Back (and Android's back) closes it, and a panel picked takes the
+  // place of the one shown; in Files each folder and file is a step of its own, so Back goes up one.
+  const pageOf = useCallback((route: Route) => route.name === 'thread' && route.nodeId === nodeId && route.threadId === threadId && Boolean(route.panel), [nodeId, threadId])
+  const showPanel = useCallback((view: ThreadPanelView) => {
+    if (view !== 'choose') rememberPanel(nodeId, threadId, view)
+    router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: view })
+  }, [router, pageOf, nodeId, threadId])
+  const closePage = useCallback(() => router.unwind(pageOf), [router, pageOf])
+  const step = useCallback((view: ThreadPanelView, at: { path?: string; file?: string }) => {
+    router.push({ name: 'thread', nodeId, threadId, panel: view, ...(at.path ? { path: at.path } : {}), ...(at.file ? { file: at.file } : {}) })
+  }, [router, nodeId, threadId])
+  const openThread = useCallback((other: string) => router.push({ name: 'thread', nodeId, threadId: other }), [router, nodeId, threadId])
+
+  // The panels this computer offers this phone, as the desktop's panels beside a thread.
+  const filesOffered = useOffered(session?.files, session, threadId)
+  const terminalsOffered = useOffered(session?.terminals, session, threadId)
+  const screen = useRef<HTMLElement>(null)
+  const pageReady = Boolean(session) && link !== 'removed'
+  const open = useMemo(() => (panel ? { view: panel, path, file } : undefined), [panel, path, file])
+  const swipePage = useSwipePage(screen, open, pageReady, () => showPanel(lastPanel(nodeId, threadId) ?? 'choose'))
+  // The rest are asked about once the page shows, not on every thread opened: a pull request's lookup asks GitHub.
+  const asked = usePanelOffers(session, threadId, swipePage.present)
+  const offers = useMemo((): PanelOffers => ({
+    ...asked,
+    ...(terminalsOffered ? { terminal: true } : {}),
+    ...(filesOffered ? { files: true } : {}),
+    // Side chats are threads of the lists: a computer that lists them offers them.
+    ...(lists ? { sideChats: true } : {}),
+  }), [asked, terminalsOffered, filesOffered, lists])
+  const openPanel = (kind: ThreadPanelKind) => () => showPanel(kind)
+  const filesButton = filesOffered
+    ? <IconButton label="Files" onClick={openPanel('files')}><Folder size={20} /></IconButton>
     : undefined
+  const terminalButton = terminalsOffered
+    ? <IconButton label="Terminal" onClick={openPanel('terminal')}><Terminal size={20} /></IconButton>
+    : undefined
+  const actions = filesButton || terminalButton ? <>{filesButton}{terminalButton}</> : undefined
+
+  // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
+  // panel last used here, or on the list of panels.
+  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
+  const page = swipePage.present && pageReady ? (
+    <div className="m-page-layer thread-page-layer" {...swipePage.layerProps}>
+      <ErrorBoundary what="this panel" resetKey={shownView}>
+        <ThreadPanelPage
+          key={`${nodeId}/${threadId}`}
+          nodeId={nodeId}
+          threadId={threadId}
+          threadTitle={title}
+          view={shownView}
+          path={swipePage.shown?.path}
+          file={swipePage.shown?.file}
+          offers={offers}
+          {...(session?.panels ? { panels: session.panels } : {})}
+          onShow={showPanel}
+          onClose={closePage}
+          onBack={router.pop}
+          onStep={(at) => step(shownView, at)}
+          onOpenThread={openThread}
+        />
+      </ErrorBoundary>
+    </div>
+  ) : null
+
   // If a bot started this thread, show a breadcrumb bar back to that bot's chat (desktop BotThreadHeader).
   const launcher = lists?.bots?.find((entry) => entry.threads?.some((launched) => launched.threadId === threadId))
   const launchedThread = launcher?.threads?.find((launched) => launched.threadId === threadId)
@@ -512,7 +644,10 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
       </div></div>
     )
   } else if (session) {
-    body = <ThreadView session={session} threadId={threadId} computerName={name} />
+    // The thread view draws the title bar itself, with the model button beside the terminal.
+    body = <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+  } else if (connecting && saved?.length) {
+    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} />
   } else {
     const failed = link === 'error' || link === 'closed'
     body = (
@@ -527,14 +662,14 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
     )
   }
 
-  if (wide) {
-    return <><TopBar title={title} subtitle={subtitle} trailing={terminalButton} />{botBanner}{body}</>
-  }
+  const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
+  // While the page is open the thread under it is out of reach: no taps, focus or screen reader.
+  const threadLayer = <div className="thread-screen__chat" {...(panel ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
+  if (wide) return <div className="thread-screen" ref={screen as RefObject<HTMLDivElement>}>{threadLayer}{page}</div>
   return (
-    <main className="m-screen">
-      <TopBar leading={back} title={title} subtitle={subtitle} trailing={terminalButton} />
-      {botBanner}
-      {body}
+    <main className="m-screen thread-screen" ref={screen}>
+      {threadLayer}
+      {page}
     </main>
   )
 }
@@ -574,15 +709,12 @@ function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: str
   )
 }
 
-/** One bot's chat on its computer, or why it cannot open. */
-function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string; name: string; wide: boolean }) {
+/** One bot's chat on its computer, or why it cannot open; its page (BotPage.tsx) opens over it at `panel`. */
+function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: string; panel?: BotPageTab; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, listsState, session, store } = computer
-  const [about, setAbout] = useState(false)
   const [memory, setMemory] = useState<{ open: boolean; focus?: string }>({ open: false })
-  const [presenceOpen, setPresenceOpen] = useState(false)
-  const [tasksOpen, setTasksOpen] = useState(false)
   const [menu, setMenu] = useState<{ open: boolean; view: BotMenuView }>({ open: false, view: 'menu' })
   const [findSignal, setFindSignal] = useState(0)
   const [prefill, setPrefill] = useState<{ text: string; key: number; append?: boolean }>()
@@ -590,12 +722,22 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
   const bot = lists?.bots?.find((entry) => entry.id === botId)
   const headerLink = botHeaderLink(link, listsState)
   const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
-  // Activity shows live work only: close it when the link drops, so it never reopens on old data.
-  useEffect(() => { if (headerLink !== 'open') setPresenceOpen(false) }, [headerLink])
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
   const more = bot && session?.bots
     ? <IconButton label="Bot menu" onClick={() => setMenu({ open: true, view: 'menu' })}><MoreHorizontal /></IconButton>
     : undefined
+
+  // The page is a step of its own: Back (and Android's back) closes it, and its tabs replace each other.
+  const openPage = useCallback((tab: BotPageTab) => {
+    if (panel) router.replace({ name: 'bot', nodeId, botId, panel: tab })
+    else router.push({ name: 'bot', nodeId, botId, panel: tab })
+  }, [router, nodeId, botId, panel])
+  const closePage = useCallback(() => { if (panel) router.pop() }, [router, panel])
+
+  // Swipe right on the chat: the page follows the finger in from the left, and opens on Now when let go far enough.
+  const screen = useRef<HTMLElement>(null)
+  const pageReady = Boolean(bot && session?.bots)
+  const swipePage = useSwipePage(screen, panel, pageReady && !menu.open && !memory.open, () => openPage('now'))
 
   const openThread = useCallback((threadId: string) => {
     router.push({ name: 'thread', nodeId, threadId })
@@ -606,10 +748,12 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
   }, [])
 
   const askAboutMemory = useCallback((text: string) => {
+    if (panel) router.pop()
     setPrefill({ text: `"${text}"\n\n`, key: Date.now(), append: true })
-  }, [])
+  }, [panel, router])
 
   let body: ReactNode
+  let page: ReactNode = null
   if (link === 'removed') {
     body = <div className="m-scroll"><div className="m-content"><Notice>{`${name} removed this phone.`}</Notice><Button onClick={() => router.reset()}>Back to threads</Button></div></div>
   } else if (session && lists && !bot) {
@@ -618,6 +762,32 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
     body = <div className="m-scroll"><div className="m-content"><Notice tone="info">{`Update Mousse on ${name} to chat with ${bot.name} from this phone.`}</Notice></div></div>
   } else if (session && bot && session.bots) {
     const botsApi = session.bots
+    const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))
+    if (swipePage.present) {
+      page = (
+        <div className="m-page-layer bot-page-layer" {...swipePage.layerProps}>
+          <BotBoundary resetKey={botId}>
+            <Suspense fallback={<div className="m-loading"><Spinner label="Loading" /></div>}>
+              <BotPage
+                bot={bot}
+                bots={botsApi}
+                tab={swipePage.shown ?? 'now'}
+                {...(status ? { status } : {})}
+                live={headerLink === 'open'}
+                onTab={openPage}
+                onClose={closePage}
+                onError={setError}
+                onStopWork={stopWork}
+                onOpenThread={openThread}
+                onOpenMemory={() => openMemory()}
+                onRename={() => setMenu({ open: true, view: 'rename' })}
+                onLook={() => setMenu({ open: true, view: 'look' })}
+              />
+            </Suspense>
+          </BotBoundary>
+        </div>
+      )
+    }
     body = <>
       {error && <div className="m-content bot-screen__notice"><Notice>{error}</Notice></div>}
       <BotBoundary resetKey={botId} fallback={(retry) => (
@@ -633,24 +803,9 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}
-            onOpenAbout={() => setAbout(true)}
+            onOpenAbout={() => openPage('now')}
             onOpenThread={openThread}
-            onOpenTasks={() => setTasksOpen(true)}
-          />
-        </Suspense>
-      </BotBoundary>
-      <BotBoundary resetKey={about}>
-        <Suspense fallback={null}>
-          <BotAboutSheet
-            open={about}
-            bot={bot}
-            bots={botsApi}
-            {...(status ? { status } : {})}
-            onClose={() => setAbout(false)}
-            onError={setError}
-            onOpenMemory={() => openMemory()}
-            onOpenRename={() => setMenu({ open: true, view: 'rename' })}
-            onOpenLook={() => setMenu({ open: true, view: 'look' })}
+            onOpenTasks={() => openPage('checklist')}
           />
         </Suspense>
       </BotBoundary>
@@ -668,32 +823,6 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
           </Suspense>
         </BotBoundary>
       )}
-      {presenceOpen && headerLink === 'open' && (
-        <BotBoundary resetKey={presenceOpen}>
-          <Suspense fallback={null}>
-            <BotPresenceSheet
-              open={presenceOpen}
-              bot={bot}
-              {...(status ? { status: status.label } : {})}
-              onClose={() => setPresenceOpen(false)}
-              onStopWork={(workId) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))}
-              onOpenThread={openThread}
-            />
-          </Suspense>
-        </BotBoundary>
-      )}
-      {tasksOpen && (
-        <BotBoundary resetKey={tasksOpen}>
-          <Suspense fallback={null}>
-            <BotTasksSheet
-              open={tasksOpen}
-              botName={bot.name}
-              tasks={bot.tasks}
-              onClose={() => setTasksOpen(false)}
-            />
-          </Suspense>
-        </BotBoundary>
-      )}
       {menu.open && (
         <BotBoundary resetKey={`${menu.open}:${menu.view}`}>
           <Suspense fallback={null}>
@@ -704,8 +833,9 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
               bots={botsApi}
               existing={lists?.bots ?? []}
               onClose={() => setMenu({ open: false, view: 'menu' })}
-              onAbout={() => setAbout(true)}
-              onFind={() => setFindSignal((value) => value + 1)}
+              onAbout={() => openPage('settings')}
+              onFind={() => { closePage(); setFindSignal((value) => value + 1) }}
+              onOpenTasks={() => openPage('checklist')}
             />
           </Suspense>
         </BotBoundary>
@@ -729,16 +859,18 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
       link={headerLink}
       leading={back}
       trailing={more}
-      onAbout={bot && session?.bots ? () => setAbout(true) : undefined}
-      // Saved activity from before a reconnect is old: Activity opens only on live lists.
-      onPresence={bot && session?.bots && headerLink === 'open' ? () => setPresenceOpen(true) : undefined}
+      onAbout={pageReady ? () => openPage('settings') : undefined}
+      // Saved activity from before a reconnect is old: Now opens from the status only on live lists.
+      onPresence={pageReady && headerLink === 'open' ? () => openPage('now') : undefined}
     />
   )
-  if (wide) return <div className="bot-screen">{header}{body}</div>
+  // While the page is open the chat under it is out of reach: no taps, focus or screen reader.
+  const chat = <div className="bot-screen__chat" {...(panel ? { inert: '', 'aria-hidden': true } : {})}>{header}{body}</div>
+  if (wide) return <div className="bot-screen" ref={screen as RefObject<HTMLDivElement>}>{chat}{page}</div>
   return (
-    <main className="m-screen bot-screen">
-      {header}
-      {body}
+    <main className="m-screen bot-screen" ref={screen}>
+      {chat}
+      {page}
     </main>
   )
 }

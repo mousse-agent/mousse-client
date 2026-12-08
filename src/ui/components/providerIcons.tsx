@@ -1,3 +1,4 @@
+import mousseMark from '../assets/mousse_logo_icon.svg?url'
 // The desktop's provider marks (mousse/src/renderer/lib/providerIcons.tsx), from the same SVG assets.
 const ASSET_URLS = import.meta.glob('../assets/provider-icons/*.svg', { eager: true, query: '?url', import: 'default' }) as Record<string, string>
 
@@ -6,10 +7,14 @@ function asset(name: string): string | undefined {
 }
 
 /** Icon name → asset file; monochrome marks follow the text color through a CSS filter. */
-const ASSETS: Record<string, { file: string; monochrome?: boolean }> = {
+/** Claude's brand orange, for the Claude and Anthropic marks (the desktop's providerIcons.tsx). */
+const CLAUDE_ORANGE = '#D97757'
+
+const ASSETS: Record<string, { file: string; monochrome?: boolean; color?: string }> = {
   antgroup: { file: 'antgroup-color' },
-  anthropic: { file: 'anthropic', monochrome: true },
-  claude: { file: 'claude', monochrome: true },
+  antigravity: { file: 'antigravity-color' },
+  anthropic: { file: 'anthropic', monochrome: true, color: CLAUDE_ORANGE },
+  claude: { file: 'claude', monochrome: true, color: CLAUDE_ORANGE },
   aws: { file: 'aws-color' },
   azure: { file: 'azure-color' },
   baseten: { file: 'baseten', monochrome: true },
@@ -43,9 +48,20 @@ const ASSETS: Record<string, { file: string; monochrome?: boolean }> = {
   zhipu: { file: 'zhipu-color' }
 }
 
+/**
+ * Maps a provider id to a mark, as the desktop's normalizeProviderId (renderer/lib/providerIcons.tsx): legacy names
+ * (`codex`, `claude-subscription`), instance ids (`pi:<provider>`, added `<driver>:<slug>`) and pi-ai provider ids.
+ * A local model server (`local-<slug>`) is `local`, never a model maker's brand.
+ */
 export function normalizeProviderId(providerId: string): string {
-  const id = providerId.toLowerCase()
+  let id = providerId.trim().toLowerCase()
+  if (id.startsWith('acp:')) return 'acp'
+  if (id.startsWith('pi:') && id.length > 3) id = id.slice(3)
+  else if (/^[a-z-]+:./.test(id)) id = id.slice(0, id.indexOf(':'))
+  if (id.startsWith('local-') || id === 'local') return 'local'
   if (id === 'claude' || id === 'claude-subscription') return 'claude'
+  if (id === 'codex' || id === 'openai-codex') return 'openai'
+  if (id.includes('antigravity')) return 'antigravity'
   if (id.includes('anthropic')) return 'anthropic'
   if (id.includes('ant-ling') || id.includes('antling')) return 'antgroup'
   if (id.includes('azure')) return 'azure'
@@ -77,24 +93,34 @@ export function normalizeProviderId(providerId: string): string {
   if (id.includes('xiaomi')) return 'xiaomi'
   if (id.includes('zhipu') || id.includes('glm')) return 'zhipu'
   if (id === 'zai' || id.startsWith('zai-') || id.includes('z-ai')) return 'zai'
-  if (id.includes('cursor')) return 'cursor'
+  // Cursor is now Grok Build, under the Grok mark.
+  if (id.includes('cursor')) return 'xai'
   return id
 }
 
-function GenericProviderIcon({ size }: { size: number }) {
-  return (
-    <svg className="m-provider-icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="12" r="8.5" />
-      <circle cx="12" cy="12" r="2.5" />
-      <path d="M12 3.5v6M20.5 12h-6M12 20.5v-6M3.5 12h6" />
-    </svg>
-  )
+/** A local model, or a provider Mousse has no mark for, shows Mousse's own mark (the desktop's local mark). */
+function MousseMark({ size }: { size: number }) {
+  return <img src={mousseMark} width={size} height={size} alt="" aria-hidden className="m-provider-icon" data-mark="mousse" />
 }
 
 export function ProviderIcon({ providerId, size = 14 }: { providerId: string; size?: number }) {
-  const entry = ASSETS[normalizeProviderId(providerId)]
+  const key = normalizeProviderId(providerId)
+  const entry = ASSETS[key]
   const src = entry && asset(entry.file)
-  if (!entry || !src) return <GenericProviderIcon size={size} />
+  if (!entry || !src) return <MousseMark size={size} />
+  // A one-ink mark with a brand colour is drawn as a mask in that colour, as the desktop does; one without follows the
+  // text through the filter below.
+  if (entry.monochrome && entry.color) {
+    const mask = `url("${src}") center / contain no-repeat`
+    return (
+      <span
+        aria-hidden
+        data-mark={key}
+        className="m-provider-icon"
+        style={{ display: 'inline-block', flex: 'none', width: size, height: size, backgroundColor: entry.color, WebkitMask: mask, mask }}
+      />
+    )
+  }
   return (
     <img
       src={src}
@@ -102,6 +128,7 @@ export function ProviderIcon({ providerId, size = 14 }: { providerId: string; si
       height={size}
       alt=""
       aria-hidden
+      data-mark={key}
       className={`m-provider-icon${entry.monochrome ? ' m-provider-icon--mono' : ''}`}
     />
   )

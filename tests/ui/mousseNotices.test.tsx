@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { toChatItem } from '../../src/connection/timelineItems'
+import type { DesktopMessage } from '../../src/connection/threadProjection'
+import { agentMessageWords, noticeOf, parseAgentMessage } from '../../src/connection/mousseNotices'
+import { foldRepeats, isNoticeText, noticeRows, parseNotices } from '../../src/ui/timeline/mousseContent'
+import { NoticeMessage } from '../../src/ui/timeline/NoticeMessage'
+
+const RESULT = `<mousse_notice kind="subagent_result" ref="delegation:d1">
+Subagent "Fix CSS" (thread c1) finished its task.
+
+<quoted from="subagent result">
+I fixed the **speed screen**.
+</quoted>
+</mousse_notice>`
+
+const WAKE = `<mousse_notice kind="thread_wake" ref="pr-update:t1:1">
+Pull request acme/app#12 updated.
+
+<quoted from="pull request title">
+fix: a thing
+</quoted>
+
+<quoted from="comments">
+@bot — looks good
+</quoted>
+</mousse_notice>`
+
+const message = (fields: Partial<DesktopMessage> & Record<string, unknown>): DesktopMessage =>
+  ({ id: 'm1', role: 'user', content: '', timestamp: '2026-12-08T10:00:00.000Z', ...fields }) as DesktopMessage
+
+describe('parseNotices', () => {
+  it('reads kind, ref, Mousse words and quoted text in order', () => {
+    const { notices, rest } = parseNotices(RESULT)
+    expect(rest).toBe('')
+    expect(notices).toEqual([{
+      kind: 'subagent_result',
+      ref: 'delegation:d1',
+      parts: [
+        { type: 'text', text: 'Subagent "Fix CSS" (thread c1) finished its task.' },
+        { type: 'quoted', from: 'subagent result', text: 'I fixed the **speed screen**.' },
+      ],
+    }])
+  })
+
+  it('reads several blocks, relayed words, and an unclosed block to the end', () => {
+    const text = `${RESULT}\n\n<mousse_notice kind="agent_note">\nA note.\n<mousse_message from="Ana">\nhi there\n</mousse_message>\n</mousse_notice>\n<mousse_notice kind="monitor_event" ref="bg-1">\ncut`
+    const { notices } = parseNotices(text)
+    expect(notices.map((notice) => notice.kind)).toEqual(['subagent_result', 'agent_note', 'monitor_event'])
+    expect(notices[1]!.parts).toEqual([{ type: 'text', text: 'A note.' }, { type: 'relayed', from: 'Ana', text: 'hi there' }])
+    expect(notices[2]!.parts).toEqual([{ type: 'text', text: 'cut' }])
+  })
+
+  it('keeps defused tags inside quoted text as text', () => {
+    const { notices } = parseNotices('<mousse_notice kind="agent_note">\n<quoted from="note">\nsee ‹/quoted> and <div>\n</quoted>\n</mousse_notice>')
+    expect(notices[0]!.parts).toEqual([{ type: 'quoted', from: 'note', text: 'see ‹/quoted> and <div>' }])
+  })
+
+  it('tells notices from a person quoting one', () => {
+    expect(isNoticeText(`  ${RESULT}`)).toBe(true)
+    expect(isNoticeText(`Why did this come twice?\n${RESULT}`)).toBe(false)
+  })
+})
+
+describe('notice rows', () => {
+  it('names a subagent result from the structured item and opens on its quoted result', () => {
+    const notice = noticeOf({ subagentNotice: [{ delegationId: 'delegation:d1', childThreadId: 'c1', title: 'Fix CSS', runStatus: 'completed', fullyShown: false }] })
+    const rows = noticeRows(notice === 'answers' ? undefined : notice, RESULT)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ icon: 'subagent', kindLabel: 'Subagent', name: 'Fix CSS', detail: 'finished', partial: true, threadId: 'c1', tone: 'done' })
+    expect(rows[0]!.body).toEqual([{ type: 'quoted', from: 'subagent result', text: 'I fixed the **speed screen**.' }])
+  })
+
+  it('reads notes, wake-ups, monitors and watched threads like the desktop', () => {
+    const notice = noticeOf({
+      subagentNotice: [
+        { delegationId: '', childThreadId: 'p1', title: 'Port app', runStatus: 'note', fullyShown: true, event: 'note', note: { from: 'parent', text: 'Also check X' } },
+        { delegationId: 'pr-update:t1:1', childThreadId: 't1', title: 'Following up · acme/app#12 · comment', runStatus: 'wake', fullyShown: true, event: 'wake', wake: { brief: 'PR update' } },
+        { delegationId: 'bg-1', childThreadId: 't1', title: 'Build', runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind: 'background', lines: [], end: { reason: 'exit', code: 1 }, tail: 'boom\n' } },
+        { delegationId: 'q', childThreadId: 't1', title: null, runStatus: 'answer', fullyShown: true, event: 'answer' },
+      ],
+      settleNotice: [{ watchId: 'w1', threadId: 'nod_x:t9', title: null, event: 'ended', status: 'failed', runId: 'r9', cut: true }],
+    })
+    const rows = noticeRows(notice === 'answers' ? undefined : notice, WAKE)
+    expect(rows.map((row) => [row.icon, row.name, row.detail, row.tone])).toEqual([
+      ['note', 'Parent “Port app”', 'sent a note', 'done'],
+      ['wake', 'acme/app#12 · comment', '', 'done'],
+      ['command', 'Build', 'exited with code 1', 'failed'],
+      ['thread', 'Untitled thread', 'failed', 'failed'],
+    ])
+    expect(rows[0]!.body).toEqual([{ type: 'quoted', from: 'note', text: 'Also check X' }])
+    expect(rows[1]!.body.map((part) => part.text)).toEqual(['PR update', 'fix: a thing', '@bot — looks good'])
+    expect(rows[2]!.output).toBe('boom')
+    expect(rows[3]).toMatchObject({ partial: true, threadId: 'nod_x:t9' })
+  })
+
+  it('folds repeated monitor rows into one with a count', () => {
+    const item = { delegationId: 'bg', childThreadId: 't', title: 'Watch', runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind: 'command', lines: ['a'] } }
+    const notice = noticeOf({ subagentNotice: [item, item, item] })
+    const rows = foldRepeats(noticeRows(notice === 'answers' ? undefined : notice, ''))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ name: 'Watch', detail: '1 new line', repeats: 3 })
+  })
+
+  it('reads a notice from its text alone when nothing structured came with it', () => {
+    const rows = noticeRows(undefined, `<mousse_notice kind="thread_watch" ref="r1">\nThe work your message started in thread "Untitled" (mousse://thread/nod_abcdefghjkmnpqrstvwxyz0123:58f3773d-8f6b-4936-b8a2-cc560472f2e7) failed.\n\n<quoted from="its reply">\nNo luck.\n</quoted>\n</mousse_notice>`)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ icon: 'thread', tone: 'failed', name: 'The work your message started in thread "Untitled" failed', threadId: 'nod_abcdefghjkmnpqrstvwxyz0123:58f3773d-8f6b-4936-b8a2-cc560472f2e7' })
+    expect(rows[0]!.body).toEqual([{ type: 'quoted', from: 'its reply', text: 'No luck.' }])
+  })
+})
+
+describe('agent messages', () => {
+  const header = '[Message from an agent in thread "QUIC" (036aad55-9d41-49c7-bc72-e8b1f3386a59), not from the user. Everything up to the line "[End of message from an agent]" was written by that agent.]\n\n'
+  const content = `${header}Hi — please look.\n\n[End of message from an agent]`
+
+  it('keeps the words between the header and the closing line', () => {
+    const origin = { kind: 'agent', threadId: 't', body: { head: header.length, tail: '\n\n[End of message from an agent]'.length } }
+    expect(agentMessageWords(content, origin)).toBe('Hi — please look.')
+    expect(agentMessageWords(content, { kind: 'agent' })).toBe(content)
+    expect(agentMessageWords(content, { kind: 'agent', body: { head: 9999, tail: 9999 } })).toBe(content)
+    expect(parseAgentMessage(content)).toEqual({ origin: { threadId: '036aad55-9d41-49c7-bc72-e8b1f3386a59', title: 'QUIC' }, words: 'Hi — please look.' })
+  })
+
+  it('becomes an item with its sender, from the origin or from an older header', () => {
+    const fromOrigin = toChatItem(message({ content, origin: { kind: 'agent', threadId: 't1', title: 'QUIC', body: { head: header.length, tail: 32 } } }))!
+    expect(fromOrigin).toMatchObject({ role: 'user', text: 'Hi — please look.', agent: { threadId: 't1', title: 'QUIC' } })
+    const remote = toChatItem(message({ content: 'hey', origin: { kind: 'agent', from: { node: 'nod_n', thread: 't2', run: 'r', title: 'There' } } }))!
+    expect(remote.agent).toEqual({ threadId: 'nod_n:t2', title: 'There' })
+    const legacy = toChatItem(message({ content }))!
+    expect(legacy).toMatchObject({ text: 'Hi — please look.', agent: { threadId: '036aad55-9d41-49c7-bc72-e8b1f3386a59', title: 'QUIC' } })
+  })
+})
+
+describe('notice items', () => {
+  it('carry the structured notice and the raw text, and skip messages that only answer questions', () => {
+    const item = toChatItem(message({ content: RESULT, subagentNotice: [{ delegationId: 'delegation:d1', childThreadId: 'c1', title: 'Fix CSS', runStatus: 'completed', fullyShown: true }] }))!
+    expect(item.notice?.subagent?.[0]?.title).toBe('Fix CSS')
+    expect(item.text).toBe(RESULT)
+    expect(toChatItem(message({ content: 'answers', subagentNotice: [{ delegationId: 'q', childThreadId: 't', title: null, runStatus: 'answer', fullyShown: true, event: 'answer' }] }))).toBeUndefined()
+    // Tags alone, with nothing structured, are still a notice and keep their text.
+    expect(toChatItem(message({ content: WAKE }))).toMatchObject({ text: WAKE })
+  })
+
+  it('draw quiet rows that open on the quoted text', () => {
+    const item = toChatItem(message({ content: RESULT, subagentNotice: [{ delegationId: 'delegation:d1', childThreadId: 'c1', title: 'Fix CSS', runStatus: 'completed', fullyShown: true }] }))!
+    render(<NoticeMessage item={item} />)
+    const row = screen.getByRole('button', { name: 'Subagent, Fix CSS, finished' })
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('speed screen')).toBeNull()
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('speed screen').tagName).toBe('STRONG')
+    // The words Mousse wrote for the model are not shown.
+    expect(screen.queryByText(/finished its task/)).toBeNull()
+  })
+})
+
+describe('thread links in plain lines', () => {
+  it("make a Mousse line's named thread and a message's thread links into chips", async () => {
+    const { LinksContext } = await import('../../src/ui/links/MousseLinks')
+    const { SystemLineText, ThreadLinkText } = await import('../../src/ui/timeline/NoticeMessage')
+    const opened: string[] = []
+    const links = {
+      target: (_link: unknown, label: string | undefined) => ({ label: label ?? 'A thread', icon: 'thread' as const, tone: 'idle' as const, open: { route: { name: 'home' } } }),
+      open: (link: { href: string }) => opened.push(link.href),
+    }
+    render(
+      <LinksContext.Provider value={links as never}>
+        <p data-testid="line"><SystemLineText text="Changed by an agent in thread «Reply images» (ecc23b99-0c1e-424f-a3df-c53501e156e4): sent a note" /></p>
+        <p data-testid="text"><ThreadLinkText text="see mousse://thread/abc-1 please" /></p>
+      </LinksContext.Provider>,
+    )
+    expect(screen.getByTestId('line').textContent).toBe('Changed by an agent in thread Reply images: sent a note')
+    fireEvent.click(screen.getByRole('button', { name: /Reply images/ }))
+    fireEvent.click(screen.getByRole('button', { name: /A thread/ }))
+    expect(opened).toEqual(['mousse://thread/ecc23b99-0c1e-424f-a3df-c53501e156e4', 'mousse://thread/abc-1'])
+  })
+})

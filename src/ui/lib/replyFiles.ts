@@ -1,0 +1,314 @@
+// Files a reply hands over (Mousse's `files_attach`), fetched to the phone and opened there. In the app a file is
+// written to the app's cache a piece at a time as it comes from the computer (@capacitor/filesystem), so even a large
+// .apk is never held whole in memory, then opened with the app the system picks for its type (MousseFilesPlugin: an
+// .apk in the package installer, a video in the player), or offered with the share sheet. On the web it is gathered
+// into a Blob and downloaded. Each file keeps one state for the app's life, by a key its caller makes.
+import { useEffect, useState } from 'react'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Directory, Filesystem } from '@capacitor/filesystem'
+import { Share } from '@capacitor/share'
+import { NetError } from '../../net/errors'
+import type { HandedFilePiece, HandedFileRef } from '../../connection/handedFiles'
+
+/** Why a file could not be fetched. */
+export type ReplyFileFailure = 'offline' | 'busy' | 'no_answer' | 'gone' | 'refused' | 'denied' | 'changed' | 'update' | 'too_large' | 'unreadable' | 'cancelled'
+
+export type ReplyFileLoad =
+  | { step: 'idle' }
+  | { step: 'reading'; received: number; size: number }
+  | { step: 'ready'; size: number; mimeType: string; uri?: string; url?: string }
+  | { step: 'failed'; reason: ReplyFileFailure }
+
+export const REPLY_FILE_IDLE: ReplyFileLoad = { step: 'idle' }
+/** The app's cache folder for fetched files. */
+export const REPLY_FILES_CACHE = 'reply-files'
+
+/** Reads the file into `sink`, piece by piece (`ComputerSession.handedFile`). */
+export type ReplyFileReader = (sink: (piece: HandedFilePiece) => Promise<void> | void, signal: AbortSignal) => Promise<{ size: number; mimeType: string }>
+
+const REASON_OF_CODE: Readonly<Record<string, ReplyFileFailure>> = {
+  peer_offline: 'offline',
+  route_unreachable: 'offline',
+  authority_offline: 'offline',
+  computer_offline: 'offline',
+  computer_connecting: 'offline',
+  rate_limited: 'busy',
+  budget_exhausted: 'busy',
+  deadline_exceeded: 'no_answer',
+  computer_slow: 'no_answer',
+  file_not_found: 'gone',
+  file_unavailable: 'gone',
+  thread_not_found: 'gone',
+  not_found: 'gone',
+  file_refused: 'refused',
+  forbidden: 'denied',
+  path_protected: 'denied',
+  file_changed: 'changed',
+  unknown_method: 'update',
+  computer_outdated: 'update',
+  file_too_large: 'too_large',
+  cancelled: 'cancelled',
+}
+
+/** Why a fetch failed, from its error's code (never its words). */
+export function replyFileFailure(error: unknown): ReplyFileFailure {
+  const code = error instanceof NetError ? error.code : (error as { code?: unknown } | undefined)?.code
+  return typeof code === 'string' ? (REASON_OF_CODE[code] ?? 'unreadable') : 'unreadable'
+}
+
+/** Whether fetching again may help. */
+export function mayFetchAgain(reason: ReplyFileFailure): boolean {
+  return reason === 'offline' || reason === 'busy' || reason === 'no_answer' || reason === 'changed' || reason === 'unreadable' || reason === 'cancelled'
+}
+
+/** The few words a file that could not be fetched says, for the computer named `computer`. */
+export function replyFileFailureLine(reason: ReplyFileFailure, computer: string): string {
+  switch (reason) {
+    case 'offline':
+      return `${computer} is offline`
+    case 'busy':
+      return `${computer} is busy`
+    case 'no_answer':
+      return `${computer} didn't answer`
+    case 'gone':
+      return `No longer on ${computer}`
+    case 'refused':
+      return `Get it on ${computer}`
+    case 'denied':
+      return `${computer} doesn't share it`
+    case 'changed':
+      return 'Changed while it came'
+    case 'update':
+      return `Update Mousse on ${computer}`
+    case 'too_large':
+      return `Too large: get it on ${computer}`
+    case 'cancelled':
+      return 'Stopped'
+    case 'unreadable':
+      return 'Couldn’t be read'
+  }
+}
+
+const MIME_OF_EXTENSION: Readonly<Record<string, string>> = {
+  apk: 'application/vnd.android.package-archive',
+  pdf: 'application/pdf',
+  zip: 'application/zip',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  log: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  html: 'text/html',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+export function extensionOf(name: string): string {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
+}
+
+/** The type the system opens a file as: by its name, else what its first bytes said. */
+export function openTypeOf(name: string, sniffed?: string): string {
+  return MIME_OF_EXTENSION[extensionOf(name)] ?? (sniffed && sniffed !== 'application/octet-stream' ? sniffed : 'application/octet-stream')
+}
+
+/** A file name safe to save under: no folders, no control characters. */
+// eslint-disable-next-line no-control-regex
+export const savedName = (name: string): string => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'file'
+
+/** A size in plain words: 820 B, 12 KB, 3.4 MB. */
+export function fileSizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+// ---- The store ----
+
+const states = new Map<string, ReplyFileLoad>()
+const listeners = new Set<() => void>()
+const controllers = new Map<string, AbortController>()
+/** Where each fetched file lives in the cache, by key, for letting it go. */
+const cachedPaths = new Map<string, string>()
+
+export function replyFileState(key: string): ReplyFileLoad {
+  return states.get(key) ?? REPLY_FILE_IDLE
+}
+
+function set(key: string, state: ReplyFileLoad): void {
+  states.set(key, state)
+  for (const listener of [...listeners]) listener()
+}
+
+/** The state of the file of `key`, as it changes. */
+export function useReplyFile(key: string): ReplyFileLoad {
+  const [state, setState] = useState(() => replyFileState(key))
+  useEffect(() => {
+    const update = () => setState(replyFileState(key))
+    listeners.add(update)
+    update()
+    return () => {
+      listeners.delete(update)
+    }
+  }, [key])
+  return state
+}
+
+/** Set once the files an earlier run of the app left in the cache are gone. */
+let cleared = false
+
+/** Lets go of every fetched file but `keep`'s: an .apk is large, and the cache holds one file at a time. */
+async function letGoOfOthers(keep: string): Promise<void> {
+  if (!cleared) {
+    cleared = true
+    await Filesystem.rmdir({ path: REPLY_FILES_CACHE, directory: Directory.Cache, recursive: true }).catch(() => undefined)
+  }
+  for (const [key, path] of [...cachedPaths]) {
+    if (key === keep || states.get(key)?.step === 'reading') continue
+    cachedPaths.delete(key)
+    const state = states.get(key)
+    if (state?.step === 'ready') set(key, REPLY_FILE_IDLE)
+    await Filesystem.rmdir({ path: path.slice(0, path.lastIndexOf('/')), directory: Directory.Cache, recursive: true }).catch(() => undefined)
+  }
+}
+
+/** A per-file folder name from its key: the same file always lands in the same place. */
+function folderOf(key: string): string {
+  let hash = 5381
+  for (let index = 0; index < key.length; index++) hash = ((hash << 5) + hash + key.charCodeAt(index)) >>> 0
+  return hash.toString(36)
+}
+
+/**
+ * Fetches the file of `key` with `read`, keeping its progress; a file already fetched or being fetched is left as it
+ * is. Answers the state it ends in.
+ */
+export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'name' | 'size'>, read: ReplyFileReader): Promise<ReplyFileLoad> {
+  const now = replyFileState(key)
+  if (now.step === 'reading' || now.step === 'ready') return now
+  const controller = new AbortController()
+  controllers.set(key, controller)
+  set(key, { step: 'reading', received: 0, size: file.size })
+  const native = Capacitor.isNativePlatform()
+  const path = `${REPLY_FILES_CACHE}/${folderOf(key)}/${savedName(file.name)}`
+  const chunks: Uint8Array[] = []
+  try {
+    if (native) await letGoOfOthers(key)
+    let written = 0
+    const done = await read(async (piece) => {
+      if (native) {
+        if (piece.offset === 0) await Filesystem.writeFile({ path, data: piece.data, directory: Directory.Cache, recursive: true })
+        else await Filesystem.appendFile({ path, data: piece.data, directory: Directory.Cache })
+      } else {
+        chunks.push(Uint8Array.from(atob(piece.data), (char) => char.charCodeAt(0)))
+      }
+      written += piece.bytes
+      if (states.get(key)?.step === 'reading') set(key, { step: 'reading', received: written, size: piece.size })
+    }, controller.signal)
+    const mimeType = openTypeOf(file.name, done.mimeType)
+    let ready: ReplyFileLoad
+    if (native) {
+      cachedPaths.set(key, path)
+      const { uri } = await Filesystem.getUri({ path, directory: Directory.Cache })
+      ready = { step: 'ready', size: done.size, mimeType, uri }
+    } else {
+      ready = { step: 'ready', size: done.size, mimeType, url: URL.createObjectURL(new Blob(chunks as BlobPart[], { type: mimeType })) }
+    }
+    set(key, ready)
+    return ready
+  } catch (error) {
+    if (native) await Filesystem.deleteFile({ path, directory: Directory.Cache }).catch(() => undefined)
+    const failed: ReplyFileLoad = { step: 'failed', reason: controller.signal.aborted ? 'cancelled' : replyFileFailure(error) }
+    set(key, failed)
+    return failed
+  } finally {
+    controllers.delete(key)
+  }
+}
+
+/** Stops fetching the file of `key`, after the piece under way. */
+export function stopReplyFile(key: string): void {
+  controllers.get(key)?.abort()
+}
+
+/** The address the WebView shows a fetched file at (a picture in the viewer). */
+export function shownAddress(state: Extract<ReplyFileLoad, { step: 'ready' }>): string | undefined {
+  if (state.url) return state.url
+  return state.uri ? Capacitor.convertFileSrc(state.uri) : undefined
+}
+
+interface MousseFilesPlugin {
+  open(options: { uri: string; mimeType: string }): Promise<void>
+}
+const MousseFiles = registerPlugin<MousseFilesPlugin>('MousseFiles')
+
+const cancelledShare = (error: unknown) => /cancel/i.test(error instanceof Error ? error.message : String(error))
+
+/** Offers a fetched file with the system share sheet (Save to Files, send to an app). */
+export async function shareReplyFile(name: string, state: Extract<ReplyFileLoad, { step: 'ready' }>): Promise<void> {
+  if (state.uri) {
+    try {
+      await Share.share({ title: name, files: [state.uri] })
+    } catch (error) {
+      if (!cancelledShare(error)) throw new Error('This file couldn’t be shared on this phone.')
+    }
+    return
+  }
+  if (state.url) download(name, state.url)
+}
+
+function download(name: string, url: string): void {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = savedName(name)
+  link.rel = 'noopener'
+  document.body.append(link)
+  link.click()
+  link.remove()
+}
+
+/**
+ * Opens a fetched file with the app the system picks for its type (an .apk in the package installer). Where no app
+ * opens it, or the platform can't (iOS), the share sheet offers it instead.
+ */
+export async function openReplyFile(name: string, state: Extract<ReplyFileLoad, { step: 'ready' }>): Promise<void> {
+  if (state.uri && Capacitor.getPlatform() === 'android') {
+    try {
+      await MousseFiles.open({ uri: state.uri, mimeType: state.mimeType })
+      return
+    } catch {
+      // No app opens it: offered with the share sheet below.
+    }
+  }
+  await shareReplyFile(name, state)
+}
+
+/** Forgets every file; tests start clean. */
+export function resetReplyFiles(): void {
+  for (const controller of controllers.values()) controller.abort()
+  for (const state of states.values()) if (state.step === 'ready' && state.url) URL.revokeObjectURL(state.url)
+  states.clear()
+  controllers.clear()
+  cachedPaths.clear()
+  cleared = false
+}

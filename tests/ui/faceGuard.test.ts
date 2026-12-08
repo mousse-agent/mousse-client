@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // These tests cover the live 3D renderer, which `LIVE_FACES` keeps for a rollback; the app shows baked pictures.
 vi.mock('../../src/ui/bots/face/liveFaces', () => ({ LIVE_FACES: true }))
-import { faceGuardState, faceGuardTripped, faceMode, faceRendererAllowed, faceRendererReady, FACE_RENDERER_REVISION, resetFaceGuard, setFaceMode, CONFIRM_MS } from '../../src/ui/bots/face/faceGuard'
+import { faceGuardState, faceGuardTripped, faceMode, faceRendererAllowed, faceRendererReady, faceRendererRefused, FACE_RENDERER_REVISION, resetFaceGuard, setFaceMode, CONFIRM_MS } from '../../src/ui/bots/face/faceGuard'
 import { faceDiagnosticsLines, type FaceDiagnosticsInput } from '../../src/ui/bots/face/faceDiagnosticsText'
 // Imported up front: loading BotFace inside the test compiles it on the test's clock, which can time out under full-suite load.
 import { createElement } from 'react'
 import { act, render } from '@testing-library/react'
-import { BotFace } from '../../src/ui/bots/face/BotFace'
-import { resetSharedFaceRenderer } from '../../src/ui/bots/face/faceRenderer'
+// The live face itself, as `BotFace` loads it with `LIVE_FACES`.
+import { LiveBotFace as BotFace } from '../../src/ui/bots/face/LiveBotFace'
+import { resetSharedFaceRenderer, sharedFaceRendererStatus } from '../../src/ui/bots/face/faceRenderer'
 
 function memoryStore(initial: string | null) {
   const writes: string[] = []
@@ -83,6 +84,77 @@ describe('bot face guard', () => {
     faceRendererAllowed()
     await settle()
     expect(disk.value()).toBe(`starting:${FACE_RENDERER_REVISION}`)
+  })
+
+  /** A launch: the guard reads the mark, saves its own, and allows the renderer once armed. */
+  async function launch(disk: ReturnType<typeof memoryStore>) {
+    resetFaceGuard(disk.store)
+    faceRendererAllowed()
+    await settle()
+    faceRendererAllowed()
+    await settle()
+    vi.advanceTimersByTime(300)
+  }
+
+  it('a clean refusal clears the start mark, and the next launch tries again without tripping', async () => {
+    vi.useFakeTimers()
+    const disk = memoryStore(null)
+    await launch(disk)
+    expect(faceRendererAllowed()).toBe(true)
+    expect(disk.value()).toBe(`starting:${FACE_RENDERER_REVISION}`)
+    // Software-only WebGL, say: the renderer turns the phone down and the app goes on.
+    faceRendererRefused()
+    await settle()
+    expect(disk.value()).toBe(`refused:${FACE_RENDERER_REVISION}`)
+    await launch(disk)
+    expect(faceGuardTripped()).toBe(false)
+    expect(faceMode()).toBe('live')
+    expect(faceGuardState().retrying).toBe(false)
+    expect(faceRendererAllowed()).toBe(true)
+    expect(disk.value()).toBe(`starting:${FACE_RENDERER_REVISION}`)
+  })
+
+  it('a refusal after the faces drew wins over the pending ok, and still never trips', async () => {
+    vi.useFakeTimers()
+    const disk = memoryStore(null)
+    await launch(disk)
+    faceRendererReady()
+    // The context is lost for good before the faces were confirmed.
+    faceRendererRefused()
+    vi.advanceTimersByTime(CONFIRM_MS)
+    await settle()
+    expect(disk.value()).toBe(`refused:${FACE_RENDERER_REVISION}`)
+    await launch(disk)
+    expect(faceGuardTripped()).toBe(false)
+  })
+
+  for (const [name, env] of [
+    ['no WebGL at all', () => null],
+    ['a renderer whose GPU refuses (software WebGL, a failed compile)', () => ({ createGpu: () => ({ status: () => 'failed' as const, canvas: document.createElement('canvas'), ensureSize() {}, draw() {}, finish() {}, onRestored() {}, dispose() {} }), createCanvas: () => document.createElement('canvas'), requestFrame: () => 0, cancelFrame() {}, now: () => 0, pixelRatio: () => 1 })],
+  ] as const) {
+    it(`the renderer clears the start mark when it meets ${name}`, async () => {
+      vi.useFakeTimers()
+      const disk = memoryStore(null)
+      await launch(disk)
+      resetSharedFaceRenderer(env as never)
+      expect(sharedFaceRendererStatus()).toBe('unavailable')
+      await settle()
+      expect(disk.value()).toBe(`refused:${FACE_RENDERER_REVISION}`)
+      await launch(disk)
+      expect(faceGuardTripped()).toBe(false)
+      resetSharedFaceRenderer()
+    })
+  }
+
+  it('a start that never returned (the app died) still trips', async () => {
+    vi.useFakeTimers()
+    const disk = memoryStore(null)
+    await launch(disk)
+    expect(disk.value()).toBe(`starting:${FACE_RENDERER_REVISION}`)
+    // No refusal, no ok: the next launch finds the start mark.
+    await launch(disk)
+    expect(faceGuardTripped()).toBe(true)
+    expect(disk.value()).toBe(`tripped:${FACE_RENDERER_REVISION}`)
   })
 
   it('stays off on later launches of the same renderer', async () => {

@@ -1,7 +1,7 @@
 // Thread and bot links in messages and from outside the app: a chip with the target's title and status that opens
 // it in the app, or says why it can't open here. Launch URLs (`mousse://thread/…`, `mousse://bot/…`) come through
 // Capacitor's appUrlOpen; the scheme is registered in AndroidManifest.xml and Info.plist.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
@@ -13,6 +13,8 @@ import { Sheet } from '../components/Sheet'
 import { Button } from '../components/primitives'
 import { Bot, Lock, MessageSquare, Monitor } from '../components/icons'
 import { copyText } from '../timeline/actions'
+import { LazyBotFace } from '../bots/face/LazyBotFace'
+import { BOT_COLOUR_HEX, type BotColour } from '../bots/look'
 
 export interface LinksValue {
   target(link: MousseLink, label: string | undefined, from: string | undefined): LinkTarget
@@ -124,18 +126,23 @@ export function MousseLinkChip({ link, label, fallback }: { link: MousseLink; la
   const look = links.target(link, label, from)
   const Icon = ICONS[look.icon]
   const kind = link.kind === 'thread' ? 'Thread' : 'Bot'
+  // A bot this phone knows shows its face and its name in its colour, like the desktop's tag; no @.
+  const face = link.kind === 'bot' ? look.look : undefined
+  const tint = face ? BOT_COLOUR_HEX[face.colour as BotColour] : undefined
   return (
     <button
       type="button"
       className="m-link-chip"
+      data-bot={face ? '' : undefined}
+      style={tint ? ({ '--m-chip-tint': tint } as CSSProperties) : undefined}
       data-tone={look.tone}
       data-quiet={look.quiet || undefined}
       aria-label={`${kind}: ${look.label}${look.status ? `, ${look.status}` : ''}`}
       title={link.href}
       onClick={() => links.open(link, label, from)}
     >
-      <Icon size={13} aria-hidden="true" />
-      <span className="m-link-chip__label">{link.kind === 'bot' && look.icon === 'bot' && look.label !== 'A bot' ? `@${look.label}` : look.label}</span>
+      {face ? <LazyBotFace look={face} state="idle" size={18} view="head" className="m-link-chip__face" still /> : <Icon size={13} aria-hidden="true" />}
+      <span className="m-link-chip__label">{!face && link.kind === 'bot' && look.icon === 'bot' && look.label !== 'A bot' ? `@${look.label}` : look.label}</span>
       {look.status && <span className="m-link-chip__status">{look.status}</span>}
     </button>
   )

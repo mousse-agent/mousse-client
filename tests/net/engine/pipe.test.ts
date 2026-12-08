@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest'
+import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY } from '../../../src/net/engine/contract'
+import { decodePipeFrame, encodePipeFrame, LoopbackPipeClient, type PipeFrame, type PipeSocket } from '../../../src/net/engine/pipe'
+import { encodeMessage, MessageReader } from '../../../src/net/engine/frame'
+
+class FakeSocket implements PipeSocket {
+  binaryType = 'blob'
+  readyState = 0
+  sent: PipeFrame[] = []
+  onopen: ((event: unknown) => void) | null = null
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onclose: ((event: { code?: number; reason?: string }) => void) | null = null
+  onerror: ((event: unknown) => void) | null = null
+  constructor(readonly url: string) {}
+  send(data: Uint8Array): void {
+    this.sent.push(decodePipeFrame(data))
+  }
+  close(): void {
+    this.readyState = 3
+    this.onclose?.({ code: 1000, reason: 'closed' })
+  }
+  accept(): void {
+    this.readyState = 1
+    this.onopen?.({})
+  }
+  push(frame: PipeFrame): void {
+    const bytes = encodePipeFrame(frame)
+    this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) })
+  }
+}
+
+async function setup() {
+  let socket!: FakeSocket
+  const pipe = new LoopbackPipeClient(
+    { url: 'ws://127.0.0.1:4000/bytes', token: 'ab'.repeat(32), port: 4000 },
+    { webSocketFactory: (url) => (socket = new FakeSocket(url)) },
+  )
+  const connecting = pipe.connect()
+  socket.accept()
+  await connecting
+  return { pipe, socket }
+}
+
+const connected = (connId: string, path: number = PIPE_PATH_KIND.DIRECT): PipeFrame => ({
+  op: PIPE_OP.CONN_STATE,
+  state: PIPE_CONN_STATE.CONNECTED,
+  path: path as 0 | 1 | 2,
+  peer: 'peer-a',
+  connId,
+})
+
+describe('pipe frames', () => {
+  it('round-trips all eight v1 opcodes', () => {
+    const frames: PipeFrame[] = [
+      { op: PIPE_OP.OPEN_STREAM, streamId: 7, priority: PIPE_PRIORITY.BULK, peer: 'péer', label: 'mousse.put' },
+      { op: PIPE_OP.STREAM_DATA, streamId: 0xfffffffe, data: new Uint8Array([1, 2, 3]) },
+      { op: PIPE_OP.STREAM_FIN, streamId: 9 },
+      { op: PIPE_OP.STREAM_RESET, streamId: 9, reason: 'cancelled' },
+      { op: PIPE_OP.STREAM_OPENED, streamId: 9, ok: false, error: 'refused' },
+      { op: PIPE_OP.CONN_STATE, state: PIPE_CONN_STATE.CONNECTING, path: PIPE_PATH_KIND.RELAY, peer: 'p', connId: 'c' },
+      { op: PIPE_OP.PING, seq: 2n ** 63n + 5n },
+      { op: PIPE_OP.PONG, seq: 1n },
+    ]
+    for (const frame of frames) expect(decodePipeFrame(encodePipeFrame(frame))).toEqual(frame)
+  })
+
+  it('lays out OPEN_STREAM big-endian as the contract says', () => {
+    const bytes = encodePipeFrame({ op: PIPE_OP.OPEN_STREAM, streamId: 0x01020304, priority: 1, peer: 'ab', label: 'x' })
+    expect([...bytes]).toEqual([1, 1, 1, 2, 3, 4, 1, 0, 2, 97, 98, 0, 1, 120])
+  })
+
+  it('rejects unknown versions, ops and truncated frames', () => {
+    expect(() => decodePipeFrame(new Uint8Array([2, 1]))).toThrow()
+    expect(() => decodePipeFrame(new Uint8Array([1, 0x42]))).toThrow()
+    expect(() => decodePipeFrame(new Uint8Array([1, PIPE_OP.STREAM_FIN, 0, 0]))).toThrow()
+    expect(() => decodePipeFrame(new Uint8Array([1, PIPE_OP.STREAM_FIN, 0, 0, 0, 1, 9]))).toThrow()
+  })
+})
+
+describe('engine message frames', () => {
+  it('round-trips a header with parts across any chunking', () => {
+    const bytes = encodeMessage({ t: 'records', n: 1 }, [new Uint8Array([1, 2]), new Uint8Array([3])])
+    const reader = new MessageReader()
+    const out = [...bytes].flatMap((byte) => reader.push(new Uint8Array([byte])))
+    expect(out).toEqual([{ header: { t: 'records', n: 1 }, parts: [new Uint8Array([1, 2]), new Uint8Array([3])] }])
+  })
+  it('refuses oversized messages', () => {
+    expect(() => encodeMessage({ t: 'x' }, [new Uint8Array(70_000)])).toThrow()
+  })
+})
+
+describe('LoopbackPipeClient', () => {
+  it('appends the token and uses arraybuffer', async () => {
+    const { socket } = await setup()
+    expect(socket.url).toBe(`ws://127.0.0.1:4000/bytes?t=${'ab'.repeat(32)}`)
+    expect(socket.binaryType).toBe('arraybuffer')
+  })
+
+  it('opens a stream, queues writes until STREAM_OPENED, and delivers data, FIN and reset', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const connection = pipe.connection('peer-a')!
+    const stream = connection.open('mousse.rpc')
+    const data: number[][] = []
+    const ends: Array<string | undefined> = []
+    stream.onData((bytes) => data.push([...bytes]))
+    stream.onEnd((reason) => ends.push(reason))
+    stream.write(new Uint8Array([5]))
+    expect(socket.sent).toEqual([{ op: PIPE_OP.OPEN_STREAM, streamId: 1, priority: 0, peer: 'peer-a', label: 'mousse.rpc' }])
+    socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 1, ok: true, error: '' })
+    await stream.ready!()
+    expect(socket.sent[1]).toEqual({ op: PIPE_OP.STREAM_DATA, streamId: 1, data: new Uint8Array([5]) })
+    socket.push({ op: PIPE_OP.STREAM_DATA, streamId: 1, data: new Uint8Array([9, 8]) })
+    socket.push({ op: PIPE_OP.STREAM_FIN, streamId: 1 })
+    stream.end()
+    expect(data).toEqual([[9, 8]])
+    expect(ends).toEqual([undefined])
+    expect(socket.sent[2]).toEqual({ op: PIPE_OP.STREAM_FIN, streamId: 1 })
+
+    const second = connection.open('mousse.put', { priority: PIPE_PRIORITY.BULK })
+    const secondEnds: Array<string | undefined> = []
+    second.onEnd((reason) => secondEnds.push(reason))
+    socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 2, ok: true, error: '' })
+    socket.push({ op: PIPE_OP.STREAM_RESET, streamId: 2, reason: 'too_large' })
+    expect(secondEnds).toEqual(['too_large'])
+    expect(() => second.write(new Uint8Array([1]))).toThrow()
+  })
+
+  it('fails a refused open', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const stream = pipe.connection('peer-a')!.open('mousse.sub')
+    const ends: Array<string | undefined> = []
+    stream.onEnd((reason) => ends.push(reason))
+    socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 1, ok: false, error: 'refused_stream' })
+    await expect(stream.ready!()).rejects.toThrow()
+    expect(ends).toEqual(['refused_stream'])
+  })
+
+  it('emits CONN_STATE and replaces the connection on a path switch', async () => {
+    const { pipe, socket } = await setup()
+    const events: unknown[] = []
+    pipe.onConnState((event) => events.push(event))
+    socket.push(connected('c1', PIPE_PATH_KIND.RELAY))
+    const first = pipe.connection('peer-a')!
+    const closed: string[] = []
+    first.onClose((reason) => closed.push(reason))
+    const stream = first.open('mousse.sub')
+    const ends: Array<string | undefined> = []
+    stream.onEnd((reason) => ends.push(reason))
+    socket.push(connected('c2', PIPE_PATH_KIND.DIRECT))
+    const second = pipe.connection('peer-a')!
+    expect(second).not.toBe(first)
+    expect(second.id).toBe('c2')
+    expect(first.isOpen()).toBe(false)
+    expect(closed).toEqual(['path_switch'])
+    expect(ends).toEqual(['path_switch'])
+    socket.push({ op: PIPE_OP.CONN_STATE, state: PIPE_CONN_STATE.OFFLINE, path: 0, peer: 'peer-a', connId: '' })
+    expect(pipe.connection('peer-a')).toBeUndefined()
+    expect(second.isOpen()).toBe(false)
+    expect(events).toHaveLength(3)
+    expect(pipe.connState('peer-a')?.state).toBe(PIPE_CONN_STATE.OFFLINE)
+  })
+
+  it('hands out a fresh connection after the app closed its use of one the engine still has', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const first = pipe.connection('peer-a')!
+    first.close('closed')
+    expect(first.isOpen()).toBe(false)
+    const again = pipe.connection('peer-a')!
+    expect(again).not.toBe(first)
+    expect(again.isOpen()).toBe(true)
+    again.open('mousse.sub')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM, peer: 'peer-a', label: 'mousse.sub' })
+    socket.push({ op: PIPE_OP.CONN_STATE, state: PIPE_CONN_STATE.OFFLINE, path: 0, peer: 'peer-a', connId: '' })
+    expect(pipe.connection('peer-a')).toBeUndefined()
+  })
+
+  it('answers PING and measures its own', async () => {
+    const { pipe, socket } = await setup()
+    socket.push({ op: PIPE_OP.PING, seq: 42n })
+    expect(socket.sent.at(-1)).toEqual({ op: PIPE_OP.PONG, seq: 42n })
+    const rtt = pipe.ping()
+    const sent = socket.sent.at(-1) as { seq: bigint }
+    socket.push({ op: PIPE_OP.PONG, seq: sent.seq })
+    expect(await rtt).toBeGreaterThanOrEqual(0)
+  })
+
+  it('tears everything down when the socket closes', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const connection = pipe.connection('peer-a')!
+    const reasons: string[] = []
+    connection.onClose((reason) => reasons.push(reason))
+    socket.close()
+    expect(reasons).toEqual(['closed'])
+    expect(pipe.isOpen()).toBe(false)
+    expect(() => connection.open('mousse.rpc')).toThrow()
+  })
+})

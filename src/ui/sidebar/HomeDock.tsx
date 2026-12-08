@@ -1,27 +1,30 @@
-// The home screen's footer: the Projects / Threads / Chats tab pill and, beside it, a round button that
-// makes what the open tab lists (a project, a thread, a bot). Both float over the list at the bottom.
+// The home screen's dock, floating over the bottom of the list: one raised full-width bar holding three icon-only tabs,
+// Threads, Bots and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
+// end a round accent button that makes what the open tab lists (a thread, a project or a bot). Usage has none.
 import { useRef, type KeyboardEvent } from 'react'
-import { CircleGauge, FolderKanban, ListTree, MessagesSquare, type IconComponent } from '../components/icons'
-import { SIDEBAR_TABS, type SidebarTab } from './model'
+import { Bot, CircleGauge, FolderKanban, MessageSquare, type IconComponent } from '../components/icons'
+import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
 import './homeDock.css'
 
+/** Each list's name (read by screen readers: the bar shows icons only) and the icon its tab shows. */
 export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent }> = {
   projects: { label: 'Projects', icon: FolderKanban },
-  threads: { label: 'Threads', icon: ListTree },
-  chats: { label: 'Chats', icon: MessagesSquare },
+  threads: { label: 'Threads', icon: MessageSquare },
+  chats: { label: 'Bots', icon: Bot },
   usage: { label: 'Usage', icon: CircleGauge },
 }
 
-/** The desktop's segmented tab pill: icon-only tabs, the active one raised with its label. */
-export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(tab: SidebarTab): void }) {
+/** The dock's tabs. Arrow keys, Home and End move between them, as in any tab list. */
+export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(tab: DockTab): void }) {
+  const current = dockTabOf(value)
   const refs = useRef<Record<string, HTMLButtonElement | null>>({})
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
-    const index = SIDEBAR_TABS.indexOf(value)
+    const index = DOCK_TABS.indexOf(current)
     const next =
-      event.key === 'ArrowRight' ? SIDEBAR_TABS[(index + 1) % SIDEBAR_TABS.length]
-      : event.key === 'ArrowLeft' ? SIDEBAR_TABS[(index + SIDEBAR_TABS.length - 1) % SIDEBAR_TABS.length]
-      : event.key === 'Home' ? SIDEBAR_TABS[0]
-      : event.key === 'End' ? SIDEBAR_TABS[SIDEBAR_TABS.length - 1]
+      event.key === 'ArrowRight' ? DOCK_TABS[(index + 1) % DOCK_TABS.length]
+      : event.key === 'ArrowLeft' ? DOCK_TABS[(index + DOCK_TABS.length - 1) % DOCK_TABS.length]
+      : event.key === 'Home' ? DOCK_TABS[0]
+      : event.key === 'End' ? DOCK_TABS[DOCK_TABS.length - 1]
       : undefined
     if (!next) return
     event.preventDefault()
@@ -29,10 +32,10 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
     refs.current[next]?.focus()
   }
   return (
-    <div className="m-sidebar-tabs" role="tablist" aria-label="Sidebar view" onKeyDown={move}>
-      {SIDEBAR_TABS.map((tab) => {
+    <div className="m-sidebar-tabs" role="tablist" aria-label="Home" onKeyDown={move}>
+      {DOCK_TABS.map((tab) => {
         const { label, icon: Icon } = TAB_META[tab]
-        const active = tab === value
+        const active = tab === current
         return (
           <button
             key={tab}
@@ -41,15 +44,13 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             role="tab"
             id={`m-sidebar-tab-${tab}`}
             aria-selected={active}
-            aria-controls={`m-sidebar-panel-${tab}`}
+            aria-controls={`m-sidebar-panel-${value}`}
             aria-label={label}
-            title={label}
             tabIndex={active ? 0 : -1}
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
             onClick={() => onChange(tab)}
           >
-            <Icon size={19} strokeWidth={1.8} />
-            {active && <span>{label}</span>}
+            <Icon size={24} strokeWidth={1.75} />
           </button>
         )
       })}
@@ -65,15 +66,19 @@ export interface DockAction {
   disabled?: boolean
 }
 
-export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: SidebarTab): void; action: DockAction }) {
-  const Icon = action.icon
+export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: DockTab): void; action?: DockAction }) {
+  const Icon = action?.icon
   return (
     <nav className="m-dock" aria-label="Home">
+      <div className="m-dock__bar">
       <SidebarTabs value={tab} onChange={onTab} />
-      <button type="button" className="m-dock__create" aria-label={action.label} title={action.label} disabled={action.disabled} onClick={action.onClick}>
-        {/* Keyed by tab so the new icon eases in when the tab changes. */}
-        <Icon key={tab} size={22} strokeWidth={2} className="m-dock__create-icon" />
-      </button>
+      {action && Icon && (
+        <button type="button" className="m-dock__create" aria-label={action.label} disabled={action.disabled} onClick={action.onClick}>
+          {/* Keyed by tab so the new icon eases in when the tab changes. */}
+          <Icon key={tab} size={24} strokeWidth={2} className="m-dock__create-icon" />
+        </button>
+      )}
+      </div>
     </nav>
   )
 }

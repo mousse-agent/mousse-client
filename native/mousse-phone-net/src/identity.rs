@@ -1,0 +1,295 @@
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use mousse_net_core::{
+    identity::{IdentityRecord, IdentitySigner, PublicKey, RawSignature, SignerError},
+    session_cert::{self, CertError, SessionCertificate, ValidityWindow},
+    time::UnixTime,
+};
+use mousse_net_io::{rng::os_rng, store::PeerStore, DirectRecordStore};
+
+#[derive(Debug, uniffi::Error)]
+pub enum IdentityError {
+    PlatformKey,
+    InvalidPublicKey,
+    SigningFailed,
+    InvalidCertificate,
+    WrongIdentity,
+    Storage,
+    Clock,
+}
+
+impl std::fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for IdentityError {}
+
+/// The native key stays in the platform store. Rust supplies only engine-built
+/// identity records and receives strict DER ECDSA-P256/SHA-256 signatures.
+#[uniffi::export(callback_interface)]
+pub trait PlatformIdentitySigner: Send + Sync {
+    fn public_key_sec1(&self) -> Result<Vec<u8>, IdentityError>;
+    fn sign_der(&self, record: Vec<u8>) -> Result<Vec<u8>, IdentityError>;
+}
+
+pub struct MobileSigner {
+    public_key: PublicKey,
+    platform: Box<dyn PlatformIdentitySigner>,
+}
+
+impl IdentitySigner for MobileSigner {
+    fn public_key(&self) -> PublicKey {
+        self.public_key
+    }
+
+    fn sign(&self, record: &IdentityRecord) -> Result<RawSignature, SignerError> {
+        let der = self
+            .platform
+            .sign_der(record.as_bytes().to_vec())
+            .map_err(|_| SignerError("platform signing failed".into()))?;
+        RawSignature::from_der(&der).map_err(|e| SignerError(e.to_string()))
+    }
+}
+
+/// Caller state rooted in a private, non-backed-up app directory.
+pub struct MobileIdentity {
+    signer: Arc<MobileSigner>,
+    peers: PeerStore,
+    relay: Arc<crate::routes::RelayState>,
+    direct: DirectRecordStore,
+    #[allow(dead_code)]
+    pub(crate) sandbox: std::path::PathBuf,
+    sessions: Mutex<Weak<crate::MobileSessions>>,
+}
+
+impl MobileIdentity {
+    pub(crate) fn signer(&self) -> mousse_net_io::SharedSigner {
+        self.signer.clone()
+    }
+    pub(crate) fn remember_sessions(&self, sessions: &Arc<crate::MobileSessions>) {
+        *self.sessions.lock().unwrap() = Arc::downgrade(sessions);
+    }
+
+    pub(crate) fn peers_changed(&self) {
+        let sessions = self.sessions.lock().unwrap().upgrade();
+        if let Some(sessions) = sessions {
+            let _ = sessions.peers_changed();
+        }
+    }
+
+    pub(crate) fn relay(&self) -> &Arc<crate::routes::RelayState> {
+        &self.relay
+    }
+
+    pub fn peers(&self) -> &PeerStore {
+        &self.peers
+    }
+
+    pub fn direct_records(&self) -> &DirectRecordStore {
+        &self.direct
+    }
+
+    pub fn issue_session(&self, now: UnixTime) -> Result<SessionCertificate, IdentityError> {
+        let window = ValidityWindow::starting_at(now, 3600).map_err(|_| IdentityError::Clock)?;
+        let cert =
+            session_cert::issue(self.signer.as_ref(), &mut os_rng(), window).map_err(|error| {
+                match error {
+                    session_cert::IssueError::Signer(_) => IdentityError::SigningFailed,
+                    session_cert::IssueError::Cert(_) => IdentityError::InvalidCertificate,
+                }
+            })?;
+        verify(cert.der(), now, &self.signer.public_key)?;
+        Ok(cert)
+    }
+}
+
+fn verify(der: &[u8], now: UnixTime, pin: &PublicKey) -> Result<(), IdentityError> {
+    session_cert::verify(der, now, Some(pin))
+        .map(|_| ())
+        .map_err(|error| match error {
+            CertError::PinMismatch => IdentityError::WrongIdentity,
+            _ => IdentityError::InvalidCertificate,
+        })
+}
+
+impl MobileIdentity {
+    pub fn new(
+        platform: Box<dyn PlatformIdentitySigner>,
+        sandbox: String,
+    ) -> Result<Arc<Self>, IdentityError> {
+        let public_key = PublicKey::from_sec1(&platform.public_key_sec1()?)
+            .map_err(|_| IdentityError::InvalidPublicKey)?;
+        let dir = Path::new(&sandbox);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(IdentityError::Storage);
+        }
+        Ok(Arc::new(Self {
+            signer: Arc::new(MobileSigner {
+                public_key,
+                platform,
+            }),
+            peers: PeerStore::in_dir(dir),
+            relay: Arc::new(crate::routes::RelayState::new(dir)),
+            direct: DirectRecordStore::in_dir(dir),
+            sandbox: dir.into(),
+            sessions: Mutex::new(Weak::new()),
+        }))
+    }
+
+    pub fn fingerprint(&self) -> String {
+        self.signer
+            .public_key
+            .fingerprint()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Exercise the full certificate path without opening a connection.
+    pub fn check_session(&self) -> Result<(), IdentityError> {
+        self.issue_session(system_time()?).map(|_| ())
+    }
+
+    /// Verify a newly issued certificate against a supplied peer pin.
+    pub fn check_session_pin(&self, expected_sec1: Vec<u8>) -> Result<(), IdentityError> {
+        let pin =
+            PublicKey::from_sec1(&expected_sec1).map_err(|_| IdentityError::InvalidPublicKey)?;
+        let now = system_time()?;
+        verify(self.issue_session(now)?.der(), now, &pin)
+    }
+}
+
+fn system_time() -> Result<UnixTime, IdentityError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| UnixTime(duration.as_secs()))
+        .map_err(|_| IdentityError::Clock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousse_net_core::{
+        identity::SoftwareKey,
+        pairing::{DirectAddress, DirectLedger, DirectLookup},
+    };
+    use mousse_net_io::{
+        rng::random_bytes,
+        store::{hex, PeerRecord},
+        DirectRecords,
+    };
+
+    struct DerSigner {
+        public: PublicKey,
+        signing: SoftwareKey,
+    }
+
+    impl PlatformIdentitySigner for DerSigner {
+        fn public_key_sec1(&self) -> Result<Vec<u8>, IdentityError> {
+            Ok(self.public.as_bytes().to_vec())
+        }
+
+        fn sign_der(&self, record: Vec<u8>) -> Result<Vec<u8>, IdentityError> {
+            Ok(self.signing.sign_raw(&record).to_der())
+        }
+    }
+
+    struct Sandbox(std::path::PathBuf);
+
+    impl Sandbox {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(hex(&random_bytes::<16>()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn open(&self, public: PublicKey, signing: SoftwareKey) -> Arc<MobileIdentity> {
+            MobileIdentity::new(
+                Box::new(DerSigner { public, signing }),
+                self.0.to_str().unwrap().into(),
+            )
+            .unwrap()
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn der_signer_must_hold_the_advertised_key() {
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let pin = key.public_key();
+        let other = SoftwareKey::generate(&mut os_rng());
+        let now = UnixTime(1_800_000_000);
+        let cert = sandbox.open(pin, key).issue_session(now).unwrap();
+        assert!(session_cert::verify(cert.der(), now, Some(&pin)).is_ok());
+        assert_eq!(
+            session_cert::verify(cert.der(), now, Some(&other.public_key())),
+            Err(CertError::PinMismatch)
+        );
+        assert!(matches!(
+            sandbox.open(pin, other).issue_session(now),
+            Err(IdentityError::InvalidCertificate)
+        ));
+    }
+
+    #[test]
+    fn sandbox_keeps_peer_pin_and_direct_attempts_across_reopen() {
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let lookup = DirectLookup::from_canonical("K7QM").unwrap();
+        let address = DirectAddress::parse("192.0.2.1:443").unwrap();
+        let ledger = DirectLedger {
+            lookup: lookup.clone(),
+            attempts_left: 2,
+            first_debit: UnixTime(1_800_000_000),
+        };
+        {
+            let identity = sandbox.open(key.public_key(), key.clone());
+            identity
+                .peers()
+                .upsert(PeerRecord {
+                    name: "Desktop".into(),
+                    identity: hex(pin.as_bytes()),
+                    role: "admin".into(),
+                    routes: Vec::new(),
+                    last_route: None,
+                    addresses: Vec::new(),
+                    offered: Vec::new(),
+                    paired_at: ledger.first_debit.0,
+                })
+                .unwrap();
+            let records = identity.direct_records();
+            let _hold = records.hold(&lookup).unwrap().unwrap();
+            records.swap_ledger(None, &ledger).unwrap();
+        }
+        let identity = sandbox.open(key.public_key(), key);
+        assert_eq!(identity.peers().load().unwrap()[0].pin().unwrap(), pin);
+        let records = identity.direct_records();
+        let _hold = records.hold(&lookup).unwrap().unwrap();
+        assert_eq!(
+            records.load(&lookup, &address).unwrap().0,
+            Some(ledger.clone())
+        );
+        assert!(records.swap_ledger(None, &ledger).is_err());
+        let empty = Sandbox::new();
+        let other = SoftwareKey::generate(&mut os_rng());
+        let isolated = empty.open(other.public_key(), other);
+        assert!(isolated.peers().load().unwrap().is_empty());
+        assert_eq!(
+            isolated.direct_records().load(&lookup, &address).unwrap(),
+            (None, None)
+        );
+    }
+}

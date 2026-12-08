@@ -45,7 +45,10 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   const projectNames = new Map(lists.projects.map((project) => [project.id, project.name]))
   const matches = (thread: ListThread) =>
     !needle || thread.title.toLowerCase().includes(needle) || (projectNames.get(thread.projectId ?? '') ?? '').toLowerCase().includes(needle)
-  const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && matches(thread)).sort(compareThreads)
+  // Subagents sit under their parent, not beside it, while that parent is listed; a side chat opens from its parent only.
+  const known = new Set(lists.threads.map((thread) => thread.id))
+  const listed = (thread: ListThread) => !thread.sideChat && !(thread.parentId && known.has(thread.parentId))
+  const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && listed(thread) && matches(thread)).sort(compareThreads)
   const unsettled = visible.filter((thread) => !thread.settled)
   const byProject = new Map<string, ListThread[]>()
   const standalone: ListThread[] = []
@@ -73,31 +76,86 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
 
 // ---------- Triage ----------
 
-/** The Threads tab's filters: everything, unread (finished and not seen yet), waiting on the user, and working. */
-export const TRIAGE_FILTERS = ['all', 'unread', 'input', 'working'] as const
+/**
+ * The Threads tab's filters, as the desktop names a row's status (threadAttention.ts, ThreadActivityState):
+ * - Idle: not Working, not Waiting and not Needs you (finished, failed, paused at a usage limit, or quiet);
+ * - Unread: finished and not seen yet (the desktop's Done);
+ * - Needs you: a question or an approval for the person;
+ * - Working: a turn runs;
+ * - Waiting: blocked only on something that is not the person (a wait, a monitor, a wake-up, a subagent's work that
+ *   reports back).
+ * Each reads the thread's state with its subagents counted (`rolledUpStates`).
+ */
+export const TRIAGE_FILTERS = ['all', 'idle', 'unread', 'input', 'working', 'waiting'] as const
 export type TriageFilter = (typeof TRIAGE_FILTERS)[number]
 
-export const TRIAGE_LABELS: Record<TriageFilter, string> = { all: 'All', unread: 'Unread', input: 'Needs input', working: 'Working' }
+export const TRIAGE_LABELS: Record<TriageFilter, string> = { all: 'All', idle: 'Idle', unread: 'Unread', input: 'Needs you', working: 'Working', waiting: 'Waiting' }
 
 /** Whether a thread with this run state belongs under the filter. Unread is the desktop's Done: it clears once seen. */
 export function triageMatches(state: RunState | undefined, filter: TriageFilter): boolean {
   switch (filter) {
     case 'all':
       return true
+    case 'idle':
+      return state !== 'processing' && state !== 'waiting' && state !== 'awaiting_input'
     case 'unread':
       return state === 'completed'
     case 'input':
       return state === 'awaiting_input'
     case 'working':
       return state === 'processing'
+    case 'waiting':
+      return state === 'waiting'
   }
 }
 
-/** How many of these threads each filter keeps. */
-export function triageCounts(threads: readonly ListThread[], status: ComputerLists['status']): Record<TriageFilter, number> {
-  const counts: Record<TriageFilter, number> = { all: 0, unread: 0, input: 0, working: 0 }
-  for (const thread of threads) for (const filter of TRIAGE_FILTERS) if (triageMatches(status[thread.id]?.state, filter)) counts[filter] += 1
+/** How many of these threads each filter keeps, by their state (`stateOf`, with subagents counted). */
+export function triageCounts(threads: readonly ListThread[], stateOf: (thread: ListThread) => RunState | undefined): Record<TriageFilter, number> {
+  const counts = Object.fromEntries(TRIAGE_FILTERS.map((filter) => [filter, 0])) as Record<TriageFilter, number>
+  for (const thread of threads) {
+    const state = stateOf(thread)
+    for (const filter of TRIAGE_FILTERS) if (triageMatches(state, filter)) counts[filter] += 1
+  }
   return counts
+}
+
+/**
+ * A thread's state with its subagents counted, as the desktop rolls them up (threadLineage.ts `rolledUp`): its own
+ * Needs you first; then a subagent's; then Working, its own or below; then Paused; and a subagent still Waiting turns a
+ * finished or quiet thread Waiting. A computer already rolls up the states it sends a phone; this adds what the phone
+ * itself lists below a thread. Only threads with subagents listed are in the map.
+ */
+export function rolledUpStates(lists: ComputerLists): Map<string, RunState | undefined> {
+  const childrenOf = new Map<string, string[]>()
+  for (const thread of lists.threads) {
+    if (!thread.parentId) continue
+    const children = childrenOf.get(thread.parentId) ?? []
+    children.push(thread.id)
+    childrenOf.set(thread.parentId, children)
+  }
+  const stateOf = (id: string) => lists.status[id]?.state
+  const rolled = new Map<string, RunState | undefined>()
+  for (const id of childrenOf.keys()) {
+    const below: (RunState | undefined)[] = []
+    // Every subagent below, once each, even in a malformed loop.
+    const seen = new Set([id])
+    const queue = [...(childrenOf.get(id) ?? [])]
+    while (queue.length) {
+      const next = queue.pop()!
+      if (seen.has(next)) continue
+      seen.add(next)
+      below.push(stateOf(next))
+      queue.push(...(childrenOf.get(next) ?? []))
+    }
+    const own = stateOf(id)
+    rolled.set(id,
+      own === 'awaiting_input' || below.includes('awaiting_input') ? 'awaiting_input'
+      : own === 'processing' || below.includes('processing') ? 'processing'
+      : own === 'paused' || below.includes('paused') ? 'paused'
+      : (own === 'completed' || own === undefined) && below.includes('waiting') ? 'waiting'
+      : own)
+  }
+  return rolled
 }
 
 /** The status a row shows; a run in the chat counts for its backing thread. */
@@ -167,7 +225,12 @@ export function mergeLists(sources: readonly ListsSource[]): ComputerLists {
   sources.forEach(({ nodeId, lists }, index) => {
     const key = (id: string) => mergedKey(nodeId, id)
     for (const project of lists.projects) merged.projects.push({ ...project, id: key(project.id), order: index * PROJECT_ORDER_SPAN + project.order })
-    for (const thread of lists.threads) merged.threads.push({ ...thread, id: key(thread.id), ...(thread.projectId ? { projectId: key(thread.projectId) } : {}) })
+    for (const thread of lists.threads) merged.threads.push({
+      ...thread,
+      id: key(thread.id),
+      ...(thread.projectId ? { projectId: key(thread.projectId) } : {}),
+      ...(thread.parentId ? { parentId: key(thread.parentId) } : {}),
+    })
     for (const chat of lists.chats)
       merged.chats.push({
         ...chat,
@@ -213,3 +276,83 @@ export function saveTab(tab: SidebarTab): void {
     // The tab simply resets to Threads on the next start.
   }
 }
+
+/**
+ * The bottom bar's tabs: Threads, Bots (the `chats` list) and Usage. Projects is not a tab of its own: it is the
+ * Threads tab grouped by project, switched from the search row as on the desktop (ThreadFilterBar's swap button).
+ */
+export const DOCK_TABS = ['threads', 'chats', 'usage'] as const
+export type DockTab = (typeof DOCK_TABS)[number]
+
+/** The bar's tab a list belongs to: the Projects view is the Threads tab. */
+export const dockTabOf = (tab: SidebarTab): DockTab => (tab === 'projects' ? 'threads' : tab)
+
+const LIST_VIEW_KEY = 'mousse.sidebar.listView'
+/** This run's choice, so it holds where storage is not kept. */
+let listView: 'projects' | 'threads' | undefined
+
+/** Projects or Threads, whichever the Threads tab showed last (the desktop's `lastThreadListView`). */
+export function savedListView(): 'projects' | 'threads' {
+  if (listView) return listView
+  try {
+    return localStorage.getItem(LIST_VIEW_KEY) === 'projects' ? 'projects' : 'threads'
+  } catch {
+    return 'threads'
+  }
+}
+
+export function saveListView(view: 'projects' | 'threads'): void {
+  listView = view
+  try {
+    localStorage.setItem(LIST_VIEW_KEY, view)
+  } catch {
+    // The view resets to the list on the next start.
+  }
+}
+
+// ---------- Group by status ----------
+
+/**
+ * The listed threads at work, their subagents counted: Working or Waiting, as the desktop's Group by status folds
+ * them (`threadAttention` 'working'). Needs you is not work: it is the person's turn.
+ */
+export function threadsAtWork(lists: ComputerLists): Set<string> {
+  const rolled = rolledUpStates(lists)
+  const atWork = new Set<string>()
+  for (const thread of lists.threads) {
+    const state = rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state
+    if (state === 'processing' || state === 'waiting') atWork.add(thread.id)
+  }
+  return atWork
+}
+
+/** A boolean home preference kept in storage. */
+function savedFlag(key: string, fallback: boolean): { get(): boolean; set(on: boolean): void } {
+  return {
+    get() {
+      try {
+        const value = localStorage.getItem(key)
+        return value === null ? fallback : value === '1'
+      } catch {
+        return fallback
+      }
+    },
+    set(on) {
+      try {
+        localStorage.setItem(key, on ? '1' : '0')
+      } catch {
+        // It resets on the next start.
+      }
+    },
+  }
+}
+
+const groupByStatus = savedFlag('mousse.sidebar.groupByStatus', true)
+/** "Group by status" in the filter sheet: the Threads list folds the threads at work into a Working section. On by default. */
+export const savedGroupByStatus = groupByStatus.get
+export const saveGroupByStatus = groupByStatus.set
+
+const workingOpen = savedFlag('mousse.sidebar.workingOpen', false)
+/** Whether the Working section is open; it starts closed, as the desktop's `threadFeedWorkingOpen`. */
+export const savedWorkingOpen = workingOpen.get
+export const saveWorkingOpen = workingOpen.set

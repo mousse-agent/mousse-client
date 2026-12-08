@@ -1,11 +1,18 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ChatItem, ComputerSession, QuestionAnswers, SendOptions, ThreadDisplayState } from '../../connection/types'
 import { errorMessage } from './useAsync'
+import { markThreadOpen } from '../../perf/threadOpen'
 
 export interface ThreadState {
   items: ChatItem[]
   loading: boolean
   error: string | undefined
+  /**
+   * The error needs the person to act (a message that did not send): it stays until they close it or send again.
+   * Any other error is a passing one, shown for a few seconds.
+   */
+  errorNeedsAction: boolean
+  clearError(): void
   /** True while the computer is working on a turn in this thread. */
   active: boolean
   sending: boolean
@@ -58,6 +65,9 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const [display, setDisplay] = useState<ThreadDisplayState>(NO_DISPLAY)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
+  // The message of the error that needs action: a send that failed. Any later error is a passing one.
+  const [actionError, setActionError] = useState<string>()
+  const clearError = useCallback(() => setError(undefined), [])
   const [openError, setOpenError] = useState<string>()
   /** Bumped by `retry` to open the thread again. */
   const [attempt, setAttempt] = useState(0)
@@ -85,7 +95,9 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   // A layout effect: a thread the session holds in memory draws on the first frame, with no spinner.
   useLayoutEffect(() => {
     alive.current = true
+    markThreadOpen(threadId, 'route')
     if (!session) return
+    markThreadOpen(threadId, 'session')
     let unsubscribe: (() => void) | undefined
     let cancelled = false
     setLoading(true)
@@ -96,6 +108,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setDisplay(NO_DISPLAY)
     session.openThread(threadId, (next, state) => {
       if (cancelled) return
+      if (next.length) requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
       setItems(next)
       if (state) { waiting.current = state.questions; setDisplay(state) }
       setLoading(false)
@@ -130,6 +143,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     if (!session || !trimmed) return false
     setSending(true)
     setError(undefined)
+    setActionError(undefined)
     setPending(true)
     baseline.current = itemCount.current
     try {
@@ -138,7 +152,9 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     } catch (cause) {
       setPending(false)
       baseline.current = null
-      setError(errorMessage(cause))
+      const message = errorMessage(cause)
+      setError(message)
+      setActionError(message)
       return false
     } finally {
       if (alive.current) setSending(false)
@@ -208,6 +224,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     items,
     loading,
     error,
+    errorNeedsAction: !!error && error === actionError,
+    clearError,
     active,
     sending,
     display,

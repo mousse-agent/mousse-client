@@ -63,7 +63,7 @@ describe('terminal text bounds', () => {
 
 describe('the terminal screen', () => {
   it('keeps the reason a close was refused on screen', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'terminal', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
     await screen.findByRole('tab', { name: 'Terminal 1' })
     const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
     vi.spyOn(session.terminals, 'kill').mockRejectedValue(new Error('The computer refused to close it.'))
@@ -100,14 +100,14 @@ describe('the terminal screen', () => {
     fireEvent.click(within(empty).getByRole('button', { name: 'New terminal' }))
     expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
   })
 })
 
 describe('opening a terminal', () => {
   it('keeps a new terminal on screen when reading the list again fails', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'terminal', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
     await screen.findByRole('tab', { name: 'Terminal 1' })
     const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
     vi.spyOn(session.terminals, 'list').mockRejectedValueOnce(new Error('The computer didn’t answer.'))

@@ -65,6 +65,12 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Mousse looks for your computers on this network to connect to them directly, which is faster than the relay.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mousse._tcp</string>
+	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
 </dict>

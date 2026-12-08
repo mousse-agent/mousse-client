@@ -1,5 +1,6 @@
-// Same wrapper as mousse/src/renderer/lib/icons.tsx: Hugeicons Stroke Rounded at
-// stroke 1.5, exported under the desktop's names so screens read the same.
+// Same wrapper as mousse/src/renderer/lib/icons.tsx: Hugeicons Stroke Rounded at stroke 1.5, exported under the
+// desktop's names with the desktop's icon for each name, so screens read the same. The default size is 18, a step up
+// from the desktop's 16 for touch, as the phone's type and controls are.
 import { forwardRef, type ForwardRefExoticComponent, type RefAttributes, type SVGProps } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import Alert02Icon from '@hugeicons/core-free-icons/Alert02Icon'
@@ -9,6 +10,7 @@ import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import PinOffIcon from '@hugeicons/core-free-icons/PinOffIcon'
 import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
+import KeyboardIcon from '@hugeicons/core-free-icons/KeyboardIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
@@ -16,9 +18,11 @@ import PauseIcon from '@hugeicons/core-free-icons/PauseIcon'
 import PlayIcon from '@hugeicons/core-free-icons/PlayIcon'
 import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon'
 import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
-import Notification03Icon from '@hugeicons/core-free-icons/Notification03Icon'
+import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon'
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon'
+import WorkflowCircle03Icon from '@hugeicons/core-free-icons/WorkflowCircle03Icon'
+import ArrowDataTransferHorizontalIcon from '@hugeicons/core-free-icons/ArrowDataTransferHorizontalIcon'
 import Layers01Icon from '@hugeicons/core-free-icons/Layers01Icon'
 import ShuffleIcon from '@hugeicons/core-free-icons/ShuffleIcon'
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon'
@@ -30,7 +34,6 @@ import Edit02Icon from '@hugeicons/core-free-icons/Edit02Icon'
 import GridViewIcon from '@hugeicons/core-free-icons/GridViewIcon'
 import HammerIcon from '@hugeicons/core-free-icons/HammerIcon'
 import Infinity01Icon from '@hugeicons/core-free-icons/Infinity01Icon'
-import Navigation03Icon from '@hugeicons/core-free-icons/Navigation03Icon'
 import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon'
 import StarIcon from '@hugeicons/core-free-icons/StarIcon'
 import Task01Icon from '@hugeicons/core-free-icons/Task01Icon'
@@ -65,6 +68,7 @@ import SquareLock01Icon from '@hugeicons/core-free-icons/SquareLock01Icon'
 import StopIcon from '@hugeicons/core-free-icons/StopIcon'
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
+import UserIcon from '@hugeicons/core-free-icons/UserIcon'
 import Wrench01Icon from '@hugeicons/core-free-icons/Wrench01Icon'
 import BubbleChatAddIcon from '@hugeicons/core-free-icons/BubbleChatAddIcon'
 import FolderLibraryIcon from '@hugeicons/core-free-icons/FolderLibraryIcon'
@@ -82,6 +86,10 @@ import FlashIcon from '@hugeicons/core-free-icons/FlashIcon'
 import MagicWand01Icon from '@hugeicons/core-free-icons/MagicWand01Icon'
 import ShieldCheckIcon from '@hugeicons/core-free-icons/ShieldCheckIcon'
 import ShieldOffIcon from '@hugeicons/core-free-icons/ShieldOffIcon'
+import SignalNo01Icon from '@hugeicons/core-free-icons/SignalNo01Icon'
+import SignalLow01Icon from '@hugeicons/core-free-icons/SignalLow01Icon'
+import SignalMedium01Icon from '@hugeicons/core-free-icons/SignalMedium01Icon'
+import SignalFull01Icon from '@hugeicons/core-free-icons/SignalFull01Icon'
 import Activity01Icon from '@hugeicons/core-free-icons/Activity01Icon'
 import AppWindowIcon from '@hugeicons/core-free-icons/AppWindowIcon'
 import BookOpen01Icon from '@hugeicons/core-free-icons/BookOpen01Icon'
@@ -96,9 +104,18 @@ import CircleGaugeIcon from '@hugeicons/core-free-icons/CircleGaugeIcon'
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon'
 import Coins01Icon from '@hugeicons/core-free-icons/Coins01Icon'
 import ComputerTerminal01Icon from '@hugeicons/core-free-icons/ComputerTerminal01Icon'
+import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon'
+import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon'
 import CpuIcon from '@hugeicons/core-free-icons/CpuIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
+import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
+import TextWrapIcon from '@hugeicons/core-free-icons/TextWrapIcon'
+import LeftToRightListNumberIcon from '@hugeicons/core-free-icons/LeftToRightListNumberIcon'
+import SourceCodeIcon from '@hugeicons/core-free-icons/SourceCodeIcon'
+import AiNetworkIcon from '@hugeicons/core-free-icons/AiNetworkIcon'
+import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon'
+import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
@@ -132,6 +149,8 @@ function createIcon(name: string, icon: IconSvgElement): IconComponent {
 }
 
 export const ArrowDown = /* @__PURE__ */ createIcon('ArrowDown', ArrowDown02Icon)
+/** Two arrows passing each other (⇄): swaps between two views. */
+export const ArrowLeftRight = /* @__PURE__ */ createIcon('ArrowLeftRight', ArrowDataTransferHorizontalIcon)
 export const ChevronUp = /* @__PURE__ */ createIcon('ChevronUp', ArrowUp01Icon)
 export const ClipboardList = /* @__PURE__ */ createIcon('ClipboardList', Task01Icon)
 export const Copy = /* @__PURE__ */ createIcon('Copy', Copy01Icon)
@@ -144,9 +163,10 @@ export const Paperclip = /* @__PURE__ */ createIcon('Paperclip', Attachment01Ico
 export const Pencil = /* @__PURE__ */ createIcon('Pencil', Edit02Icon)
 export const Sparkles = /* @__PURE__ */ createIcon('Sparkles', SparklesIcon)
 export const Star = /* @__PURE__ */ createIcon('Star', StarIcon)
-export const Steer = /* @__PURE__ */ createIcon('Steer', Navigation03Icon)
-/** Send now / Steer: the arrow into the running reply. */
+/** Send now / Steer: the arrow into the running reply (the desktop's steer mark). */
 export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', ArrowTurnForwardIcon)
+/** The desktop's Automations icon (Settings, a bot's About). */
+export const Automations = /* @__PURE__ */ createIcon('Automations', WorkflowCircle03Icon)
 /** The Queue send mode. */
 export const Layers = /* @__PURE__ */ createIcon('Layers', Layers01Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
@@ -179,8 +199,11 @@ export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 export const Settings = /* @__PURE__ */ createIcon('Settings', Settings01Icon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
 export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
+export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
-export const User = /* @__PURE__ */ createIcon('User', UserCircleIcon)
+export const User = /* @__PURE__ */ createIcon('User', UserIcon)
+/** An account: the person in a circle (the desktop's Mousse ID avatar and sign-in). */
+export const UserCircle = /* @__PURE__ */ createIcon('UserCircle', UserCircleIcon)
 export const Wrench = /* @__PURE__ */ createIcon('Wrench', Wrench01Icon)
 export const X = /* @__PURE__ */ createIcon('X', Cancel01Icon)
 // Sidebar (mousse/src/renderer/lib/icons.tsx names).
@@ -203,6 +226,11 @@ export const Zap = /* @__PURE__ */ createIcon('Zap', FlashIcon)
 export const Wand2 = /* @__PURE__ */ createIcon('Wand2', MagicWand01Icon)
 export const ShieldCheck = /* @__PURE__ */ createIcon('ShieldCheck', ShieldCheckIcon)
 export const ShieldOff = /* @__PURE__ */ createIcon('ShieldOff', ShieldOffIcon)
+/** Reasoning effort as signal bars (the phone app's effort icon): none, low, medium, high. */
+export const SignalNone = /* @__PURE__ */ createIcon('SignalNone', SignalNo01Icon)
+export const SignalLow = /* @__PURE__ */ createIcon('SignalLow', SignalLow01Icon)
+export const SignalMedium = /* @__PURE__ */ createIcon('SignalMedium', SignalMedium01Icon)
+export const SignalFull = /* @__PURE__ */ createIcon('SignalFull', SignalFull01Icon)
 
 // Bots (the desktop names, from mousse/src/renderer/lib/icons.tsx).
 export const AlertTriangle = /* @__PURE__ */ createIcon('AlertTriangle', Alert02Icon)
@@ -215,7 +243,7 @@ export const Pause = /* @__PURE__ */ createIcon('Pause', PauseIcon)
 export const Play = /* @__PURE__ */ createIcon('Play', PlayIcon)
 export const Shield = /* @__PURE__ */ createIcon('Shield', Shield01Icon)
 export const Brain = /* @__PURE__ */ createIcon('Brain', Brain01Icon)
-export const Bell = /* @__PURE__ */ createIcon('Bell', Notification03Icon)
+export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Shuffle = /* @__PURE__ */ createIcon('Shuffle', ShuffleIcon)
 export const Activity = /* @__PURE__ */ createIcon('Activity', Activity01Icon)
@@ -233,11 +261,20 @@ export const Eye = /* @__PURE__ */ createIcon('Eye', ViewIcon)
 export const EyeOff = /* @__PURE__ */ createIcon('EyeOff', ViewOffSlashIcon)
 export const FolderSearch = /* @__PURE__ */ createIcon('FolderSearch', FolderSearchIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
+export const GitCompare = /* @__PURE__ */ createIcon('GitCompare', GitCompareIcon)
+export const TextWrap = /* @__PURE__ */ createIcon('TextWrap', TextWrapIcon)
+export const LineNumbers = /* @__PURE__ */ createIcon('LineNumbers', LeftToRightListNumberIcon)
+export const SourceCode = /* @__PURE__ */ createIcon('SourceCode', SourceCodeIcon)
+export const Subagent = /* @__PURE__ */ createIcon('Subagent', AiNetworkIcon)
+export const Repeat = /* @__PURE__ */ createIcon('Repeat', RepeatIcon)
+export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquare02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
 export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiDisconnected02Icon)
 export const RowTodo = /* @__PURE__ */ createIcon('RowTodo', CheckListIcon)
-export const Terminal = /* @__PURE__ */ createIcon('Terminal', ComputerTerminal01Icon)
+export const Terminal = /* @__PURE__ */ createIcon('Terminal', TerminalIcon)
+export const FileCode = /* @__PURE__ */ createIcon('FileCode', FileCodeIcon)
+export const TerminalSquare = /* @__PURE__ */ createIcon('TerminalSquare', ComputerTerminal01Icon)
 export const Share = /* @__PURE__ */ createIcon('Share', Share08Icon)
 export const TextSelect = /* @__PURE__ */ createIcon('TextSelect', TextSelectionIcon)
 export const SelectMessage = /* @__PURE__ */ createIcon('SelectMessage', CheckmarkSquare02Icon)

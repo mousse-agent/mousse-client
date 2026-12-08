@@ -19,6 +19,7 @@ import {
   type BotDetail,
   type BotError,
   type BotSnoozeChoice,
+  type BotWatcherItem,
   type BotWorkItem,
   type ComputerBots,
   type ListBot,
@@ -45,6 +46,7 @@ import {
   Search,
   Shield,
   Sparkles,
+  Terminal,
   User,
   X,
   type IconComponent,
@@ -53,7 +55,8 @@ import { Composer, type ComposerFiles, type SendExtras } from '../components/Com
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
-import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
+import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
+import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
@@ -75,6 +78,7 @@ import {
   formatWorkedFor,
   liveResumeLine,
   plainCards,
+  runningFor,
   withNotes,
   workedMs,
   type BotChatRow,
@@ -91,8 +95,9 @@ import { botFullTime, botGroupTime, botMessageLabel, placeMessages } from './mes
 import { useMotionScale } from './motion'
 import { useBotChatFind } from './useBotChatFind'
 import './bots.css'
+import { Collapse } from '../components/Collapse'
 
-export { BotAboutSheet, nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSheet'
+export { nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSections'
 export { workElapsed } from './BotPresenceSheet'
 
 const CHIP_ICONS: Record<BotChipIcon, IconComponent> = {
@@ -238,7 +243,6 @@ function TypingBubble({ bot, offline, status }: { bot: ListBot; offline: boolean
   const still = useMotionScale() === 0
   return (
     <article className="bot-msg bot-msg--bot is-group-start bot-turn" aria-label={offline ? `${bot.name} waiting for internet` : `${bot.name} is working`}>
-      <LazyBotFace look={bot.look} state={bot.state} size={32} view="head" className="bot-msg__face" still />
       <div className="bot-msg__body">
         <div className="bot-typing-bubble" role="status">
           {offline ? (
@@ -302,7 +306,6 @@ interface MessageProps {
   onAnswerAction(actionId: string, digest: string, answer: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null>
   onAnswerQuestion(questionId: string, choice: string): Promise<boolean>
   onSnoozeReminder(messageId: string, choice: BotSnoozeChoice): Promise<boolean>
-  onStopWatcher(watcherId: string): Promise<void>
   onResume(): void
   onRetry?: () => void
   onOpenMemory?(focus?: string): void
@@ -332,11 +335,11 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
-  a.onSnoozeReminder === b.onSnoozeReminder && a.onStopWatcher === b.onStopWatcher &&
+  a.onSnoozeReminder === b.onSnoozeReminder &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
   a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
-  a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs && a.bot.watchers === b.bot.watchers &&
+  a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name &&
   a.bot.look.colour === b.bot.look.colour && a.bot.look.accessory === b.bot.look.accessory &&
   a.bot.look.kind === b.bot.look.kind && a.bot.look.eyes === b.bot.look.eyes
@@ -360,7 +363,6 @@ const Message = memo(function Message({
   onAnswerAction,
   onAnswerQuestion,
   onSnoozeReminder,
-  onStopWatcher,
   onResume,
   onRetry,
   onOpenMemory,
@@ -442,12 +444,16 @@ const Message = memo(function Message({
 
   const label = botMessageLabel(message)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
-  const steps = message.chips
+  // A background command the reply started is one of its steps, not a card in the transcript (as on the computer).
+  const commands = cards?.filter((card) => card.type === 'watcher') ?? []
+  const steps = commands.length
+    ? [...message.chips, ...commands.map((card): BotChip => ({ icon: 'schedule', text: 'ran in the background', highlight: card.title, ...(card.command ? { title: card.command } : {}) }))]
+    : message.chips
   const ms = workedMs(message, asked)
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
   const copySource = from ? from.message : cards ? row.text : message.text
-  const faceLook = from ? (sender?.look ?? DEFAULT_BOT_LOOK) : bot.look
+  const faceLook = sender?.look ?? DEFAULT_BOT_LOOK
   const displayName = from ? senderName(from, sender) : bot.name
   const react = onReact && !message.systemLine ? (emoji: string | null) => onReact(message.id, emoji) : undefined
 
@@ -460,26 +466,15 @@ const Message = memo(function Message({
       title={botFullTime(message.at)}
     >
       <SwipeReplyMark />
-      {starts
+      {/* The chat's own bot is named in the header: its replies take the full width, with no face or name. Another
+          bot's message keeps its face and name, so it reads as that bot's. */}
+      {from && (starts
         ? <LazyBotFace look={faceLook} state="idle" size={32} view="head" className="bot-msg__face" still />
-        : <div className="bot-msg__gutter" aria-hidden />}
+        : <div className="bot-msg__gutter" aria-hidden />)}
       <div className="bot-msg__body">
-        {starts && (
-          <div className="bot-msg__meta">
-            <strong className={from ? 'bot-from-name' : undefined}>{displayName}</strong>
-            {label && <span className="bot-message-label">{label}</span>}
-            {(onReply || react) && (
-              <span className="bot-msg__tools">
-                {copySource && <CopyTextButton text={copySource} />}
-                {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
-                {onReply && <ReplyButton onReply={() => onReply(row)} />}
-                <SelectMessageButton id={row.id} className="bot-reply-button" />
-              </span>
-            )}
-          </div>
-        )}
-        {!starts && (label || onReply || react) && (
-          <div className="bot-msg__meta bot-msg__meta--later">
+        {((starts && from) || label || onReply || react) && (
+          <div className={`bot-msg__meta${starts && from ? '' : ' bot-msg__meta--later'}`}>
+            {starts && from && <strong className="bot-from-name">{displayName}</strong>}
             {label && <span className="bot-message-label">{label}</span>}
             {(onReply || react) && (
               <span className="bot-msg__tools">
@@ -515,9 +510,7 @@ const Message = memo(function Message({
             bots={bots}
             botId={bot.id}
             messageId={message.id}
-            watchers={bot.watchers}
             runs={runs}
-            onStopWatcher={onStopWatcher}
             onOpenAbout={onOpenAbout}
           />
         )}
@@ -541,7 +534,7 @@ const Message = memo(function Message({
         )}
         {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
-        {stepsOpen && <BotSteps chips={steps} onOpenThread={onOpenThread} />}
+        <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
         {steps.length > 0 && (
           <div className="bot-bubble-foot">
             <button
@@ -587,7 +580,7 @@ const Message = memo(function Message({
 
 function GroupTime({ message, pending }: { message: BotChatMessage; pending: boolean }) {
   return (
-    <div className="bot-group-time" data-author={message.author}>
+    <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
       {pending ? <span>Sending…</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
     </div>
   )
@@ -624,6 +617,23 @@ const WorkLine = memo(function WorkLine({ item, chip, onStop }: { item: BotWorkI
   )
 })
 
+/** A background command the bot left running: listed above the composer with its Stop, never in the transcript. */
+const WatcherLine = memo(function WatcherLine({ item, onStop }: { item: BotWatcherItem; onStop(): void }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return (
+    <li className="bot-work-line is-background" title={item.command}>
+      <Terminal size={13} aria-hidden />
+      <span className="bot-work-title">{item.title}</span>
+      <span className="bot-work-doing">Background · {runningFor(item.startedAt, now)}</span>
+      <button type="button" aria-label={`Stop ${item.title}`} onClick={onStop}><X size={13} aria-hidden /></button>
+    </li>
+  )
+})
+
 /**
  * The computer answered request `request` with an empty chat, or refused it for lost access (`bots_off`/`setting_off`
  * drops every saved chat of the computer, a gone bot or an empty chat its own). Copies saved from requests that started
@@ -637,6 +647,7 @@ function purgeFor(bots: ComputerBots, botId: string, request: number | undefined
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
 const NO_WORK: BotWorkItem[] = []
+const NO_WATCHERS: BotWatcherItem[] = []
 const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
 
@@ -892,7 +903,8 @@ export function BotChat({
     return operation
   }, [bot.id, bots])
 
-  const showMessage = useCallback(async (id: string) => {
+  /** Loads a message when it is older than what is held, and resolves its drawn row (none when it can't be shown). */
+  const revealMessage = useCallback(async (id: string): Promise<HTMLElement | null> => {
     let element = messageElement(id)
     for (let pages = 0; !element && pages < 40; pages += 1) {
       const before = chatRef.current
@@ -901,13 +913,18 @@ export function BotChat({
       if (!loaded) break
     }
     for (let frame = 0; frame < 10 && !(element = messageElement(id)); frame += 1) await nextFrame()
+    return element
+  }, [loadOlder])
+
+  const showMessage = useCallback(async (id: string) => {
+    const element = await revealMessage(id)
     if (!element) return
     element.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
     element.classList.remove('is-shown')
     void element.offsetWidth
     element.classList.add('is-shown')
-    window.setTimeout(() => element!.classList.remove('is-shown'), 1400)
-  }, [loadOlder])
+    window.setTimeout(() => element.classList.remove('is-shown'), 1400)
+  }, [revealMessage])
 
   useEffect(() => {
     setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
@@ -952,6 +969,7 @@ export function BotChat({
   const working = Boolean(bot.chat) || (legacy && bot.state === 'working')
   const offline = bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet'
   const work = bot.work ?? NO_WORK
+  const watchers = bot.watchers ?? NO_WATCHERS
 
   const resumeOn = useMemo(() => liveResumeLine(messages, { state: bot.state }), [messages, bot.state])
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
@@ -994,7 +1012,7 @@ export function BotChat({
     else if (held.atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd: held.atEnd }
-  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length, tasksPill])
+  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length, watchers.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
     const element = scroller.current
@@ -1011,9 +1029,10 @@ export function BotChat({
     rows: shown,
     hasMore: Boolean(chat?.hasMore),
     loadOlder,
-    onNavigate: (id) => {
+    scroller,
+    reveal: (id) => {
       anchor.current.atEnd = false
-      void showMessage(id)
+      return revealMessage(id)
     },
   })
   const openFindRef = useRef(find.openFind)
@@ -1228,6 +1247,7 @@ export function BotChat({
     const message = messages.find((candidate) => candidate.id === id)
     if (message) reply(message)
   }, [messages, reply])
+  // A swipe left on a message replies to it; a swipe right anywhere opens the bot's page (BotPage.tsx).
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyById }), [selection, eligible, replyById])
   const picked = useMemo<SelectedMessage[]>(
     () => (selection.selecting ? messages.filter((message) => selection.ids.has(message.id) && eligible.has(message.id)).map((message) => ({ id: message.id, text: botMessageWords(message) })) : []),
@@ -1248,6 +1268,7 @@ export function BotChat({
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
 
   return (
+    <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
     <MarkdownImageRenderer.Provider value={renderBotImage}>
       <ShowQuotedContext.Provider value={show}>
       <TimelineActionsContext.Provider value={appletActions}>
@@ -1255,34 +1276,37 @@ export function BotChat({
         <div className="m-thread bot-chat" style={style}>
           {find.open && (
             <div className="bot-find-bar" role="search" aria-label="Find in chat">
-              <Search size={15} className="bot-find-bar__icon" aria-hidden />
+              <Search size={16} className="bot-find-bar__icon" aria-hidden />
               <input
                 type="search"
                 autoFocus
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="Find in chat"
                 aria-label="Find in chat"
                 value={find.query}
                 onChange={(event) => find.setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') { event.preventDefault(); find.closeFind() }
-                  if (event.key === 'Enter') { event.preventDefault(); if (event.shiftKey) find.prev(); else find.next() }
+                  if (event.key === 'Enter') { event.preventDefault(); if (event.shiftKey) find.next(); else find.prev() }
                 }}
               />
-              <span className="bot-find-bar__count" role="status">
-                {find.query.trim()
-                  ? find.matches.length
-                    ? `${find.current + 1}/${find.matches.length}${find.loadingHistory ? '+' : ''}`
-                    : find.loadingHistory ? '…' : '0'
-                  : ''}
+              <span className="bot-find-bar__count" role="status" aria-live="polite" data-empty={!find.count || undefined} data-none={Boolean(find.query.trim() && !find.matches.length && !find.loadingHistory) || undefined}>
+                {find.count}
               </span>
-              <button type="button" aria-label="Previous match" disabled={!find.matches.length} onClick={find.prev}><ChevronUp size={16} /></button>
-              <button type="button" aria-label="Next match" disabled={!find.matches.length} onClick={find.next}><ChevronDown size={16} /></button>
-              <button type="button" aria-label="Close find" onClick={find.closeFind}><X size={16} /></button>
+              <span className="bot-find-bar__steps">
+                <button type="button" aria-label="Previous match" disabled={find.matches.length < 2} onClick={find.prev}><ChevronUp size={18} aria-hidden /></button>
+                <button type="button" aria-label="Next match" disabled={find.matches.length < 2} onClick={find.next}><ChevronDown size={18} aria-hidden /></button>
+              </span>
+              <button type="button" className="bot-find-bar__close" aria-label="Close find" onClick={find.closeFind}><X size={18} aria-hidden /></button>
             </div>
           )}
           <div
             ref={scroller}
             className="m-thread__scroll"
+            data-overscroll=""
             {...{ [QUOTE_SOURCE_ATTRIBUTE]: '' }}
             onScroll={(event) => {
               const element = event.currentTarget
@@ -1306,7 +1330,7 @@ export function BotChat({
               {chat?.loadingOlder && <p className="bot-loading-older">Loading earlier messages…</p>}
               {chat && shown.length === 0 && (
                 <div className="bot-empty">
-                  <BotFace look={bot.look} state={botFaceState(bot)} size={104} view="full" />
+                  <BotFace look={bot.look} state={botFaceState(bot)} size={104} view="full" moving />
                   <h2>{bot.name}</h2>
                   {bot.description && <p>{bot.description}</p>}
                 </div>
@@ -1338,7 +1362,6 @@ export function BotChat({
                               onAnswerAction={answerAction}
                               onAnswerQuestion={answerQuestion}
                               onSnoozeReminder={snoozeReminder}
-                              onStopWatcher={stopWatcher}
                               onResume={resume}
                               onOpenMemory={onOpenMemory}
                               onOpenAbout={onOpenAbout}
@@ -1378,7 +1401,6 @@ export function BotChat({
                       onAnswerAction={answerAction}
                       onAnswerQuestion={answerQuestion}
                       onSnoozeReminder={snoozeReminder}
-                      onStopWatcher={stopWatcher}
                       onResume={resume}
                       onRetry={message.id === retryOn ? retryFailed : undefined}
                       onOpenMemory={onOpenMemory}
@@ -1425,10 +1447,13 @@ export function BotChat({
                 <button type="button" aria-label="Dismiss" onClick={() => setError(undefined)}><X size={14} aria-hidden /></button>
               </div>
             )}
-            {!!work.length && (
+            {!!(work.length || watchers.length) && (
               <ul className="bot-work" aria-label={`${bot.name}'s work`}>
                 {work.map((item) => (
                   <WorkLine key={item.id} item={item} chip={item.status === 'running' && !bot.chat ? bot.activity : undefined} onStop={() => void bots.stopWork(bot.id, item.id).catch((failure) => setError(errorText(failure)))} />
+                ))}
+                {watchers.map((item) => (
+                  <WatcherLine key={item.id} item={item} onStop={() => void stopWatcher(item.id)} />
                 ))}
               </ul>
             )}
@@ -1438,6 +1463,8 @@ export function BotChat({
                 <button type="button" aria-label="Don't reply to this message" onClick={() => setReplying(undefined)}><X size={14} aria-hidden /></button>
               </div>
             )}
+            <ReadAloudBar />
+            <SelectionActions source={scroller} />
             {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
               key={bot.id}
               active={working}
@@ -1451,6 +1478,7 @@ export function BotChat({
               onSend={send}
               onVoiceChat={voice.available ? voice.start : undefined}
               onStop={stop}
+              oneRow
             />}
           </div>
           <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} />
@@ -1459,5 +1487,6 @@ export function BotChat({
       </TimelineActionsContext.Provider>
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
+    </SpeechProvider>
   )
 }

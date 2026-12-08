@@ -38,6 +38,8 @@ public class MousseSpeechPlugin extends Plugin {
     private PluginCall active;
     private String heard = "";
     private Runnable stopTimeout;
+    /** True while Android's permission prompt is up: it pauses the activity, which is not a reason to stop. */
+    private boolean asking;
 
     @PluginMethod
     public void available(PluginCall call) {
@@ -59,6 +61,7 @@ public class MousseSpeechPlugin extends Plugin {
             // permission answer that arrives after that never opens the microphone.
             active = call;
             if (getPermissionState("microphone") != PermissionState.GRANTED) {
+                asking = true;
                 requestPermissionForAlias("microphone", call, "microphoneAnswered");
                 return;
             }
@@ -69,17 +72,22 @@ public class MousseSpeechPlugin extends Plugin {
     @PermissionCallback
     private void microphoneAnswered(PluginCall call) {
         main.post(() -> {
-            if (active != call) return;
+            asking = false;
+            // Capacitor hands back null when it lost the saved call; a settled attempt is also null.
+            if (call == null || active == null || active.getCallbackId() == null || !active.getCallbackId().equals(call.getCallbackId())) {
+                if (call == null && active != null) finish(null, "failed");
+                return;
+            }
             if (getPermissionState("microphone") != PermissionState.GRANTED) {
                 finish(null, "denied");
                 return;
             }
-            begin(call);
+            begin(active);
         });
     }
 
     private void begin(PluginCall call) {
-        if (active != call || recognizer != null) return;
+        if (call == null || active != call || recognizer != null) return;
         boolean onDevice = Boolean.TRUE.equals(call.getBoolean("onDevice", false));
         try {
             if (onDevice) {
@@ -137,6 +145,7 @@ public class MousseSpeechPlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         main.post(() -> {
+            if (asking) return;
             if (recognizer != null) recognizer.cancel();
             settle(null, null, true);
         });
@@ -144,6 +153,7 @@ public class MousseSpeechPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        asking = false;
         handleOnPause();
     }
 
@@ -163,6 +173,7 @@ public class MousseSpeechPlugin extends Plugin {
         }
         PluginCall call = active;
         active = null;
+        asking = false;
         if (call == null) return;
         if (error != null) {
             call.reject(error, error);
@@ -209,7 +220,11 @@ public class MousseSpeechPlugin extends Plugin {
             this.owner = owner;
         }
 
-        @Override public void onReadyForSpeech(Bundle params) {}
+        // The microphone is open (after any permission prompt): the app starts its timer now.
+        @Override
+        public void onReadyForSpeech(Bundle params) {
+            if (recognizer == owner) notifyListeners("listening", new JSObject());
+        }
         @Override public void onBeginningOfSpeech() {}
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}

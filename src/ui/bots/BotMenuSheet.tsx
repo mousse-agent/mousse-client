@@ -2,7 +2,7 @@
 // and BotDialogs.tsx). Used from the bot chat header and by press-and-hold on a bot row in the Chats tab.
 import { useEffect, useState } from 'react'
 import { isBotsUnsupported, type BotLook, type ComputerBots, type ListBot } from '../../connection/bots'
-import { Eye, EyeOff, Image as ImageIcon, Info, Pause, Pencil, Play, Search } from '../components/icons'
+import { Eye, EyeOff, Image as ImageIcon, Info, Pause, Pencil, Play, RowTodo, Search } from '../components/icons'
 import { Button, Field, Notice, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSetting'
@@ -12,7 +12,7 @@ export type BotMenuView = 'menu' | 'rename' | 'look'
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
-export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing = [], onClose, onAbout, onFind }: {
+export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing = [], onClose, onAbout, onFind, onOpenTasks }: {
   open: boolean
   initialView?: BotMenuView
   bot: ListBot
@@ -21,6 +21,8 @@ export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing =
   onClose(): void
   onAbout?(): void
   onFind?(): void
+  /** Opens the bot's checklist sheet; offered while the bot has tasks, whether or not its pill shows. */
+  onOpenTasks?(): void
 }) {
   const [view, setView] = useState<BotMenuView>(initialView)
   const [name, setName] = useState(bot.name)
@@ -28,6 +30,8 @@ export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing =
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const checklistHidden = useBotChecklistHidden(bot.id)
+  const tasks = bot.tasks ?? []
+  const tasksDone = tasks.filter((task) => task.status === 'completed').length
 
   useEffect(() => {
     if (!open) return
@@ -103,6 +107,15 @@ export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing =
             <button type="button" role="menuitem" className="m-option m-thread-option" onClick={() => { onClose(); onFind() }}>
               <span className="m-option__leading"><Search size={16} /></span>
               <span className="m-option__body"><span className="m-option__title">Find in chat</span></span>
+            </button>
+          )}
+          {onOpenTasks && !!tasks.length && (
+            <button type="button" role="menuitem" className="m-option m-thread-option" onClick={() => { onClose(); onOpenTasks() }}>
+              <span className="m-option__leading"><RowTodo size={16} /></span>
+              <span className="m-option__body">
+                <span className="m-option__title">Checklist</span>
+                <span className="m-option__detail">{tasksDone} of {tasks.length} done</span>
+              </span>
             </button>
           )}
           <button

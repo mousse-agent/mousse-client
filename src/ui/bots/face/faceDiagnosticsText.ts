@@ -1,5 +1,5 @@
-import { faceGuardState, FACE_RENDERER_REVISION } from './faceGuard'
-import { currentFaceRendererStatus, faceDiagnostics, faceRendererStats, type FaceDiagnostics } from './faceRenderer'
+import { faceGuardState, FACE_RENDERER_REVISION, subscribeFaceGuard } from './faceGuard'
+import { currentFaceRendererStatus, faceDiagnostics, faceRendererStats, subscribeFaceDiagnostics, type FaceDiagnostics } from './faceRenderer'
 
 export interface FaceDiagnosticsInput {
   diagnostics: FaceDiagnostics
@@ -56,4 +56,14 @@ export function currentFaceDiagnosticsLines(): string[] {
     readyMs: faceRendererStats()?.compileMs ?? null,
     webView
   })
+}
+
+/** Calls `listener` when the lines may have changed: the guard or the renderer's diagnostics moved. */
+export function subscribeFaceDiagnosticsLines(listener: () => void): () => void {
+  const stopGuard = subscribeFaceGuard(listener)
+  const stopDiagnostics = subscribeFaceDiagnostics(listener)
+  return () => {
+    stopGuard()
+    stopDiagnostics()
+  }
 }

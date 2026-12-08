@@ -71,7 +71,7 @@
 
   --ui-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
   --ui-pressed: color-mix(in srgb, var(--text-primary) 10%, transparent);
-  --ui-selected: rgba(var(--accent-rgb), 0.15);
+  --ui-selected: var(--accent-tint);
   --ui-line: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --ui-line-strong: color-mix(in srgb, var(--text-primary) 14%, transparent);
   --ui-faint: color-mix(in srgb, var(--text-primary) 48%, transparent);
@@ -88,9 +88,28 @@
   --ui-focus-fill: var(--ui-pressed);
   --ui-focus-layer: linear-gradient(var(--ui-focus-fill), var(--ui-focus-fill));
   --ui-aura-strength: 0.12;
-  --ui-on-accent: #15121b;
   /* The icon ink on a solid accent fill; applyAppearance() picks it for the chosen accent. */
   --accent-ink: #15121b;
+  /* Text and icons on any accent fill take the same ink, so they stay readable in both themes. */
+  --ui-on-accent: var(--accent-ink);
+
+  /* One colour system for every screen:
+     - primary actions (Pair, Sign in, Send, Save, Create): the accent itself under a soft top light, in --accent-ink;
+     - secondary actions and chips: a neutral fill of the text colour, never a bare outline;
+     - picked chips, icon tiles and accent words: --accent-tint with --accent-text (4.5:1 in both themes);
+     - destructive actions: --danger-tint with --danger-text. */
+  --accent-fill-light: linear-gradient(180deg, rgba(255, 255, 255, 0.18), transparent 60%);
+  --accent-text: color-mix(in srgb, var(--accent) 80%, #ffffff);
+  --accent-tint: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-tint-strong: color-mix(in srgb, var(--accent) 28%, transparent);
+  /* A soft halo of the accent around a raised accent control (Send, the create button): a glow, never a dark drop
+     shadow. --accent-glow is the resting halo; --accent-glow-strong is the one for a control that is ready to act. */
+  --accent-glow: 0 0 12px color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-glow-strong: 0 0 16px 1px color-mix(in srgb, var(--accent) 42%, transparent), 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent);
+  --ui-fill: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 17%, transparent);
+  --danger-text: var(--danger);
+  --danger-tint: color-mix(in srgb, var(--danger) 15%, transparent);
 
   --success: #4fd08a;
   --warning: #f2b84b;
@@ -129,13 +148,22 @@
   --theme-markdown-pre-radius: 7px;
 
   /* Phone-only tokens. */
-  --touch-target: 44px;
+  --touch-target: 48px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --keyboard-inset: 0px;
-  --chat-font-size: 16.5px;
+  /* The scrim where the conversation meets a floating bar: the floating title bar at the top and the composer at the
+     bottom use the same one, mirrored. The page colour stays solid to --edge-fade-inset inside the bar's edge, is
+     --edge-fade-mid-alpha strong --edge-fade-mid past it, and gone --edge-fade-reach past it. */
+  --edge-fade-reach: 24px;
+  --edge-fade-inset: 4px;
+  --edge-fade-mid: 8px;
+  --edge-fade-mid-alpha: 80%;
+  /* The keyboard's full height the last time it opened (useVisualViewport); until then, a typical phone keyboard's. */
+  --keyboard-height: 290px;
+  --chat-font-size: 16px;
   --chat-line-height: 1.55;
   --composer-radius: 16px;
   --topbar-height: 52px;
@@ -158,6 +186,10 @@ html[data-theme='blacksphere-plus'] {
   --glass-bg-strong: var(--surface-strong);
   --glass-bg-soft: var(--surface-soft);
   --floating-surface: #121212;
+  /* Sheets sit deep, just above the true-black page and still apart from the darkened backdrop: a near-black fill,
+     its hairline border and a faint sheen at the top. */
+  --sheet-surface: #0b0b0c;
+  --sheet-sheen: radial-gradient(125% 80% at 50% -10%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 36%, transparent 66%);
   --bg-primary: var(--glass-bg);
   --bg-secondary: var(--glass-bg-strong);
   --bg-tertiary: var(--glass-bg-soft);
@@ -225,7 +257,14 @@ html[data-theme='light'] {
   --hue-4: #c07d14;
   --hue-5: #3f6edb;
   --hue-6: #d34f6c;
-  --ui-on-accent: #ffffff;
+  --accent-text: color-mix(in srgb, var(--accent) 55%, #000000);
+  --accent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-tint-strong: color-mix(in srgb, var(--accent) 26%, transparent);
+  --accent-glow: 0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-glow-strong: 0 0 16px 1px color-mix(in srgb, var(--accent) 36%, transparent), 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
+  --ui-fill: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  --danger-text: color-mix(in srgb, var(--danger) 80%, #000000);
 }
 
 ::selection {

@@ -239,6 +239,17 @@ export class ThreadCache<T extends { savedAt: number } = CachedThread> {
     )
   }
 
+  /** Forgets every thread of the account's computers not in `keep`. */
+  async retainComputers(accountId: string, keep: ReadonlySet<string>): Promise<void> {
+    const nodes = new Set<string>()
+    for (const row of (await this.rows()).values()) if (row.accountId === accountId && !keep.has(row.nodeId)) nodes.add(row.nodeId)
+    for (const key of [...this.memory.keys(), ...this.pending.keys()]) {
+      const [account, node] = JSON.parse(key) as string[]
+      if (account === accountId && !keep.has(node!)) nodes.add(node!)
+    }
+    await Promise.all([...nodes].map((node) => this.clearComputer(accountId, node)))
+  }
+
   /** Resolves once queued persistent writes have finished; for tests and measurements. */
   settle(): Promise<void> {
     return this.queue

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BotUsageRefusedError, parseModels, parseTalkUsage, SessionBots, talkUsageOf, type BotModelsRead, type BotTalkUsage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { NetError } from '../../src/net/errors'
 import type { StreamRecord } from '../../src/net/session'
-import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
+import { BotPage, type BotPageTab } from '../../src/ui/bots/BotPage'
+import { runsOnRows } from '../../src/ui/bots/BotRunsOn'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
-import { usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
+import { agoWords, untilWords, usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
 import { snapshotBodies } from '../connection/helpers'
 
 afterEach(() => {
@@ -43,11 +44,16 @@ describe('bots.model.get', () => {
         { level: 'Hard work', model: 'Opus 5.5', detail: 'Same as Talk' },
       ],
       images: { today: 2, perDay: 20 },
+      // What Runs on offers to pick from on the phone, and the rows' picks.
+      choices: {
+        entries: [{ instanceId: 'cc', providerId: 'claude', label: 'Claude', models: [{ id: 'claude-opus', label: 'Opus 5.5', efforts: [] }, { id: 'claude-haiku', label: 'Haiku 5.5', efforts: [] }] }],
+        slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, light: { instanceId: 'cc', model: 'claude-haiku' }, medium: null, hard: null },
+      },
     })
   })
 
   it('reads an unconfigured bot by its models by name, and says Mousse chooses where nothing is picked', () => {
-    expect(parseModels({ model: 'opus', slots: { talk: null, light: null, medium: null, hard: null }, named: { talk: 'opus' }, providers })).toEqual({
+    expect(parseModels({ model: 'opus', slots: { talk: null, light: null, medium: null, hard: null }, named: { talk: 'opus' }, providers })).toMatchObject({
       rows: [
         { level: 'Talk', model: 'opus', detail: 'Chosen before picks' },
         { level: 'Light work', detail: 'Mousse chooses' },
@@ -55,6 +61,8 @@ describe('bots.model.get', () => {
         { level: 'Hard work', detail: 'Mousse chooses' },
       ],
     })
+    // Without an entry to pick on (an entry id and a model), the phone offers no picker.
+    expect(parseModels({ slots: { talk: null, light: null, medium: null, hard: null }, providers: [{ id: 'x', label: 'X', models: [{ id: 'm' }] }] })).not.toHaveProperty('choices')
   })
 
   it('reads an older computer’s single model and refuses what is not an answer', () => {
@@ -69,6 +77,19 @@ describe('bots.model.get', () => {
     const rpc = vi.fn(async () => ({ slots: { talk: { instanceId: 'x', model: 'm' } } }))
     await expect(new SessionBots(rpc).models('b')).resolves.toEqual({ rows: [{ level: 'Talk', model: 'm' }] })
     expect(rpc).toHaveBeenCalledWith('bots.model.get', { botId: 'b' })
+  })
+
+  it('saves picks with bots.model.setSlots, sending only the entry, the model and its level', async () => {
+    const rpc = vi.fn(async (_method: string, _params?: unknown, _options?: unknown) => ({ bot: { id: 'b', name: 'Pip', createdAt: '2026-11-01T00:00:00.000Z', look: {}, state: 'idle', stateText: '' } }))
+    const saved = await new SessionBots(rpc).setModelSlots('b', { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high', credential: 'api_key' } as never, light: { instanceId: 'cc', model: 'claude-haiku' } })
+    expect(saved.id).toBe('b')
+    expect(rpc).toHaveBeenCalledWith('bots.model.setSlots', {
+      botId: 'b',
+      slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, light: { instanceId: 'cc', model: 'claude-haiku' } },
+    }, expect.objectContaining({ idem: expect.any(String) }))
+    // A phone below Full access is told what to change on the computer.
+    await expect(new SessionBots(async () => { throw refusal('bots_full_needed') }).setModelSlots('b', { talk: { instanceId: 'cc', model: 'm' } }))
+      .rejects.toThrow('Give this phone Full access to bots on the computer to change this.')
   })
 })
 
@@ -240,10 +261,60 @@ describe('usage across computers', () => {
     const meter = within(chatgpt).getByRole('meter', { name: '5-hour' })
     expect(meter).toHaveAttribute('aria-valuenow', '18')
     expect(meter.getAttribute('aria-valuetext')).toMatch(/^5-hour: 18 percent left, resets in 1 h 30 min$/)
-    expect(within(claude).getByText(/Studio Mac · via Juno/)).toHaveTextContent('Studio Mac · via Juno · read just now')
-    expect(screen.getByText(/Nothing from Old PC/)).toBeInTheDocument()
+    // As on the native app: the read time is the computer's own, the source line under the cards, then who told nothing.
+    expect(within(claude).getByText(/Studio Mac · via Juno/)).toHaveTextContent(/^Studio Mac · via Juno · read (just now|1m ago)$/)
+    expect(screen.getByText('From the bots each computer shares with this phone.')).toBeInTheDocument()
+    expect(screen.getByText('Nothing from Old PC')).toBeInTheDocument()
     // The panel takes keyboard focus.
     expect(screen.getByRole('region', { name: 'Usage left' })).toHaveAttribute('tabindex', '0')
+  })
+
+  it('draws each provider as the native app does: least left in its tone, limit rows, state words and other computers', async () => {
+    const now = Date.now()
+    const api = (value: BotTalkUsage) => ({ talkUsage: async () => value }) as unknown as ComputerBots
+    const claude: BotTalkUsage = {
+      state: 'shown', provider: 'claude', readAt: now - 5 * 60_000,
+      limits: [{ label: '5-hour', left: 8, resetsAt: now + 40 * 60_000 + 30_000 }, { label: 'Weekly', left: 60 }],
+      budgetLeft: 30,
+    }
+    render(<UsageTab account="acc-1" refresh={0} computers={[
+      computer('a', api(claude), botsOf(1)),
+      computer('b', api({ ...claude, readAt: now - 3 * 60 * 60_000, limits: [{ label: 'Weekly', left: 20 }] }), botsOf(1)),
+      computer('c', api({ state: 'read_failed', provider: 'codex', limits: [] }), botsOf(1)),
+    ]} />)
+    const card = await screen.findByRole('article', { name: 'Claude' })
+    expect(within(card).getByText('8% left', { selector: '.usage-card__tightest' })).toHaveAttribute('data-tone', 'low')
+    expect(within(card).getByText('· resets in 40m')).toBeInTheDocument()
+    expect(within(card).getByRole('meter', { name: 'Budget' })).toHaveAttribute('aria-valuenow', '30')
+    expect(within(card).getByText('A · via Bot 0 · read 5m ago')).toBeInTheDocument()
+    expect(within(card).getByText('B · via Bot 0 · read 3h ago · Weekly 20% left')).toBeInTheDocument()
+    expect(within(screen.getByRole('article', { name: 'Codex' })).getByText('Couldn’t read it last time.')).toBeInTheDocument()
+  })
+
+  it('shows placeholder rows while reading, then the native empty state', async () => {
+    let answer: (value: BotTalkUsage) => void = () => undefined
+    const api = { talkUsage: () => new Promise<BotTalkUsage>((resolve) => { answer = resolve }) } as unknown as ComputerBots
+    render(<UsageTab account="acc-1" computers={[computer('a', api, botsOf(1))]} refresh={0} />)
+    expect(screen.getByRole('status', { name: 'Reading usage' })).toBeInTheDocument()
+    await act(async () => answer({ state: 'no_model', limits: [] }))
+    expect(await screen.findByRole('heading', { name: 'No usage to show yet' })).toBeInTheDocument()
+    expect(screen.getByText('Limits show here from the bots your computers share with this phone.')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Reading usage' })).toBeNull()
+  })
+
+  it('words resets and ages as the native app does', () => {
+    const now = Date.UTC(2026, 11, 1, 12)
+    expect(untilWords(now + 30_000, now)).toBe('now')
+    expect(untilWords(now + 40 * 60_000, now)).toBe('in 40m')
+    expect(untilWords(now + 3 * 60 * 60_000 + 20 * 60_000, now)).toBe('in 3h 20m')
+    expect(untilWords(now + 3 * 60 * 60_000 + 3 * 60_000, now)).toBe('in 3h')
+    expect(untilWords(now + 7 * 60 * 60_000 + 20 * 60_000, now)).toBe('in 7h')
+    expect(untilWords(now + 2 * 24 * 60 * 60_000, now)).toMatch(/^\S+ \d\d:\d\d$/)
+    expect(agoWords(now - 10_000, now)).toBe('just now')
+    expect(agoWords(now - 5 * 60_000, now)).toBe('5m ago')
+    expect(agoWords(now - 3 * 60 * 60_000, now)).toBe('3h ago')
+    expect(agoWords(now - 2 * 24 * 60 * 60_000, now)).toBe('2d ago')
+    expect(agoWords(now - 9 * 24 * 60 * 60_000, now)).toMatch(/^on /)
   })
 
   it('keeps a newer reading over an older one with limits; on a tie, prefers limits', () => {
@@ -276,33 +347,67 @@ describe('usage across computers', () => {
 })
 
 
-describe('About → Models and Usage left', () => {
-  const sheet = (bots: ComputerBots, id: string) =>
-    render(<BotAboutSheet open bot={bot({ id })} bots={bots} onClose={vi.fn()} onError={vi.fn()} />)
+describe('Bot page → Models and usage', () => {
+  const page = (bots: ComputerBots, id: string, tab: BotPageTab = 'models') =>
+    render(<BotPage bot={bot({ id })} bots={bots} tab={tab} live onTab={vi.fn()} onClose={vi.fn()} onError={vi.fn()} onStopWork={vi.fn()} onOpenMemory={vi.fn()} />)
 
-  it('lists the models by level and today’s pictures, and the provider’s limits', async () => {
-    sheet(new FakeBots(() => undefined), 'bot-release')
-    fireEvent.click(await screen.findByRole('button', { name: /^Models/ }))
-    expect(screen.getAllByTestId('bot-about-model').map((row) => row.textContent)).toEqual([
-      'TalkClaude · highOpus 5.5',
-      'Light workClaudeHaiku 5.5',
-      'Medium workSame as TalkOpus 5.5',
-      'Hard workClaude · maxOpus 5.5',
-    ])
+  it('shows each row’s model and effort, today’s pictures and the provider’s limits', async () => {
+    page(new FakeBots(() => undefined), 'bot-release')
+    expect(await screen.findByRole('button', { name: 'Talk, Opus 5.5 · High' })).toBeInTheDocument()
+    // The work levels differ, so each shows apart; an unpicked one says the row it runs on.
+    expect(screen.getByRole('button', { name: 'Light work, Haiku 5.5' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Medium work, Same as Talk' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hard work, Opus 5.5 · Max' })).toBeInTheDocument()
     expect(screen.getByText('3 of 20')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Usage left · Claude/ }))
-    expect(within(screen.getByTestId('bot-about-limits')).getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuenow', '41')
+    expect(within(await screen.findByTestId('bot-about-limits')).getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuenow', '41')
   })
 
-  it('says Full access is needed below Full, and hides the folds where the computer can’t say', async () => {
-    const { unmount } = sheet(new FakeBots(() => undefined), 'bot-inbox')
-    fireEvent.click(await screen.findByRole('button', { name: /^Models/ }))
-    expect(screen.getByText(/Full access on the computer/)).toBeInTheDocument()
+  it('changes a row’s model and effort from the phone', async () => {
+    const fake = new FakeBots(() => undefined)
+    const setModelSlots = vi.spyOn(fake, 'setModelSlots')
+    page(fake, 'bot-release')
+    // A model without reasoning levels is saved at once.
+    fireEvent.click(await screen.findByRole('button', { name: 'Talk, Opus 5.5 · High' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Talk model' })).getByRole('menuitemradio', { name: /Haiku 5\.5/ }))
+    await waitFor(() => expect(setModelSlots).toHaveBeenCalledWith('bot-release', { talk: { instanceId: 'claude-cli', model: 'claude-haiku-5-5' } }))
+    expect(await screen.findByRole('button', { name: 'Talk, Haiku 5.5' })).toBeInTheDocument()
+    // One with levels asks for the level next, the model's default marked.
+    fireEvent.click(screen.getByRole('button', { name: 'Light work, Haiku 5.5' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Light work model' })).getByRole('menuitemradio', { name: /Opus 5\.5/ }))
+    const levels = screen.getByRole('menu', { name: 'Effort' })
+    // The levels take the models' place in the same sheet, fading in as the desktop picker's list does.
+    expect(screen.queryByRole('menu', { name: 'Light work model' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(levels).toHaveClass('is-switched')
+    expect(within(levels).getByRole('menuitemradio', { name: /High/ })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(levels).getByRole('menuitemradio', { name: /Low/ }))
+    await waitFor(() => expect(setModelSlots).toHaveBeenLastCalledWith('bot-release', { light: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'low' } }))
+  })
+
+  it('shows Work as one row while the work levels share a pick, and saves all three together', () => {
+    const pick = { instanceId: 'cc', model: 'm' }
+    expect(runsOnRows({ talk: pick, light: pick, medium: { ...pick }, hard: pick }).map((row) => [row.label, row.slots])).toEqual([['Talk', ['talk']], ['Work', ['light', 'medium', 'hard']]])
+    expect(runsOnRows({ talk: pick, light: null, medium: pick, hard: pick }).map((row) => row.label)).toEqual(['Talk', 'Light work', 'Medium work', 'Hard work'])
+  })
+
+  it('puts a refused pick back and says why', async () => {
+    const fake = new FakeBots(() => undefined)
+    vi.spyOn(fake, 'setModelSlots').mockRejectedValue(new Error('That model is no longer offered.'))
+    page(fake, 'bot-release')
+    fireEvent.click(await screen.findByRole('button', { name: 'Talk, Opus 5.5 · High' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Talk model' })).getByRole('menuitemradio', { name: /Haiku 5\.5/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('That model is no longer offered.')
+    expect(screen.getByRole('button', { name: 'Talk, Opus 5.5 · High' })).toBeInTheDocument()
+  })
+
+  it('says Full access is needed below Full, and leaves out what the computer can’t say', async () => {
+    const { unmount } = page(new FakeBots(() => undefined), 'bot-inbox')
+    expect(await screen.findByText(/Full access on the computer to see and change its models/)).toBeInTheDocument()
     unmount()
-    sheet(Object.assign(new FakeBots(() => undefined), { models: undefined, talkUsage: undefined }), 'bot-release')
-    await screen.findByRole('button', { name: /Can use/ })
-    expect(screen.queryByRole('button', { name: /^Models/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Usage left/ })).not.toBeInTheDocument()
+    page(Object.assign(new FakeBots(() => undefined), { models: undefined, talkUsage: undefined }), 'bot-release')
+    await screen.findByRole('tabpanel')
+    expect(screen.queryByRole('region', { name: 'Runs on' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /^Usage left/ })).not.toBeInTheDocument()
   })
 
   it('never shows one bot’s models or limits for another bot while its read is pending', async () => {
@@ -312,13 +417,14 @@ describe('About → Models and Usage left', () => {
       models: vi.fn(async (id: string) => (id === 'bot-release' ? FakeBots.prototype.models.call(fake, id) : new Promise<BotModelsRead>((resolve) => { releaseModels = resolve }))),
       talkUsage: vi.fn(async (id: string) => (id === 'bot-release' ? FakeBots.prototype.talkUsage.call(fake, id) : new Promise<undefined>(() => undefined))),
     })
-    const view = render(<BotAboutSheet open bot={bot({ id: 'bot-release' })} bots={bots} onClose={vi.fn()} onError={vi.fn()} />)
-    await screen.findByRole('button', { name: /^Models/ })
-    await screen.findByRole('button', { name: /^Usage left/ })
-    view.rerender(<BotAboutSheet open bot={bot({ id: 'bot-inbox', name: 'Pip' })} bots={bots} onClose={vi.fn()} onError={vi.fn()} />)
-    expect(screen.queryByRole('button', { name: /^Models/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Usage left/ })).not.toBeInTheDocument()
+    const props = { bots, tab: 'models' as const, live: true, onTab: vi.fn(), onClose: vi.fn(), onError: vi.fn(), onStopWork: vi.fn(), onOpenMemory: vi.fn() }
+    const view = render(<BotPage {...props} bot={bot({ id: 'bot-release' })} />)
+    await screen.findByRole('region', { name: 'Runs on' })
+    await screen.findByRole('region', { name: /^Usage left/ })
+    view.rerender(<BotPage {...props} bot={bot({ id: 'bot-inbox', name: 'Pip' })} />)
+    expect(screen.queryByRole('region', { name: 'Runs on' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /^Usage left/ })).not.toBeInTheDocument()
     await act(async () => releaseModels({ needsFull: true }))
-    expect(screen.getByRole('button', { name: /^Models/ })).toHaveTextContent('Full access')
+    expect(screen.getByRole('region', { name: 'Runs on' })).toHaveTextContent('Full access')
   })
 })

@@ -3,7 +3,7 @@ import type { BotFaceState } from './BotFace'
 import { faceShotFrames, hashText, setFaceShotVersion, type FaceFrameStore } from './faceShots'
 import { FaceMotion, faceUniforms, stillPose, WHISKER_MIN_SIZE, type FaceUniforms } from './facePoses'
 import { MICE_FRAGMENT_SHADER, MICE_UNIFORMS, MICE_VERTEX_SHADER, type MiceUniform } from './miceShader'
-import { faceRendererAllowed, faceRendererReady, subscribeFaceGuard } from './faceGuard'
+import { faceRendererAllowed, faceRendererReady, faceRendererRefused, subscribeFaceGuard } from './faceGuard'
 import type { FaceWorkerReply, FaceWorkerRequest } from './faceWorker'
 
 /**
@@ -830,6 +830,9 @@ export class FaceRenderer {
     this.rearmFrameTimer = null
     this.stop()
     if (problem && !diagnostics.problem) noteDiagnostics({ problem })
+    // The app is alive to see it fail: a clean refusal, never a crash for the guard (made in `sharedFaceRenderer`, the
+    // shared one is still unset while its constructor runs).
+    if (this === shared || shared === undefined) faceRendererRefused()
     const gpu = this.gpu
     this.gpu = null
     gpu?.dispose()
@@ -1748,6 +1751,9 @@ export function sharedFaceRenderer(): FaceRenderer | null {
   }
   if (!renderer || !env || renderer.broken) {
     renderer?.dispose()
+    // No WebGL, only a software one, or a driver that threw: turned down cleanly, which the guard must not take for a
+    // start that stopped the app.
+    faceRendererRefused()
     shared = null
     return shared
   }

@@ -1,0 +1,114 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface } from '../../src/net/engine/contract'
+import type { SessionLink } from '../../src/net/session'
+import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
+import { memoryThreadCacheBackend, ThreadCache, type CachedThread } from '../../src/connection/threadCache'
+import { beginThreadOpen, markThreadOpen, resetThreadOpenTraces, threadOpenReport, threadOpenTraces } from '../../src/perf/threadOpen'
+import { message } from './helpers'
+
+function plugin(computers: EngineComputerStatus[]) {
+  const changed = new Set<(e: EngineComputersChangedEvent) => void>()
+  const value = {
+    start: vi.fn(async () => ({})),
+    stop: vi.fn(async () => undefined),
+    listComputers: vi.fn(async () => ({ revision: 1, computers })),
+    forgetComputer: vi.fn(async () => undefined),
+    addListener: vi.fn(async (name: string, listener: (e: never) => void) => {
+      if (name === 'computersChanged') changed.add(listener as never)
+      return { remove: async () => undefined }
+    }),
+  }
+  return { plugin: value as unknown as MousseNetPluginInterface, emit: (e: EngineComputersChangedEvent) => { for (const l of changed) l(e) } }
+}
+
+const link = () => ({
+  path: 'direct', state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
+  rpc: async () => ({}), snapshot: async () => ({ records: [] }), subscribe: () => () => undefined,
+}) as unknown as SessionLink
+
+const saved = (texts: string[]): CachedThread => ({
+  stream: 'str_t1',
+  head: { epoch: 1, seq: 3 },
+  state: { messages: texts.map((text, i) => message(`m${i}`, i % 2 ? 'assistant' : 'user', text, 1_000 + i)), active: false },
+  savedAt: 1,
+})
+
+const studio: EngineComputerStatus = { identity: 'studio', name: 'Studio', kind: 'connected' }
+const attic: EngineComputerStatus = { identity: 'attic', name: 'Attic', kind: 'connected' }
+
+describe('engine connection saved threads', () => {
+  it('gives sessions a saved-thread scope and draws a saved copy before any session opens', async () => {
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    cache.scope(ENGINE_CACHE_ACCOUNT, 'studio').write('t1', saved(['Hi', 'Hello']))
+    const { plugin: p } = plugin([studio])
+    const conn = new EngineMousseConnection({ plugin: p, openSessionLink: async () => link(), threadCache: cache })
+    await conn.start()
+    // Held in memory: the items come back at once, not as a promise, so the first frame has them.
+    const items = conn.savedThread('studio', 't1')
+    expect(Array.isArray(items)).toBe(true)
+    expect((items as { text: string }[]).map((item) => item.text)).toEqual(['Hi', 'Hello'])
+    expect(conn.savedThread('studio', 'nothing')).toBeInstanceOf(Promise)
+    expect(await conn.savedThread('studio', 'nothing')).toBeUndefined()
+    // An unpaired computer shows nothing saved.
+    expect(conn.savedThread('elsewhere', 't1')).toBeUndefined()
+  })
+
+  it('reads a saved copy from storage after a restart', async () => {
+    const backend = memoryThreadCacheBackend()
+    const before = new ThreadCache(backend)
+    before.scope(ENGINE_CACHE_ACCOUNT, 'studio').write('t1', saved(['From disk']))
+    await before.settle()
+    const { plugin: p } = plugin([studio])
+    const conn = new EngineMousseConnection({ plugin: p, openSessionLink: async () => link(), threadCache: new ThreadCache(backend) })
+    await conn.start()
+    const items = await conn.savedThread('studio', 't1')
+    expect(items?.map((item) => item.text)).toEqual(['From disk'])
+  })
+
+  it('forgets a computer\'s saved threads when it is forgotten, removed, or no longer listed', async () => {
+    const backend = memoryThreadCacheBackend()
+    const cache = new ThreadCache(backend)
+    for (const node of ['studio', 'attic', 'gone']) cache.scope(ENGINE_CACHE_ACCOUNT, node).write('t1', saved([node]))
+    await cache.settle()
+    const { plugin: p, emit } = plugin([studio, attic])
+    const conn = new EngineMousseConnection({ plugin: p, openSessionLink: async () => link(), threadCache: cache })
+    await conn.start()
+    await cache.settle()
+    // Not in the engine's list: dropped at start.
+    expect(await cache.scope(ENGINE_CACHE_ACCOUNT, 'gone').read('t1')).toBeUndefined()
+
+    emit({ revision: 2, computers: [studio, { ...attic, kind: 'removed' }] })
+    await cache.settle()
+    expect(await cache.scope(ENGINE_CACHE_ACCOUNT, 'attic').read('t1')).toBeUndefined()
+    expect(await cache.scope(ENGINE_CACHE_ACCOUNT, 'studio').read('t1')).toBeDefined()
+
+    await conn.forgetComputer('studio')
+    await cache.settle()
+    expect(await cache.scope(ENGINE_CACHE_ACCOUNT, 'studio').read('t1')).toBeUndefined()
+    expect(await cache.usage()).toEqual({ threads: 0, bytes: 0 })
+  })
+
+  it('keeps nothing when the cache is turned off', async () => {
+    const { plugin: p } = plugin([studio])
+    const conn = new EngineMousseConnection({ plugin: p, openSessionLink: async () => link(), threadCache: null })
+    await conn.start()
+    expect(conn.savedThread('studio', 't1')).toBeUndefined()
+  })
+})
+
+describe('thread open timings', () => {
+  it('records each step once per open, from the tap, for the speed log', () => {
+    resetThreadOpenTraces()
+    markThreadOpen('t1', 'route')
+    expect(threadOpenTraces()).toEqual([])
+    beginThreadOpen('t1')
+    markThreadOpen('t1', 'route')
+    markThreadOpen('t1', 'saved', 'saved')
+    markThreadOpen('t1', 'saved', 'computer')
+    markThreadOpen('t1', 'caughtUp')
+    const [trace] = threadOpenTraces()
+    expect(Object.keys(trace!.steps)).toEqual(['route', 'saved', 'caughtUp'])
+    expect(trace!.source).toBe('saved')
+    expect(threadOpenReport()[0]).toMatch(/^js thread\.open t1 saved route=\d+ms/)
+  })
+})

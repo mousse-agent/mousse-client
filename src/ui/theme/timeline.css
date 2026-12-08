@@ -74,6 +74,9 @@ html[data-theme='light'] {
    of a reply moves nothing. */
 .m-tl { display: flex; flex-direction: column; gap: 22px; padding-bottom: 16px; }
 .m-tl-turn { display: flex; flex-direction: column; gap: 10px; }
+/* Settled turns off screen skip layout and paint; the live tail always lays out. */
+.m-tl-turn[data-settled] { content-visibility: auto; contain-intrinsic-size: auto 160px; }
+.m-tl-earlier { align-self: center; border: 0; background: var(--surface-soft, transparent); color: var(--text-secondary, inherit); font-size: 13px; padding: 6px 12px; border-radius: 999px; }
 .m-tl-answer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 /* message-list.tsx REPLY_GAP: a small, fixed gap under the reply in progress, so the newest text sits
    about two lines above the composer. With the transcript's gap it is the height of the toolbar that
@@ -101,22 +104,19 @@ html[data-theme='light'] {
 }
 .m-tl-shimmer--active * { color: transparent !important; }
 
-/* thinking-icon.css: while the model thinks the orbits turn around the still centre (2s a turn) and the
-   icon takes the label's shimmer colours, swept just before the band enters the label. Still with
-   reduced motion and once the thought is done. */
-.m-thinking-icon .m-thinking-icon__orbit { transform-box: view-box; transform-origin: 12px 12px; }
-.m-thinking-icon.is-thinking { color: var(--an-shimmer-base, var(--an-foreground-subtle)); animation: m-thinking-sweep 1.2s linear infinite; }
-.m-thinking-icon.is-thinking .m-thinking-icon__orbit { animation: m-tl-spin 2s linear infinite; will-change: transform; }
-@keyframes m-thinking-sweep {
-  0%, 15%, 100% { color: var(--an-shimmer-base, var(--an-foreground-subtle)); }
-  5% { color: var(--an-shimmer-peak, var(--an-foreground-muted)); }
+/* thinking-icon.css: while the model thinks the brain pulses gently, like a running tool's icon: opacity only, in
+   steps. Still with reduced motion and once the thought is done. */
+.m-thinking-icon.is-thinking { animation: m-thinking-pulse 1.6s steps(12, jump-none) infinite; will-change: opacity; }
+@keyframes m-thinking-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .m-thinking-icon.is-thinking, .m-thinking-icon.is-thinking .m-thinking-icon__orbit { animation: none; }
+  .m-thinking-icon.is-thinking { animation: none; }
 }
 
 @keyframes m-tl-spin { to { transform: rotate(360deg); } }
-.m-tl-spin { flex: none; color: var(--an-tool-color-muted); animation: m-tl-spin 0.8s linear infinite; }
+.m-tl-spin { flex: none; color: var(--an-tool-color-muted); animation: m-tl-spin 0.8s linear infinite; will-change: transform; }
 
 /* ---------- Tool rows (tool-row-base.tsx) ---------- */
 /* global.css: finished tool chrome sits at 55% so the answer reads first; running rows stay full. */
@@ -151,7 +151,8 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
 .m-tl-row__label--alone { flex: 0 1 auto; max-width: none; min-width: 0; }
 .m-tl-row__label--error { color: var(--danger); }
 .m-tl-row__detail {
-  flex: 1;
+  /* As wide as its words, so the chevron follows them; cut when the row runs out of room. */
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -161,7 +162,8 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
 .m-tl-row__detail.m-tl-mono { font-size: 13.5px; }
 .m-tl-row__badge { flex: none; white-space: nowrap; font-size: 13.5px; }
 .m-tl-row__exit { color: var(--danger); font-size: 13px; }
-.m-tl-row__chevron { flex: none; margin-left: auto; color: var(--an-tool-color-muted); transition: transform 150ms ease-out; }
+/* tool-icon.css .an-row-chevron: a light 13px glyph at 70% of the secondary text colour, right after the row's words. */
+.m-tl-row__chevron { flex: none; width: 13px; height: 13px; margin: 0 2px; color: color-mix(in srgb, var(--text-secondary) 70%, transparent); transition: transform 150ms ease-out; }
 [data-open] > .m-tl-row__header .m-tl-row__chevron,
 [data-open] > .m-tl-card__header .m-tl-row__chevron,
 .m-tl-edits__header[aria-expanded='true'] .m-tl-row__chevron { transform: rotate(90deg); }
@@ -179,6 +181,14 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
 
 .m-tl-group { display: flex; flex-direction: column; gap: 2px; margin-left: -20px; padding-left: 12px; border-left: 1px solid var(--an-border-color); }
 .m-tl-row__failed { color: var(--danger); }
+/* A group headed by a thought: what its calls did, as a short dim tag after it (tool-calls-group.tsx). */
+.m-tl-row__summary { color: color-mix(in srgb, var(--an-foreground-muted) 60%, transparent); }
+/* A Mousse tool call cut off by a Stop: one quiet line, no icon (mcp-tool.tsx). */
+.m-tl-row__interrupted { padding: 4px 2px; color: var(--an-tool-color-muted); font-size: var(--chat-font-size); line-height: 22px; }
+/* A web search's sites: each one's title, and where it is. */
+.m-tl-results__item.m-tl-site { display: flex; align-items: baseline; gap: 8px; font-family: inherit; }
+.m-tl-site__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-size: 14px; }
+.m-tl-site__host { flex: none; color: var(--text-secondary); font-size: 12.5px; }
 
 /* tool-calls-group.css: an open group is capped at about 18rem (half a short screen) and scrolls on its own, so a
    long run of calls never pushes the answer far down. Where more rows are above or below, the edge fades out,
@@ -307,7 +317,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
   border: 1.5px solid var(--an-tool-color-muted);
   color: var(--ui-on-accent);
 }
-.m-tl-todo--in_progress .m-tl-todo__mark { border-color: var(--accent); color: var(--accent); }
+.m-tl-todo--in_progress .m-tl-todo__mark { border-color: var(--accent); color: var(--accent-text); }
 .m-tl-todo--completed .m-tl-todo__mark { border-color: transparent; background: var(--success); }
 .m-tl-todo--completed .m-tl-todo__text { text-decoration: line-through; color: var(--an-tool-color-muted); }
 
@@ -361,7 +371,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-plan__body--open { max-height: none; }
 .m-tl-plan__body--open::after { display: none; }
 .m-tl-plan__actions { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--an-tool-border-color); }
-.m-tl-plan__toggle { border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 14px; padding: 6px 2px; }
+.m-tl-plan__toggle { border: 0; background: transparent; color: var(--accent-text); font: inherit; font-size: 14px; padding: 6px 2px; }
 .m-tl-plan__approve {
   margin-left: auto;
   display: inline-flex;
@@ -371,9 +381,10 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
   padding: 0 16px;
   border: 0;
   border-radius: var(--ui-control-radius);
-  background: var(--gradient-accent);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
   box-shadow: var(--ui-specular-accent);
-  color: var(--ui-on-accent);
+  color: var(--accent-ink);
   font: inherit;
   font-size: 14px;
   font-weight: 550;
@@ -410,11 +421,10 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-md-check { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--accent); }
 /* Inline code: the code font at 0.85em on a light tint, no border and no token colours. */
 .m-md-code { padding: 0.1em 0.35em; border-radius: 5px; background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.85em; }
-.m-md-file { color: var(--accent); }
+.m-md-file { color: var(--accent-text); }
 /* Links are not underlined at rest; on a light surface the accent is darkened toward the text. */
-.m-md-link { color: var(--m-md-link, var(--accent)); text-decoration: none; text-underline-offset: 2px; }
+.m-md-link { color: var(--m-md-link, var(--accent-text)); text-decoration: none; text-underline-offset: 2px; }
 .m-md-link:active, .m-md-link:focus-visible { text-decoration: underline; }
-html[data-theme='light'] .m-md { --m-md-link: color-mix(in srgb, var(--accent) 70%, var(--text-primary)); }
 /* Quotes stay upright in the prose colour, with a 2px bar in that colour. */
 .m-md-quote { margin-inline: 0; padding-left: 12px; border-left: 2px solid color-mix(in srgb, currentColor 35%, transparent); font-style: normal; }
 .m-md-hr { border: 0; border-top: 1px solid var(--an-border-color); }
@@ -436,8 +446,8 @@ html[data-theme='light'] .m-md { --m-md-link: color-mix(in srgb, var(--accent) 7
 .m-applet__name { display: inline-flex; max-width: 100%; min-height: 28px; align-items: center; margin: 0 0 4px -6px; padding: 0 6px; overflow: hidden; border: 0; border-radius: var(--ui-control-radius, 6px); background: none; color: var(--ui-faint, var(--text-secondary)); font: inherit; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; -webkit-tap-highlight-color: transparent; }
 button.m-applet__name:active { background: var(--ui-pressed); color: var(--text-secondary); }
 button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.m-applet__button { min-height: 32px; padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius, 6px); background: transparent; color: inherit; font: inherit; font-size: 13px; }
-.m-applet__button--primary { border-color: transparent; background: var(--accent); color: var(--ui-on-accent, #fff); }
+.m-applet__button { min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--ui-control-radius, 6px); background: var(--ui-fill); color: inherit; font: inherit; font-size: 13px; }
+.m-applet__button--primary { background: var(--accent); color: var(--accent-ink); }
 .m-applet__frame { display: block; width: 100%; border: 0; background: transparent; }
 .m-applet__idle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 96px; padding: 16px; border-radius: 10px; background: var(--surface-soft, var(--surface-strong)); color: var(--text-secondary); font-size: 13px; text-align: center; }
 .m-applet__error { margin: 0; padding: 4px 0; color: var(--danger); font-size: 13px; }
@@ -495,14 +505,15 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }
 
-/* ---------- User messages (user-message.tsx, global.css .chat-user-bubble) ---------- */
+/* ---------- User messages (the native app's SentBubble, ThreadNotices.kt) ----------
+   No border: a filled 16px bubble, at most 86% of the row (520px), 14px by 10px inside. The native bubble colour:
+   #1c1b1d on dark themes (about the transcript's raised grey), #e8e6eb on light. */
 .m-tl-user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .m-tl-user__bubble {
-  max-width: calc(100% - 24px);
-  padding: 7px 14px;
-  border-radius: var(--an-message-border-radius);
+  max-width: min(86%, 520px);
+  padding: 10px 14px;
+  border-radius: 16px;
   background: var(--an-user-message-bg);
-  border: 1px solid var(--ui-line);
   color: var(--text-primary);
   font-size: var(--chat-font-size);
   line-height: var(--chat-line-height);
@@ -513,6 +524,11 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-user__text--folded { max-height: 176px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); }
 .m-tl-user__fold { display: block; min-height: 32px; margin: 2px 0 -4px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13.5px; line-height: 1.3; -webkit-tap-highlight-color: transparent; }
 .m-tl-user__fold:active { color: var(--text-primary); }
+html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
+/* Over a message sent into a running reply: the native app's SteerLabel, a 12px mark and "Steer" in muted footnote. */
+.m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
+.m-tl-steer .mousse-icon { flex: none; }
+.m-tl-answer > .m-tl-user { margin-block: 6px; }
 .m-tl-user__images { display: flex; gap: 6px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .m-tl-user__image { flex: none; padding: 0; border: 1px solid var(--ui-line); border-radius: 10px; overflow: hidden; background: transparent; }
 .m-tl-user__image img { display: block; max-width: 184px; max-height: 120px; object-fit: cover; }
@@ -523,9 +539,8 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
   gap: 5px;
   max-width: 220px;
   padding: 3px 9px;
-  border: 1px solid var(--ui-line-strong);
   border-radius: 999px;
-  background: var(--an-tool-background);
+  background: var(--ui-fill);
   color: var(--text-secondary);
   font-size: 12.5px;
   white-space: nowrap;
@@ -602,25 +617,34 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-error__meta { margin-top: 4px; color: var(--an-foreground-muted); font-size: 12.5px; user-select: text; overflow-wrap: anywhere; }
 
 /* ---------- System rows ---------- */
-.m-tl-handoff { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--an-foreground-muted); font-size: 12px; }
+/* A model switch (the desktop's ContextHandoffMarker): what happened in small type over the models' names. */
+.m-tl-handoff { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; padding: 4px 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: center; }
+.m-tl-handoff--stacked { flex-direction: column; gap: 2px; }
+.m-tl-handoff__status { font-size: 12px; opacity: 0.8; }
+.m-tl-handoff__models { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
 .m-tl-warning { padding: 8px 12px; border-left: 3px solid var(--an-warning-text); border-radius: 4px; background: color-mix(in srgb, var(--an-warning-text) 8%, transparent); font-size: 14.5px; }
 .m-tl-progress { color: var(--text-secondary); font-size: 14.5px; }
-.m-tl-system { align-self: center; max-width: 100%; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-secondary); font-size: 12.5px; line-height: 1.4; text-align: center; }
-.m-tl-system--error { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+/* Mousse's own quiet line (the desktop's ThreadNotice): left-aligned muted text across the turn, never a pill. */
+.m-tl-system { align-self: stretch; min-width: 0; padding: 4px 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: left; overflow-wrap: anywhere; }
+.m-tl-system--error { padding: 8px 12px; border-radius: 8px; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 
 /* ---------- Turn decorations ---------- */
-/* global.css .turn-work: label then a hairline. */
-.m-tl-work { display: flex; align-items: center; gap: 10px; color: var(--an-foreground-muted); font-size: 12.5px; }
+/* global.css .turn-work: "Working · 1m 4s" while the turn runs, then "Worked for …" above the reply; no hairline. A step
+   up from the desktop's 13px for the phone. */
+.m-tl-work { display: flex; align-items: center; color: color-mix(in srgb, var(--text-secondary) 85%, transparent); font-size: 13.5px; line-height: 1.3; letter-spacing: -0.011em; }
 .m-tl-work__label { flex: none; font-variant-numeric: tabular-nums; }
-/* " · Stopped" after a cut-off turn's time: one muted word. */
-.m-tl-work__end { color: var(--an-foreground-muted); }
+/* "Stopped after 32s": the same quiet line. */
+.m-tl-work__end { color: inherit; }
 .m-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 /* A finished turn's line opens its work in place: "Worked for 32s ›"; the chevron turns down while it is open. */
-.m-tl-work__toggle { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; margin: -8px 0; padding: 0 6px 0 0; border: 0; background: none; color: inherit; font: inherit; -webkit-tap-highlight-color: transparent; }
+.m-tl-work__toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; margin: -8px 0; padding: 0 6px 0 0; border: 0; background: none; color: inherit; font: inherit; -webkit-tap-highlight-color: transparent; }
 .m-tl-work__toggle:active { color: var(--text-primary); }
 .m-tl-work__toggle:focus-visible { outline: none; color: var(--text-primary); }
-.m-tl-work__chevron { flex: none; transition: transform 150ms ease-out; }
+.m-tl-work__chevron { flex: none; width: 13px; height: 13px; transition: transform 150ms ease-out; }
 .m-tl-work__chevron--open { transform: rotate(90deg); }
+/* " · (icon) 3": how many replies or subagents the fold hides, in the line's own colour. */
+.m-tl-work__count { display: inline-flex; align-items: center; gap: 4px; margin-left: 2px; }
+.m-tl-work__count .mousse-icon { flex: none; width: 13px; height: 13px; }
 
 /* turn-progress.css: the live line at the end of a running turn, laid out like a tool row so the row that comes
    next takes its place. */
@@ -632,7 +656,6 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-dots > span:nth-child(2) { animation-delay: 0.2s; }
 .m-tl-dots > span:nth-child(3) { animation-delay: 0.4s; }
 @keyframes m-tl-dot { 0%, 60%, 100% { opacity: 0.3; transform: scale(0.8); } 30% { opacity: 1; transform: scale(1); } }
-.m-tl-work__rule { flex: 1; height: 1px; background: var(--an-border-color); }
 
 /* app.css .turn-edits */
 .m-tl-edits { border: 1px solid var(--an-tool-border-color); border-radius: var(--an-tool-border-radius); background: var(--an-tool-background); overflow: hidden; }
@@ -685,26 +708,26 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
   gap: 10px;
   min-height: var(--touch-target);
   padding: 6px 10px;
-  border: 1px solid var(--ui-line-strong);
+  border: 0;
   border-radius: var(--ui-control-radius);
-  background: transparent;
+  background: var(--ui-fill);
   color: var(--text-primary);
   font: inherit;
   font-size: 15px;
   text-align: left;
 }
-.m-tl-question__option--on { border-color: var(--accent); background: var(--ui-selected); }
+.m-tl-question__option--on { background: var(--accent-tint); }
 .m-tl-question__badge { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: var(--ui-hover); color: var(--text-secondary); font-size: 12px; font-weight: 600; }
-.m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--ui-on-accent); }
+.m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--accent-ink); }
 .m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--surface-muted); color: var(--text-primary); font: inherit; font-size: 15px; }
 .m-tl-question__custom:focus { outline: none; border-color: var(--accent); box-shadow: var(--ui-focus-ring); }
 .m-tl-question__nav, .m-tl-question__approval { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .m-tl-question__back, .m-tl-question__decide {
   min-height: 40px;
   padding: 0 16px;
-  border: 1px solid var(--ui-line-strong);
+  border: 0;
   border-radius: var(--ui-control-radius);
-  background: transparent;
+  background: var(--ui-fill);
   color: var(--text-primary);
   font: inherit;
   font-size: 14.5px;
@@ -717,9 +740,10 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
   padding: 0 18px;
   border: 0;
   border-radius: var(--ui-control-radius);
-  background: var(--gradient-accent);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
   box-shadow: var(--ui-specular-accent);
-  color: var(--ui-on-accent);
+  color: var(--accent-ink);
   font: inherit;
   font-size: 14.5px;
   font-weight: 550;
@@ -778,22 +802,29 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 /* A thread or bot link in a message (links/MousseLinks.tsx): a small pill with the target's title and status. */
 .m-link-chip {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: baseline;
-  margin: 0 1px; padding: 1px 8px 1px 6px; border: 1px solid var(--border); border-radius: 999px;
-  background: var(--surface-soft, transparent); color: var(--m-md-link, var(--accent));
+  margin: 0 1px; padding: 1px 8px 1px 6px; border: 0; border-radius: 999px;
+  background: var(--accent-tint); color: var(--m-md-link, var(--accent-text));
   font: inherit; font-size: 0.92em; line-height: 1.4; cursor: pointer;
 }
 .m-link-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A bot's tag: its face and name on a tint of its own colour (the desktop's bot tag). */
+.m-link-chip[data-bot] { gap: 5px; padding-left: 3px; background: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 22%, transparent); color: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 55%, var(--text-primary)); font-weight: 600; }
+.m-link-chip[data-bot]:active { background: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 32%, transparent); }
+html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 60%, #000); }
+.m-link-chip__face { flex: none; }
 .m-link-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-link-chip__status { flex: none; color: var(--text-secondary); font-size: 0.88em; }
-.m-link-chip[data-quiet] { color: var(--text-secondary); }
-.m-link-chip[data-tone='working'] .m-link-chip__status { color: var(--accent); }
+.m-link-chip[data-quiet] { background: var(--ui-fill); color: var(--text-secondary); }
+.m-link-chip:active { background: var(--accent-tint-strong); }
+.m-link-chip[data-quiet]:active { background: var(--ui-fill-strong); }
+.m-link-chip[data-tone='working'] .m-link-chip__status { color: var(--accent-text); }
 .m-link-chip[data-tone='waiting'] .m-link-chip__status { color: var(--warning, var(--accent)); }
 .m-link-chip[data-tone='done'] .m-link-chip__status { color: var(--success, var(--text-secondary)); }
 .m-link-chip[data-tone='failed'] .m-link-chip__status { color: var(--danger, var(--text-secondary)); }
 .m-link-notice { margin: 0; color: var(--text-secondary); line-height: 1.5; }
 
 /* A long settled reply drawn in part (Markdown LONG_TEXT): the rest on request. */
-.m-md-more { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--m-md-link, var(--accent)); font: inherit; font-size: 0.92em; cursor: pointer; }
+.m-md-more { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--m-md-link, var(--accent-text)); font: inherit; font-size: 0.92em; cursor: pointer; }
 .m-md-more:focus-visible { text-decoration: underline; }
 
 /* Zoom in the image lightbox: the page never scrolls or zooms under it, and a zoomed picture moves only with the finger. */

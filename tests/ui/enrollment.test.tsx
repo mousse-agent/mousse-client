@@ -15,14 +15,14 @@ describe('joining the computers on its own', () => {
     expect(screen.queryByRole('button', { name: /Add this phone/ })).not.toBeInTheDocument()
 
     // Once joined, the computers' threads simply appear.
-    expect(await screen.findByText('Phone app redesign', {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(await screen.findByText('Landing page copy', {}, { timeout: 3000 })).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('Adding this phone to your computers…')).not.toBeInTheDocument())
     expect(fake(connection).enrollRequests).toEqual(['node-studio'])
   })
 
   it('never asks again once the phone is among the computers', async () => {
     const { connection } = renderApp({ signedIn: true })
-    expect(await screen.findByText('Phone app redesign')).toBeInTheDocument()
+    expect(await screen.findByText('Landing page copy')).toBeInTheDocument()
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(fake(connection).enrollRequests).toEqual([])
     expect(screen.queryByText(/Adding this phone/)).not.toBeInTheDocument()

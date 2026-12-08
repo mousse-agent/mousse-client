@@ -1,13 +1,18 @@
 // Markdown for replies, thoughts and plans, styled like the desktop's `an-md-*` rules
 // (agent-elements/markdown.tsx). marked only tokenizes; every token renders as a React element,
 // so raw HTML in a reply shows as text and never runs.
-import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react'
-import { Marked, type Token, type Tokens } from 'marked'
+import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { Token, Tokens } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
-import { useHighlight } from './useHighlight'
+import { lexInWorker, useHighlight } from './useHighlight'
 import { Check, Copy, TextWrap } from './icons'
 import { MessageImage } from './ImageLightbox'
-import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink, WORD_CHAR } from '../lib/mousseLinks'
+import { ReplyMarkdownImage } from './ReplyImages'
+import { isThreadPictureSource } from './replyImageSources'
+import { linkLabel, parseMousseLink } from '../lib/mousseLinks'
+import { lexMarkdown, lexRaw } from './markdownLexer'
+
+export { keepLiteralBackslashes } from './markdownLexer'
 import { MousseLinkChip } from '../links/MousseLinks'
 import { BoundedCache } from '../lib/boundedCache'
 
@@ -24,84 +29,14 @@ function decode(text: string): string {
   })
 }
 
-/** Characters that mean nothing to Markdown, so a backslash before one is part of the text. */
-const LITERAL_AFTER_BACKSLASH = new Set(['/', '"', "'", '\\'])
-/** ASCII punctuation: what Markdown lets a backslash escape. */
-const ESCAPABLE = /[!-/:-@[-`{-~]/
-/** The text before a backslash ends inside a drive path (`C:\…`) or a network path (`\\host\…`). */
-const IN_PATH = /(?:^|[^\w\\])(?:[A-Za-z]:[\\/]?|\\\\[\w.$-])\S*$/
-/** Math, where a backslash belongs to TeX: `\(`, `\[`, `\begin{` or a pair of `$`. Such a line is left as written. */
-const MATH = /\\[([]|\\begin\{|\$[^$]*\$/
-
-/**
- * Markdown drops the backslash of an escape in prose, so `/^a\/b$/` showed as `/^a/b$/`, `\\server` as `\server` and
- * `C:\me\.cache` as `C:\me.cache` (desktop markdown.tsx keepLiteralBackslashes). The backslash is kept before `/`,
- * `"`, `'` and `\`, and before any punctuation inside a drive or network path; `\*` and `\_` still escape. Code
- * spans, math and indented lines are left as written; fences never reach here.
- */
-export function keepLiteralBackslashes(prose: string): string {
-  if (!prose.includes('\\')) return prose
-  let span = 0
-  let math = false
-  return prose
-    .split('\n')
-    .map((line) => {
-      if (math || /^\s*\$\$/.test(line)) {
-        if ((line.match(/\$\$/g)?.length ?? 0) % 2 === 1) math = !math
-        return line
-      }
-      if (!line.trim()) span = 0
-      if ((/^(?: {4}|\t)/.test(line) && !span) || MATH.test(line)) return line
-      let out = ''
-      for (let i = 0; i < line.length; i++) {
-        const char = line[i]
-        if (char === '`') {
-          let run = 1
-          while (line[i + run] === '`') run++
-          if (!span) span = run
-          else if (run === span) span = 0
-          out += line.slice(i, i + run)
-          i += run - 1
-          continue
-        }
-        if (char !== '\\' || span) {
-          out += char
-          continue
-        }
-        const next = line[i + 1]
-        if (next === undefined) {
-          out += char
-          continue
-        }
-        const literal = LITERAL_AFTER_BACKSLASH.has(next) || (ESCAPABLE.test(next) && IN_PATH.test(line.slice(0, i)))
-        if (!literal) out += char + next
-        else if (next === '\\') out += '\\\\\\\\'
-        else out += '\\\\' + next
-        i++
-      }
-      return out
-    })
-    .join('\n')
-}
-
-/** The desktop's list clean-ups: "1." lines split by blank lines stay one list; 3+ newlines collapse. */
-function prepare(source: string): string {
-  const parts = source.split(/(^(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?^(?:`{3,}|~{3,})[ \t]*$)/m)
-  return parts
-    .map((part, index) =>
-      index % 2 ? part : keepLiteralBackslashes(part.replace(/\n{3,}/g, '\n\n').replace(/^(\s*\d+\.\s[^\n]*)\n\n(?=\s*\d+\.\s)/gm, '$1\n')),
-    )
-    .join('')
-}
-
 /**
  * A reply's code block (agent-ui.css): no frame, a light tint, the language in small mono at the top left, Wrap and
  * Copy at the top right. Long lines wrap; Wrap switches a block to one line per line with a horizontal scroll.
  */
-export function CodeBlock({ code, language }: { code: string; language?: string }) {
+export function CodeBlock({ code, language, streaming = false }: { code: string; language?: string; streaming?: boolean }) {
   const [copied, setCopied] = useState(false)
   const [wrap, setWrap] = useState(true)
-  const html = useHighlight(code, language)
+  const html = useHighlight(code, language, streaming)
   return (
     <div className="m-code" data-wrap={wrap ? undefined : 'off'}>
       <div className="m-code__header">
@@ -139,38 +74,45 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
  */
 export const MarkdownImageRenderer = createContext<((image: { src: string; alt?: string }) => ReactNode) | undefined>(undefined)
 
+/**
+ * How a view opens a link that is not a web address (a Markdown file's `docs/setup.md` in the Files panel): an action,
+ * or undefined to leave the link as the transcript does.
+ */
+export const MarkdownLinkOpener = createContext<((href: string) => (() => void) | undefined) | undefined>(undefined)
+
 function ImageToken({ href, alt, title }: { href: string; alt: string; title?: string }) {
   const render = useContext(MarkdownImageRenderer)
-  if (render) return <>{render({ src: href, alt })}</>
+  // A renderer that answers nothing leaves the image to the transcript's own drawing.
+  const drawn = render?.({ src: href, alt })
+  if (drawn !== undefined) return <>{drawn}</>
+  // A picture file on the thread's computer, read from there (ReplyImages.tsx), or a `data:` picture.
+  if (isThreadPictureSource(href)) return <ReplyMarkdownImage src={href} alt={alt} title={title} />
   const src = safeHref(href)
   // Images open large on a tap, as the desktop's MessageImage.
   return src && !src.startsWith('mailto:') ? <MessageImage src={src} alt={alt} title={title} /> : <>{alt}</>
 }
 
-interface BareLinkToken { type: 'mousseBareLink'; raw: string; text: string }
+/** A link that is not a web address: opened by the view's `MarkdownLinkOpener` where it has one, else plain words. */
+function LocalLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+  const opener = useContext(MarkdownLinkOpener)
+  const open = opener?.(href)
+  if (!open) return <span>{children}</span>
+  return (
+    <a
+      className="m-md-link"
+      href={href}
+      title={title}
+      onClick={(event) => {
+        event.preventDefault()
+        open()
+      }}
+    >
+      {children}
+    </a>
+  )
+}
 
-/**
- * Bare `mousse://thread/…` and `mousse://bot/…` addresses, read while tokenizing so Markdown inside them
- * (`_draft_`) stays part of the address. Code spans, autolinks and `[words](…)` links are read before it.
- */
-const md = new Marked({
-  gfm: true,
-  breaks: false,
-  extensions: [{
-    name: 'mousseBareLink',
-    level: 'inline',
-    start(src: string) {
-      const at = bareLinkStart(src)
-      return at < 0 ? undefined : at
-    },
-    tokenizer(src: string, tokens: Token[]) {
-      const previous = tokens[tokens.length - 1]?.raw.slice(-1) ?? ''
-      if (previous && WORD_CHAR.test(previous)) return undefined
-      const length = bareLinkLength(src)
-      return length ? { type: 'mousseBareLink', raw: src.slice(0, length), text: src.slice(0, length) } : undefined
-    },
-  }],
-})
+interface BareLinkToken { type: 'mousseBareLink'; raw: string; text: string }
 
 /** The visible text of inline tokens: entities decoded, Markdown syntax dropped. */
 function plainText(tokens: Token[] | undefined): string {
@@ -226,7 +168,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
         return <MousseLinkChip key={key} link={mousse} label={linkLabel(plainText(link.tokens), mousse)} fallback={<span>{inline(link.tokens, key, true)}</span>} />
       }
       const href = safeHref(link.href)
-      if (!href) return <span key={key}>{inline(link.tokens, key, true)}</span>
+      if (!href) return <LocalLink key={key} href={link.href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</LocalLink>
       return (
         <a
           key={key}
@@ -255,7 +197,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
   }
 }
 
-function block(token: Token, key: string): ReactNode {
+function block(token: Token, key: string, live = false): ReactNode {
   switch (token.type) {
     case 'space':
       return null
@@ -273,7 +215,7 @@ function block(token: Token, key: string): ReactNode {
     }
     case 'code': {
       const code = token as Tokens.Code
-      return <CodeBlock key={key} code={code.text} language={code.lang || undefined} />
+      return <CodeBlock key={key} code={code.text} language={code.lang || undefined} streaming={live} />
     }
     case 'blockquote':
       return <blockquote key={key} className="m-md-quote">{blocks((token as Tokens.Blockquote).tokens, key)}</blockquote>
@@ -327,8 +269,15 @@ function listChild(token: Token, key: string): ReactNode {
   return block(token, key)
 }
 
-function blocks(tokens: Token[], key = 'b'): ReactNode[] {
-  return tokens.map((token, index) => block(token, `${key}.${index}`))
+/** `live`: the text is still being written, so its last block is too (its code is not highlighted yet). */
+function blocks(tokens: Token[], key = 'b', live = false): ReactNode[] {
+  return tokens.map((token, index) => block(token, `${key}.${index}`, live && index === lastContent(tokens)))
+}
+
+function lastContent(tokens: Token[]): number {
+  let index = tokens.length - 1
+  while (index > 0 && tokens[index].type === 'space') index--
+  return index
 }
 
 export interface MarkdownProps {
@@ -353,7 +302,7 @@ export const markdownTokens = new BoundedCache<string, Token[]>(300, 2_000_000, 
 export function parseMarkdown(text: string, keep = true): Token[] {
   const cached = markdownTokens.get(text)
   if (cached) return cached
-  const tokens = md.lexer(prepare(text))
+  const tokens = lexMarkdown(text)
   if (keep) markdownTokens.set(text, tokens)
   return tokens
 }
@@ -372,19 +321,53 @@ export function shortenedText(input: string, limit = LONG_TEXT): string | undefi
   // marked reads every line end as a newline; the same text is measured, so block lengths line up.
   const text = input.replace(/\r\n?/g, '\n')
   // The last block of the head may run on past it, so only the blocks before it are complete.
-  const tokens = md.lexer(text.slice(0, limit))
+  const tokens = lexRaw(text.slice(0, limit))
   const whole = tokens.slice(0, -1).reduce((length, token) => length + token.raw.length, 0)
   return whole > limit / 4 ? text.slice(0, whole).trimEnd() : undefined
+}
+
+/**
+ * Tokens for `source`. Cached texts and the first draw lex in place; after that, where a worker exists,
+ * a changed text (a streaming reply's next tokens) lexes in the worker while the last tokens stay drawn.
+ */
+function useTokens(source: string, keep: boolean): Token[] {
+  const [shown, setShown] = useState<{ source: string; tokens: Token[] } | undefined>(undefined)
+  const cached = markdownTokens.get(source)
+  const needsWork = !cached && shown !== undefined && shown.source !== source && typeof Worker !== 'undefined'
+  // Lex in place when the worker cannot help: a cached text, the first draw, or no workers at all.
+  const direct = useMemo(() => (needsWork ? undefined : cached ?? parseMarkdown(source, keep)), [needsWork, cached, source, keep])
+  useEffect(() => {
+    if (direct) {
+      if (shown?.source !== source) setShown({ source, tokens: direct })
+      return
+    }
+    const request = lexInWorker(source)
+    let live = true
+    const done = (tokens: Token[] | undefined) => {
+      if (!live) return
+      const result = tokens ?? parseMarkdown(source, keep)
+      if (tokens && keep) markdownTokens.set(source, tokens)
+      setShown({ source, tokens: result })
+    }
+    if (request) void request.then(done, () => done(undefined))
+    else done(undefined)
+    return () => {
+      live = false
+    }
+    // shown is read only to skip a needless update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [direct, source, keep])
+  return direct ?? shown?.tokens ?? []
 }
 
 export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten }: MarkdownProps) {
   const [full, setFull] = useState(false)
   const short = useMemo(() => (!shorten || streaming || full ? undefined : shortenedText(text)), [shorten, streaming, full, text])
   const source = short ?? text
-  const tokens = useMemo(() => parseMarkdown(source, !streaming), [source, streaming])
+  const tokens = useTokens(source, !streaming)
   return (
     <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>
-      {blocks(tokens)}
+      {blocks(tokens, 'b', !!streaming)}
       {short !== undefined && (
         <button type="button" className="m-md-more" onClick={() => setFull(true)}>
           Show full message ({Math.ceil((text.length - short.length) / 1000)}k more characters)

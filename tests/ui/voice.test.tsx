@@ -120,7 +120,8 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    const footer = () => box.closest('form')!.querySelector('.m-composer__tools')!
+    // The thread composer's one row: emoji, attach and the microphone in the field, then send.
+    const footer = () => box.closest('form')!
     // Empty, as on the desktop: the microphone, then voice chat in send's place until there are words.
     await screen.findByRole('button', { name: 'Voice input' })
     expect(screen.getByRole('button', { name: 'Voice chat' })).toBeEnabled()
@@ -196,7 +197,10 @@ class FakeRecognition {
   onresult: ((event: unknown) => void) | null = null
   onerror: ((event: { error: string }) => void) | null = null
   onend: (() => void) | null = null
+  onaudiostart: (() => void) | null = null
   constructor() { FakeRecognition.instances.push(this) }
+  /** The microphone opened, after any permission prompt. */
+  audioStart() { this.onaudiostart?.() }
   start() {
     const error = FakeRecognition.failWith
     if (error) queueMicrotask(() => { this.onerror?.({ error }); this.onend?.() })
@@ -233,6 +237,31 @@ describe('dictation with the phone recognizer', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('hello from the phone'))
     expect(getUserMedia).not.toHaveBeenCalled()
     expect(session.speech.selections.dictation).toBeNull()
+  })
+
+  it('starts the timer only once the microphone opens, not while the permission prompt is up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      // The prompt is up for a few seconds: no recording state and no time counted.
+      act(() => { vi.advanceTimersByTime(4000) })
+      expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
+      act(() => recognition.audioStart())
+      expect(await screen.findByRole('status', { name: 'Recording 0:00' })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows no timer when the microphone is denied at the prompt', async () => {
+    await open()
+    FakeRecognition.failWith = 'not-allowed'
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Speech recognition was denied/)
+    expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
   })
 
   it('throws the words away when the app is hidden mid-dictation', async () => {
@@ -293,8 +322,12 @@ describe('read aloud on the phone', () => {
     fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
 
     const sheet = await screen.findByRole('dialog', { name: 'Choose a read aloud voice' })
+    // The confirm button sits in the sheet's footer, always in view, not below the list.
+    expect(within(sheet).getByRole('button', { name: 'Use model and read' }).closest('.m-sheet__footer')).not.toBeNull()
+    // A tap on a voice chooses it and reads at once: no second step.
     fireEvent.click(await within(sheet).findByRole('radio', { name: /GPT-4o mini TTS/ }))
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and read' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose a read aloud voice' })).not.toBeInTheDocument())
+    expect(session.speech.selections.readAloud).toMatchObject({ modelId: 'gpt-4o-mini-tts' })
 
     const stop = await within(replies[0]).findByRole('button', { name: 'Stop reading' })
     // The button turns to stop while the voice loads, before the computer has the text.
@@ -302,6 +335,11 @@ describe('read aloud on the phone', () => {
     await waitFor(() => expect(play).toHaveBeenCalled())
     fireEvent.click(stop)
     expect(await within(replies[0]).findByRole('button', { name: 'Read aloud' })).toBeInTheDocument()
+
+    // The choice is saved: the next Read aloud reads without the chooser.
+    fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
+    expect(await within(replies[0]).findByRole('button', { name: 'Stop reading' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Choose a read aloud voice' })).not.toBeInTheDocument()
   })
 
   it('shows a bar for the message being read with pause, resume and stop, and pauses when the app is hidden', async () => {
@@ -366,6 +404,12 @@ describe('voice chat on the phone', () => {
     expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
     expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled()
+    // The composer's one row: the bar's controls sit in the raised field, Send now is the circle beside it.
+    const bar = screen.getByRole('button', { name: 'End voice chat' }).closest('.m-composer--inline')!
+    const field = bar.querySelector('.m-composer__field') as HTMLElement
+    for (const name of ['Mute', 'End voice chat']) expect(within(field).getByRole('button', { name })).toHaveClass('m-composer__icon')
+    expect(screen.getByRole('button', { name: 'Send now' }).parentElement).toBe(bar)
+    expect(screen.getByRole('button', { name: 'Send now' })).toHaveClass('m-composer__action')
     // Interrupt by voice is a setting (Settings › Voice), not a control on the bar.
     expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
+import { SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
 import { installMatchMedia, renderApp } from './helpers'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
@@ -58,6 +59,15 @@ function card(title: string): HTMLElement {
   return found
 }
 
+/** Holds a card like a finger, which starts selection with it picked; the lift's click is dropped on the row. */
+async function holdCard(title: string) {
+  const row = card(title)
+  fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 100 })
+  await act(() => new Promise((resolve) => setTimeout(resolve, SELECT_PRESS_MS + 60)))
+  fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
+  fireEvent.click(row)
+}
+
 describe('triage filters', () => {
   it('shows unread, needs-input and working threads, with their counts', async () => {
     renderApp({ signedIn: true })
@@ -67,13 +77,54 @@ describe('triage filters', () => {
 
     fireEvent.click(within(filters).getByRole('button', { name: 'Unread, 1 thread' }))
     expect(titles()).toEqual(['Relay reconnect backoff'])
-    fireEvent.click(within(filters).getByRole('button', { name: 'Needs input, 1 thread' }))
+    fireEvent.click(within(filters).getByRole('button', { name: 'Needs you, 1 thread' }))
     expect(titles()).toEqual(['Fetch extra Kokoro voices on first use'])
     fireEvent.click(within(filters).getByRole('button', { name: /^Working, / }))
     expect(titles()).toContain('Phone app redesign')
     expect(titles()).not.toContain('Landing page copy')
     // Archived threads belong to All only.
     expect(screen.queryByRole('button', { name: /Archived/ })).toBeNull()
+  })
+
+  it('offers All, Idle, Unread, Needs you, Working and Waiting, in that order', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const filters = screen.getByRole('group', { name: 'Show threads' })
+    expect(within(filters).getAllByRole('button').map((chip) => chip.firstChild?.textContent)).toEqual(['All', 'Idle', 'Unread', 'Needs you', 'Working', 'Waiting'])
+  })
+
+  it('Idle keeps what is neither at work nor waiting on the person, finished ones included', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Show threads' })).getByRole('button', { name: /^Idle, / }))
+    expect(titles()).toContain('Landing page copy')
+    expect(titles()).toContain('Relay reconnect backoff')
+    expect(titles()).not.toContain('Phone app redesign')
+    expect(titles()).not.toContain('Fetch extra Kokoro voices on first use')
+    // Archived threads belong to All only.
+    expect(screen.queryByRole('button', { name: /Archived/ })).toBeNull()
+  })
+
+  it('Waiting keeps a thread blocked on something that is not the person, and it folds into Working too', async () => {
+    const at = Date.now() - 60_000
+    // A computer that reports Waiting (its lists as this phone saved them while it is offline).
+    localStorage.setItem('mousse.lists.v1:acct-demo@mousse.dev:node-laptop', JSON.stringify({
+      projects: [], chats: [], bots: [], receivedAt: at,
+      threads: [{ id: 't-watch', title: 'Watch the deploy', createdAt: at, updatedAt: at, order: 0, pinned: false, settled: false, started: true }],
+      status: { 't-watch': { state: 'waiting' } },
+    }))
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const filters = screen.getByRole('group', { name: 'Show threads' })
+    // At work with Phone app redesign, under Group by status.
+    expect(screen.getByRole('button', { name: 'Working · 2' })).toBeInTheDocument()
+    fireEvent.click(within(filters).getByRole('button', { name: 'Waiting, 1 thread' }))
+    expect(titles()).toEqual(['Watch the deploy'])
+    expect(within(card('Watch the deploy')).getByLabelText('Waiting')).toBeInTheDocument()
+    fireEvent.click(within(filters).getByRole('button', { name: 'Working, 1 thread' }))
+    expect(titles()).toEqual(['Phone app redesign'])
+    fireEvent.click(within(filters).getByRole('button', { name: /^Idle, / }))
+    expect(titles()).not.toContain('Watch the deploy')
   })
 
   it('marks a finished thread seen when it opens', async () => {
@@ -96,15 +147,73 @@ describe('triage filters', () => {
   })
 })
 
+describe('group by status', () => {
+  const section = () => screen.queryByRole('region', { name: /^Working · / })
+
+  it('is on by default: threads at work fold into a closed Working section under the others, above Archived', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const toggle = screen.getByRole('button', { name: 'Working · 1' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Phone app redesign')).toBeNull()
+    // Under the list and above Archived.
+    const archived = screen.getByRole('button', { name: /Archived/ })
+    expect(card('Landing page copy').compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(toggle.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Opened, it stays open next time.
+    fireEvent.click(toggle)
+    expect(within(section()!).getByText('Phone app redesign')).toBeInTheDocument()
+    expect(localStorage.getItem('mousse.sidebar.workingOpen')).toBe('1')
+  })
+
+  it('remembers the Working section open', async () => {
+    localStorage.setItem('mousse.sidebar.workingOpen', '1')
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    expect(screen.getByRole('button', { name: 'Working · 1' })).toHaveAttribute('aria-expanded', 'true')
+    expect(within(section()!).getByText('Phone app redesign')).toBeInTheDocument()
+  })
+
+  it('shows the working threads plainly under the Working chip, and opens the section while searching', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Show threads' })).getByRole('button', { name: 'Working, 1 thread' }))
+    expect(titles()).toEqual(['Phone app redesign'])
+    expect(section()).toBeNull()
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Show threads' })).getByRole('button', { name: 'All threads' }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'redesign' } })
+    expect(within(section()!).getByText('Phone app redesign')).toBeInTheDocument()
+  })
+
+  it('turns off from the filter sheet, and stays off', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Filter threads' }))
+    const item = within(await screen.findByRole('dialog', { name: 'Filter threads' })).getByRole('menuitemcheckbox', { name: /Group by status/ })
+    expect(item).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(item)
+    expect(section()).toBeNull()
+    expect(titles()).toContain('Phone app redesign')
+    expect(localStorage.getItem('mousse.sidebar.groupByStatus')).toBe('0')
+  })
+
+  it('stays off once turned off', async () => {
+    localStorage.setItem('mousse.sidebar.groupByStatus', '0')
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    expect(titles()).toContain('Phone app redesign')
+    expect(section()).toBeNull()
+  })
+})
+
 describe('selecting threads', () => {
   it('pins several threads at once and leaves selection mode', async () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    const bar = screen.getByRole('toolbar', { name: '0 threads selected' })
-    expect(within(bar).getByRole('button', { name: 'Pin 0 threads' })).toBeDisabled()
-    fireEvent.click(card('Landing page copy'))
+    await holdCard('Landing page copy')
     fireEvent.click(card('Fetch extra Kokoro voices on first use'))
     expect(card('Landing page copy')).toHaveAttribute('aria-pressed', 'true')
     // A tap in selection mode picks the thread; it does not open it.
@@ -120,8 +229,8 @@ describe('selecting threads', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Landing page copy'))
+    await holdCard('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
     fireEvent.click(card('Phone app redesign'))
     fireEvent.click(screen.getByRole('button', { name: 'Archive 2 threads' }))
     const dialog = await screen.findByRole('dialog', { name: 'This thread is still working' })
@@ -137,7 +246,7 @@ describe('selecting threads', () => {
     const connection = renderGranted()
     await screen.findByText('Relay reconnect backoff')
     const session = await studio(connection)
-    fireEvent.contextMenu(card('Relay reconnect backoff'))
+    fireEvent.keyDown(card('Relay reconnect backoff'), { key: 'F10', shiftKey: true })
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('menuitem', { name: /Select/ }))
     expect(card('Relay reconnect backoff')).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(await screen.findByRole('button', { name: 'Mark 1 thread read' }))
@@ -174,6 +283,7 @@ describe('swipe to archive', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 450)))
     expect(session.threadMenu.calls).toEqual([])
 
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
     fireEvent.click(screen.getByRole('button', { name: 'Archive Phone app redesign' }))
     expect(await screen.findByRole('dialog', { name: 'This thread is still working' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Archive and stop' }))
@@ -190,17 +300,17 @@ describe('new thread, project first', () => {
       threads: [], chats: [], bots: [], status: {}, receivedAt: at,
     }))
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Project: mousse' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Project, mousse' }))
     const projects = await screen.findByRole('dialog', { name: 'Project' })
     // "mousse" on Studio Mac and "Mousse" on the laptop are one choice.
     expect(within(projects).getByText('Studio Mac, Travel laptop (offline)')).toBeInTheDocument()
     fireEvent.click(within(projects).getByText('notes'))
-    expect(await screen.findByRole('button', { name: 'Computer: Travel laptop' })).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Project: notes' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Computer, Travel laptop' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Project, notes' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Computer: Travel laptop' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Computer, Travel laptop' }))
     const computers = await screen.findByRole('dialog', { name: 'Run on' })
     expect(within(computers).getByText('Online · No notes here')).toBeInTheDocument()
     expect(within(computers).getByText('Offline · Has notes')).toBeInTheDocument()
@@ -247,8 +357,7 @@ describe('archive safeguards and results', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Landing page copy'))
+    await holdCard('Landing page copy')
     fireEvent.click(card('Scratch notes'))
     session.threadMenu.failNext = 'Disk full'
     fireEvent.click(screen.getByRole('button', { name: 'Archive 2 threads' }))
@@ -272,8 +381,7 @@ describe('archive safeguards and results', () => {
     const connection = renderGranted()
     await screen.findByText('Relay reconnect backoff')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Relay reconnect backoff'))
+    await holdCard('Relay reconnect backoff')
     fireEvent.click(await screen.findByRole('button', { name: 'Mark 1 thread read' }))
     // Within a moment, well before the computer answers (the demo computer takes its time).
     await waitFor(() => expect(screen.getByRole('button', { name: /^Unread, / })).toHaveAccessibleName('Unread, 0 threads'), { timeout: 100, interval: 5 })
@@ -285,8 +393,7 @@ describe('archive safeguards and results', () => {
     connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
     await screen.findByText('Relay reconnect backoff')
     await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Relay reconnect backoff'))
+    await holdCard('Relay reconnect backoff')
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     expect(screen.queryByRole('button', { name: /^Mark / })).toBeNull()
   })
@@ -311,27 +418,27 @@ describe('new thread, offline computer', () => {
   it('can pick a project from another computer while the remembered one is offline with nothing saved', async () => {
     localStorage.setItem('mousse.newThread.computer', 'node-laptop')
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
-    expect(await screen.findByRole('button', { name: 'Computer: Travel laptop' })).toBeInTheDocument()
-    const project = await screen.findByRole('button', { name: /^Project: / })
+    expect(await screen.findByRole('button', { name: 'Computer, Travel laptop' })).toBeInTheDocument()
+    const project = await screen.findByRole('button', { name: /^Project, / })
     await waitFor(() => expect(project).not.toBeDisabled())
     fireEvent.click(project)
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project' })).getByText('website'))
-    expect(await screen.findByRole('button', { name: 'Computer: Studio Mac' })).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Project: website' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Computer, Studio Mac' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Project, website' })).toBeInTheDocument()
   })
 })
 
 describe('gestures and the new thread composer', () => {
-  it('does not archive when the finger that opened the options moves on', async () => {
+  it('does not archive when the finger that started selection moves on', async () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
     const row = card('Landing page copy')
     fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 100 })
     await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('toolbar', { name: '1 thread selected' })).toBeInTheDocument()
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 100 })
     fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
     // Past the hold's guard on the lift's click, which would take the next test's first tap.
@@ -341,14 +448,14 @@ describe('gestures and the new thread composer', () => {
 
   it('keeps the composer, and what it holds, when another project on the same computer is picked', async () => {
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
-    const project = await screen.findByRole('button', { name: /^Project: / }, { timeout: 5_000 })
+    const project = await screen.findByRole('button', { name: /^Project, / }, { timeout: 5_000 })
     await waitFor(() => expect(project).not.toBeDisabled(), { timeout: 5_000 })
     const field = screen.getByLabelText('Message')
     fireEvent.click(project)
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project' })).getByText('website'))
-    expect(await screen.findByRole('button', { name: 'Project: website' }, { timeout: 5_000 })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Project, website' }, { timeout: 5_000 })).toBeInTheDocument()
     expect(screen.getByLabelText('Message')).toBe(field)
   }, 20_000)
 })

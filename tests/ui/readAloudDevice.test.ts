@@ -144,7 +144,8 @@ describe('read aloud during voice chat', () => {
 
 /** A MousseSpeech plugin whose callbacks the test fires in the order the OS sends them. */
 function fakePlugin() {
-  let partial: ((data: { text: string }) => void) | null = null
+  let partial: ((data: { text?: string }) => void) | null = null
+  let ready: ((data: { text?: string }) => void) | null = null
   let settle!: { resolve(value: { text: string; cancelled?: boolean }): void; reject(error: unknown): void }
   const plugin = {
     available: vi.fn(),
@@ -152,12 +153,13 @@ function fakePlugin() {
     // Like a bridge whose stop() never answers.
     stop: vi.fn(() => new Promise<void>(() => undefined)),
     cancel: vi.fn(() => Promise.resolve()),
-    addListener: vi.fn(async (_event: 'partial', listener: (data: { text: string }) => void) => {
-      partial = listener
-      return { remove: vi.fn(async () => { partial = null }) }
+    addListener: vi.fn(async (event: 'partial' | 'listening', listener: (data: { text?: string }) => void) => {
+      if (event === 'listening') ready = listener
+      else partial = listener
+      return { remove: vi.fn(async () => { if (event === 'listening') ready = null; else partial = null }) }
     }),
   }
-  return { plugin, partial: (text: string) => partial?.({ text }), get settle() { return settle } }
+  return { plugin, partial: (text: string) => partial?.({ text }), listening: () => ready?.({}), get settle() { return settle } }
 }
 
 describe('dictation through the phone recognizer plugin', () => {
@@ -200,6 +202,27 @@ describe('dictation through the phone recognizer plugin', () => {
     fake.settle.resolve({ text: 'secret words' })
     await expect(session.done).resolves.toBe('')
     expect(fake.plugin.cancel).toHaveBeenCalled()
+  })
+
+  it('says it is listening only once the microphone opens, never while the permission prompt is up or after a denial', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    let open = false
+    void session.listening!.then(() => { open = true })
+    await Promise.resolve()
+    expect(open).toBe(false)
+    fake.listening()
+    await session.listening
+    expect(open).toBe(true)
+
+    const denied = fakePlugin()
+    const refused = await startNative(denied.plugin, { onDevice: true })
+    let opened = false
+    void refused.listening!.then(() => { opened = true })
+    denied.settle.reject(Object.assign(new Error('denied'), { code: 'denied' }))
+    await expect(refused.done).rejects.toMatchObject({ code: 'denied' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(opened).toBe(false)
   })
 
   it('cancels while the permission prompt is still open', async () => {

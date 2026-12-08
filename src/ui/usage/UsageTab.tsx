@@ -1,10 +1,13 @@
-// The home screen's Usage tab: how much each provider has left, across the user's computers, from the bots each one
+// The home screen's Usage tab, as the native app draws it (mousse-mobile UsageTab.kt / UsageView.swift): one card per
+// provider, tightest first, with its limits as thin meters and a quiet line per computer, from the bots each computer
 // shares with this phone. Read when the tab opens, when a computer connects or its bots change, and on Refresh; a
 // computer that is offline keeps its last readings, shown with their age, until it can be read again.
 import { useEffect, useRef, useState } from 'react'
-import { Spinner } from '../components/primitives'
-import { UsageLimits } from './UsageBars'
-import { ageText, limitSpeech, UsageStore, type UsageComputer, type UsageView } from './usage'
+import type { BotUsageLimit } from '../../connection/bots'
+import { EmptyState } from '../components/EmptyState'
+import { Monitor, WifiOff } from '../components/icons'
+import { ProviderIcon } from '../components/providerIcons'
+import { agoWords, limitSpeech, shareTone, stateWords, untilWords, UsageStore, type UsageComputer, type UsageProvider, type UsageReading, type UsageView } from './usage'
 import './usage.css'
 
 /** The readings, kept while the app runs, so the tab shows them at once while it reads again. */
@@ -57,47 +60,118 @@ export function UsageTab({ account, computers, refresh, onRefresh }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, refresh, account])
 
-  const now = Date.now()
+  const now = useNow()
+  const several = computers.length > 1
   return (
     <section className="usage-tab" aria-labelledby="usage-tab-title" aria-busy={reading} tabIndex={0}>
-      <h2 id="usage-tab-title" className="usage-tab__title">Usage left</h2>
-      <p className="usage-tab__intro">How much each provider has left, as the bots your computers share with this phone see it.</p>
-      {reading && !view && <Spinner size={16} label="Reading usage" />}
-      {view?.providers.map((provider) => (
-        <article key={provider.provider} className="usage-card" aria-label={provider.name}>
-          <div className="usage-card__head">
-            <h3>{provider.name}</h3>
-            {provider.tightest && (
-              <span className="usage-card__tightest" aria-label={`Least left: ${limitSpeech(provider.tightest, now)}`}>
-                {Math.round(provider.tightest.left)}% left
-              </span>
-            )}
-          </div>
-          {provider.readings.map((reading) => (
-            <div key={reading.nodeId} className="usage-reading">
-              <span className="usage-reading__who">
-                {reading.computer} · via {reading.bot}
-                <span className="usage-reading__age" data-offline={reading.offline ? 'true' : undefined}>
-                  {reading.offline ? ` · offline, read ${ageText(reading.fetchedAt, now)}` : ` · read ${ageText(reading.fetchedAt, now)}`}
-                </span>
-              </span>
-              <UsageLimits usage={reading.usage} now={now} />
-            </div>
-          ))}
-        </article>
-      ))}
-      {view && !reading && !view.providers.length && !view.pending.length && (
-        <p className="usage-note">No usage yet. Share a bot with this phone on your computer to see its provider’s limits here.</p>
+      <h2 id="usage-tab-title" className="m-sr-only">Usage left</h2>
+      {!view && <UsageSkeleton />}
+      {view && !view.providers.length && !view.pending.length && (
+        <EmptyState title="No usage to show yet" body="Limits show here from the bots your computers share with this phone." />
       )}
+      {view?.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} now={now} several={several} />)}
+      {view && view.providers.length > 0 && <p className="usage-foot">From the bots each computer shares with this phone.</p>}
       {view && view.pending.length > 0 && (
-        <p className="usage-note" role="status">
+        <p className="usage-foot" role="status">
           {`Still reading on ${view.pending.join(', ')}. `}
           {onRefresh && <button type="button" className="usage-link" onClick={onRefresh}>Check again</button>}
         </p>
       )}
-      {view && view.silent.length > 0 && (
-        <p className="usage-note">{`Nothing from ${view.silent.join(', ')}: no bots shared with this phone, or an older Mousse.`}</p>
-      )}
+      {view && view.silent.length > 0 && <p className="usage-foot">{`Nothing from ${view.silent.join(', ')}`}</p>}
     </section>
+  )
+}
+
+/** Now, ticking every half minute so ages and resets stay right while the tab is open. */
+function useNow(everyMs = 30_000): number {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), everyMs)
+    return () => clearInterval(timer)
+  }, [everyMs])
+  return now
+}
+
+/** One provider: its mark, name and least left, the newest reading's limits, and a quiet line per computer. */
+function ProviderCard({ provider, now, several }: { provider: UsageProvider; now: number; several: boolean }) {
+  const newest = provider.readings[0]
+  const usage = newest?.usage
+  return (
+    <article className="usage-card" aria-label={provider.name}>
+      <div className="usage-card__head">
+        <ProviderIcon providerId={provider.provider} size={20} />
+        <h3 className="usage-card__name">{provider.name}</h3>
+        {provider.tightest && (
+          <span className="usage-card__tightest" data-tone={shareTone(provider.tightest.left)} aria-label={`Least left: ${limitSpeech(provider.tightest, now)}`}>
+            {Math.round(provider.tightest.left)}% left
+          </span>
+        )}
+      </div>
+      {usage?.limits.map((limit) => <LimitRow key={limit.label} limit={limit} now={now} />)}
+      {usage?.budgetLeft !== undefined && <LimitRow limit={{ label: 'Budget', left: usage.budgetLeft }} now={now} />}
+      {usage && !usage.limits.length && usage.budgetLeft === undefined && <p className="usage-card__state">{stateWords(usage.state)}</p>}
+      <div className="usage-card__readings">
+        {provider.readings.map((reading, index) => (
+          <ReadingLine key={reading.nodeId} reading={reading} now={now} several={several} other={index > 0} />
+        ))}
+      </div>
+    </article>
+  )
+}
+
+function LimitRow({ limit, now }: { limit: BotUsageLimit; now: number }) {
+  const left = Math.round(limit.left)
+  return (
+    <div className="usage-limit" data-tone={shareTone(limit.left)}>
+      <div className="usage-limit__top">
+        <span className="usage-limit__label">{limit.label}</span>
+        <span className="usage-limit__left">{left}% left</span>
+        {limit.resetsAt !== undefined && <span className="usage-limit__reset">{` · resets ${untilWords(limit.resetsAt, now)}`}</span>}
+      </div>
+      <div
+        className="usage-limit__track"
+        role="meter"
+        aria-label={limit.label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={left}
+        aria-valuetext={limitSpeech(limit, now)}
+      >
+        <div className="usage-limit__fill" style={{ width: `${Math.min(100, Math.max(0, limit.left))}%` }} />
+      </div>
+    </div>
+  )
+}
+
+/** Where a reading came from and when; another computer's own least left when it is not the newest. */
+function ReadingLine({ reading, now, several, other }: { reading: UsageReading; now: number; several: boolean; other: boolean }) {
+  const words: string[] = []
+  if (several) words.push(reading.computer)
+  words.push(`via ${reading.bot}`)
+  words.push(`read ${agoWords(reading.usage.readAt ?? reading.fetchedAt, now)}`)
+  if (other) {
+    const least = reading.usage.limits.reduce<BotUsageLimit | undefined>((min, limit) => (!min || limit.left < min.left ? limit : min), undefined)
+    if (least) words.push(`${least.label} ${Math.round(least.left)}% left`)
+  }
+  return (
+    <p className="usage-reading" data-offline={reading.offline ? 'true' : undefined}>
+      <Monitor size={13} />
+      <span className="usage-reading__words">{words.join(' · ')}</span>
+      {reading.offline && <WifiOff size={14} className="usage-reading__offline" aria-label="Offline" />}
+    </p>
+  )
+}
+
+/** Placeholder rows while the first reading comes in; still when motion is reduced. */
+function UsageSkeleton() {
+  return (
+    <div className="usage-skeleton" role="status" aria-label="Reading usage">
+      {[0, 1, 2].map((index) => (
+        <div key={index} className="usage-skeleton__row">
+          <span className="usage-skeleton__bar" style={{ width: index % 2 === 0 ? '38%' : '30%' }} />
+          <span className="usage-skeleton__bar usage-skeleton__bar--wide" style={{ width: index % 3 === 0 ? '82%' : '66%' }} />
+        </div>
+      ))}
+    </div>
   )
 }

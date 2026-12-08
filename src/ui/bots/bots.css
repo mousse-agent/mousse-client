@@ -52,7 +52,7 @@
 .bot-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .bot-row-head .m-chat-row__name { flex: 1; min-width: 0; }
 .bot-row-time { flex: none; font-size: 11.5px; color: var(--ui-faint); font-variant-numeric: tabular-nums; }
-.bot-row-state[data-tone='working'] { color: var(--accent); }
+.bot-row-state[data-tone='working'] { color: var(--accent-text); }
 .bot-row-state[data-tone='needs'] { color: var(--status-waiting, #e5a94c); }
 .bot-row-state[data-tone='idle'] { color: var(--ui-faint); }
 .bot-row-computer { color: var(--ui-faint); }
@@ -111,33 +111,64 @@
 
 /* ---------- A bot's chat ---------- */
 .bot-chat { --bot-text: var(--chat-font-size); --bot-meta: 12.5px; }
-.bot-transcript { max-width: 760px; margin: 0 auto; padding: 8px 14px 20px; display: flex; flex-direction: column; }
+.bot-transcript { max-width: 760px; margin: 0 auto; padding: 8px 14px var(--edge-fade-reach); display: flex; flex-direction: column; }
 
-/* Find in chat bar. */
+/* Find in chat bar: one raised row floating over the top of the transcript, just below the bot's header (an error
+   notice above the chat already clears it), so opening or closing it never moves the messages. The transcript keeps
+   its first message and a match it scrolls to clear of it (--bot-find-h, see the .bot-screen rules below). */
+.bot-chat { position: relative; --bot-find-h: 52px; }
 .bot-find-bar {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 10px;
+  right: 10px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--ui-line);
-  background: color-mix(in srgb, var(--app-window-bg) 92%, var(--ui-raised));
-}
-.bot-find-bar__icon { flex: none; color: var(--ui-faint); }
-.bot-find-bar input {
-  flex: 1;
-  min-width: 0;
-  min-height: 36px;
-  padding: 4px 6px;
-  border: 0;
-  background: transparent;
+  gap: 2px;
+  height: 44px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: var(--ui-raised);
+  box-shadow: var(--ui-raised-shadow);
   color: var(--text-primary);
-  font-size: 15px;
-  outline: none;
 }
-.bot-find-bar__count { flex: none; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; padding: 0 4px; }
-.bot-find-bar button { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--text-secondary); }
+.bot-find-bar__icon { flex: none; color: var(--text-secondary); }
+.bot-find-bar input,
+.bot-find-bar input:focus,
+.bot-find-bar input:focus-visible {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0 4px 0 6px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  /* 16px keeps iOS from zooming the page when the field takes focus. */
+  font-size: 16px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.bot-find-bar input::placeholder { color: var(--text-secondary); opacity: .7; }
+.bot-find-bar input::-webkit-search-cancel-button { display: none; }
+.bot-find-bar__count { flex: none; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bot-find-bar__count[data-empty] { display: none; }
+.bot-find-bar__count[data-none] { color: var(--text-secondary); opacity: .8; }
+.bot-find-bar__steps { flex: none; display: flex; align-items: center; }
+.bot-find-bar button { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 10px; color: var(--text-secondary); }
 .bot-find-bar button:disabled { opacity: 0.35; }
 .bot-find-bar button:active:not(:disabled) { background: var(--ui-pressed); color: var(--text-primary); }
+.bot-find-bar__close { margin-left: 2px; }
+/* Each match is painted in the text (useBotChatFind.ts), the current one stronger. */
+::highlight(mousse-bot-find) { background-color: rgba(var(--accent-rgb), 0.26); color: inherit; }
+::highlight(mousse-bot-find-current) { background-color: rgba(var(--accent-rgb), 0.62); color: inherit; }
 
 /* Messages in groups. */
 .bot-msg { display: flex; gap: 10px; min-width: 0; color: var(--text-primary); margin-top: 0; }
@@ -173,10 +204,18 @@
   box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.55);
   background: rgba(var(--accent-rgb), 0.08);
 }
+/* Where matches are painted in the text, the message holding the current one is only outlined. */
+@supports selector(::highlight(a)) {
+  .bot-msg.is-found { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); background: none; }
+  /* Your own message is outlined round its bubble, not the whole row with its tools. */
+  .bot-msg.bot-you.is-found { box-shadow: none; }
+  .bot-you.is-found .bot-you-bubble { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); }
+}
 
 .bot-group-time { margin-top: 5px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .bot-group-time[data-author='owner'] { text-align: right; padding-right: 6px; }
-.bot-group-time[data-author='bot'] { padding-left: 42px; }
+/* Under another bot's message the time lines up with its words, past its face; the chat's own bot has no face. */
+.bot-group-time[data-from-bot] { padding-left: 42px; }
 .bot-day { display: flex; justify-content: center; margin-top: 22px; }
 .bot-day > span { padding: 2px 10px; border-radius: 999px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
 .bot-message-label { padding: 1px 7px; border-radius: 6px; font-size: var(--bot-meta); line-height: 18px; font-weight: 500; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 10%, transparent); }
@@ -237,12 +276,11 @@
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 13px;
-  background: var(--ui-raised);
-  border: 1px solid var(--ui-line);
+  background: var(--ui-fill);
 }
 .bot-you-bubble .bot-reaction { position: absolute; right: 6px; bottom: -14px; margin: 0; }
 button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
-.bot-reaction.is-mine { border-color: rgba(var(--accent-rgb), .45); background: rgba(var(--accent-rgb), .12); }
+.bot-reaction.is-mine { background: var(--accent-tint); color: var(--accent-text); }
 .bot-reaction.is-pending { opacity: .6; }
 .bot-react-picker {
   display: flex;
@@ -320,7 +358,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 
 /* First load state. */
 .bot-load-state { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40vh; font-size: 13px; color: var(--text-secondary); }
-.bot-load-state > svg { color: var(--accent); }
+.bot-load-state > svg { color: var(--accent-text); }
 .bot-load-state.is-failed button { min-height: 36px; padding: 6px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-loading-older { margin: 4px 0 0; text-align: center; font-size: var(--bot-meta); color: var(--text-secondary); }
 
@@ -387,8 +425,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   border-radius: 7px;
   font-size: 12px;
   font-weight: 550;
-  color: var(--accent);
-  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent-text);
+  background: var(--accent-tint);
 }
 .bot-memory-tag {
   display: inline-flex;
@@ -413,15 +451,15 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   font-size: 13.5px;
   color: var(--text-primary);
 }
-.bot-bubble-ask svg { flex: none; margin-top: 2px; color: var(--accent); }
+.bot-bubble-ask svg { flex: none; margin-top: 2px; color: var(--accent-text); }
 .bot-ask-replies { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .bot-ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .bot-ask-buttons > button {
   min-height: 38px;
   padding: 7px 14px;
   border-radius: 12px;
-  border: 1px solid var(--ui-line-strong) !important;
-  background: var(--ui-raised) !important;
+  border: 0 !important;
+  background: var(--ui-fill) !important;
   color: var(--text-primary);
   font-size: 13.5px;
   font-weight: 550;
@@ -432,9 +470,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   gap: 2px;
 }
 .bot-ask-buttons > button.is-primary {
-  border-color: transparent !important;
-  color: var(--ui-on-accent, #fff);
-  background: var(--gradient-accent, var(--accent)) !important;
+  color: var(--accent-ink);
+  background: var(--accent-fill-light), var(--accent) !important;
 }
 .bot-ask-buttons > button:disabled { opacity: 0.5; }
 .bot-ask-buttons > button:active:not(:disabled) { filter: brightness(1.08); }
@@ -510,13 +547,13 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-facts-row { display: flex; gap: 10px; font-size: 13.5px; line-height: 1.4; }
 .bot-facts-row dt { flex: none; width: 34%; max-width: 120px; color: var(--text-secondary); font-weight: 500; overflow-wrap: anywhere; }
 .bot-facts-row dd { flex: 1; min-width: 0; margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
-.bot-facts-row dd a { color: var(--accent); text-decoration: underline; }
+.bot-facts-row dd a { color: var(--accent-text); text-decoration: underline; }
 .bot-card-code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-checklist ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .bot-checklist li { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; line-height: 1.4; }
 .bot-checklist li svg { flex: none; margin-top: 2px; color: var(--text-secondary); }
 .bot-checklist li.is-done svg { color: var(--success, #4fc283); }
-.bot-checklist li.is-doing svg { color: var(--accent); }
+.bot-checklist li.is-doing svg { color: var(--accent-text); }
 .bot-checklist li.is-skipped { opacity: 0.65; text-decoration: line-through; }
 .bot-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 0 6px; font-size: 13.5px; }
 .bot-progress-label { font-weight: 550; }
@@ -543,7 +580,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   height: 30px;
   border-radius: 9px;
   background: rgba(var(--accent-rgb), 0.14);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .bot-started-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bot-started-card__head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -573,19 +610,19 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* Composer pins, jump pill, error notice. */
 .bot-chat__composer { position: relative; }
 .bot-pins { display: flex; flex-direction: column; gap: 6px; }
-.bot-pinned { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 12px 6px 11px; border-radius: 12px; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-primary); background: rgba(var(--accent-rgb), .12); }
-.bot-pinned > svg { flex: none; color: var(--accent); }
+.bot-pinned { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 6px 12px 6px 11px; border-radius: 12px; font-size: 13px; line-height: 18px; text-align: left; color: var(--text-primary); background: var(--accent-tint); }
+.bot-pinned > svg { flex: none; color: var(--accent-text); }
 .bot-pinned > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-pinned:not(:disabled):active { background: rgba(var(--accent-rgb), .2); }
+.bot-pinned:not(:disabled):active { background: var(--accent-tint-strong); }
 .bot-pinned[data-kind='error'] { color: var(--error, #e79090); background: color-mix(in srgb, var(--error, #e79090) 12%, transparent); }
 .bot-pinned[data-kind='error'] > svg { color: inherit; }
 .bot-jump { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .bot-chat .bot-jump { color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); }
-.bot-jump > svg { color: var(--accent); }
+.bot-jump > svg { color: var(--accent-text); }
 /* The checklist pill (BotTasksSheet.tsx) floats at the composer's top-right edge, beside the centered
    jump pill, so the header stays symmetrical; it wears the header's glass (see the BotHeader section). */
 .bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 8px); right: 12px; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
-.bot-tasks-pill > svg { color: var(--accent); }
+.bot-tasks-pill > svg { color: var(--accent-text); }
 .bot-tasks-pill:active { background-color: var(--ui-pressed); }
 /* At the end of the chat the last message stays clear of the pill (36px tall, 8px above the composer);
    BotChat.tsx keeps a chat that was at its end pinned there when the pill appears. */
@@ -601,11 +638,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-notice > span { flex: 1; min-width: 0; }
 .bot-notice > button { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: inherit; }
 
-/* Pill composer. */
-.bot-chat .m-composer { padding: 5px 5px 5px 18px; border-radius: 24px; background-size: 40% 1px, 100% 100%; }
-.bot-chat .m-composer__row { align-items: flex-end; }
-.bot-chat .m-composer__input { min-height: 34px; padding: 6px 0; font-size: var(--bot-text); line-height: 22px; }
-.bot-chat .m-composer__action { border-radius: 50%; width: 38px; height: 38px; }
+/* The composer is the thread's one row (app.css, m-composer--inline), as the phone app's bot chat; only the text size is the chat's. */
+.bot-chat .m-composer__input { font-size: var(--bot-text); }
 
 /* Error line (#1630). */
 .bot-error { display: flex; align-items: center; gap: 10px; margin-top: 10px; max-width: 520px; padding: 10px 12px 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--error, #e79090) 12%, transparent); color: var(--error, #e79090); font-size: 13px; line-height: 1.4; }
@@ -614,7 +648,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-error span { flex: 1; }
 .bot-error button { flex: none; min-height: 34px; color: var(--text-primary); font-weight: 500; font-size: 13px; padding: 6px 12px; border-radius: 8px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
 .bot-paused-line { margin: 12px 0 0; font-size: 13px; color: var(--text-secondary); }
-.bot-paused-line button { color: var(--accent); font-weight: 500; padding: 6px 2px; }
+.bot-paused-line button { color: var(--accent-text); font-weight: 500; padding: 6px 2px; }
 
 .bot-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 40px 16px 8px; }
 .bot-empty h2 { margin: 8px 0 0; font-size: 18px; font-weight: 600; }
@@ -624,7 +658,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-work { list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
 .bot-work-line { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 8px; font-size: 13px; color: var(--text-secondary); }
 .bot-work-line svg { flex: none; }
-.bot-work-line.is-running > svg { color: var(--accent); }
+.bot-work-line.is-running > svg { color: var(--accent-text); }
 .bot-work-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--text-secondary) 45%, transparent); margin: 0 3px; }
 .bot-work-title { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .bot-work-doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -635,7 +669,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-about { display: flex; flex-direction: column; gap: 10px; }
 .bot-about__head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-line); }
 .bot-about__head h2 { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
-.bot-about__doing { margin: 0; font-size: 13px; color: var(--accent); font-weight: 500; }
+.bot-about__doing { margin: 0; font-size: 13px; color: var(--accent-text); font-weight: 500; }
 .bot-about__desc { margin: 2px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--text-secondary); }
 .bot-about__quick { display: flex; gap: 8px; margin-top: 6px; }
 .bot-about__quick > button {
@@ -768,7 +802,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
 }
-.bot-memory-actions > button.is-strong { color: var(--accent); background: rgba(var(--accent-rgb), 0.14); }
+.bot-memory-actions > button.is-strong { color: var(--accent-text); background: var(--accent-tint); }
 .bot-memory-actions > button.is-danger { color: var(--danger, #e79090); background: color-mix(in srgb, var(--danger, #e79090) 14%, transparent); }
 .bot-memory-ask { font-size: 12.5px; color: var(--text-secondary); }
 .bot-memory-error { margin: 0; font-size: 12.5px; color: var(--danger, #e79090); }
@@ -838,7 +872,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 .bot-tasks-item > svg { flex: none; margin-top: 2px; color: var(--text-secondary); }
 .bot-tasks-item.is-completed > svg { color: var(--success, #4fc283); }
-.bot-tasks-item.is-in_progress > svg { color: var(--accent); }
+.bot-tasks-item.is-in_progress > svg { color: var(--accent-text); }
 .bot-tasks-item.is-failed > svg { color: var(--danger, #e79090); }
 .bot-tasks-item__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bot-tasks-item__note { font-size: 12.5px; color: var(--text-secondary); }
@@ -859,7 +893,9 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* The header floats over the chat with no band of its own: only its glass bubbles and pills show.
    BotHeader.tsx keeps --bot-header-h on .bot-screen so the content starts below it and scrolls under
    it, fading out behind the status bar instead of behind a box. */
-.bot-screen { --bot-header-h: calc(var(--safe-top) + 104px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+.bot-screen { --bot-header-h: calc(var(--safe-top) + 104px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; overflow: hidden; }
+/* The chat and its floating header; the bot's page (BotPage.tsx) lies over it. */
+.bot-screen__chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
 .bot-header {
   position: absolute;
   inset: 0 0 auto;
@@ -874,23 +910,32 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 /* Only the controls take touches; drags on the labels scroll the transcript underneath. */
 .bot-header button { pointer-events: auto; }
-.bot-screen > .m-scroll,
+.bot-screen__chat > .m-scroll,
 .bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
-.bot-screen .bot-find-bar,
-.bot-screen > .bot-screen__notice { margin-top: var(--bot-header-h); }
+.bot-screen__chat > .bot-screen__notice { margin-top: var(--bot-header-h); }
+.bot-screen .bot-find-bar { top: var(--bot-header-h); }
 /* A bot error notice above the chat already clears the header. */
-.bot-screen__notice ~ .bot-chat .bot-find-bar { margin-top: 0; }
+.bot-screen__notice ~ .bot-chat .bot-find-bar { top: 4px; }
+/* The bottom fades under the composer's scrim (app.css .m-thread__composer::before), as in a thread. */
 .bot-screen .m-thread__scroll {
-  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 12px), transparent);
+  -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
+  mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
 }
-/* Below the find bar or an error notice the transcript is clear of the header and the status bar. */
-.bot-screen__notice ~ .bot-chat .m-thread__scroll,
-.bot-screen .bot-find-bar ~ .m-thread__scroll {
+/* Below an error notice the transcript is clear of the header and the status bar. */
+.bot-screen__notice ~ .bot-chat .m-thread__scroll {
   padding-top: 0;
   scroll-padding-top: 0;
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+/* While the find bar floats over its top, the transcript's first message and the match it scrolls to stay below it. */
+.bot-screen .bot-find-bar ~ .m-thread__scroll {
+  padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
+  scroll-padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
+}
+.bot-screen__notice ~ .bot-chat .bot-find-bar ~ .m-thread__scroll {
+  padding-top: var(--bot-find-h);
+  scroll-padding-top: var(--bot-find-h);
 }
 .bot-header__side { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 18px; }
 .bot-header__side--end { justify-content: flex-end; }
@@ -931,7 +976,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   place-items: center;
   background: var(--ui-raised);
   border: 1px solid var(--ui-line-strong);
-  color: var(--accent);
+  color: var(--accent-text);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 .bot-sticker[data-kind='paused'] { color: var(--text-secondary); }
@@ -982,7 +1027,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header__status[data-kind='needs'],
 .bot-header__status[data-kind='offline'] { color: var(--warning); }
 .bot-header__status[data-kind='disconnected'] { color: var(--danger); }
-.bot-header__status[data-kind='connecting'] > svg { animation: m-spin 900ms linear infinite; }
+.bot-header__status[data-kind='connecting'] > svg { animation: m-spin 900ms linear infinite; will-change: transform; }
 
 /* Bot thread banner (BotThreadHeader.tsx). */
 .bot-thread-banner {
@@ -1023,3 +1068,121 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-file-pill__note { color: var(--text-secondary); opacity: 0.8; }
 .bot-file-pill__note::before { content: '·'; margin-inline-end: 6px; }
 .bot-file-error { font-size: var(--bot-meta); color: var(--danger); }
+
+/* ---------- A bot's page (BotPage.tsx) ---------- */
+/* A full page over the chat. It slides in from the left: with the finger while a swipe right pulls it (BotPane sets
+   its transform), else by itself when opened from the header or the menu. */
+.bot-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Icons only: each tab's name is its accessible name and tooltip, and the title bar says the open one. The tabs sit
+   at the bottom, within the thumb's reach, on one raised bar like the home dock's (homeDock.css .m-dock__bar). */
+.bot-page__tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  height: 64px;
+  margin: 8px 14px max(calc(12px + var(--safe-bottom, 0px)), 24px);
+  padding: 4px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 999px;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  box-shadow: var(--ui-raised-shadow);
+}
+/* With the keyboard up (a field on the page) the tabs step away, as the home dock does. */
+html[data-keyboard='open'] .bot-page__tabs { display: none; }
+.bot-page__tab {
+  flex: 1 1 0;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  min-width: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.bot-page__tab:active { background: var(--ui-pressed); }
+/* The open tab is a filled chip: accent tint with accent ink. */
+.bot-page__tab.is-selected { background: var(--accent-tint); color: var(--accent-text); }
+.bot-page__tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .bot-page__tab { transition: none; } }
+.bot-page__scroll { flex: 1; min-height: 0; padding-bottom: 16px; }
+.bot-page__panel { max-width: 640px; margin: 0 auto; padding: 14px 16px 0; gap: 14px; }
+.bot-page-section { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.bot-page-section__title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-page-section__title > svg { flex: none; }
+.bot-page-section__summary { flex: 1; min-width: 0; text-align: right; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-page-pause { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+.bot-runs-on { margin: 0; }
+.bot-runs-on__models .bot-sheet-heading { margin: 10px 4px 4px; }
+/* The model sheet's second step (Effort) fades in where the models were, as the desktop picker's list does when it
+   switches (composer-run-controls.css, model-picker-list-in: opacity, 110ms); the sheet itself stays put. */
+.bot-runs-on__step.is-switched { animation: bot-runs-on-step-in 110ms ease-out both; }
+@keyframes bot-runs-on-step-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .bot-runs-on__step.is-switched { animation: none; } }
+
+/* ---------- What a bot owns, on its page's Now tab (BotAboutSections.tsx): coloured cards ---------- */
+/* Each kind has its colour: automations the accent, reminders amber, follow-ups blue, work that starts green. */
+.bot-own { display: flex; flex-direction: column; gap: 8px; }
+.bot-own__heading { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-own__count { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ui-faint); }
+.bot-sheet-heading .bot-own__count { margin-left: 6px; text-transform: none; letter-spacing: 0; }
+.bot-own__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.bot-own-card {
+  --own: var(--accent);
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 8px 16px 16px;
+  border-radius: 16px;
+  background: var(--ui-raised);
+  transition: opacity 160ms ease;
+}
+.bot-own-card[data-kind='reminder'] { --own: var(--warning); }
+.bot-own-card[data-kind='follow-up'] { --own: var(--status-running); }
+.bot-own-card[data-kind='start'] { --own: var(--success); }
+.bot-own-card__tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--own) 18%, transparent);
+  color: color-mix(in srgb, var(--own) 80%, var(--text-primary));
+}
+.bot-own-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.bot-own-card__title { font-size: 15px; font-weight: 600; line-height: 20px; color: var(--text-primary); overflow-wrap: anywhere; }
+.bot-own-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The schedule as a filled chip. */
+.bot-own-chip { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 10px; border-radius: 999px; background: var(--ui-fill); font-size: 12.5px; font-weight: 500; color: var(--text-primary); }
+.bot-own-card__next { font-size: 12.5px; font-weight: 600; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.bot-own-card__paused { display: inline-flex; color: var(--text-secondary); }
+.bot-own-card__body small { font-size: 12.5px; line-height: 17px; color: var(--text-secondary); }
+.bot-own-card__last { display: inline-flex; align-items: center; gap: 5px; }
+.bot-own-card__last [data-outcome='ok'] { color: var(--success); }
+.bot-own-card__last [data-outcome='failed'] { color: var(--danger); }
+.bot-own-card__actions { flex: none; display: flex; margin: -12px 0 -12px; align-self: center; }
+.bot-own-card__action { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--text-secondary); -webkit-tap-highlight-color: transparent; }
+.bot-own-card__action:active { background: var(--ui-pressed); color: var(--text-primary); }
+.bot-own-card__action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Paused: dimmed, with the paused icon in place of its next run. */
+.bot-own-card.is-paused .bot-own-card__tile,
+.bot-own-card.is-paused .bot-own-card__body { opacity: .55; }
+@media (prefers-reduced-motion: reduce) { .bot-own-card { transition: none; } }
+
+/* What it waits on you for ("Wants to read your Gmail"), or why it is stuck, with the way to it in the chat. */
+.bot-request { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-radius: 16px; background: color-mix(in srgb, var(--warning) 14%, var(--ui-raised)); }
+.bot-request[data-stuck] { background: color-mix(in srgb, var(--danger) 14%, var(--ui-raised)); }
+.bot-request__icon { flex: none; display: inline-flex; color: var(--warning); }
+.bot-request[data-stuck] .bot-request__icon { color: var(--danger); }
+.bot-request__text { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--text-primary); }
+.bot-request__action { flex: none; color: var(--text-primary); }
+.bot-page__face { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; }

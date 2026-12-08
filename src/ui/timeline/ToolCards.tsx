@@ -27,6 +27,7 @@ import {
   hunks,
   liveThoughtLine,
   mcpArgs,
+  mcpDisplayName,
   mcpTitle,
   outputText,
   searchLabels,
@@ -45,28 +46,32 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ClipboardList,
+  CircleX,
   Copy,
+  Eye,
   FileText,
-  FilePlus,
-  FolderSearch,
   GitBranch,
-  Globe,
-  Logout,
   MessageQuestion,
-  Pencil,
-  Plug,
-  Search,
+  MessageSquarePlus,
+  MousseToolIcon,
+  RowEdit,
+  RowSearch,
+  RowSubagent,
+  RowTodo,
+  RowWeb,
+  Send,
   Sparkles,
   Terminal,
   Wrench,
   X,
   type TimelineIcon,
 } from './icons'
+import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from './mousseTools'
 import { CodeBlock, Markdown } from './Markdown'
 import { RecoveredFailuresContext, useTimelineActions } from './context'
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
+import { Collapse } from '../components/Collapse'
 
 export function Shimmer({ active, children, className = '' }: { active: boolean; children: ReactNode; className?: string }) {
   return <span className={`m-tl-shimmer${active ? ' m-tl-shimmer--active' : ''} ${className}`.trim()}>{children}</span>
@@ -82,31 +87,33 @@ export function Spinner({ size = 14 }: { size?: number }) {
 
 // ---- Tool icons (tool-icon.tsx) ----
 
-/** The icon of each tool the rows know by name; anything else takes a wrench. */
+/** The icon of each tool the rows know by name (tool-icon.tsx, tool-registry.ts); anything else takes a wrench. */
 const TOOL_ICONS: Record<string, TimelineIcon> = {
   Bash: Terminal,
-  Read: FileText,
-  Edit: Pencil,
-  NotebookEdit: Pencil,
-  Write: FilePlus,
-  Grep: Search,
-  Glob: FolderSearch,
-  WebFetch: Globe,
-  WebSearch: Globe,
-  TodoWrite: ClipboardList,
-  ToolSearch: Plug,
-  Mcp: Plug,
+  Read: Eye,
+  Edit: RowEdit,
+  NotebookEdit: RowEdit,
+  Write: RowEdit,
+  Grep: RowSearch,
+  Glob: RowSearch,
+  WebFetch: RowWeb,
+  WebSearch: RowWeb,
+  TodoWrite: RowTodo,
+  ToolSearch: Wrench,
+  Mcp: Wrench,
   Skill: Sparkles,
-  Task: Sparkles,
-  Agent: Sparkles,
-  ExitPlanMode: Logout,
-  PlanWrite: ClipboardList,
-  KillShell: X,
+  Task: RowSubagent,
+  Agent: RowSubagent,
+  ExitPlanMode: Sparkles,
+  PlanWrite: Sparkles,
+  KillShell: CircleX,
   cloning: GitBranch,
   Question: MessageQuestion,
   QuickAction: Wrench,
+  Mousse: MousseToolIcon,
 }
 
+/** The icon for a tool's normalized name, or `Mousse` (`toolIconKey`) for Mousse's own tools. */
 export function toolIconFor(name: string | undefined): TimelineIcon {
   return (name && TOOL_ICONS[name]) || Wrench
 }
@@ -151,7 +158,7 @@ interface RowProps {
   /** A failed call: the icon turns red, and the label too unless the agent got past it (`recovered`). */
   failed?: boolean
   recovered?: boolean
-  /** The icon draws its own state (the thinking atom); otherwise it pulses, dims or reddens with the row. */
+  /** The icon draws its own state (the thinking brain); otherwise it pulses, dims or reddens with the row. */
   plainIcon?: boolean
   /** Whether a running row's label shimmers; a thought turns its icon instead. */
   shimmer?: boolean
@@ -213,7 +220,7 @@ export function ToolRow({
         ))}
       {quiet && <span className="m-tl-failed-mark" aria-label="failed">×</span>}
       {badge && <span className="m-tl-row__badge">{badge}</span>}
-      {expandable && <ChevronRight size={16} className="m-tl-row__chevron" />}
+      {expandable && <ChevronRight size={13} className="m-tl-row__chevron" />}
     </>
   )
   return (
@@ -230,9 +237,7 @@ export function ToolRow({
       ) : (
         <div className="m-tl-row__header">{header}</div>
       )}
-      {expandable && open && (
-<div className="m-tl-row__body">{children}</div>
-      )}
+      {expandable && <Collapse open={open}><div className="m-tl-row__body">{children}</div></Collapse>}
     </div>
   )
 }
@@ -418,7 +423,7 @@ function EditRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolSt
   const running = state === 'running'
   const failed = state === 'error'
   const verb = running ? (writing ? 'Creating' : 'Editing') : failed ? (writing ? 'Failed to create' : 'Failed to edit') : writing ? 'Created' : 'Edited'
-  const Icon = writing ? FilePlus : Pencil
+  const Icon = RowEdit
   return (
     <ToolRow
       testId="tool-edit"
@@ -492,7 +497,7 @@ function TodoRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolSt
   return (
     <ToolRow
       testId="tool-todo"
-      icon={<ClipboardList size={18} />}
+      icon={<RowTodo size={18} />}
       label={label}
       detail={todos.length ? `${done} of ${todos.length} done` : undefined}
       animating={running}
@@ -553,7 +558,7 @@ function ToolCard({ header, children, error = false, animating = false, defaultO
       ) : (
         <div className="m-tl-card__header">{header}</div>
       )}
-      {expandable && open && <div className="m-tl-card__body">{children}</div>}
+      {expandable && <Collapse open={open}><div className="m-tl-card__body">{children}</div></Collapse>}
     </div>
   )
 }
@@ -605,8 +610,8 @@ function SubagentRow({ item, tool, live, nested }: { item: ChatItem; tool: ChatT
   const kind = typeof input.subagent_type === 'string' ? input.subagent_type : ''
   const report = subagentReport(tool)
   const plain = plainResultText(report)
-  const note = state === 'failed' || state === 'interrupted' ? SUBAGENT_LABELS[state] : ''
-  const text = plain || (note ? '' : running ? `${SUBAGENT_LABELS[state]}…` : SUBAGENT_LABELS[state])
+  // The avatar's dot says the state (its name is read): the line shows only what the subagent wrote.
+  const text = plain
   const duration = running ? (item.createdAt > 0 ? now - item.createdAt : undefined) : subagentDuration(tool)
   const expandable = nested.length > 0 || !!report
   return (
@@ -625,11 +630,11 @@ function SubagentRow({ item, tool, live, nested }: { item: ChatItem; tool: ChatT
             <span className="m-tl-sub__title">{title}</span>
             {kind && <span className="m-tl-sub__kind">{kind}</span>}
           </span>
-          <span className="m-tl-sub__line">
-            {note && <span className="m-tl-sub__note" data-tone="failed">{note}</span>}
-            {note && text && <span aria-hidden>{'\u00a0·\u00a0'}</span>}
-            {text && <span className="m-tl-sub__result">{text}</span>}
-          </span>
+          {text && (
+            <span className="m-tl-sub__line">
+              {text && <span className="m-tl-sub__result">{text}</span>}
+            </span>
+          )}
         </span>
         {duration !== undefined && <span className="m-tl-sub__elapsed">{formatElapsed(duration)}</span>}
         {expandable && <ChevronDown size={14} className={`m-tl-sub__chevron${open ? ' m-tl-sub__chevron--open' : ''}`} />}
@@ -702,18 +707,40 @@ export function SubagentGroup({ items, live, nested }: { items: ChatItem[]; live
 // ---- MCP ----
 
 function McpRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolState; recovered: boolean }) {
+  const mousse = mousseToolOf(tool)
+  const labels = mousse ? mousseToolLabels(mousse, tool.input) : undefined
+  // A web search lists the sites it found, not the text it returned.
+  const sites = mousse === 'web_search' && state !== 'error' ? webSearchSites(tool.output) : []
   const result = outputText(tool.output)
+  if (state === 'interrupted')
+    return (
+      <div className="m-tl-chrome m-tl-row__interrupted" data-testid="tool-mcp">
+        {labels ? `Stopped ${labels.running.charAt(0).toLowerCase()}${labels.running.slice(1)}` : `${mcpDisplayName(tool)} interrupted`}
+      </div>
+    )
+  const label = labels ? (state === 'running' ? labels.running : state === 'error' ? labels.failed : labels.done) : mcpTitle(tool, state)
+  // A Mousse tool names what it works on (a query, a URL, a title), not its arguments' keys.
+  const detail = (mousse ? mousseToolSubject(mousse, tool.input) : undefined) ?? [mousse ? '' : tool.server, mcpArgs(tool.input)].filter(Boolean).join('  ')
   return (
     <ToolRow
       testId="tool-mcp"
-      icon={<Plug size={18} />}
-      label={mcpTitle(tool, state)}
-      detail={[tool.server, mcpArgs(tool.input)].filter(Boolean).join('  ')}
+      icon={mousse ? <MousseToolIcon size={18} /> : <Wrench size={18} />}
+      label={label}
+      detail={detail || undefined}
       animating={state === 'running'}
       failed={state === 'error'}
       recovered={recovered}
     >
-      {result.text ? <QuietOutput tool={tool} /> : undefined}
+      {sites.length ? (
+        <ul className="m-tl-out m-tl-results" aria-label="Sites">
+          {sites.map((site) => (
+            <li key={site.url} className="m-tl-results__item m-tl-site" title={site.url}>
+              <span className="m-tl-site__title">{site.title}</span>
+              <span className="m-tl-site__host">{site.host}</span>
+            </li>
+          ))}
+        </ul>
+      ) : result.text && state !== 'running' ? <QuietOutput tool={tool} /> : undefined}
     </ToolRow>
   )
 }
@@ -726,6 +753,8 @@ function QuickActionCard({ tool, state }: { tool: ChatToolCall; state: ToolState
   const payload = typeof input.payload === 'string' ? input.payload.trim() : ''
   const kind = input.kind
   const effect = kind === 'bash' ? 'is run in a new terminal tab' : kind === 'send-new-chat' ? 'is sent in new chat' : 'is sent in active chat'
+  // What pressing it will do, as the desktop's quick action card marks it (quick-action-tool.tsx actionMeta).
+  const KindIcon = kind === 'bash' ? Terminal : kind === 'send-new-chat' ? MessageSquarePlus : Send
   const rejected = /reject/i.test(typeof tool.output === 'string' ? tool.output : '')
   return (
     <ToolCard
@@ -734,7 +763,7 @@ function QuickActionCard({ tool, state }: { tool: ChatToolCall; state: ToolState
       animating={state === 'running'}
       header={
         <>
-          <Wrench size={16} className="m-tl-card__icon" />
+          <KindIcon size={16} className="m-tl-card__icon" />
           <Shimmer active={state === 'running'} className="m-tl-card__label">New quick action</Shimmer>
           <span className="m-tl-card__detail">{name}</span>
           {state === 'done' && (rejected ? <X size={14} className="m-tl-mark m-tl-mark--warn" /> : <Check size={14} className="m-tl-mark m-tl-mark--ok" />)}
@@ -836,7 +865,16 @@ export const ToolItem = memo(function ToolItem({ item, live, nested = [] }: Tool
  * tapped (tool-calls-group.tsx). Open, the rows sit in a box capped at about 18rem that scrolls on its own, with soft
  * edges where more rows are; while the turn runs it keeps its newest row in view.
  */
-export function ToolGroup({ title, icon, count, failed = 0, live, children }: { title: string; icon: ReactNode; count: number; failed?: number; live: boolean; children: ReactNode }) {
+export function ToolGroup({ title, summary, icon, count, failed = 0, live, children }: {
+  title: string
+  /** What the calls did, after a thought title: a short dim tag that is never cut (workGroupHeading). */
+  summary?: string
+  icon: ReactNode
+  count: number
+  failed?: number
+  live: boolean
+  children: ReactNode
+}) {
   const [open, setOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
@@ -851,7 +889,14 @@ export function ToolGroup({ title, icon, count, failed = 0, live, children }: { 
       plainIcon
       label={title || 'Tool calls'}
       // Only failures the agent did not get past are named on the group line.
-      badge={failed > 0 ? <span className="m-tl-row__failed">· {failed} failed</span> : undefined}
+      badge={
+        summary || failed > 0 ? (
+          <>
+            {summary && <span className="m-tl-row__summary">· {summary}</span>}
+            {failed > 0 && <span className="m-tl-row__failed">{summary ? ' ' : ''}· {failed} failed</span>}
+          </>
+        ) : undefined
+      }
       open={open}
       onToggle={() => setOpen((value) => !value)}
     >
@@ -881,7 +926,7 @@ export function PlanCard({ id, title, markdown, running = false }: { id: string;
   return (
     <div className="m-tl-plan" data-testid="plan-card" data-awaiting={awaiting || undefined}>
       <div className="m-tl-plan__header">
-        {running ? <Spinner /> : <ClipboardList size={16} className="m-tl-card__icon" />}
+        {running ? <Spinner /> : <FileText size={16} className="m-tl-card__icon" />}
         <span className="m-tl-plan__title">{title}</span>
         <span className="m-tl-plan__file">plan.md</span>
         <span className={`m-tl-plan__status${approved ? ' m-tl-plan__status--approved' : ''}`}>

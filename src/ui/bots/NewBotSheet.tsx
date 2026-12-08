@@ -53,7 +53,7 @@ export function NewBotSheet({ open, computerName, bots, existing, onClose, onCre
       onClose={onClose}
       dismissible={!busy && !touched}
       footer={
-        <Button disabled={!ready} onClick={() => void submit()}>
+        <Button variant="primary" disabled={!ready} onClick={() => void submit()}>
           {busy ? <><Spinner size={14} /> Creating…</> : 'Create bot'}
         </Button>
       }

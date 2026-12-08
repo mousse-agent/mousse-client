@@ -52,6 +52,14 @@ h1, h2, h3, p { margin: 0; }
   padding-right: var(--safe-right);
 }
 
+/* What the router shows: one screen at a time, which slides in when it changes (lib/transitions.ts). */
+.m-route {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .m-screen {
   flex: 1;
   min-height: 0;
@@ -90,7 +98,9 @@ h1, h2, h3, p { margin: 0; }
   color: var(--text-secondary);
 }
 
-.m-spinner { animation: m-spin 900ms steps(12) infinite; }
+/* Spinners turn on the compositor: transform only, on a layer of their own, so a smooth turn repaints nothing (steps
+   made them look like 12 frames a second). Every spinner (m-sb-spin, m-tl-spin, m-speech-spin) works the same way. */
+.m-spinner { animation: m-spin 900ms linear infinite; will-change: transform; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
 /* Shown only when loading takes a moment: a saved thread opens without the spinner flashing. */
 .m-loading--late { animation: m-late 0s linear 250ms both; }
@@ -113,6 +123,10 @@ h1, h2, h3, p { margin: 0; }
 .m-topbar__side { display: flex; align-items: center; }
 .m-topbar__side--end { justify-content: flex-end; }
 .m-topbar__brand { display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); }
+/* The home bar's mark with the app's name 8 to its right (the desktop's .titlebar-title: 600, tight tracking), at the
+   title bar's 17. The mark keeps its place, centred in the first 48. */
+.m-topbar__brand--word { width: auto; justify-content: flex-start; gap: 8px; padding-left: 12px; }
+.m-topbar__wordmark { color: var(--text-primary); font-size: 17px; font-weight: 600; line-height: 22px; letter-spacing: -0.02em; white-space: nowrap; }
 .m-topbar__title { min-width: 0; text-align: center; }
 .m-topbar__title h1 {
   font-size: 16px;
@@ -133,6 +147,98 @@ h1, h2, h3, p { margin: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A thread's title bar (ThreadScreen.kt's DetailBar): 56 tall; Back, then the title (17/600) and Working and where the
+   thread is (13) starting after it, as on Android; the thread settings button (the provider's mark) and the screen's
+   actions at the end, each 48 with a 24 icon. It floats over the conversation (.m-thread-top), with no fill or line
+   of its own. */
+.m-topbar.m-topbar--thread {
+  --touch-target: 48px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0;
+  min-height: calc(56px + var(--safe-top));
+  padding: var(--safe-top) 4px 0;
+  border-bottom: 0;
+  background: transparent;
+}
+/* The title bar and the bar under it lie over the top of the conversation, which scrolls under them. A scrim from the
+   page colour fades out a little below them (the --edge-fade tokens, mirrored above the composer), so the title stays
+   readable over a reply without a hard edge. The transcript starts below them by their height (--m-thread-top, set from the bar). */
+.m-thread-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.m-thread-top > * { pointer-events: auto; }
+.m-thread-top::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 calc(-1 * var(--edge-fade-reach));
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    var(--app-window-bg) 0,
+    var(--app-window-bg) calc(100% - var(--edge-fade-reach) - var(--edge-fade-inset)),
+    color-mix(in srgb, var(--app-window-bg) var(--edge-fade-mid-alpha), transparent) calc(100% - var(--edge-fade-reach) + var(--edge-fade-mid)),
+    transparent
+  );
+}
+.m-topbar--thread .m-topbar__side:first-child:empty { width: 12px; }
+.m-topbar--thread .m-icon-button { width: 48px; height: 48px; border-radius: 24px; }
+.m-topbar--thread .m-icon-button > svg:not(.m-provider-icon) { width: 24px; height: 24px; }
+.m-topbar--thread .m-topbar__title { text-align: left; padding: 0 4px; }
+.m-topbar--thread .m-topbar__title h1 { font-size: 17px; font-weight: 600; line-height: 22px; }
+.m-topbar--thread .m-topbar__title p { justify-content: flex-start; gap: 6px; font-size: 13px; line-height: 18px; }
+.m-topbar__where { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The live state before where the thread is: one 14 glyph each (rulebook §12), in its status colour. */
+.m-topbar__state { flex: none; display: inline-flex; align-items: center; }
+.m-topbar__state--working { color: var(--status-running); }
+.m-topbar__state--waiting { color: var(--status-waiting); }
+.m-topbar__state--failed { color: var(--danger); }
+.m-thread-model { position: relative; color: var(--text-primary); }
+/* Full access: the 14 shield in the warning colour at the mark's bottom right. */
+.m-thread-model__access {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--app-window-bg);
+  color: var(--warning);
+}
+
+/* The Thread sheet (ThreadSettings.kt): Model, Effort and Access rows, at least 56 tall, with a 24 icon, the name, the
+   value (15, secondary) and a 20 chevron; inset dividers start at the text. */
+.m-thread-settings { display: flex; flex-direction: column; margin: 0 -16px; }
+.m-setting-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+}
+.m-setting-row + .m-setting-row::before { content: ''; position: absolute; top: 0; left: 56px; right: 0; height: 1px; background: var(--ui-line); }
+.m-setting-row:active:not(:disabled) { background: var(--ui-pressed); }
+.m-setting-row:disabled { opacity: 0.38; }
+.m-setting-row__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--text-secondary); }
+.m-setting-row__label { flex: none; font-size: 15px; font-weight: 500; line-height: 21px; }
+.m-setting-row__value { flex: 1; min-width: 0; text-align: right; font-size: 15px; line-height: 21px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-setting-row__chevron { flex: none; color: var(--text-secondary); }
+.m-settings__warning { display: inline-flex; color: var(--warning); }
+.m-settings__note { padding: 8px 16px; font-size: 13px; line-height: 18px; color: var(--text-secondary); }
+.m-settings__note--error { color: var(--danger); }
 
 /* ---------- Buttons ---------- */
 .m-button {
@@ -143,35 +249,38 @@ h1, h2, h3, p { margin: 0; }
   min-height: var(--touch-target);
   padding: 0 18px;
   border-radius: 12px;
-  border: 1px solid var(--ui-line-strong);
-  background: var(--ui-raised);
-  background-image: var(--ui-sheen);
-  box-shadow: var(--ui-specular);
+  border: 0;
+  /* Secondary: a neutral fill, no outline (see the colour system in tokens.css). */
+  background: var(--ui-fill);
+  color: var(--text-primary);
   font-size: 15px;
   font-weight: 550;
   white-space: nowrap;
   transition: transform 120ms ease, filter 120ms ease, background-color 120ms ease;
 }
-.m-button:active:not(:disabled) { transform: scale(0.98); filter: brightness(1.08); }
+.m-button:active:not(:disabled) { transform: scale(0.98); background-color: var(--ui-fill-strong); }
+.m-button:focus-visible { background-image: var(--ui-focus-layer); }
 .m-button:disabled { opacity: 0.5; }
 .m-button--block { width: 100%; }
 
-/* polish.css: primary actions carry the accent gradient under a sheen. */
+/* Primary: the accent itself under a soft top light, as the home dock's create button. */
 .m-button--primary {
-  border-color: transparent;
-  color: var(--ui-on-accent);
-  background-image: var(--ui-sheen-accent), var(--gradient-accent);
-  box-shadow: var(--ui-specular-accent), 0 2px 10px rgba(var(--accent-rgb), 0.3);
+  color: var(--accent-ink);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
+  box-shadow: var(--ui-specular-accent), 0 2px 10px rgba(var(--accent-rgb), 0.28);
 }
+.m-button--primary:active:not(:disabled) { background-color: var(--accent); filter: brightness(1.06); }
+.m-button--primary:focus-visible { background-image: var(--ui-focus-layer), var(--accent-fill-light); }
 .m-button--ghost {
-  border-color: transparent;
   background: transparent;
-  background-image: none;
-  box-shadow: none;
-  color: var(--accent);
+  color: var(--accent-text);
 }
-.m-button--ghost:active:not(:disabled) { background: var(--ui-pressed); }
-.m-button--danger { color: var(--danger); }
+.m-button--ghost:active:not(:disabled) { background: var(--accent-tint); }
+.m-button--danger { background: var(--danger-tint); color: var(--danger-text); }
+/* A secondary button that toggles (Pair with IP, Paste link): on, it takes the accent tint like a picked chip. */
+.m-button[aria-pressed='true'] { background: var(--accent-tint); color: var(--accent-text); }
+.m-button--danger:active:not(:disabled) { background-color: color-mix(in srgb, var(--danger) 24%, transparent); }
 
 .m-icon-button {
   display: inline-flex;
@@ -186,13 +295,13 @@ h1, h2, h3, p { margin: 0; }
   color: var(--text-secondary);
 }
 .m-icon-button:active { background: var(--ui-pressed); color: var(--text-primary); }
-.m-icon-button--accent { color: var(--accent); }
+.m-icon-button--accent { color: var(--accent-text); }
 
 .m-link {
   border: 0;
   padding: 4px 2px;
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 550;
 }
 
@@ -250,9 +359,24 @@ h1, h2, h3, p { margin: 0; }
   opacity: 0.7;
 }
 
-.m-row__leading { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; color: var(--text-secondary); }
+/* The leading icon of a list row (devices, computers, projects, attach options): one accent-tinted tile everywhere. */
+.m-row__leading,
+.m-set-row__leading {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+.m-row__leading > svg:not(.m-provider-icon),
+.m-set-row__leading > .m-row__icon > svg,
+.m-set-row__leading > svg { width: 20px; height: 20px; }
 .m-row__icon { position: relative; display: inline-flex; }
-.m-row__icon .m-dot { position: absolute; right: -3px; bottom: -2px; box-shadow: 0 0 0 2px var(--app-window-bg); }
+.m-row__icon .m-dot { position: absolute; right: -5px; bottom: -4px; box-shadow: 0 0 0 2px var(--app-window-bg); }
 .m-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .m-row__title {
   font-size: 15.5px;
@@ -274,8 +398,8 @@ h1, h2, h3, p { margin: 0; }
 .m-pill {
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(var(--accent-rgb), 0.16);
-  color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-text);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -377,8 +501,7 @@ h1, h2, h3, p { margin: 0; }
   padding: 3px;
   gap: 3px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  border: 1px solid var(--ui-line);
+  background: var(--ui-fill);
 }
 .m-segmented__option {
   flex: 1;
@@ -413,8 +536,9 @@ h1, h2, h3, p { margin: 0; }
   min-height: 36px;
   padding: 0 14px;
   border-radius: 999px;
-  border: 1px solid var(--ui-line-strong);
-  background: transparent;
+  border: 0;
+  /* Filled, never outlined: a neutral tint of the text colour; the picked one on the accent tint in accent text. */
+  background: var(--ui-fill);
   color: var(--text-secondary);
   font-size: 13.5px;
   font-weight: 550;
@@ -422,11 +546,15 @@ h1, h2, h3, p { margin: 0; }
 }
 /* Invisible padding grows the hit area to 44px without growing the chip. */
 .m-chip::after { content: ''; position: absolute; inset: -4px 0; }
-.m-chip[aria-pressed='true'] {
-  border-color: rgba(var(--accent-rgb), 0.45);
-  background: rgba(var(--accent-rgb), 0.16);
-  color: var(--text-primary);
+.m-chip:active:not(:disabled) { background: var(--ui-fill-strong); }
+.m-chip:focus-visible { background-image: var(--ui-focus-layer); }
+.m-chip[aria-pressed='true'],
+.m-chip[aria-selected='true'] {
+  background: var(--accent-tint);
+  color: var(--accent-text);
 }
+.m-chip[aria-pressed='true']:active:not(:disabled),
+.m-chip[aria-selected='true']:active:not(:disabled) { background: var(--accent-tint-strong); }
 
 /* ---------- Cards and notices ---------- */
 .m-card {
@@ -454,6 +582,11 @@ h1, h2, h3, p { margin: 0; }
 .m-notice--info { background: color-mix(in srgb, var(--status-running) 12%, transparent); color: var(--text-primary); }
 .m-notice--success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--text-primary); }
 .m-notice > .mousse-icon { flex: none; margin-top: 1px; }
+/* An error that can be put away (DismissibleNotice): its text, then a 48 close button at its end. */
+.m-notice--dismissible { align-items: center; padding-right: 0; cursor: pointer; }
+.m-notice__text { flex: 1; min-width: 0; }
+.m-notice__close { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin: -10px 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; -webkit-tap-highlight-color: transparent; }
+.m-notice__close:active { background: color-mix(in srgb, currentColor 12%, transparent); }
 
 .m-actions-row { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
 .m-actions-row > .m-button { flex: 1 1 140px; }
@@ -476,8 +609,7 @@ h1, h2, h3, p { margin: 0; }
   pointer-events: none;
   background: radial-gradient(52% 46% at 50% 44%, rgba(var(--accent-rgb), var(--ui-aura-strength)) 0%, transparent 72%);
 }
-.m-empty__orb { width: min(46vw, 176px); display: flex; justify-content: center; margin-bottom: 14px; }
-.m-empty__orb .liquid-orb { width: 100%; }
+.m-empty__logo { margin-bottom: 14px; }
 .m-empty__title { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; }
 .m-empty__body { max-width: 34ch; color: var(--text-secondary); font-size: 15px; }
 .m-empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-top: 10px; }
@@ -504,36 +636,42 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.55);
-  animation: m-fade 160ms ease-out;
+  background: rgba(0, 0, 0, 0.7);
+  animation: m-fade 240ms ease-out;
 }
+html[data-theme='light'] .m-sheet { background: rgba(0, 0, 0, 0.4); }
+/* On its way out (Sheet.tsx slides it down): taps already reach the screen under it. */
+.m-sheet[data-closing] { pointer-events: none; }
 .m-sheet__panel {
   width: 100%;
   max-width: 560px;
   max-height: calc(var(--vv-height, 100dvh) - var(--safe-top) - 24px);
   display: flex;
   flex-direction: column;
-  border-radius: 20px 20px 0 0;
+  border-radius: 22px 22px 0 0;
   border: 1px solid var(--ui-line-strong);
   border-bottom: 0;
-  background: var(--floating-surface);
-  background-image: var(--ui-sheen);
+  background: var(--sheet-surface, var(--floating-surface));
+  background-image: var(--sheet-sheen, var(--ui-sheen));
   box-shadow: var(--ui-specular), 0 -16px 44px rgba(0, 0, 0, 0.42);
-  padding-bottom: max(var(--safe-bottom), 12px);
+  padding-bottom: max(var(--safe-bottom), 16px);
   outline: none;
-  animation: m-rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Slides up from the bottom edge, quick then settling, while the backdrop fades in. */
+  animation: m-sheet-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
-.m-sheet__grabber { width: 36px; height: 4px; margin: 8px auto 0; border-radius: 2px; background: var(--ui-line-strong); }
-.m-sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 0 20px; min-height: 52px; }
-.m-sheet__header h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
-.m-sheet__body { overflow-y: auto; padding: 4px 20px 8px; display: flex; flex-direction: column; gap: 14px; }
-.m-sheet__footer { flex: none; padding: 10px 20px 4px; border-top: 1px solid var(--ui-line); }
+/* The grab handle: 36x4 at 30% of the text colour, in a 24 tall zone with 8 above it. */
+.m-sheet__grabber { flex: none; width: 36px; height: 4px; margin: 8px auto 12px; border-radius: 2px; background: color-mix(in srgb, var(--text-primary) 30%, transparent); }
+.m-sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 16px; min-height: 48px; }
+.m-sheet__header h2 { font-size: 20px; font-weight: 600; line-height: 26px; letter-spacing: -0.01em; }
+.m-sheet__body { overflow-y: auto; padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 16px; }
+.m-sheet__footer { flex: none; padding: 8px 16px 4px; border-top: 1px solid var(--ui-line); }
 .m-sheet__lead { color: var(--text-secondary); }
 .m-sheet__actions { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 
 @keyframes m-fade { from { opacity: 0; } }
 @keyframes m-rise { from { transform: translateY(24px); opacity: 0; } }
+@keyframes m-sheet-up { from { transform: translateY(100%); } }
 
 /* ---------- Enrollment ---------- */
 .m-enroll { display: flex; flex-direction: column; gap: 16px; }
@@ -572,11 +710,11 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  border: 1px solid var(--ui-line-strong);
+  background: var(--ui-fill);
   flex: none;
 }
-.m-steps__item[data-state='current'] .m-steps__mark { border-color: rgba(var(--accent-rgb), 0.6); color: var(--accent); }
-.m-steps__item[data-state='done'] .m-steps__mark { border-color: transparent; background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+.m-steps__item[data-state='current'] .m-steps__mark { background: var(--accent-tint); color: var(--accent-text); }
+.m-steps__item[data-state='done'] .m-steps__mark { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
 
 /* ---------- Thread list ---------- */
 .m-threadlist { display: flex; flex-direction: column; gap: 6px; }
@@ -589,21 +727,20 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
 }
 
 /* ---------- Thread ---------- */
-.m-thread { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-thread { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-x: clip; }
 .m-thread__scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* polish.css: the transcript fades out only in the last 12px above the composer. */
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 12px), transparent);
+  /* Whatever is scrolled to stops below the floating title bar. */
+  scroll-padding-top: var(--m-thread-top, 0px);
 }
 .m-transcript {
   max-width: 760px;
   margin: 0 auto;
-  /* At the end the last line sits just above the composer, clear of the fade. */
-  padding: 16px 16px 16px;
+  /* At the end the last line sits just above the composer, clear of its fade; at the start, below the title bar. */
+  padding: calc(16px + var(--m-thread-top, 0px)) 16px var(--edge-fade-reach);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -613,12 +750,34 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   max-width: 760px;
   width: 100%;
   margin: 0 auto;
-  padding: 4px 12px calc(10px + var(--safe-bottom));
+  /* As the phone app's composer: 8 around it, and the system bar's inset under it. */
+  padding: 8px 8px max(8px, var(--safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* Its own layer, so the fade above it lies under the rails, pills and lists it floats over the conversation. */
+  isolation: isolate;
 }
 html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
+/* The conversation scrolls under the title bar's scrim mirrored: from the composer's top edge (with its background-work
+   rail) up, the page colour fades out over --edge-fade-reach, so text goes under it the same way at both ends. It
+   spans the screen's width (.m-thread clips it) even where the composer is narrower. */
+.m-thread__composer::before {
+  content: '';
+  position: absolute;
+  left: -100vw;
+  right: -100vw;
+  bottom: calc(100% - var(--edge-fade-inset));
+  height: calc(var(--edge-fade-reach) + var(--edge-fade-inset));
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    var(--app-window-bg) 0,
+    color-mix(in srgb, var(--app-window-bg) var(--edge-fade-mid-alpha), transparent) calc(var(--edge-fade-inset) + var(--edge-fade-mid)),
+    transparent
+  );
+}
 
 /* Timeline rows live in timeline.css. */
 
@@ -665,6 +824,8 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 /* The composer card shows focus with its border, as on the desktop; the text box draws no ring of its own. */
 .m-composer__input:focus-visible { box-shadow: none; }
 .m-composer__input::placeholder { color: var(--an-input-placeholder-color, var(--ui-faint)); }
+/* The hint stays on the one row: a long one is cut at the edge instead of wrapping under it. */
+.m-composer__input:placeholder-shown { overflow: hidden; white-space: nowrap; }
 .m-composer__actions { display: flex; align-items: center; }
 .m-composer__action {
   display: inline-flex;
@@ -674,8 +835,8 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
   height: 40px;
   border-radius: 12px;
   border: 0;
-  background: rgba(var(--accent-rgb), 0.16);
-  color: var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-text);
   position: relative;
   transition: transform 120ms ease;
 }
@@ -684,8 +845,9 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer__action:disabled { opacity: 0.45; }
 .m-composer__action[data-ready],
 .m-composer__action--stop {
-  color: var(--ui-on-accent);
-  background-image: var(--ui-sheen-accent), var(--gradient-accent);
+  color: var(--accent-ink);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
   box-shadow: var(--ui-specular-accent);
 }
 .m-composer__action:active:not(:disabled) { transform: scale(0.94); }
@@ -693,23 +855,6 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 /* The send mode while a reply runs (composer-send-mode-btn): Queue is a plain icon, Steer gets a soft fill. */
 .m-composer__mode { padding: 2px 3px; background-clip: content-box; }
 .m-composer__mode[data-steer] { color: var(--text-primary); background-color: color-mix(in srgb, var(--text-primary) 9%, transparent); }
-
-/* Folded (compact-composer.css): scrolled up, the empty, unfocused composer keeps its one input line and the
-   send button; the footer folds away. Only a scroll-driven change eases (data-fold-motion), over 200ms. */
-.m-composer__fold { display: grid; grid-template-rows: 1fr; }
-.m-composer__fold > .m-composer__footer { min-height: 0; overflow: hidden; }
-.m-composer[data-folded] .m-composer__fold { grid-template-rows: 0fr; opacity: 0; }
-.m-composer[data-folded] { gap: 0; padding-bottom: 6px; padding-top: 6px; }
-.m-composer[data-fold-motion] .m-composer__fold { transition: grid-template-rows 200ms ease-out, opacity 200ms ease-out; }
-.m-composer[data-fold-motion] { transition: border-color 160ms ease, padding 200ms ease-out, gap 200ms ease-out; }
-.m-composer__folded-action { display: inline-flex; flex: none; }
-.m-composer[data-fold-motion] .m-composer__folded-action { animation: m-fade-in 200ms ease-out; }
-@keyframes m-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .m-composer[data-fold-motion] .m-composer__fold,
-  .m-composer[data-fold-motion] { transition: none; }
-  .m-composer[data-fold-motion] .m-composer__folded-action { animation: none; }
-}
 
 /* Footer: the model button on the left, context, attach and send on the right (ComposerFooter). */
 .m-composer__footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; container-type: inline-size; }
@@ -740,7 +885,7 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-pill__model { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .m-pill__context { color: var(--text-secondary); }
 /* The desktop's model button: a lightning icon when a faster speed is on, then the reasoning level. */
-.m-pill__speed { flex: none; color: var(--accent); }
+.m-pill__speed { flex: none; color: var(--accent-text); }
 .m-pill__level { flex: none; color: var(--text-secondary); font-weight: 500; }
 @container (max-width: 300px) {
   .m-pill__context { display: none; }
@@ -765,6 +910,115 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer__dictate::after { inset: -4px -2px; }
 .m-composer__error { font-size: 12.5px; color: var(--danger); padding: 0 4px; }
 
+/* A thread's composer (ThreadComposer.kt): one raised, rounded field with emoji, attach and the microphone, and send
+   as its own 48px circle beside it. One line of text is the circle's height. */
+.m-composer--inline {
+  /* The field's top light is quieter than a raised card's: a faint glint and a soft top edge, so it never shines. */
+  --composer-glint: color-mix(in srgb, var(--ui-glint) 30%, transparent);
+  --composer-raised-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.4), 0 10px 32px rgba(0, 0, 0, 0.32);
+}
+html[data-theme='light'] .m-composer--inline { --composer-raised-shadow: var(--ui-raised-shadow); }
+.m-composer.m-composer--inline,
+.m-composer.m-composer--inline:focus-within {
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+.m-composer__field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: 24px;
+  border: 0;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--composer-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  /* The edge is drawn inside, so one line is exactly 48 tall. */
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--composer-raised-shadow);
+  transition: box-shadow 160ms ease;
+}
+.m-composer__field:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 28%, transparent), var(--composer-raised-shadow);
+  animation: m-composer-glint 640ms ease-out;
+}
+.m-composer__field > :not(.m-composer__row) { margin: 0 12px; }
+.m-composer__field > :first-child:not(.m-composer__row) { margin-top: 12px; }
+.m-composer.m-composer--inline .m-composer__row { gap: 0; padding: 0; }
+/* Text 16/24; one line is 48, up to six lines (168), then it scrolls. */
+.m-composer--inline .m-composer__input { min-height: 48px; padding: 12px 0; font-size: 16px; line-height: 24px; }
+/* Emoji, attach, the send mode and the microphone: a 44x48 cell each, with a 20 icon. */
+.m-composer--inline .m-composer__icon { flex: none; width: 44px; height: 48px; border-radius: 24px; }
+.m-composer--inline .m-composer__icon::after { inset: 0; }
+.m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
+.m-composer--inline .m-composer__mode { padding: 6px; }
+/* While the keyboard is up for the field, the microphone slides out and gives the text its room (the keyboard has
+   its own); it comes back as the keyboard goes. Send stays beside the field. */
+.m-composer--inline .m-composer__dictate {
+  overflow: hidden;
+  transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;
+}
+html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .m-composer__dictate {
+  width: 0;
+  opacity: 0;
+  transform: translateX(16px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: width 200ms ease, opacity 120ms ease, transform 200ms ease, visibility 0s linear 200ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-composer--inline .m-composer__dictate,
+  html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .m-composer__dictate { transition: none; }
+}
+/* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
+   accent gradient; Stop is the accent square on the raised circle. */
+.m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; transition: transform 120ms ease, box-shadow 160ms ease; }
+@media (prefers-reduced-motion: reduce) { .m-composer.m-composer--inline .m-composer__action { transition: none; } }
+.m-composer--inline .m-composer__action::after { inset: 0; }
+.m-composer--inline .m-composer__action > svg { width: 20px; height: 20px; }
+/* Ready to send, in Dark: a deeper accent with a light arrow, so the button doesn't glare beside the field, under its
+   top shine and in a soft accent glow (no dark drop shadow). Light keeps the plain accent, with the same glow. */
+.m-composer.m-composer--inline .m-composer__action[data-ready] {
+  color: var(--text-primary);
+  background-color: color-mix(in srgb, var(--accent) 62%, #000);
+  background-image: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--accent-glow-strong);
+}
+html[data-theme='light'] .m-composer.m-composer--inline .m-composer__action[data-ready] {
+  color: var(--accent-ink);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
+  box-shadow: var(--ui-specular-accent), var(--accent-glow-strong);
+}
+.m-composer.m-composer--inline .m-composer__action:not([data-ready]):not(.m-composer__action--recording) {
+  color: var(--text-secondary);
+  /* The floating button keeps the full raised light (a top glint and specular edge); only the field is quieter. */
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 60% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  /* Resting, it keeps a faint accent glow beside its shine; it grows when the button is ready to send. */
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow), var(--accent-glow);
+}
+.m-composer.m-composer--inline .m-composer__action--stop { color: var(--accent-text); }
+.m-composer--inline .m-composer__action:active:not(:disabled) { transform: scale(0.97); }
+.m-composer--inline .m-composer__icon:disabled,
+.m-composer--inline .m-composer__action:disabled { opacity: 0.38; }
+/* Remove on a waiting attachment: a 16 icon with a 48 hit area. */
+.m-composer__field .m-attachment button { position: relative; }
+.m-composer__field .m-attachment button::after { content: ''; position: absolute; inset: -11px; }
+.m-composer__field .m-attachment button > svg { width: 16px; height: 16px; }
+
 .m-context-ring { transform: rotate(-90deg); }
 .m-context-ring circle { fill: none; stroke-width: 2.4; }
 .m-context-ring__track { stroke: rgba(var(--accent-rgb), 0.2); }
@@ -784,15 +1038,15 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   height: 34px;
   padding: 0 4px 0 4px;
   border-radius: 999px;
-  border: 1px solid rgba(var(--accent-pale-rgb), 0.14);
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  border: 0;
+  background: var(--ui-fill);
   font-size: 12px;
   color: var(--text-secondary);
 }
 .m-attachment img { width: 26px; height: 26px; border-radius: 999px; object-fit: cover; flex: none; }
 .m-attachment > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
 .m-attachment button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 999px; background: transparent; color: inherit; }
-.m-attachment--skill { padding-left: 10px; background: rgba(var(--accent-rgb), 0.16); color: var(--text-primary); }
+.m-attachment--skill { padding-left: 10px; background: var(--accent-tint); color: var(--accent-text); }
 /* A file with no thumbnail (a bot message's PDF, text or archive): its icon, then its name. */
 .m-attachment--file { padding-left: 10px; }
 .m-attachment--file > svg { flex: none; }
@@ -813,7 +1067,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   box-shadow: var(--ui-specular), 0 16px 40px rgba(0, 0, 0, 0.36);
 }
 .m-command { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: var(--touch-target); padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; text-align: left; }
-.m-command[aria-selected='true'] { background: rgba(var(--accent-pale-rgb), 0.16); }
+.m-command[aria-selected='true'] { background: var(--accent-tint); }
 .m-command:active { background: var(--ui-pressed); }
 .m-command__name { font-size: 14px; font-weight: 600; font-family: var(--font-mono, ui-monospace, monospace); }
 .m-command__args { font-weight: 400; color: var(--ui-faint); }
@@ -825,7 +1079,33 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-command-suggestions__label { margin: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--ui-faint); }
 .m-command-suggestions__note { margin: 6px 10px; font-size: 12.5px; color: var(--text-secondary); }
 
-/* Emoji sheet (EmojiSheet). */
+/* The emoji panel (EmojiPanel), in the keyboard's place under the composer, as WhatsApp's. Its height is the
+   keyboard's last full height less what of the keyboard is still up: as the keyboard goes down the panel grows into
+   its space by as much, so the composer stays where it was, and the reverse when the keyboard comes back. Its top 8px
+   is the composer's gap (the wrap's gap is pulled back), and it reaches the screen's edge, with the gesture bar's
+   inset inside it. */
+.m-emoji-panel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: max(8px, calc(var(--keyboard-height) + 8px - var(--keyboard-inset)));
+  margin: -8px -8px -8px;
+  padding: 8px 8px var(--safe-bottom);
+  overflow: hidden;
+  background:
+    linear-gradient(var(--ui-line), var(--ui-line)) 0 8px / 100% 1px no-repeat,
+    linear-gradient(var(--ui-raised), var(--ui-raised)) 0 8px / 100% 100% no-repeat;
+}
+/* Searching brings the keyboard up under it: the panel is then the search and a few rows of results above the keyboard. */
+html[data-keyboard='open'] .m-emoji-panel[data-searching] { height: auto; max-height: 200px; }
+/* With the panel open the composer has no safe-area padding of its own: the panel holds it (as with the keyboard). */
+.m-thread__composer:has(> .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
+.m-emoji-panel__search { flex: none; padding: 8px 0 0; }
+.m-emoji-panel .m-emoji__groups { flex: none; margin: 8px -8px 0; padding: 0 8px; }
+.m-emoji-panel__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }
+.m-emoji-panel__body > .m-emoji__section:first-child { margin-top: 6px; }
+.m-emoji-panel__empty { margin: 12px 4px; font-size: 14px; color: var(--text-secondary); }
 .m-emoji__groups { margin: 10px 0 2px; }
 .m-emoji__section { margin-top: 10px; }
 .m-emoji__title { margin: 0 2px 4px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
@@ -835,12 +1115,44 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-emoji__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* An empty thread's welcome mark fills with the draft (ThreadWelcome). */
-.m-welcome-mark { position: relative; }
-.m-welcome-mark > div { width: 100%; height: 100%; }
-.m-welcome-mark__fill { position: absolute; inset: 0; clip-path: inset(calc(100% - var(--mark-fill, 0) * 100%) 0 0 0); transition: clip-path 240ms ease; }
-.m-welcome-mark__fill svg { display: block; width: 100%; height: 100%; }
-.m-welcome-mark__fill svg path { fill: currentColor; }
-@media (prefers-reduced-motion: reduce) { .m-welcome-mark__fill { transition: none; } }
+/* The new thread's mark, as the desktop's empty-thread logo (empty-logo.css): it draws itself in, fills with accent
+   liquid as the draft grows, and its swirl sways. Inside the SVG, px lengths are the logo's own 514-unit space. Only
+   transform, opacity and (for the draw-in) the dash offset animate; the loops move in steps, about 12 a second. */
+.m-welcome-mark { position: relative; --m-mark-liquid: rgba(var(--accent-rgb), 0.3); }
+html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rgb), 0.24); }
+.m-welcome-mark__art { display: block; width: 100%; height: 100%; overflow: visible; }
+.m-welcome-mark__art g { transform-box: view-box; }
+.m-welcome-mark__swirl { position: absolute; inset: 0; transform-origin: 49.8% 29.57%; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__path { stroke-dasharray: 1 1; animation: m-mark-draw 440ms cubic-bezier(0.45, 0, 0.2, 1) both; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__inner { animation-delay: 70ms; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__stem { animation-delay: 110ms; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__swirl-path { animation-delay: 160ms; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__eye { animation-duration: 200ms; animation-delay: 400ms; }
+@keyframes m-mark-draw { from { stroke-dashoffset: 1; opacity: 0; } 10% { opacity: 1; } to { stroke-dashoffset: 0; opacity: 1; } }
+.m-welcome-mark[data-drawn] .m-welcome-mark__swirl { animation: m-mark-wobble 9s ease-in-out infinite; }
+@keyframes m-mark-wobble {
+  0%, 100% { transform: none; }
+  20% { transform: rotate(-9deg) skewX(4deg); animation-timing-function: steps(6); }
+  26% { transform: rotate(-5.5deg) skewX(1.5deg) scale(1.015, 0.985); animation-timing-function: steps(6); }
+  31% { transform: rotate(-7.5deg) skewX(3deg); }
+  50% { transform: scale(0.97, 1.05); animation-timing-function: steps(6); }
+  55% { transform: scale(1.025, 0.975); animation-timing-function: steps(6); }
+  59% { transform: scale(0.99, 1.02); }
+  70% { transform: rotate(9deg) skewX(-4deg); animation-timing-function: steps(6); }
+  76% { transform: rotate(5.5deg) skewX(-1.5deg) scale(1.015, 0.985); animation-timing-function: steps(6); }
+  81% { transform: rotate(7.5deg) skewX(-3deg); }
+}
+.m-welcome-mark__body { fill: var(--m-mark-liquid); }
+.m-welcome-mark__surface { fill: none; stroke: currentColor; stroke-width: 5; opacity: 0.75; }
+/* Level 0 puts the surface just under the bowl, level 1 just under its top edge; empty until drawn. */
+.m-welcome-mark__liquid { transform: translateY(374px); transition: transform 520ms cubic-bezier(0.3, 0.7, 0.25, 1); }
+.m-welcome-mark[data-drawn] .m-welcome-mark__liquid { transform: translateY(calc(178px + (1 - var(--mark-fill, 0)) * 196px)); }
+.m-welcome-mark__liquid[data-filled] .m-welcome-mark__wave { animation: m-mark-wave 2.6s steps(32) infinite; }
+@keyframes m-mark-wave { from { transform: none; } to { transform: translateX(-64px); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-welcome-mark *, .m-welcome-mark__swirl { animation: none !important; transition: none !important; }
+  .m-welcome-mark__swirl { transform: none; }
+}
 
 /* Queued messages at the end of the conversation (QueuedMessages, queued-messages.css): each one a sent
    prompt's bubble, dimmed until it sends, with a line of actions under it. A phone has no hover, so the
@@ -879,7 +1191,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-queued__btn:disabled { opacity: 0.3; }
 .m-queued__btn:focus-visible { outline: none; opacity: 1; background-image: var(--ui-focus-layer); }
 /* Send now (and Save) is the line's one coloured action. */
-.m-queued__btn--accent { color: var(--accent); opacity: 0.9; }
+.m-queued__btn--accent { color: var(--accent-text); opacity: 0.9; }
 .m-queued__state { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px 0 6px; }
 .m-queued__line--label { min-height: 28px; }
 /* Edit in place: the bubble becomes a small editor of the same shape, at full strength. */
@@ -929,24 +1241,24 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   text-align: left;
 }
 .m-option:active { background: var(--ui-pressed); }
-.m-option--selected { background: rgba(var(--accent-deep-rgb), 0.22); }
+.m-option--selected { background: var(--accent-tint); }
 .m-option__leading { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; color: var(--text-secondary); }
 .m-option__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .m-option__title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 500; }
 .m-option__detail { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
-.m-option__check { flex: none; color: var(--accent); }
+.m-option__check { flex: none; color: var(--accent-text); }
 .m-model-search { display: flex; align-items: center; gap: 8px; }
 .m-model-search .m-search { flex: 1; }
-.m-model-search__favorites { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); border-radius: 12px; border: 1px solid var(--ui-line-strong); background: transparent; color: var(--text-secondary); }
-.m-model-search__favorites[aria-pressed='true'] { color: #f0c14b; background: rgba(240, 193, 75, 0.12); border-color: rgba(240, 193, 75, 0.35); }
-.m-model-rail { margin: 0 -20px; padding: 0 20px; }
+.m-model-search__favorites { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); border-radius: 12px; border: 0; background: var(--ui-fill); color: var(--text-secondary); }
+.m-model-search__favorites[aria-pressed='true'] { color: #f0c14b; background: rgba(240, 193, 75, 0.14); }
+.m-model-rail { flex: none; margin: 0 -20px; padding: 0 20px; }
 .m-chip--icon { display: inline-flex; align-items: center; gap: 6px; }
 .m-model-row { display: grid; grid-template-columns: 1fr auto; align-items: center; }
 .m-model-row__star { display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); border: 0; background: transparent; color: var(--ui-faint); }
 .m-model-row__star[aria-pressed='true'] { color: #f0c14b; }
 .m-model-row__contexts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 10px 8px 46px; font-size: 12px; color: var(--text-secondary); }
-.m-context-chip { min-height: 32px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--ui-line-strong); background: transparent; font-size: 12.5px; color: var(--text-secondary); }
-.m-context-chip[aria-pressed='true'] { border-color: rgba(var(--accent-rgb), 0.45); background: rgba(var(--accent-rgb), 0.16); color: var(--text-primary); }
+.m-context-chip { min-height: 32px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--ui-fill); font-size: 12.5px; color: var(--text-secondary); }
+.m-context-chip[aria-pressed='true'] { background: var(--accent-tint); color: var(--accent-text); }
 
 /* Context usage (ContextUsagePopover). */
 .m-context { display: flex; flex-direction: column; gap: 10px; }
@@ -1004,7 +1316,7 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
 .m-set-rows > .m-set-row:first-child,
 .m-set-rows > .m-set-subrows:first-child > .m-set-row:first-child { border-top: 0; }
 .m-set-row__main { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.m-set-row__leading { flex: none; display: inline-flex; color: var(--text-secondary); }
+.m-set-row__leading { flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .m-set-row__text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .m-set-row__title { font-size: 15.5px; line-height: 1.35; color: var(--text-primary); overflow-wrap: anywhere; }
 .m-set-row__desc { font-size: 13.5px; line-height: 1.45; color: color-mix(in srgb, var(--text-primary) 60%, transparent); overflow-wrap: anywhere; }
@@ -1077,7 +1389,7 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
   .m-split__empty { flex: 1; display: flex; align-items: center; justify-content: center; }
 
   .m-sheet { align-items: center; padding: 24px; }
-  .m-sheet__panel { border-radius: 20px; border-bottom: 1px solid var(--ui-line-strong); padding-bottom: 12px; }
+  .m-sheet__panel { border-radius: 20px; border-bottom: 1px solid var(--ui-line-strong); padding-bottom: 12px; animation: m-rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
   .m-sheet__grabber { display: none; }
 }
 
@@ -1096,22 +1408,23 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
   }
 }
 
-/* ---------- New thread (polish.css start page: .chat--empty) ---------- */
-/* The composer sits at the screen's middle under the outline logo and the title, in an accent aura. */
+/* ---------- New thread (the phone app's empty thread, ThreadWelcome.kt) ---------- */
+/* The outline mark and the welcome line in the middle of the free space, the settings card under them, and the
+   thread's one-row composer at the bottom (m-thread__composer). */
 .m-new-thread__stage {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  padding: 16px 12px calc(16px + var(--safe-bottom));
-  background-image: radial-gradient(52% 46% at 50% 44%, rgba(var(--accent-rgb), var(--ui-aura-strength)) 0%, transparent 72%);
+  padding: 20px 16px;
 }
 .m-new-thread__center {
   width: 100%;
-  max-width: 760px;
-  margin: 0 auto;
+  max-width: 460px;
+  /* Centred while it fits; when it doesn't (a short screen, the keyboard up) it scrolls from the top. */
+  margin: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1120,101 +1433,43 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
   align-self: center;
   width: 76px;
   height: 76px;
-  margin-bottom: 28px;
+  margin-bottom: 20px;
   color: var(--accent);
-  filter: drop-shadow(0 0 22px rgba(var(--accent-rgb), 0.45));
   pointer-events: none;
 }
 .m-new-thread__logo svg { display: block; width: 100%; height: 100%; }
 .m-new-thread__title {
-  margin: 0 0 24px;
-  font-size: 26px;
+  margin: 0;
+  font-size: 24px;
   font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  line-height: 30px;
+  letter-spacing: -0.01em;
   text-align: center;
 }
 .m-start-hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; padding-top: 12vh; }
-.m-new-thread__notices { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
-.m-new-thread__composer { display: flex; flex-direction: column; }
-/* Short screens and an open keyboard: the composer moves down to the keyboard, as the desktop under 560px. */
+/* The settings: Project, Computer, Worktree, then Model, Effort and Access, as the Thread sheet's rows in one card. */
+.m-new-thread__settings {
+  display: flex;
+  flex-direction: column;
+  margin-top: 24px;
+  padding: 4px 0;
+  border-radius: var(--ui-card-radius);
+  border: 1px solid var(--ui-line);
+  background: var(--ui-raised);
+  background-image: var(--ui-sheen);
+  box-shadow: var(--ui-specular);
+  overflow: hidden;
+}
+.m-setting-row--toggle[aria-pressed='true'] .m-setting-row__icon,
+.m-setting-row--toggle[aria-pressed='true'] .m-setting-row__value { color: var(--accent-text); }
+.m-new-thread .m-thread__composer { padding-top: 0; }
+/* Short screens and an open keyboard: a smaller mark and no welcome line, so the settings stay in view. */
 @media (max-height: 560px) {
   .m-new-thread__title { display: none; }
-  .m-new-thread__logo { width: 48px; height: 48px; margin-bottom: 16px; }
+  .m-new-thread__logo { width: 48px; height: 48px; margin-bottom: 0; }
 }
-html[data-keyboard='open'] .m-new-thread__stage { justify-content: flex-end; padding-bottom: 8px; }
-html[data-keyboard='open'] .m-new-thread__logo,
 html[data-keyboard='open'] .m-new-thread__title { display: none; }
-
-/* The start page lights the composer: its top light and sheen take the accent. */
-.m-new-thread .m-composer {
-  --ui-specular: inset 0 1px 0 color-mix(in srgb, rgba(var(--accent-rgb), 0.6) 75%, rgba(255, 255, 255, 0.14)), inset 0 -1px 0 rgba(0, 0, 0, 0.48);
-  --ui-glint: color-mix(in srgb, rgba(var(--accent-rgb), 0.95) 75%, rgba(255, 255, 255, 0.36));
-  --ui-sheen: radial-gradient(125% 80% at 50% -10%, rgba(var(--accent-rgb), 0.16) 0%, rgba(var(--accent-rgb), 0.04) 36%, transparent 66%);
-  --ui-raised-shadow: var(--ui-specular), 0 10px 32px rgba(0, 0, 0, 0.32);
-}
-html[data-theme='light'] .m-new-thread .m-composer {
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -1px 0 rgba(0, 0, 0, 0.27);
-  --ui-glint: transparent;
-  --ui-sheen: none;
-  --ui-raised-shadow: 0 1px 2px rgba(20, 16, 30, 0.06), 0 8px 24px rgba(20, 16, 30, 0.08);
-}
-.m-new-thread .m-composer__input { min-height: 52px; }
-
-/* The workspace strip (composer-workspace.css): a tab meeting the composer card's top border. */
-.m-workspace {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  margin: 0 12px -1px;
-  padding: 3px 4px 4px 6px;
-  border: 1px solid var(--ui-line);
-  border-bottom: 0;
-  border-radius: 12px 12px 0 0;
-  background: color-mix(in srgb, var(--ui-raised) 55%, transparent);
-  box-shadow: inset 0 1px 0 rgba(var(--accent-rgb), 0.2);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-html[data-theme='light'] .m-workspace { box-shadow: none; }
-.m-workspace__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  position: relative;
-}
-.m-workspace__item::after { content: ''; position: absolute; inset: -6px 0; }
-.m-workspace__item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-workspace__item > .mousse-icon { flex: none; }
-.m-workspace__item--project { color: var(--text-primary); }
-.m-workspace__item:active:not(:disabled) { background: var(--ui-pressed); }
-.m-workspace__item:disabled { opacity: 0.5; }
-.m-workspace__worktree {
-  flex: none;
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 32px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  position: relative;
-}
-.m-workspace__worktree::after { content: ''; position: absolute; inset: -6px -2px; }
-.m-workspace__worktree[aria-pressed='true'] { color: var(--accent); background: rgba(var(--accent-rgb), 0.16); }
-.m-workspace__worktree:disabled { opacity: 0.4; }
+html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; margin-bottom: 0; }
 
 /* ---------- Model sheet run settings (ComposerEffortPicker: reasoning column, speed toggle, permission) ---------- */
 .m-run-settings { display: flex; flex-direction: column; gap: 10px; }
@@ -1222,7 +1477,7 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
 .m-run-settings__model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--ui-faint); }
 .m-run-levels { display: flex; gap: 6px; padding: 6px 0 2px; overflow-x: auto; scrollbar-width: none; }
 .m-run-levels::-webkit-scrollbar { display: none; }
-.m-run-level { flex: none; }
+.m-run-level { flex: none; background: var(--ui-fill); }
 .m-run-level,
 .m-speed__option {
   display: inline-flex;
@@ -1230,7 +1485,7 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
   gap: 5px;
   height: 34px;
   padding: 0 12px;
-  border: 1px solid var(--ui-line);
+  border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--text-secondary);
@@ -1240,12 +1495,12 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
 }
 .m-run-level::after,
 .m-speed__option::after { content: ''; position: absolute; inset: -5px 0; }
-.m-run-level[aria-checked='true'] { border-color: transparent; background: var(--ui-selected); color: var(--accent); }
+.m-run-level[aria-checked='true'] { background: var(--accent-tint); color: var(--accent-text); }
 .m-run-settings__foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .m-speed { display: inline-flex; padding: 2px; gap: 2px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
 .m-speed__option { height: 30px; border: 0; }
 .m-speed__option[aria-checked='true'] { background: var(--ui-raised); color: var(--text-primary); box-shadow: var(--ui-specular); }
-.m-speed__option[aria-checked='true'] > .mousse-icon { color: var(--accent); }
+.m-speed__option[aria-checked='true'] > .mousse-icon { color: var(--accent-text); }
 .m-run-permission { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--text-secondary); }
 .m-run-permission span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -1273,15 +1528,14 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
   align-items: center;
   min-height: 36px;
   border-radius: 999px;
-  border: 1px solid var(--ui-line-strong);
+  background: var(--ui-fill);
   color: var(--text-secondary);
   font-size: 13.5px;
   font-weight: 550;
 }
 .m-terminal__tab[data-active] {
-  border-color: rgba(var(--accent-rgb), 0.45);
-  background: rgba(var(--accent-rgb), 0.16);
-  color: var(--text-primary);
+  background: var(--accent-tint);
+  color: var(--accent-text);
 }
 .m-terminal__tab > button {
   min-height: 44px;
@@ -1378,3 +1632,378 @@ html[data-theme='light'] .m-workspace { box-shadow: none; }
 }
 .m-terminal__empty-actions { display: flex; gap: 8px; }
 .m-terminal > .m-notice { margin: 0 16px 8px; }
+
+/* ---------- Files (a thread's folder on its computer: WorkspaceScreens.kt) ---------- */
+.m-files__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.m-files__body--file { display: flex; flex-direction: column; overflow: hidden; }
+.m-files__list { list-style: none; margin: 0 auto; padding: 4px 8px calc(16px + var(--safe-bottom)); max-width: 760px; display: flex; flex-direction: column; gap: 2px; }
+.m-files__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 12px 6px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 15px;
+  text-align: left;
+}
+.m-files__row:active { background: var(--ui-pressed); }
+.m-files__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; color: var(--text-secondary); }
+.m-files__row[data-directory] .m-files__icon { color: var(--accent); }
+.m-files__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-files__chevron { flex: none; color: var(--ui-faint); }
+.m-files__state { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
+.m-files__state p { max-width: 34ch; }
+.m-files__state[role='alert'] > svg { color: var(--danger); }
+/* A file's text on a sunken fill: line numbers (faint, right-aligned) beside the lines, unwrapped, scrolling together. */
+.m-files__text {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  align-items: flex-start;
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--app-window-bg));
+  padding: 8px 0 calc(16px + var(--safe-bottom));
+}
+.m-files__gutter, .m-files__code {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  font-variant-ligatures: none;
+}
+.m-files__gutter {
+  flex: none;
+  position: sticky;
+  left: 0;
+  padding: 0 12px;
+  text-align: right;
+  color: color-mix(in srgb, var(--text-secondary) 60%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--app-window-bg));
+  user-select: none;
+  -webkit-user-select: none;
+}
+.m-files__code { flex: 1; padding-right: 16px; color: var(--text-primary); user-select: text; -webkit-user-select: text; }
+.m-files__picture { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px 16px calc(16px + var(--safe-bottom)); }
+.m-files__picture > button { display: flex; max-width: 100%; max-height: 100%; padding: 0; border: 0; background: none; }
+.m-files__picture img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* Wrapped text: long lines break; with numbers each line is a row, its number beside its first line. */
+.m-files__text[data-wrap] .m-files__code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.m-files__rows { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; font-variant-ligatures: none; }
+.m-files__line { display: flex; }
+.m-files__no { flex: none; min-width: 3ch; padding: 0 12px; text-align: right; color: color-mix(in srgb, var(--text-secondary) 60%, transparent); user-select: none; -webkit-user-select: none; }
+.m-files__line .m-files__code { flex: 1; font: inherit; padding-right: 16px; white-space: pre-wrap; }
+/* A picture or a drawn SVG on a checkerboard, so a transparent one shows. */
+.m-files__checker, .m-files__picture > .m-files__checker {
+  background-color: color-mix(in srgb, var(--text-primary) 7%, var(--app-window-bg));
+  background-image: conic-gradient(color-mix(in srgb, var(--text-primary) 16%, transparent) 25%, transparent 0 50%, color-mix(in srgb, var(--text-primary) 16%, transparent) 0 75%, transparent 0);
+  background-size: 16px 16px;
+  border-radius: 8px;
+}
+.m-files__picture > .m-files__checker img { width: 100%; height: auto; }
+/* Rendered Markdown, fitted to the phone: tables and wide code scroll sideways in their own box. */
+.m-files__md { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px calc(24px + var(--safe-bottom)); max-width: 760px; width: 100%; margin: 0 auto; }
+.m-files__md table { display: block; max-width: 100%; overflow-x: auto; }
+.m-files__md pre { max-width: 100%; overflow-x: auto; }
+.m-files__md[data-wrap] pre, .m-files__md[data-wrap] pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-files__md-image { display: block; max-width: 100%; overflow-x: auto; }
+.m-files__md-image > button { display: block; padding: 0; border: 0; background: none; }
+.m-files__md-image img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+/* An SVG may have no size of its own: it takes the width, as a drawn SVG file does. */
+.m-files__md-image > button:has(img[data-svg]) { width: 100%; }
+.m-files__md-image img[data-svg] { width: 100%; }
+.m-files__md-missing { color: var(--text-secondary); font-style: italic; }
+/* The bottom bar: a file's options and its Download on one raised bar within the thumb's reach (as a bot page's tabs and
+   the home dock), above the system bar; the content scrolls under it through a fade. */
+.m-files { position: relative; }
+.m-files__body[data-bar] > :last-child { padding-bottom: calc(104px + var(--safe-bottom, 0px)); }
+.m-files-bar-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 24px 14px max(calc(12px + var(--safe-bottom, 0px)), 24px);
+  background: linear-gradient(to top, var(--app-window-bg) 55%, transparent);
+  pointer-events: none;
+}
+.m-files-bar-wrap > * { pointer-events: auto; }
+.m-files-bar-wrap > .m-files__download { padding: 0 6px; }
+.m-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 999px;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  box-shadow: var(--ui-raised-shadow);
+}
+html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
+.m-files-bar__pills {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* On a narrow phone the pills scroll: their right edge fades rather than cuts. */
+  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+}
+.m-files-bar__pills::-webkit-scrollbar { display: none; }
+.m-files-bar__pair { flex: none; display: flex; gap: 4px; }
+/* A 48-tall tap around a 32-tall filled pill. */
+.m-files-pill { flex: none; display: flex; align-items: center; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; font: inherit; -webkit-tap-highlight-color: transparent; }
+.m-files-pill__face {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px 0 9px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.m-files-pill__face[data-icon-only] { padding: 0 10px; }
+.m-files-pill[aria-pressed='true'] .m-files-pill__face { background: var(--accent-tint); color: var(--accent-text); }
+.m-files-pill:active .m-files-pill__face { filter: brightness(1.1); }
+.m-files-pill:focus-visible { outline: none; }
+.m-files-pill:focus-visible .m-files-pill__face { box-shadow: 0 0 0 2px var(--accent); }
+/* A download under the bar: how far it is, or why it failed. */
+.m-files__download { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px 8px; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.m-files__download-bar { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 20%, transparent); overflow: hidden; }
+.m-files__download-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 160ms linear; }
+@media (prefers-reduced-motion: reduce) { .m-files__download-bar > span { transition: none; } }
+
+/* A page over a chat (useSwipePage): a bot's page, a thread's panels. It slides in from the left, follows a swipe, and
+   slides back out when it closes. */
+.m-page-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-window-bg);
+  transition: transform 220ms cubic-bezier(.2, .8, .2, 1);
+  will-change: transform;
+}
+.m-page-layer[data-state='peek'] { transform: translateX(-100%); box-shadow: 8px 0 24px rgba(0, 0, 0, .25); }
+.m-page-layer[data-enter] { animation: m-page-in 220ms cubic-bezier(.2, .8, .2, 1); }
+@keyframes m-page-in { from { transform: translateX(-100%); } to { transform: none; } }
+/* Closed: it slides back out to the left, then goes. */
+.m-page-layer[data-state='leaving'] { animation: m-page-out 200ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
+@keyframes m-page-out { from { transform: none; } to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-page-layer { transition: none; }
+  .m-page-layer[data-enter], .m-page-layer[data-state='leaving'] { animation: none; }
+}
+
+/* ---------- A thread's page (ThreadPanels.tsx): one panel at a time over the thread, as the desktop's panels ---------- */
+.thread-screen { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; overflow: hidden; }
+.thread-screen__chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+.m-thread-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-panels .m-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+/* The list to pick from, as the desktop's "Add a panel": an icon and a name on each 48px row. */
+.m-panels__list { list-style: none; margin: 0 auto; padding: 4px 8px calc(16px + var(--safe-bottom)); max-width: 760px; display: flex; flex-direction: column; gap: 2px; }
+.m-panels__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 12px 6px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 15px;
+  text-align: left;
+}
+.m-panels__row:active:not(:disabled) { background: var(--ui-pressed); }
+.m-panels__row:disabled { color: var(--text-secondary); }
+.m-panels__row:disabled .m-panels__icon { opacity: .5; }
+.m-panels__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--text-secondary); }
+.m-panels__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.m-panels__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-panels__text small { font-size: 12.5px; color: var(--text-secondary); }
+.m-panels__chevron { flex: none; color: var(--ui-faint); }
+.m-panels__empty { margin: 0; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
+
+/* A panel of a thread's page beyond Terminal and Files: Changes, Pull request, Browser, Side chats. */
+.m-panel__scopes { padding: 4px 16px 8px; }
+.m-diff__summary { margin: 0; padding: 8px 22px 4px; font-size: 13px; color: var(--text-secondary); }
+.m-diff__counts { display: inline-flex; gap: 6px; margin-left: 6px; font-family: var(--font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; flex: none; }
+.m-diff__add { color: var(--success); }
+.m-diff__del { color: var(--danger); }
+.m-diff__folder { display: block; font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-diff__status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+.m-diff__status[data-status='added'], .m-diff__status[data-status='untracked'] { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.m-diff__status[data-status='deleted'] { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+/* One file's diff: unwrapped lines on a sunken fill, old and new numbers beside them. */
+.m-diff {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--app-window-bg));
+  padding: 0 0 calc(16px + var(--safe-bottom));
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  font-variant-ligatures: none;
+}
+.m-diff__hunk { width: max-content; min-width: 100%; }
+.m-diff__hunk-head { padding: 4px 12px; color: var(--text-secondary); background: color-mix(in srgb, var(--accent) 8%, transparent); white-space: pre; }
+.m-diff__line { display: flex; white-space: pre; }
+.m-diff__line[data-kind='add'] { background: color-mix(in srgb, var(--success) 13%, transparent); }
+.m-diff__line[data-kind='del'] { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.m-diff__no { flex: none; width: 4ch; padding: 0 4px; text-align: right; color: color-mix(in srgb, var(--text-secondary) 60%, transparent); user-select: none; -webkit-user-select: none; }
+.m-diff__sign { flex: none; width: 2ch; text-align: center; color: var(--text-secondary); user-select: none; -webkit-user-select: none; }
+.m-diff__text { padding-right: 16px; font: inherit; color: var(--text-primary); background: none; user-select: text; -webkit-user-select: text; }
+/* The pull request and the browser: a head, then sections. */
+.m-pr { max-width: 760px; margin: 0 auto; padding: 8px 20px calc(24px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 16px; }
+.m-pr__head { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.m-pr__head h2 { margin: 0; font-size: 18px; line-height: 1.35; font-weight: 600; overflow-wrap: anywhere; }
+.m-pr__number { color: var(--text-secondary); font-weight: 400; }
+.m-pr__meta { margin: 0; font-size: 13px; color: var(--text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.m-pr__state { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 600; color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.m-pr__state[data-state='merged'] { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.m-pr__state[data-state='closed'] { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.m-pr__state[data-state='draft'] { color: var(--text-secondary); background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+.m-pr__branches { font-family: var(--font-mono); font-size: 12px; }
+.m-pr__section { display: flex; flex-direction: column; gap: 8px; }
+.m-pr__section h3 { margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-secondary); }
+.m-pr__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.m-pr__check { display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 28px; }
+.m-pr__check > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-pr__check--pass { color: var(--success); flex: none; }
+.m-pr__check--fail { color: var(--danger); flex: none; }
+.m-pr__check--wait { color: var(--warning); flex: none; }
+.m-pr__comment { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.m-pr__comment[aria-current] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); }
+.m-pr__comment code { font-family: var(--font-mono); font-size: 12px; }
+.m-pr__body { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.m-browser__url { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+
+/* Expand and collapse (Collapse.tsx): the row grows from nothing while the content fades in. */
+.m-collapse { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms ease; }
+.m-collapse[data-open] { grid-template-rows: 1fr; opacity: 1; }
+.m-collapse__inner { min-height: 0; overflow: hidden; }
+.m-collapse[data-open] > .m-collapse__inner { overflow: visible; }
+@media (prefers-reduced-motion: reduce) { .m-collapse { transition: none; } }
+/* Every fold's chevron turns with the same timing. */
+.m-sb-chevron, .bot-section-chevron, .m-tl-row__chevron, .m-set-fold__chevron, .m-collapse-chevron { transition: transform 200ms cubic-bezier(0.2, 0, 0, 1) !important; }
+@media (prefers-reduced-motion: reduce) { .m-sb-chevron, .bot-section-chevron, .m-tl-row__chevron, .m-set-fold__chevron, .m-collapse-chevron { transition: none !important; } }
+
+/* A line between groups of choices in a sheet (the worktree picker's branches and the current checkout). */
+.m-options__separator { height: 1px; margin: 6px 16px; background: var(--border); }
+
+/* The model picker's heading for each provider account, with the provider's coloured mark. */
+.m-model-heading { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 12px 16px 2px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.m-model-heading:first-child { margin-top: 0; }
+.m-model-heading__mark { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--surface-soft, rgba(255, 255, 255, 0.06)); }
+
+/* ---------- A thread's background work above its composer (BackgroundRail.tsx; the desktop's BackgroundWorkIsland) ---------- */
+/* The ring tones, as the desktop's island: a subagent, one that needs you, a command, a monitor or hold, a wake-up, a job. */
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='agent'] { --bg-tone: var(--accent); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='attention'] { --bg-tone: var(--warning); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='command'] { --bg-tone: var(--success); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='monitor'] { --bg-tone: var(--hue-1); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='wake'] { --bg-tone: var(--hue-4); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='schedule'] { --bg-tone: var(--text-secondary); }
+/* Out to the screen's edges (the composer pads 8), the pills 16 in; the 48-tall taps overlap the gaps around the row. */
+.m-bg-rail { margin: -8px -8px -8px; }
+.m-bg-rail[data-enter] { animation: m-bg-rail-in 200ms cubic-bezier(.2, .8, .2, 1); }
+.m-bg-rail[data-state='leaving'] { animation: m-bg-rail-out 160ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
+@keyframes m-bg-rail-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes m-bg-rail-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px); } }
+.m-bg-rail__list {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-padding-inline: 16px;
+}
+.m-bg-rail__list::-webkit-scrollbar { display: none; }
+.m-bg-rail__list > li { flex: none; }
+/* A 48-tall tap around a 32-tall filled pill. */
+.m-bg-pill { display: flex; align-items: center; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+.m-bg-pill__face {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  max-width: 220px;
+  padding: 0 12px 0 9px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-tone) 14%, var(--surface-strong, var(--app-window-bg)));
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.m-bg-pill:active .m-bg-pill__face { background: color-mix(in srgb, var(--bg-tone) 22%, var(--surface-strong, var(--app-window-bg))); }
+.m-bg-pill:focus-visible { outline: none; }
+.m-bg-pill:focus-visible .m-bg-pill__face { box-shadow: 0 0 0 2px var(--accent); }
+.m-bg-pill__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-pill__meta { flex: none; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The ring: a faint track and the tone's arc, turning while the job works. */
+.m-bg-ring { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--bg-tone); }
+.m-bg-ring__svg { display: block; transform: rotate(-90deg); }
+.m-bg-ring__svg circle { fill: none; stroke-width: 2.4; }
+.m-bg-ring__track { stroke: color-mix(in srgb, var(--bg-tone) 28%, transparent); }
+.m-bg-ring__arc { stroke: var(--bg-tone); stroke-linecap: round; }
+/* Only the ring turns: the kind's icon sits on its own layer above it, still. */
+.m-bg-ring[data-turning] > .m-bg-ring__svg { animation: m-bg-turn 1s linear infinite; }
+@keyframes m-bg-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+.m-bg-ring__icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+/* The sheet's list: a ring with the kind's icon, the title and what it runs, its time, and Open and Stop or Cancel. */
+.m-bg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.m-bg-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 4px 0; }
+.m-bg-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.m-bg-row__title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__detail { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__command { font-family: var(--font-mono); font-size: 12px; font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__progress { display: block; height: 4px; margin-top: 4px; border-radius: 2px; background: color-mix(in srgb, var(--bg-tone) 20%, transparent); overflow: hidden; }
+.m-bg-row__progress > span { display: block; height: 100%; border-radius: inherit; background: var(--bg-tone); }
+.m-bg-row__meta { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.m-bg-row__actions { flex: none; display: flex; }
+.m-bg-row__stop { color: var(--danger); }
+.m-bg-note { margin: 0; font-size: 13px; color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
+}

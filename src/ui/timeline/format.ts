@@ -2,6 +2,8 @@
 // agent-elements (mousse/src/renderer/chat/components/agent-elements): tool-registry.ts,
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
 import type { ChatItem, ChatToolCall } from '../../connection/types'
+import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
+import { galleryPictureSource } from './replyImageSources'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -546,7 +548,9 @@ export interface Turn {
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
   for (const item of items) {
-    if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
+    // A message steered into a running reply joins that reply where it entered it (message-list.tsx groupMessagesIntoTurns).
+    if (item.role === 'user' && item.steered && turns.length) turns[turns.length - 1].replies.push(item)
+    else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
   }
@@ -713,12 +717,35 @@ export function workGroupTitle(items: ChatItem[]): string {
   return phrases.length > 1 ? `${phrases.slice(0, -1).join(', ')} and ${phrases[phrases.length - 1]}` : phrases[0]
 }
 
+/**
+ * A group's header (assistant-blocks.ts workGroupHeading): the headline of the run's latest thought before its last
+ * call, with a short tag of what the calls did ("Ran 1 command", or "8 actions" for a mix); otherwise what the calls
+ * did (`workGroupTitle`). `thought` is set when a thought is the title, so the row shows the thinking icon beside it.
+ */
+export function workGroupHeading(items: ChatItem[]): { title: string; summary?: string; thought?: true } {
+  const title = workGroupTitle(items)
+  let lastCall = -1
+  items.forEach((item, index) => {
+    if (workKindOf(item) !== 'thought') lastCall = index
+  })
+  const thought = lastCall > 0 ? groupLabel(items.slice(0, lastCall)) : ''
+  if (!thought) return { title }
+  const kinds = tallyKinds(items).filter((tally) => tally.kind !== 'thought').length
+  const calls = items.filter((item) => workKindOf(item) !== 'thought').length
+  return { title: thought, summary: kinds === 1 ? title : plural(calls, 'action'), thought: true }
+}
+
+/** The icon key of a work row's tool: its normalized name, or `Mousse` for Mousse's own tools (their logo). */
+export function toolIconKey(tool: ChatToolCall | undefined): string | undefined {
+  return mousseToolOf(tool) ? 'Mousse' : tool?.name
+}
+
 /** The tool whose icon stands for a group: its calls' tool when all are one kind, 'Thinking' for thoughts alone. */
 export function workGroupIcon(items: ChatItem[]): string | undefined {
   const tallies = tallyKinds(items)
   const work = tallies.filter((tally) => tally.kind !== 'thought')
   if (work.length === 0) return tallies.length ? 'Thinking' : undefined
-  return work.length === 1 ? work[0].item.tool?.name : undefined
+  return work.length === 1 ? toolIconKey(work[0].item.tool) : undefined
 }
 
 // ---- Settling and folding a finished turn (assistant-blocks.ts) ----
@@ -731,6 +758,16 @@ const isReplyText = (item: ChatItem): boolean => item.role === 'assistant' && it
  * last text, that text was written before the work and the turn keeps the order it ran in.
  */
 export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatItem[] {
+  // A steered message splits the turn: each part settles on its own answer, and the message stays where it entered.
+  const steer = replies.findIndex(isSteered)
+  if (steer !== -1) return [...settlePart(replies.slice(0, steer), cutOff), replies[steer], ...settleFinishedTurn(replies.slice(steer + 1), cutOff)]
+  return settlePart(replies, cutOff)
+}
+
+/** A message of the person's steered into the turn's reply. */
+export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered
+
+function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   let answer = -1
   for (let index = replies.length - 1; index >= 0; index--) {
     if (isReplyText(replies[index])) {
@@ -747,7 +784,8 @@ export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatIte
 
 /** What `foldTurnWork` knows of one segment of a finished turn. */
 export type FoldRow = {
-  kind: 'message' | 'tools' | 'cards'
+  /** `steer`: a message steered into the turn; the work on each side of it folds apart, each keeping its answer. */
+  kind: 'message' | 'tools' | 'cards' | 'steer'
   /** Tool calls and thoughts only. */
   toolsOnly?: boolean
   /** A reply with text (narration, or the answer). */
@@ -764,6 +802,12 @@ export type FoldRow = {
  * before it wrote one folds all of its work. What needs the person stays in view.
  */
 export function foldTurnWork(rows: FoldRow[]): boolean[] {
+  const steer = rows.findIndex((row) => row.kind === 'steer')
+  if (steer !== -1) return [...foldPart(rows.slice(0, steer)), false, ...foldTurnWork(rows.slice(steer + 1))]
+  return foldPart(rows)
+}
+
+function foldPart(rows: FoldRow[]): boolean[] {
   let answer = -1
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index]
@@ -840,6 +884,9 @@ function toolProgress(item: ChatItem): TurnProgress {
   if (isSubagentItem(item)) return { kind: 'running-tool', label: 'Running subagent…', detail }
   // A tool search loads tools for the model: the line says what its row says.
   if (tool.name === 'ToolSearch') return { kind: 'running-tool', label: 'Loading tools…', detail, tool: tool.name }
+  // Mousse's own tools say what they do ("Creating a thread in Mousse"), and what they work on.
+  const mousse = mousseToolOf(tool)
+  if (mousse) return { kind: 'running-tool', label: `${mousseToolLabels(mousse, tool.input).running}…`, detail: mousseToolSubject(mousse, tool.input) ?? '', tool: 'Mousse' }
   const name = tool.name === 'Mcp' ? mcpDisplayName(tool) : tool.name === 'Generic' ? tool.rawName || 'tool' : tool.name
   const noInput = !tool.input || Object.entries(tool.input).every(([key, value]) => PLACEHOLDER_INPUT_KEYS.has(key) || value === undefined || value === null || value === '')
   if (noInput) return { kind: 'preparing-tool', label: `Preparing ${name}…`, tool: tool.name }
@@ -911,19 +958,31 @@ function durationParts(ms: number): { hours: number; minutes: number; seconds: n
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-export function formatWorkingFor(ms: number): string {
+/** "12s", "4m 12s", "4m", "1h 2m", "1h": seconds only under an hour (utils/responseTimeline.ts). */
+export function formatDurationShort(ms: number): string {
   const { hours, minutes, seconds } = durationParts(ms)
-  if (hours) return `Working for ${plural(hours, 'hour')}, ${plural(minutes, 'minute')}, and ${plural(seconds, 'second')}`
-  if (minutes) return `Working for ${plural(minutes, 'minute')} and ${plural(seconds, 'second')}`
-  return `Working for ${plural(seconds, 'second')}`
+  if (hours) return minutes ? `${hours}h ${minutes}m` : `${hours}h`
+  if (minutes) return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`
+  return `${seconds}s`
 }
 
-export function formatWorkedFor(ms: number): string {
+/** A finished span: "<1s" under a second (work a steer followed at once is not "0s"), else the short form. */
+export const formatSpanShort = (ms: number): string => (ms < 1000 ? '<1s' : formatDurationShort(ms))
+
+/** "1 hour and 2 minutes", "4 minutes and 12 seconds": the short form spelled out, for screen readers and tooltips. */
+export function formatDurationLong(ms: number): string {
+  if (ms < 1000) return 'less than a second'
   const { hours, minutes, seconds } = durationParts(ms)
-  if (hours) return `Worked for ${[`${hours}h`, minutes ? `${minutes}m` : '', seconds ? `${seconds}s` : ''].filter(Boolean).join(' ')}`
-  if (minutes) return seconds ? `Worked for ${minutes}m ${seconds}s` : `Worked for ${minutes}m`
-  return `Worked for ${seconds}s`
+  if (hours) return minutes ? `${plural(hours, 'hour')} and ${plural(minutes, 'minute')}` : plural(hours, 'hour')
+  if (minutes) return seconds ? `${plural(minutes, 'minute')} and ${plural(seconds, 'second')}` : plural(minutes, 'minute')
+  return plural(seconds, 'second')
 }
+
+/** "Working · 4m 12s" while a turn runs. */
+export const formatWorkingFor = (ms: number): string => `Working · ${formatDurationShort(ms)}`
+
+/** "Worked for 4m 12s" under a finished turn. */
+export const formatWorkedFor = (ms: number): string => `Worked for ${formatSpanShort(ms)}`
 
 /** "12s" or "2m 5s", for subagent cards. */
 export function formatElapsed(ms: number): string {
@@ -1045,7 +1104,8 @@ export function threadImages(items: ChatItem[], safe: (href: string) => string |
     const texts = item.parts ? item.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])) : [item.text]
     for (const text of texts)
       for (const match of text.matchAll(/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-        const src = safe(match[2])
+        // A picture file on the computer stays named by its path: the viewer opens it once read (replyImageSources.ts).
+        const src = safe(match[2]) ?? galleryPictureSource(match[2])
         if (src && !src.startsWith('mailto:')) add(src, match[1].trim() || 'Image')
       }
   }

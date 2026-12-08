@@ -9,6 +9,7 @@
     </queries>
 
     <application
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -67,6 +68,8 @@
     <!-- Finding a paired computer on the same Wi-Fi without the internet (multicast adverts, LAN sockets). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- An .apk a reply hands over opens in the package installer (MousseFilesPlugin); Android still asks the owner. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Dictation with the phone's speech recognizer: Android 11+ only sees recognition services it declares. -->
     <queries>
