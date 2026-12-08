@@ -6,10 +6,13 @@ function asset(name: string): string | undefined {
 }
 
 /** Icon name → asset file; monochrome marks follow the text color through a CSS filter. */
-const ASSETS: Record<string, { file: string; monochrome?: boolean }> = {
+/** Claude's brand orange, for the Claude and Anthropic marks (the desktop's providerIcons.tsx). */
+const CLAUDE_ORANGE = '#D97757'
+
+const ASSETS: Record<string, { file: string; monochrome?: boolean; color?: string }> = {
   antgroup: { file: 'antgroup-color' },
-  anthropic: { file: 'anthropic', monochrome: true },
-  claude: { file: 'claude', monochrome: true },
+  anthropic: { file: 'anthropic', monochrome: true, color: CLAUDE_ORANGE },
+  claude: { file: 'claude', monochrome: true, color: CLAUDE_ORANGE },
   aws: { file: 'aws-color' },
   azure: { file: 'azure-color' },
   baseten: { file: 'baseten', monochrome: true },
@@ -95,6 +98,18 @@ export function ProviderIcon({ providerId, size = 14 }: { providerId: string; si
   const entry = ASSETS[normalizeProviderId(providerId)]
   const src = entry && asset(entry.file)
   if (!entry || !src) return <GenericProviderIcon size={size} />
+  // A one-ink mark with a brand colour is drawn as a mask in that colour, as the desktop does; one without follows the
+  // text through the filter below.
+  if (entry.monochrome && entry.color) {
+    const mask = `url("${src}") center / contain no-repeat`
+    return (
+      <span
+        aria-hidden
+        className="m-provider-icon"
+        style={{ display: 'inline-block', flex: 'none', width: size, height: size, backgroundColor: entry.color, WebkitMask: mask, mask }}
+      />
+    )
+  }
   return (
     <img
       src={src}
