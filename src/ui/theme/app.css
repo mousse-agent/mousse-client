@@ -168,8 +168,8 @@ h1, h2, h3, p { margin: 0; }
   pointer-events: none;
   background: linear-gradient(
     var(--app-window-bg) 0,
-    var(--app-window-bg) calc(var(--safe-top) + 24px),
-    color-mix(in srgb, var(--app-window-bg) 80%, transparent) calc(100% - 24px),
+    var(--app-window-bg) calc(100% - 28px),
+    color-mix(in srgb, var(--app-window-bg) 80%, transparent) calc(100% - 16px),
     transparent
   );
 }
