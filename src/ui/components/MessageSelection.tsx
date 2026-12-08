@@ -1,6 +1,7 @@
 // Message selection, as the mobile app's (ChatMessageActions MessageSelection and MessageSelectionBar): a long press
 // selects a message and taps add or remove more; a bar over the top then offers Reply and Select text (one message),
-// Copy and Share (the selected messages, oldest first). A swipe to the right replies to a message. Select text opens
+// Copy and Share (the selected messages, oldest first). A swipe to the left replies to a message (as Telegram's); a
+// swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
 // one message's words for picking with the phone's own handles, and the Reply button beside the selection quotes them.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback } from 'react'
 import { createPortal } from 'react-dom'
@@ -14,10 +15,10 @@ import '../theme/selection.css'
 export const LONG_PRESS_MS = 450
 /** How far (px) a finger may move before a press is a scroll instead. */
 const PRESS_SLOP = 10
-/** How far (px) to the right a message is pulled before letting go replies to it. */
+/** How far (px) to the left a message is pulled before letting go replies to it. */
 export const SWIPE_REPLY_DISTANCE = 64
 const SWIPE_MAX = 96
-/** A drag that starts this close (px) to the left edge belongs to the system's back gesture, not to a reply. */
+/** A drag that starts this close (px) to either edge belongs to the system's back gesture, not to a reply. */
 export const EDGE_ZONE = 24
 
 export interface MessageSelection {
@@ -130,7 +131,7 @@ export interface MessageRowProps {
 
 /**
  * Makes a message row selectable: a long press selects it, a tap toggles it while messages are selected, and a swipe
- * to the right replies. A row outside the conversation's eligible messages is left as it was.
+ * to the left replies. A row outside the conversation's eligible messages is left as it was.
  */
 export function useMessageRow(id: string): MessageRowProps {
   const context = useContext(MessageSelectionContext)
@@ -189,7 +190,8 @@ export function useMessageRow(id: string): MessageRowProps {
         latest.current.context?.selection.toggle(latest.current.id)
       }, LONG_PRESS_MS)
       const current = latest.current.context
-      swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE && !scrollsSideways(target, element) &&
+      swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE &&
+        touch.clientX < (window.innerWidth || Infinity) - EDGE_ZONE && !scrollsSideways(target, element) &&
         !(target as Element | null)?.closest?.('button, a, input, textarea, select')
     }
     const onMove = (event: TouchEvent) => {
@@ -206,14 +208,14 @@ export function useMessageRow(id: string): MessageRowProps {
       const dx = touch.clientX - start.x
       const dy = touch.clientY - start.y
       if (Math.abs(dx) > PRESS_SLOP || Math.abs(dy) > PRESS_SLOP) stopTimer()
-      if (!swiping && swipeAllowed && dx > PRESS_SLOP && Math.abs(dx) > Math.abs(dy) * 1.5) swiping = true
+      if (!swiping && swipeAllowed && dx < -PRESS_SLOP && Math.abs(dx) > Math.abs(dy) * 1.5) swiping = true
       if (!swiping && Math.abs(dy) > PRESS_SLOP) {
         start = undefined
         return
       }
       if (swiping) {
         if (event.cancelable) event.preventDefault()
-        pulled = Math.max(0, Math.min(SWIPE_MAX, dx))
+        pulled = Math.max(0, Math.min(SWIPE_MAX, -dx))
         setOffset(pulled)
       }
     }
@@ -280,7 +282,7 @@ export function useMessageRow(id: string): MessageRowProps {
     ref: setElement,
     className: ` ${classes.join(' ')}`,
     ...(picking ? { picking } : {}),
-    ...(offset ? { style: { '--swipe': `${offset}px`, '--swipe-ready': offset >= SWIPE_REPLY_DISTANCE ? 1 : 0.4 } as CSSProperties } : {}),
+    ...(offset ? { style: { '--swipe': `${-offset}px`, '--swipe-ready': offset >= SWIPE_REPLY_DISTANCE ? 1 : 0.4 } as CSSProperties } : {}),
   }
 }
 
@@ -306,7 +308,7 @@ export function SelectMessageButton({ id, className = 'm-tl-action' }: { id: str
   )
 }
 
-/** The swipe's reply mark, revealed at the row's left as it is pulled. */
+/** The swipe's reply mark, revealed at the row's right as it is pulled left. */
 export function SwipeReplyMark() {
   return <span className="m-swipe-reply" aria-hidden><Reply size={16} /></span>
 }
