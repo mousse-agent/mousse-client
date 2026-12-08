@@ -12,6 +12,7 @@ import { joinMessages, shareText, showNotice } from '../lib/messageShare'
 import { copyText } from '../timeline/actions'
 import { picksText } from '../lib/textPicking'
 import '../theme/selection.css'
+import { preselectWithHandles } from '../lib/preselect'
 
 /** How long (ms) a finger rests on a message before it is selected. */
 export const LONG_PRESS_MS = 450
@@ -147,6 +148,13 @@ export function useMessageRow(id: string): MessageRowProps {
   // The handlers read the latest state without being added again on every change.
   const latest = useRef({ context, id, picking })
   latest.current = { context, id, picking }
+
+  // Select text starts with a visible sentence picked, so the handles and the selection bar show at once.
+  useEffect(() => {
+    if (!picking || !element) return undefined
+    const frame = requestAnimationFrame(() => { void preselectWithHandles(element) })
+    return () => cancelAnimationFrame(frame)
+  }, [picking, element])
 
   useEffect(() => {
     if (!element || !active) return undefined
