@@ -449,7 +449,7 @@ function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd
 
 /**
  * The live line at the end of a running turn (turn-progress.tsx): what it does now, in a few words. Thinking shows
- * the turning atom; a running tool its own icon, pulsing; anything else three small dots.
+ * the pulsing brain; a running tool its own icon, pulsing; anything else three small dots.
  */
 function TurnProgressRow({ replies, phase, waiting }: { replies: ChatItem[]; phase?: string; waiting: boolean }) {
   const progress = describeTurnProgress(replies, phase, waiting)
