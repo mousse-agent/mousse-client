@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ComputerBots, ListBot } from '../../src/connection/bots'
 import { BotPage, BOT_PAGE_TABS } from '../../src/ui/bots/BotPage'
 import { resetBotChecklistSettingForTests, useBotChecklistHidden } from '../../src/ui/bots/botChecklistSetting'
-import { swipeOpens } from '../../src/ui/bots/useSwipeOpen'
+import { swipeOpens } from '../../src/ui/hooks/useSwipeOpen'
 import { installMatchMedia, renderApp } from './helpers'
 
 function memoryStorage(): Storage {

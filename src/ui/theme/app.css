@@ -1598,3 +1598,26 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-files__picture { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px 16px calc(16px + var(--safe-bottom)); }
 .m-files__picture > button { display: flex; max-width: 100%; max-height: 100%; padding: 0; border: 0; background: none; }
 .m-files__picture img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+/* A page over a chat (useSwipePage): a bot's page, a thread's panels. It slides in from the left, follows a swipe, and
+   slides back out when it closes. */
+.m-page-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-window-bg);
+  transition: transform 220ms cubic-bezier(.2, .8, .2, 1);
+  will-change: transform;
+}
+.m-page-layer[data-state='peek'] { transform: translateX(-100%); box-shadow: 8px 0 24px rgba(0, 0, 0, .25); }
+.m-page-layer[data-enter] { animation: m-page-in 220ms cubic-bezier(.2, .8, .2, 1); }
+@keyframes m-page-in { from { transform: translateX(-100%); } to { transform: none; } }
+/* Closed: it slides back out to the left, then goes. */
+.m-page-layer[data-state='leaving'] { animation: m-page-out 200ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
+@keyframes m-page-out { from { transform: none; } to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-page-layer { transition: none; }
+  .m-page-layer[data-enter], .m-page-layer[data-state='leaving'] { animation: none; }
+}
