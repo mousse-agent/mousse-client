@@ -617,7 +617,11 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 .m-tl-error__meta { margin-top: 4px; color: var(--an-foreground-muted); font-size: 12.5px; user-select: text; overflow-wrap: anywhere; }
 
 /* ---------- System rows ---------- */
-.m-tl-handoff { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--an-foreground-muted); font-size: 12px; }
+/* A model switch (the desktop's ContextHandoffMarker): what happened in small type over the models' names. */
+.m-tl-handoff { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; padding: 4px 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: center; }
+.m-tl-handoff--stacked { flex-direction: column; gap: 2px; }
+.m-tl-handoff__status { font-size: 12px; opacity: 0.8; }
+.m-tl-handoff__models { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
 .m-tl-warning { padding: 8px 12px; border-left: 3px solid var(--an-warning-text); border-radius: 4px; background: color-mix(in srgb, var(--an-warning-text) 8%, transparent); font-size: 14.5px; }
 .m-tl-progress { color: var(--text-secondary); font-size: 14.5px; }
 /* Mousse's own quiet line (the desktop's ThreadNotice): left-aligned muted text across the turn, never a pill. */

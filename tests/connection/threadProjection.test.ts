@@ -165,7 +165,7 @@ describe('timeline items', () => {
     ).toMatchObject({ name: 'Mcp', server: 'github', rawName: 'list_issues' })
     expect(chatItem(message('ho', 'system', 'Switched', 1, { kind: 'context_handoff', contextHandoff: { from: { provider: 'openai', model: 'gpt' }, to: { provider: 'anthropic', model: 'claude' } } }))).toMatchObject({
       kind: 'handoff',
-      handoff: { from: 'openai / gpt', to: 'anthropic / claude' },
+      handoff: { status: 'Model changed', from: 'Gpt', to: 'Claude' },
     })
     expect(chatItem(message('cc', 'assistant', '', 1, { kind: 'context_compaction', streaming: true }))).toMatchObject({ kind: 'compaction', status: 'streaming' })
     expect(chatItem(message('wa', 'assistant', 'Careful', 1, { kind: 'warning' }))).toMatchObject({ kind: 'warning', role: 'system' })

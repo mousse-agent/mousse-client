@@ -309,8 +309,41 @@ function turnEndOf(message: DesktopMessage): TurnEnd | undefined {
   return undefined
 }
 
-const modelLabel = (value: unknown): string =>
-  isObject(value) ? [str(value.provider), str(value.model)].filter(Boolean).join(' / ') : ''
+/** A reasoning level as the desktop names it (shared/modelVariants.ts formatEffortLabel): "High", "XHigh". */
+const effortLabel = (effort: string): string => (effort === 'xhigh' ? 'XHigh' : effort.charAt(0).toUpperCase() + effort.slice(1))
+
+/** A model's name from its id when nothing names it ("gemini-4-neon" reads "Gemini 4 Neon"). */
+const nameFromId = (id: string): string =>
+  (id.split('/').pop() ?? id).split(/[-_\s]+/).filter(Boolean).map((word) => (/^\d/.test(word) ? word : word.charAt(0).toUpperCase() + word.slice(1))).join(' ')
+
+/**
+ * A model as the desktop's transcript names it (shared/modelChoice.ts modelLabel): the name the computer stored with
+ * the switch ("Claude Opus 5.5"), else one made from its id, then its reasoning level: "Claude Opus 5.5 · High".
+ */
+const modelLabel = (value: unknown): string => {
+  if (!isObject(value)) return ''
+  const name = str(value.name).trim() || nameFromId(str(value.model))
+  const effort = str(value.effort)
+  return name && effort && effort !== 'off' ? `${name} · ${effortLabel(effort)}` : name
+}
+
+/**
+ * What a handoff marker says (message-list.tsx ContextHandoffMarker): a thread transfer names its source ("Forked from
+ * Draft"), a switch of only the reasoning level is "Reasoning" from one level to the other, any other is "Model changed".
+ */
+function handoffOf(handoff: Record<string, unknown>, text: string): NonNullable<ChatItem['handoff']> {
+  const from = isObject(handoff.from) ? handoff.from : {}
+  const to = isObject(handoff.to) ? handoff.to : {}
+  const transfer = handoff.transfer === 'fork' || handoff.transfer === 'merge_back' ? handoff.transfer : undefined
+  const sameModel = str(from.provider) === str(to.provider) && str(from.model) === str(to.model)
+  if (!transfer && sameModel && str(from.effort) !== str(to.effort)) {
+    const level = (value: unknown) => (str(value) ? effortLabel(str(value)) : 'Default')
+    return { status: 'Reasoning', from: level(from.effort), to: level(to.effort) }
+  }
+  const status = transfer ? text.trim() || (transfer === 'fork' ? 'Forked' : 'Merged back') : 'Model changed'
+  // A transfer that kept the model names it once.
+  return { status, ...(sameModel ? {} : { from: modelLabel(from) }), to: modelLabel(to) }
+}
 
 /** One desktop message as a phone item, following the desktop adapter. Hidden or empty rows map to nothing. */
 export function toChatItem(message: DesktopMessage): ChatItem | undefined {
@@ -370,7 +403,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
       role: 'system',
       kind: 'handoff',
       text: message.content,
-      handoff: { from: modelLabel(message.contextHandoff.from), to: modelLabel(message.contextHandoff.to) },
+      handoff: handoffOf(message.contextHandoff, message.content),
       status: 'done',
     }
   }

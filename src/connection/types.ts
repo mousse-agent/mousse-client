@@ -267,7 +267,13 @@ export interface ChatItem {
   error?: { message: string; code?: string }
   meta?: ChatResponseMeta
   /** A context handoff between models: "provider/model" labels. */
-  handoff?: { from: string; to: string }
+  handoff?: {
+    /** What happened: "Model changed", "Reasoning", or a transfer's own words ("Forked from Draft"). */
+    status?: string
+    /** Missing when a transfer kept the model: the row names it once. */
+    from?: string
+    to: string
+  }
   /** The reply stopped before it finished. */
   incomplete?: boolean
   /** A reply with applets, in order; `text` then holds only its text parts. */

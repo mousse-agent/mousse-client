@@ -282,6 +282,33 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
   )
 })
 
+/**
+ * A model switch or a thread transfer (the desktop's ContextHandoffMarker): what happened in small type, then the
+ * models by name. A change of only the reasoning level is one line ("Reasoning: Medium → High").
+ */
+function HandoffRow({ item }: { item: ChatItem }) {
+  const handoff = item.handoff
+  const status = handoff?.status ?? 'Model changed'
+  const to = handoff?.to || 'Model'
+  const label = handoff?.from ? `${status}: ${handoff.from} to ${to}` : `${status}: ${to}`
+  if (status === 'Reasoning' && handoff?.from)
+    return (
+      <div className="m-tl-handoff" role="status" aria-label={label} data-testid="chat-item" data-role="system">
+        <span className="m-tl-handoff__status">Reasoning:</span>
+        <span className="m-tl-handoff__models"><span>{handoff.from}</span><span aria-hidden>→</span><span>{to}</span></span>
+      </div>
+    )
+  return (
+    <div className="m-tl-handoff m-tl-handoff--stacked" role="status" aria-label={label} data-testid="chat-item" data-role="system">
+      <span className="m-tl-handoff__status">{status}</span>
+      <span className="m-tl-handoff__models">
+        {handoff?.from && <><span>{handoff.from}</span><span aria-hidden>→</span></>}
+        <span>{to}</span>
+      </span>
+    </div>
+  )
+}
+
 function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
   switch (item.kind) {
     case 'compaction': {
@@ -298,11 +325,7 @@ function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
     }
     case 'handoff':
       return (
-        <div className="m-tl-handoff" data-testid="chat-item" data-role="system">
-          <span>{item.handoff?.from || 'Model'}</span>
-          <ChevronRight size={12} />
-          <span>{item.handoff?.to || 'Model'}</span>
-        </div>
+        <HandoffRow item={item} />
       )
     case 'warning':
       return (
