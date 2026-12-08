@@ -1084,9 +1084,12 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-page-layer[data-state='peek'] { transform: translateX(-100%); box-shadow: 8px 0 24px rgba(0, 0, 0, .25); }
 .bot-page-layer[data-enter] { animation: bot-page-in 220ms cubic-bezier(.2, .8, .2, 1); }
 @keyframes bot-page-in { from { transform: translateX(-100%); } to { transform: none; } }
+/* Closed: it slides back out to the left, then goes. */
+.bot-page-layer[data-state='leaving'] { animation: bot-page-out 200ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
+@keyframes bot-page-out { from { transform: none; } to { transform: translateX(-100%); } }
 @media (prefers-reduced-motion: reduce) {
   .bot-page-layer { transition: none; }
-  .bot-page-layer[data-enter] { animation: none; }
+  .bot-page-layer[data-enter], .bot-page-layer[data-state='leaving'] { animation: none; }
 }
 .bot-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* Icons only: each tab's name is its accessible name and tooltip, and the title bar says the open one. */

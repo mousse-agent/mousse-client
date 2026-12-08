@@ -648,6 +648,19 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   // Opened by a swipe: it is already in place, so it does not slide in again.
   const [swiped, setSwiped] = useState(false)
   useEffect(() => { if (!panel) setSwiped(false) }, [panel])
+  // Closed (Back, Android's back): the page slides back out to the left before it goes, unless motion is reduced.
+  const [shownPanel, setShownPanel] = useState(panel)
+  const [leaving, setLeaving] = useState<BotPageTab>()
+  if (panel !== shownPanel) {
+    setShownPanel(panel)
+    setLeaving(!panel && shownPanel && !still ? shownPanel : undefined)
+  }
+  useEffect(() => {
+    if (!leaving) return
+    // In case the animation never ends (a hidden page runs none).
+    const timer = window.setTimeout(() => setLeaving(undefined), 400)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
   const pageReady = Boolean(bot && session?.bots)
   useSwipeOpen(screen, pageReady && !panel && !menu.open && !memory.open, {
     onMove: (dx) => {
@@ -698,21 +711,22 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   } else if (session && bot && session.bots) {
     const botsApi = session.bots
     const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))
-    if (panel || peek) {
+    if (panel || peek || leaving) {
       page = (
         <div
           ref={layer}
           className="bot-page-layer"
-          data-state={panel ? 'open' : 'peek'}
+          data-state={panel ? 'open' : leaving ? 'leaving' : 'peek'}
           data-enter={panel && !swiped && !still ? '' : undefined}
           {...(panel ? {} : { 'aria-hidden': true, inert: '' })}
+          onAnimationEnd={(event) => { if (event.target === event.currentTarget && leaving) setLeaving(undefined) }}
         >
           <BotBoundary resetKey={botId}>
             <Suspense fallback={<div className="m-loading"><Spinner label="Loading" /></div>}>
               <BotPage
                 bot={bot}
                 bots={botsApi}
-                tab={panel ?? 'now'}
+                tab={panel ?? leaving ?? 'now'}
                 {...(status ? { status } : {})}
                 live={headerLink === 'open'}
                 onTab={openPage}

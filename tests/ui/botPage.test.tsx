@@ -56,8 +56,30 @@ describe('a bot’s page', () => {
     // The chat under the page is out of reach meanwhile.
     expect(screen.getByPlaceholderText('Message Pip').closest('[inert]')).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }))
-    await waitFor(() => expect(screen.queryByRole('heading', { level: 1, name: 'Now' })).not.toBeInTheDocument())
+    // It slides back out to the left first, out of reach, then goes.
+    expect(document.querySelector('.bot-page-layer')).toHaveAttribute('data-state', 'leaving')
+    expect(document.querySelector('.bot-page-layer')).toHaveAttribute('inert')
     expect(screen.getByPlaceholderText('Message Pip').closest('[inert]')).toBeNull()
+    fireEvent.animationEnd(document.querySelector('.bot-page-layer')!)
+    expect(document.querySelector('.bot-page-layer')).toBeNull()
+  })
+
+  it('goes at once when motion is reduced', async () => {
+    installMatchMedia((query) => query.includes('reduced-motion'))
+    await openChat()
+    fireEvent.click(await screen.findByRole('button', { name: 'About Pip' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+    expect(document.querySelector('.bot-page-layer')).not.toHaveAttribute('data-enter')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }))
+    expect(document.querySelector('.bot-page-layer')).toBeNull()
+  })
+
+  it('replies to a message swiped left, without opening the page', async () => {
+    await openChat()
+    const message = await screen.findByText(/sort your inbox and tell you what needs you/)
+    swipe(message, { x: 600, y: 300 }, { x: 420, y: 302 })
+    expect(await screen.findByRole('status', { name: /Replying to Pip's message/ })).toBeInTheDocument()
+    expect(document.querySelector('.bot-page-layer')).toBeNull()
   })
 
   it('leaves a scroll, a short slow drag, the screen’s edge and the composer alone', async () => {
