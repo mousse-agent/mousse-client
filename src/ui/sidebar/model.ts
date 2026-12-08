@@ -254,3 +254,67 @@ export function saveListView(view: 'projects' | 'threads'): void {
     // The view resets to the list on the next start.
   }
 }
+
+// ---------- Group by status ----------
+
+/**
+ * The listed threads at work, their subagents' work counted (the desktop's `rollUpActivities` then `threadAttention`):
+ * a thread works when it or a subagent below it runs, unless it or one below waits for the person, which is Needs you.
+ */
+export function threadsAtWork(lists: ComputerLists): Set<string> {
+  const childrenOf = new Map<string, string[]>()
+  for (const thread of lists.threads) {
+    if (!thread.parentId) continue
+    const children = childrenOf.get(thread.parentId) ?? []
+    children.push(thread.id)
+    childrenOf.set(thread.parentId, children)
+  }
+  const stateOf = (id: string) => lists.status[id]?.state
+  const atWork = new Set<string>()
+  for (const thread of lists.threads) {
+    const states = [stateOf(thread.id)]
+    // Every subagent below, once each, even in a malformed loop.
+    const seen = new Set([thread.id])
+    const queue = [...(childrenOf.get(thread.id) ?? [])]
+    while (queue.length) {
+      const id = queue.pop()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      states.push(stateOf(id))
+      queue.push(...(childrenOf.get(id) ?? []))
+    }
+    if (!states.includes('awaiting_input') && states.includes('processing')) atWork.add(thread.id)
+  }
+  return atWork
+}
+
+/** A boolean home preference kept in storage. */
+function savedFlag(key: string, fallback: boolean): { get(): boolean; set(on: boolean): void } {
+  return {
+    get() {
+      try {
+        const value = localStorage.getItem(key)
+        return value === null ? fallback : value === '1'
+      } catch {
+        return fallback
+      }
+    },
+    set(on) {
+      try {
+        localStorage.setItem(key, on ? '1' : '0')
+      } catch {
+        // It resets on the next start.
+      }
+    },
+  }
+}
+
+const groupByStatus = savedFlag('mousse.sidebar.groupByStatus', true)
+/** "Group by status" in the filter sheet: the Threads list folds the threads at work into a Working section. On by default. */
+export const savedGroupByStatus = groupByStatus.get
+export const saveGroupByStatus = groupByStatus.set
+
+const workingOpen = savedFlag('mousse.sidebar.workingOpen', false)
+/** Whether the Working section is open; it starts closed, as the desktop's `threadFeedWorkingOpen`. */
+export const savedWorkingOpen = workingOpen.get
+export const saveWorkingOpen = workingOpen.set

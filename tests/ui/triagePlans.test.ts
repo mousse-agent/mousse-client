@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unreadTargets } from '../../src/ui/sidebar/batch'
-import { mergeLists, triageCounts, triageMatches } from '../../src/ui/sidebar/model'
+import { mergeLists, threadsAtWork, triageCounts, triageMatches } from '../../src/ui/sidebar/model'
 import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
 const thread = (id: string, extra: Partial<ListThread> = {}): ListThread => ({ id, title: id, createdAt: 1, updatedAt: 1, order: 0, pinned: false, settled: false, started: true, ...extra })
@@ -21,6 +21,25 @@ describe('triage filters', () => {
     expect(triageMatches(undefined, 'all')).toBe(true)
     const all = [thread('a'), thread('b'), thread('c')]
     expect(triageCounts(all, { a: { state: 'completed' }, b: { state: 'processing' } })).toEqual({ all: 3, unread: 1, input: 0, working: 1 })
+  })
+})
+
+describe('threads at work (Group by status)', () => {
+  it('counts a subagent’s work for its parent, unless something below waits for the person', () => {
+    const family = [thread('idle'), thread('run'), thread('parent'), thread('child', { parentId: 'parent' }), thread('grandchild', { parentId: 'child' }), thread('asks'), thread('asking', { parentId: 'asks' }), thread('helper', { parentId: 'asks' })]
+    const atWork = threadsAtWork(lists(family, {
+      run: { state: 'processing' },
+      grandchild: { state: 'processing' },
+      asks: { state: 'processing' },
+      asking: { state: 'awaiting_input' },
+      helper: { state: 'processing' },
+    }))
+    expect([...atWork].sort()).toEqual(['child', 'grandchild', 'helper', 'parent', 'run'])
+  })
+
+  it('survives a loop in the parent links', () => {
+    const loop = [thread('a', { parentId: 'b' }), thread('b', { parentId: 'a' })]
+    expect([...threadsAtWork(lists(loop, { b: { state: 'processing' } }))].sort()).toEqual(['a', 'b'])
   })
 })
 

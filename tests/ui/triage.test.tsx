@@ -106,6 +106,67 @@ describe('triage filters', () => {
   })
 })
 
+describe('group by status', () => {
+  const section = () => screen.queryByRole('region', { name: /^Working · / })
+
+  it('is on by default: threads at work fold into a closed Working section under the others, above Archived', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const toggle = screen.getByRole('button', { name: 'Working · 1' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Phone app redesign')).toBeNull()
+    // Under the list and above Archived.
+    const archived = screen.getByRole('button', { name: /Archived/ })
+    expect(card('Landing page copy').compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(toggle.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Opened, it stays open next time.
+    fireEvent.click(toggle)
+    expect(within(section()!).getByText('Phone app redesign')).toBeInTheDocument()
+    expect(localStorage.getItem('mousse.sidebar.workingOpen')).toBe('1')
+  })
+
+  it('remembers the Working section open', async () => {
+    localStorage.setItem('mousse.sidebar.workingOpen', '1')
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    expect(screen.getByRole('button', { name: 'Working · 1' })).toHaveAttribute('aria-expanded', 'true')
+    expect(within(section()!).getByText('Phone app redesign')).toBeInTheDocument()
+  })
+
+  it('shows the working threads plainly under the Working chip, and opens the section while searching', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Show threads' })).getByRole('button', { name: 'Working, 1 thread' }))
+    expect(titles()).toEqual(['Phone app redesign'])
+    expect(section()).toBeNull()
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Show threads' })).getByRole('button', { name: 'All threads' }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'redesign' } })
+    expect(within(section()!).getByText('Phone app redesign')).toBeInTheDocument()
+  })
+
+  it('turns off from the filter sheet, and stays off', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Filter threads' }))
+    const item = within(await screen.findByRole('dialog', { name: 'Filter threads' })).getByRole('menuitemcheckbox', { name: /Group by status/ })
+    expect(item).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(item)
+    expect(section()).toBeNull()
+    expect(titles()).toContain('Phone app redesign')
+    expect(localStorage.getItem('mousse.sidebar.groupByStatus')).toBe('0')
+  })
+
+  it('stays off once turned off', async () => {
+    localStorage.setItem('mousse.sidebar.groupByStatus', '0')
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    expect(titles()).toContain('Phone app redesign')
+    expect(section()).toBeNull()
+  })
+})
+
 describe('selecting threads', () => {
   it('pins several threads at once and leaves selection mode', async () => {
     const connection = renderFake()
@@ -128,6 +189,7 @@ describe('selecting threads', () => {
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
     await holdCard('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
     fireEvent.click(card('Phone app redesign'))
     fireEvent.click(screen.getByRole('button', { name: 'Archive 2 threads' }))
     const dialog = await screen.findByRole('dialog', { name: 'This thread is still working' })
@@ -180,6 +242,7 @@ describe('swipe to archive', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 450)))
     expect(session.threadMenu.calls).toEqual([])
 
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
     fireEvent.click(screen.getByRole('button', { name: 'Archive Phone app redesign' }))
     expect(await screen.findByRole('dialog', { name: 'This thread is still working' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Archive and stop' }))
@@ -196,7 +259,7 @@ describe('new thread, project first', () => {
       threads: [], chats: [], bots: [], status: {}, receivedAt: at,
     }))
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Project: mousse' }))
     const projects = await screen.findByRole('dialog', { name: 'Project' })
@@ -314,7 +377,7 @@ describe('new thread, offline computer', () => {
   it('can pick a project from another computer while the remembered one is offline with nothing saved', async () => {
     localStorage.setItem('mousse.newThread.computer', 'node-laptop')
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
     expect(await screen.findByRole('button', { name: 'Computer: Travel laptop' })).toBeInTheDocument()
     const project = await screen.findByRole('button', { name: /^Project: / })
@@ -344,7 +407,7 @@ describe('gestures and the new thread composer', () => {
 
   it('keeps the composer, and what it holds, when another project on the same computer is picked', async () => {
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
     const project = await screen.findByRole('button', { name: /^Project: / }, { timeout: 5_000 })
     await waitFor(() => expect(project).not.toBeDisabled(), { timeout: 5_000 })
