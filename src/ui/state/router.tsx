@@ -4,11 +4,14 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 
+/** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
+export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
+
 export type Route =
   | { name: 'home' }
   | { name: 'thread'; nodeId: string; threadId: string }
-  /** A bot's chat on its computer. */
-  | { name: 'bot'; nodeId: string; botId: string }
+  /** A bot's chat on its computer, with its page open over it at `panel` (BotPage.tsx). */
+  | { name: 'bot'; nodeId: string; botId: string; panel?: BotPageTab }
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
   | { name: 'settings' }

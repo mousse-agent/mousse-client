@@ -1,7 +1,6 @@
-// A bot's checklist button and bottom sheet, adapted from mousse/src/renderer/components/bots/BotTasksButton.tsx.
+// A bot's checklist pill and list, adapted from mousse/src/renderer/components/bots/BotTasksButton.tsx.
 import type { BotTaskItem, BotTaskStatus } from '../../connection/bots'
 import { Circle, CircleCheck, CircleDotDashed, CircleMinus, CircleX, RowTodo } from '../components/icons'
-import { Sheet } from '../components/Sheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
 
 const TASK_ICON: Record<BotTaskStatus, typeof Circle> = {
@@ -47,40 +46,34 @@ export function BotTasksButton({ botId, tasks, onOpen }: {
   )
 }
 
-export function BotTasksSheet({ open, botName, tasks, onClose }: {
-  open: boolean
-  botName: string
-  tasks: readonly BotTaskItem[] | undefined
-  onClose(): void
-}) {
+/** A bot's checklist: how much is done, then each task with its state (the bot page's Checklist tab). */
+export function BotTasksList({ tasks }: { tasks: readonly BotTaskItem[] | undefined }) {
   const list = tasks ?? []
   const done = list.filter((task) => task.status === 'completed').length
   return (
-    <Sheet open={open} title={`${botName}’s checklist`} onClose={onClose}>
-      <div className="bot-tasks-sheet">
-        {list.length > 0 ? (
-          <>
-            <p className="bot-tasks-progress">{done} of {list.length} done</p>
-            <ul className="bot-tasks-list">
-              {list.map((task) => {
-                const Icon = TASK_ICON[task.status] ?? Circle
-                return (
-                  <li key={task.id} className={`bot-tasks-item is-${task.status}`}>
-                    <Icon size={16} aria-hidden />
-                    <span className="bot-tasks-item__body">
-                      <span className="m-sr-only">{TASK_LABEL[task.status]}: </span>
-                      <span className="bot-tasks-item__text">{task.text}</span>
-                      {task.note && <small className="bot-tasks-item__note">{task.note}</small>}
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
-          </>
-        ) : (
-          <p className="bot-about__empty">No tasks right now.</p>
-        )}
-      </div>
-    </Sheet>
+    <div className="bot-tasks-sheet">
+      {list.length > 0 ? (
+        <>
+          <p className="bot-tasks-progress">{done} of {list.length} done</p>
+          <ul className="bot-tasks-list">
+            {list.map((task) => {
+              const Icon = TASK_ICON[task.status] ?? Circle
+              return (
+                <li key={task.id} className={`bot-tasks-item is-${task.status}`}>
+                  <Icon size={16} aria-hidden />
+                  <span className="bot-tasks-item__body">
+                    <span className="m-sr-only">{TASK_LABEL[task.status]}: </span>
+                    <span className="bot-tasks-item__text">{task.text}</span>
+                    {task.note && <small className="bot-tasks-item__note">{task.note}</small>}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      ) : (
+        <p className="bot-about__empty">No tasks right now.</p>
+      )}
+    </div>
   )
 }

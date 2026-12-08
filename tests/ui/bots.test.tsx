@@ -248,16 +248,22 @@ describe('bots on the phone', () => {
     expect(document.querySelectorAll('.bot-msg--bot.is-group-start').length).toBeLessThan(document.querySelectorAll('.bot-msg--bot').length)
   })
 
-  it('lists reminders, permissions, automations and opens Memory from About', async () => {
+  it('lists reminders, permissions, automations and opens Memory from the bot’s page', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    // The name in the header opens the page on Settings: what it can use, and its memory.
     fireEvent.click(await screen.findByRole('button', { name: 'About Pip' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove search the web' }))
+    await waitFor(() => expect(screen.queryByText('Search the web')).not.toBeInTheDocument())
+    // Now holds what it owns: its reminders and automations.
+    fireEvent.click(screen.getByRole('tab', { name: 'Now' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Now' })).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel reminder: Pay the electricity bill' }))
     await waitFor(() => expect(screen.queryByText('Pay the electricity bill')).not.toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Remove search the web' }))
-    await waitFor(() => expect(screen.queryByText('Search the web')).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Remove every day · 08:00' }))
     expect(await screen.findByText(/Only when you message it/)).toBeInTheDocument()
-    // Open the dedicated Memory sheet from About and forget one entry with confirmation.
+    // Open the dedicated Memory sheet from Settings and forget one entry with confirmation.
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }))
     fireEvent.click(screen.getByTestId('bot-about-memory-open'))
     const entryText = await screen.findByText('No em dashes in summaries.')
     const entryRow = entryText.closest('li')!

@@ -40,7 +40,7 @@ function StateIcon({ state }: { state: ThreadLiveState }) {
 type Open = 'thread' | 'model' | 'effort' | 'access' | 'context'
 
 /** The phone app's effort icon: signal bars that fill with the level. */
-function EffortIcon({ level, size = 24 }: { level?: string; size?: number }) {
+export function EffortIcon({ level, size = 24 }: { level?: string; size?: number }) {
   if (!level || level === 'off' || level === 'none') return <SignalNone size={size} />
   if (level === 'minimal' || level === 'low') return <SignalLow size={size} />
   if (level === 'medium') return <SignalMedium size={size} />
@@ -205,7 +205,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
 }
 
 /** One row of the Thread sheet: icon, name, the current value and a chevron (ThreadSettings.kt's SettingRow). */
-function SettingRow({ label, value, icon, warning = false, onClick }: { label: string; value: string; icon: ReactNode; warning?: boolean; onClick(): void }) {
+export function SettingRow({ label, value, icon, warning = false, onClick }: { label: string; value: string; icon: ReactNode; warning?: boolean; onClick(): void }) {
   return (
     <button type="button" className="m-setting-row" aria-label={`${label}, ${value}`} aria-haspopup="dialog" onClick={onClick}>
       <span className={warning ? 'm-setting-row__icon m-settings__warning' : 'm-setting-row__icon'} aria-hidden="true">{icon}</span>
