@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -102,6 +104,30 @@ describe('the background work rail', () => {
     expect(within(rows[1]!).getByText(/^in (59|60)m$|^in 1h 00m$/)).toBeInTheDocument()
     // A scheduled job outlives the thread: nothing to stop or cancel here.
     expect(within(rows[2]!).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('turns only the ring: the kind’s icon in the middle stays still, in the sheet and on the rail', async () => {
+    // The selectors that set the turning animation, as app.css writes them (jsdom does not load the stylesheet).
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
+    const turning = [...css.matchAll(/([^{}]+)\{[^}]*animation:\s*m-bg-turn/g)].map((rule) => rule[1]!.replace(/\/\*[\s\S]*?\*\//g, '').trim())
+    expect(turning.length).toBeGreaterThan(0)
+    const turns = (element: Element) => turning.some((selector) => element.matches(selector))
+
+    renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    fireEvent.click(pills(region)[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    const rings = [...list.querySelectorAll('.m-bg-ring[data-turning]'), ...region.querySelectorAll('.m-bg-ring[data-turning]')]
+    expect(rings.length).toBeGreaterThan(0)
+    for (const ring of rings) {
+      // The ring's own drawing turns, and nothing else in it does.
+      expect(turns(ring.querySelector(':scope > .m-bg-ring__svg')!)).toBe(true)
+      expect([...ring.querySelectorAll('*')].filter(turns)).toEqual([ring.querySelector(':scope > .m-bg-ring__svg')])
+    }
+    for (const icon of list.querySelectorAll('.m-bg-ring__icon')) {
+      expect(icon.closest('.m-bg-ring__svg')).toBeNull()
+      expect(turns(icon.querySelector('svg')!)).toBe(false)
+    }
   })
 
   it('stops a command, cancels a wake-up and opens or stops a subagent from the sheet', async () => {
