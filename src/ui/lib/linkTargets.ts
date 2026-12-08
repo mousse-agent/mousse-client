@@ -59,14 +59,34 @@ function statusWords(status: ThreadStatus | undefined): { status?: string; tone:
   }
 }
 
-/** The computers a link may be on: the one it names, else the one whose text holds it, else any. */
-function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[]): LinkSource[] | 'elsewhere' {
+/**
+ * The computer a link's node id (`nod_…`, Mousse's own id for a computer) stands for, by the computer this phone knows
+ * it as. Computers write links to their own threads with their node id (`mousse://thread/<node>:<id>`), which is not
+ * the id the phone pairs with, so the phone learns it from the first such link whose thread or bot a computer lists.
+ */
+const nodeAliases = new Map<string, string>()
+
+/**
+ * The computers a link may be on: the one it names, else the one whose text holds it, else any. A link that names a
+ * node this phone doesn't pair by is on the computer that lists its thread or bot (their ids are unique), and only
+ * when none does is it on another computer.
+ */
+function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource[] | 'elsewhere' {
   const node = link.node ?? from
   if (!node) return [...sources]
-  const source = sources.find((entry) => entry.nodeId === node)
+  const source = sources.find((entry) => entry.nodeId === (link.node ? (nodeAliases.get(link.node) ?? link.node) : node))
   if (source) return [source]
-  return link.node ? 'elsewhere' : [...sources]
+  if (!link.node) return [...sources]
+  const holder = sources.find(holds)
+  if (!holder) return 'elsewhere'
+  nodeAliases.set(link.node, holder.nodeId)
+  return [holder]
 }
+
+const holdsThread = (id: string) => (source: LinkSource): boolean =>
+  !!source.lists && (source.lists.threads.some((thread) => thread.id === id) || source.lists.bots.some((bot) => bot.threads?.some((thread) => thread.threadId === id)))
+
+const holdsBot = (id: string) => (source: LinkSource): boolean => !!source.lists?.bots.some((bot) => bot.id === id)
 
 const ELSEWHERE_THREAD: LinkNotice = {
   title: 'A thread on another computer',
@@ -79,7 +99,7 @@ export function linkTarget(link: MousseLink, label: string | undefined, from: st
 
 function threadTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
   const fallback = label ?? (link.node ? 'A thread on another computer' : 'A thread')
-  const where = candidates(link, from, sources)
+  const where = candidates(link, from, sources, holdsThread(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: ELSEWHERE_THREAD } }
   for (const source of where) {
     const listed = source.lists?.threads.find((thread) => thread.id === link.id)
@@ -118,7 +138,7 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
     title: label ? `@${label}` : 'A bot',
     text: "This bot isn't shared with this phone. Open it in Mousse on your computer, or share it with this phone there.",
   }
-  const where = candidates(link, from, sources)
+  const where = candidates(link, from, sources, holdsBot(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: notShared } }
   for (const source of where) {
     const bot = source.lists?.bots.find((entry) => entry.id === link.id)

@@ -60,7 +60,16 @@ describe('linkTarget', () => {
 
   it('says why a thread cannot open', () => {
     expect(linkTarget(parseMousseLink('mousse://thread/t-9')!, undefined, 'n1', sources)).toMatchObject({ status: "Can't open here", quiet: true, open: { notice: { title: "Can't open this thread here" } } })
-    expect(linkTarget(parseMousseLink(`mousse://thread/${NODE}:t-1`)!, undefined, 'n1', sources)).toMatchObject({ status: 'Other computer', open: { notice: { title: 'A thread on another computer' } } })
+    expect(linkTarget(parseMousseLink(`mousse://thread/${NODE}:t-404`)!, undefined, 'n1', sources)).toMatchObject({ status: 'Other computer', open: { notice: { title: 'A thread on another computer' } } })
+  })
+
+  it("opens a link a computer wrote with its own node id on that computer, not as another computer's", () => {
+    // The computer names its own thread `<its node id>:<thread>`; the phone pairs with it by another id (n1).
+    const own = 'nod_3sgqzw1bm3zhskkjv5bza33apt'
+    expect(linkTarget(parseMousseLink(`mousse://thread/${own}:t-1`)!, 'Direct QUIC', 'n1', sources)).toMatchObject({ label: 'Direct QUIC', status: 'Working', icon: 'thread', open: { route: { name: 'thread', nodeId: 'n1', threadId: 't-1' } } })
+    // Once learned, that node id stands for the computer: a thread it doesn't list can't open here, but is not elsewhere.
+    expect(linkTarget(parseMousseLink(`mousse://thread/${own}:t-gone`)!, undefined, 'n1', sources)).toMatchObject({ status: "Can't open here", open: { notice: { text: expect.stringContaining('Studio') } } })
+    expect(linkTarget(parseMousseLink(`mousse://bot/${own}:b1`)!, undefined, undefined, sources)).toMatchObject({ label: 'Pip', open: { route: { name: 'bot', nodeId: 'n1', botId: 'b1' } } })
   })
 
   it('opens shared bots and explains the rest', () => {
