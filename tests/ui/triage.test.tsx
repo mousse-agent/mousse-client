@@ -34,8 +34,17 @@ beforeEach(() => {
   if (typeof window.PointerEvent === 'undefined') vi.stubGlobal('PointerEvent', TestPointerEvent)
   vi.stubGlobal('localStorage', memoryStorage())
   installMatchMedia()
+  // A fake clock that still runs on its own, so the app's own waits and findBy/waitFor keep working, while the holds
+  // and pauses below jump straight to the time they test instead of sleeping it out.
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+/** Moves the clock on by `ms`, running what comes due. */
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
 const renderFake = () => renderApp({ signedIn: true }).connection as FakeMousseConnection
 
@@ -63,7 +72,7 @@ function card(title: string): HTMLElement {
 async function holdCard(title: string) {
   const row = card(title)
   fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 100 })
-  await act(() => new Promise((resolve) => setTimeout(resolve, SELECT_PRESS_MS + 60)))
+  await wait(SELECT_PRESS_MS + 60)
   fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
   fireEvent.click(row)
 }
@@ -142,7 +151,7 @@ describe('triage filters', () => {
     const session = await studio(connection)
     fireEvent.click(card('Relay reconnect backoff'))
     await screen.findByLabelText('Message')
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    await wait(100)
     expect(session.threadMenu.calls).toEqual([])
   })
 })
@@ -280,7 +289,7 @@ describe('swipe to archive', () => {
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 260, clientY: 100 })
     fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
     // The drag's lift swallows its own click for a moment, as a swipe's does.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 450)))
+    await wait(450)
     expect(session.threadMenu.calls).toEqual([])
 
     fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
@@ -394,7 +403,7 @@ describe('archive safeguards and results', () => {
     await screen.findByText('Relay reconnect backoff')
     await studio(connection)
     await holdCard('Relay reconnect backoff')
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    await wait(50)
     expect(screen.queryByRole('button', { name: /^Mark / })).toBeNull()
   })
 })
@@ -437,12 +446,12 @@ describe('gestures and the new thread composer', () => {
     const session = await studio(connection)
     const row = card('Landing page copy')
     fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 100 })
-    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     expect(screen.getByRole('toolbar', { name: '1 thread selected' })).toBeInTheDocument()
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 100 })
     fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
     // Past the hold's guard on the lift's click, which would take the next test's first tap.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 450)))
+    await wait(450)
     expect(session.threadMenu.calls).toEqual([])
   })
 

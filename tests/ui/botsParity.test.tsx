@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import {
@@ -128,6 +128,18 @@ beforeEach(() => {
   installMatchMedia()
 })
 afterEach(() => vi.unstubAllGlobals())
+
+/**
+ * Inside the calling describe, runs a fake clock that still moves on its own (so findBy/waitFor work), so a test can
+ * jump past BotChat's save delay with {@link passSaveDelay} instead of sleeping it out.
+ */
+function fakeSaveClock(): void {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] }))
+  afterEach(() => vi.useRealTimers())
+}
+
+/** Lets BotChat's save delay run out. */
+const passSaveDelay = () => act(() => vi.advanceTimersByTimeAsync(1300))
 
 describe('connection bot protocol parsing and RPC wiring', () => {
   it('parses rich bot summary, detail, action, question, cards, reminder and memory fields', () => {
@@ -1015,6 +1027,8 @@ describe('BotChat saved copy', () => {
 })
 
 describe('BotChat saved copy follows the shown bot and the computer', () => {
+  fakeSaveClock()
+
   it('drops a late page of the previous bot instead of saving it under the next one', async () => {
     const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
     let lateA!: (value: { messages: BotChatMessage[] }) => void
@@ -1026,7 +1040,7 @@ describe('BotChat saved copy follows the shown bot and the computer', () => {
     rerender(<BotChat bot={stubBot({ id: 'bot-b', name: 'B' })} bots={bots} />)
     expect(await screen.findByText('From B')).toBeInTheDocument()
     lateA({ messages: [stubMessage({ seq: 9, id: 'a9', text: 'From A' })] })
-    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await passSaveDelay()
     expect(screen.queryByText('From A')).not.toBeInTheDocument()
     expect(saved.peek('bot-b')?.messages.map((message) => message.text)).toEqual(['From B'])
     expect(saved.peek('bot-a')).toBeUndefined()
@@ -1055,6 +1069,8 @@ describe('BotChat saved copy follows the shown bot and the computer', () => {
 })
 
 describe('BotChat saves only under the access it read with', () => {
+  fakeSaveClock()
+
   it('never saves an answer that arrives after the saved chats were cleared', async () => {
     const backend = memoryThreadCacheBackend()
     const cache = botChatCache(backend)
@@ -1066,7 +1082,7 @@ describe('BotChat saves only under the access it read with', () => {
     await saved.clear()
     answer({ messages: [stubMessage({ text: 'Late hello' })] })
     expect(await screen.findByText('Late hello')).toBeInTheDocument()
-    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await passSaveDelay()
     await cache.settle()
     expect(saved.peek('bot-1')).toBeUndefined()
     expect(backend.data.size).toBe(0)
@@ -1079,7 +1095,7 @@ describe('BotChat saves only under the access it read with', () => {
     render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat: vi.fn(async () => ({ messages: [stubMessage({ text: 'Shown hello' })] })) }), saved }} />)
     expect(await screen.findByText('Shown hello')).toBeInTheDocument()
     await saved.clear()
-    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await passSaveDelay()
     await cache.settle()
     expect(backend.data.size).toBe(0)
   })
@@ -1103,6 +1119,8 @@ describe('BotChat saves only under the access it read with', () => {
 })
 
 describe('BotChat drops answers asked for before the chat changed', () => {
+  fakeSaveClock()
+
   it('drops an older page asked for before the chat was cleared on the computer', async () => {
     const backend = memoryThreadCacheBackend()
     const cache = botChatCache(backend)
@@ -1126,7 +1144,7 @@ describe('BotChat drops answers asked for before the chat changed', () => {
     rerender(<BotChat bot={stubBot({ last: { text: 'c', at: '2026-11-12T10:02:00.000Z', author: 'bot' } })} bots={bots} />)
     expect(await screen.findByText('After clear')).toBeInTheDocument()
     olderAnswer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Deleted long ago' })] })
-    await new Promise((resolve) => setTimeout(resolve, 1300))
+    await passSaveDelay()
     await cache.settle()
     expect(screen.queryByText('Deleted long ago')).not.toBeInTheDocument()
     expect(saved.peek('bot-1')?.messages.map((message) => message.text) ?? []).not.toContain('Deleted long ago')
@@ -1208,6 +1226,8 @@ describe('BotChat purges on access loss even after the chat closed', () => {
 })
 
 describe('BotChat withdraws answers to requests older than a refusal', () => {
+  fakeSaveClock()
+
   for (const wide of [false, true])
     for (const order of ['save then refusal', 'refusal then save'] as const) {
       it(`latest page: ${wide ? 'computer-wide' : 'bot'} refusal, ${order}`, async () => {
@@ -1224,7 +1244,7 @@ describe('BotChat withdraws answers to requests older than a refusal', () => {
         await saved.refused(second, wide ? undefined : 'bot-1')
         if (order === 'refusal then save') save()
         answer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Withdrawn' })] })
-        await new Promise((resolve) => setTimeout(resolve, 1300))
+        await passSaveDelay()
         await cache.settle()
         expect(screen.queryByText('Withdrawn')).not.toBeInTheDocument()
         expect(saved.peek('bot-1')?.messages.map((message) => message.text)).toEqual(['Fresh'])
