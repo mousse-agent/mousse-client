@@ -167,7 +167,12 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
           <div key="model" className="m-options bot-runs-on__models bot-runs-on__step" role="menu" aria-label={`${picking.row.label} model`}>
             {entries.map((entry) => (
               <div key={entry.instanceId} role="group" aria-label={entry.label}>
-                {entries.length > 1 && <h4 className="bot-sheet-heading">{entry.label}</h4>}
+                {entries.length > 1 && (
+                  <h4 className="m-model-heading">
+                    <span className="m-model-heading__mark" aria-hidden="true">{entry.providerId ? <ProviderIcon providerId={entry.providerId} size={18} /> : <Sparkles size={18} />}</span>
+                    {entry.label}
+                  </h4>
+                )}
                 {entry.models.map((model) => (
                   <SheetOption
                     key={model.id}
