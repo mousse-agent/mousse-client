@@ -15,7 +15,13 @@ import { Preferences } from '@capacitor/preferences'
  * the shader or the way it starts may have changed what stopped the app. Turning 3D faces off in
  * Settings is the person's choice and stays.
  *
- * Stored values: `ok` (3D faces ran here), `starting:<rev>` (a start in progress, or one that died),
+ * A renderer that turns the phone down cleanly (no WebGL, only a software one, a shader that does not compile, a context
+ * lost for good, a first frame that never comes) is no crash: the app lived to say so. It writes `refused:<rev>` over its
+ * start mark (`faceRendererRefused`), so the next launch neither trips nor stays off; it simply tries again, as a new
+ * GPU driver or WebView may now run the faces.
+ *
+ * Stored values: `ok` (3D faces ran here), `refused:<rev>` (the renderer turned this phone down cleanly: try again next
+ * launch), `starting:<rev>` (a start in progress, or one that died),
  * `tripped:<rev>` (a start of that revision died: no 3D faces for it), `user-off` (turned off in
  * Settings). Builds before revision 2 stored `starting` and `off`, and used `off` for both a trip and
  * the setting; both read as a trip of revision 1, so the new build tries again once.
@@ -130,7 +136,7 @@ async function load(): Promise<void> {
     setPhase('off')
     return
   }
-  // Nothing stored, `ok`, or a start of an older revision that died: start, guarded.
+  // Nothing stored, `ok`, a clean refusal, or a start of an older revision that died: start, guarded.
   retrying = died
   setPhase('idle')
 }
@@ -178,6 +184,19 @@ export function faceRendererReady(): void {
     confirmTimer = null
     if (gen === generation && phase === 'armed') void withTimeout(store!.set('ok'), GUARD_STORAGE_TIMEOUT_MS).catch(() => {})
   }, CONFIRM_MS)
+}
+
+/**
+ * The renderer turned this phone down cleanly, without taking the app with it: the start mark goes, replaced by
+ * `refused:<rev>`, which the next launch does not count as a crash. Faces show their pictures for the rest of this run.
+ */
+export function faceRendererRefused(): void {
+  if (!store || phase !== 'armed') return
+  // A refusal after the faces drew (a context lost for good) must not be overwritten by the pending `ok`: either way
+  // the next launch tries again.
+  if (confirmTimer) clearTimeout(confirmTimer)
+  confirmTimer = null
+  void withTimeout(store.set(`refused:${FACE_RENDERER_REVISION}`), GUARD_STORAGE_TIMEOUT_MS).catch(() => {})
 }
 
 export function subscribeFaceGuard(listener: () => void): () => void {
