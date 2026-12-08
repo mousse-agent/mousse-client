@@ -49,8 +49,11 @@ describe('one thread list', () => {
     // Newer than every Studio Mac thread except the pinned ones.
     saveLaptopLists(Date.now() - 60_000)
     renderApp({ signedIn: true })
-    expect(await screen.findByText('Phone app redesign')).toBeInTheDocument()
-    expect(titles().slice(0, 4)).toEqual(['Phone app redesign', 'Relay reconnect backoff', 'Hotel wifi notes', 'Fetch extra Kokoro voices on first use'])
+    expect(await screen.findByText('Relay reconnect backoff')).toBeInTheDocument()
+    // The working thread folds into the Working section under the others (Group by status, on by default).
+    expect(titles().slice(0, 3)).toEqual(['Relay reconnect backoff', 'Hotel wifi notes', 'Fetch extra Kokoro voices on first use'])
+    expect(screen.queryByText('Phone app redesign')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
 
     const studio = screen.getByText('Phone app redesign').closest('button')!
     expect(within(studio).getByText('Studio Mac')).toBeInTheDocument()
@@ -75,7 +78,7 @@ describe('one thread list', () => {
   it('keeps projects and search working across computers', async () => {
     saveLaptopLists(Date.now() - 60_000)
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'wifi' } })
     expect(titles()).toEqual(['Hotel wifi notes'])
     fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: '' } })
@@ -88,7 +91,7 @@ describe('one thread list', () => {
 describe('new thread', () => {
   it('starts on the computer that adds devices, and sends there like the per-computer flow', async () => {
     const { connection } = renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'New thread' }))
     expect(await screen.findByRole('heading', { name: 'New thread' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Computer: Studio Mac' })).toBeInTheDocument()

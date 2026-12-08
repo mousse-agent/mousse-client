@@ -19,7 +19,10 @@ describe('thread list', () => {
     expect(threadsTab).toHaveTextContent('')
 
     // Threads: flat cards with the desktop's statuses; settled threads are folded away.
-    const working = (await screen.findByText('Phone app redesign')).closest('button')!
+    await screen.findByText('Relay reconnect backoff')
+    // A working thread is in the Working section, which starts closed.
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
+    const working = screen.getByText('Phone app redesign').closest('button')!
     expect(within(working).getByLabelText('Working')).toBeInTheDocument()
     expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
     expect(within(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!).getByLabelText('Needs you')).toBeInTheDocument()
@@ -67,9 +70,13 @@ describe('thread list', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByText('Tighten the hero copy')
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    // At work, it folds into the Working section; once done, it is back among the others.
+    fireEvent.click(await screen.findByRole('button', { name: /^Working · / }))
     const card = () => screen.getByText('Landing page copy').closest('button')!
     await waitFor(() => expect(within(card()).getByLabelText('Working')).toBeInTheDocument())
+    expect(card().closest('.m-sb-section')).not.toBeNull()
     await waitFor(() => expect(within(card()).getByLabelText('Done')).toBeInTheDocument(), { timeout: 4000 })
+    expect(card().closest('.m-sb-section')).toBeNull()
   })
 })
 

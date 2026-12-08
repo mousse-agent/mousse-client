@@ -11,6 +11,7 @@ import { Mascot } from '../bots/Mascot'
 import { botRowLine } from '../bots/botChatShape'
 import { botGroupTime, botDayLabel } from '../bots/messageGroups'
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Check,
@@ -45,6 +46,11 @@ import {
   threadAge,
   TRIAGE_FILTERS,
   TRIAGE_LABELS,
+  saveGroupByStatus,
+  savedGroupByStatus,
+  savedWorkingOpen,
+  saveWorkingOpen,
+  threadsAtWork,
   triageCounts,
   triageMatches,
   dockTabOf,
@@ -248,11 +254,12 @@ function ThreadRow({ thread, status, active, onOpen, onOptions }: { thread: List
   )
 }
 
-function Collapsible({ title, count, open, onToggle, children }: { title: string; count: number; open: boolean; onToggle(): void; children: ReactNode }) {
+function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
   return (
-    <section className="m-sb-section">
-      <button type="button" className="m-sb-section__toggle" aria-expanded={open} onClick={onToggle}>
+    <section className="m-sb-section" aria-label={label}>
+      <button type="button" className="m-sb-section__toggle" aria-expanded={open} aria-label={label} onClick={onToggle}>
         <ChevronDown size={14} className={`m-sb-chevron${open ? ' is-open' : ''}`} aria-hidden="true" />
+        {icon}
         <span>{title}</span>
         <span className="m-sb-section__count">{count}</span>
       </button>
@@ -505,27 +512,48 @@ function ScopeChips({ chips }: { chips: { key: string; label: string; clear(): v
 }
 
 /** One choice in the filter sheet, in the sheets' option row (ComposerSheets.tsx). */
-function SheetOption({ selected, onClick, leading, title }: { selected: boolean; onClick(): void; leading?: ReactNode; title: string }) {
+function SheetOption({ selected, onClick, leading, title, detail, role = 'menuitemradio' }: { selected: boolean; onClick(): void; leading?: ReactNode; title: string; detail?: string; role?: 'menuitemradio' | 'menuitemcheckbox' }) {
   return (
-    <button type="button" role="menuitemradio" aria-checked={selected} className={`m-option${selected ? ' m-option--selected' : ''}`} onClick={onClick}>
+    <button type="button" role={role} aria-checked={selected} className={`m-option${selected ? ' m-option--selected' : ''}`} onClick={onClick}>
       {leading && <span className="m-option__leading">{leading}</span>}
-      <span className="m-option__body"><span className="m-option__title">{title}</span></span>
+      <span className="m-option__body">
+        <span className="m-option__title">{title}</span>
+        {detail && <span className="m-option__detail">{detail}</span>}
+      </span>
       {selected && <Check size={20} className="m-option__check" />}
     </button>
   )
 }
 
-/** The filter button's sheet (the desktop's filter menu at phone size): pick a project, and a computer when there are several. */
-function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers }: {
+/**
+ * The filter button's sheet (the desktop's filter menu at phone size): Group by status on the Threads list, then pick a
+ * project, and a computer when there are several.
+ */
+function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers, byStatus, onByStatus }: {
   open: boolean
   onClose(): void
   scope: ThreadScope
   onScope(scope: ThreadScope): void
   projects: readonly ListProject[]
   computers: readonly { nodeId: string; name: string }[]
+  /** Set on the Threads list only: whether Group by status is on. */
+  byStatus?: boolean
+  onByStatus?(on: boolean): void
 }) {
   return (
     <Sheet open={open} title="Filter threads" onClose={onClose}>
+      {byStatus !== undefined && onByStatus && (
+        <div className="m-options" role="menu" aria-label="List">
+          <h3 className="m-sheet__section">List</h3>
+          <SheetOption
+            role="menuitemcheckbox"
+            selected={byStatus}
+            onClick={() => onByStatus(!byStatus)}
+            title="Group by status"
+            detail="Working threads fold into a section at the bottom"
+          />
+        </div>
+      )}
       <div className="m-options" role="menu" aria-label="Project">
         <h3 className="m-sheet__section">Project</h3>
         <SheetOption selected={!scope.projectId} onClick={() => onScope({ ...(scope.nodeId ? { nodeId: scope.nodeId } : {}) })} title="All projects" />
@@ -618,6 +646,9 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
   // The filter button's picks (ThreadFilterBar's Project and Computer): one project, one computer, or neither.
   const [scope, setScope] = useState<ThreadScope>({})
   const [filterOpen, setFilterOpen] = useState(false)
+  // Group by status (the desktop's `threadFeedGroupByStatus`): the threads at work fold into a Working section.
+  const [byStatus, setByStatus] = useState(savedGroupByStatus)
+  const [workingOpen, setWorkingOpen] = useState(savedWorkingOpen)
   const now = useNow()
   const model = useMemo(() => scopedModel(sidebarModel(lists, query, order), scope), [lists, query, order, scope])
 
@@ -681,8 +712,37 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
-  const counts = triageCounts(model.threads, lists.status)
-  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter))
+  // At work counts a thread's subagents, so the Working chip lists what the Working section holds.
+  const atWork = useMemo(() => threadsAtWork(lists), [lists])
+  const counts = { ...triageCounts(model.threads, lists.status), working: model.threads.filter((thread) => atWork.has(thread.id)).length }
+  const filtered = filter === 'all' ? model.threads
+    : filter === 'working' ? model.threads.filter((thread) => atWork.has(thread.id))
+    : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter))
+  // With Group by status on, All lists the threads free for a next task, and the ones at work fold into a Working
+  // section under them, above Archived; a thread moves back up, to its place, once its work ends. The Working chip
+  // lists them plainly. The open thread (beside the list on a wide screen) stays in its section until another opens,
+  // so a send from it does not fold it away.
+  const grouping = byStatus && filter === 'all'
+  const lastWorking = useRef<ReadonlySet<string>>(new Set())
+  const { feedRows, workingRows } = useMemo(() => {
+    if (!grouping) return { feedRows: filtered, workingRows: [] as ListThread[] }
+    const idle: ListThread[] = []
+    const working: ListThread[] = []
+    for (const thread of filtered) {
+      const held = thread.id === selectedId
+      ;((held ? lastWorking.current.has(thread.id) : atWork.has(thread.id)) ? working : idle).push(thread)
+    }
+    return { feedRows: idle, workingRows: working }
+    // `filtered` is new each render; what it holds follows these.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [grouping, model, filter, atWork, selectedId, lists.status])
+  useEffect(() => {
+    lastWorking.current = new Set(workingRows.map((thread) => thread.id))
+  }, [workingRows])
+  const toggleWorking = () => setWorkingOpen((open) => {
+    saveWorkingOpen(!open)
+    return !open
+  })
   const emptyLine = searching
     ? `No threads match “${query.trim()}”.`
     : filter === 'all' ? 'No threads yet.' : `No ${TRIAGE_LABELS[filter].toLowerCase()} threads.`
@@ -721,6 +781,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
           onScope={(next) => { setScope(next); setFilterOpen(false) }}
           projects={allProjects}
           computers={computers}
+          {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
         />
       )}
       {banner}
@@ -787,7 +848,19 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
               </div>
             </div>
             {filtered.length === 0 && <p className="m-sb-empty">{emptyLine}</p>}
-            <div className="m-sb-feed">{filtered.map(card)}</div>
+            <div className="m-sb-feed">{feedRows.map(card)}</div>
+            {workingRows.length > 0 && (
+              <Collapsible
+                title="Working"
+                count={workingRows.length}
+                open={searching || workingOpen}
+                onToggle={toggleWorking}
+                label={`Working · ${workingRows.length}`}
+                icon={<Activity size={14} strokeWidth={1.75} aria-hidden="true" />}
+              >
+                <div className="m-sb-feed">{workingRows.map(card)}</div>
+              </Collapsible>
+            )}
             {filter === 'all' && model.settled.length > 0 && (
               <Collapsible title="Archived" count={model.settled.length} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
                 <div className="m-sb-feed">{model.settled.map(card)}</div>

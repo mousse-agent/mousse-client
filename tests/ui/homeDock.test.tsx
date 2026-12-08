@@ -11,7 +11,7 @@ const dock = () => screen.getByRole('navigation', { name: 'Home' })
 describe('home dock', () => {
   it('holds three icon tabs and a button that makes what the open tab lists', async () => {
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     const nav = dock()
     const tabs = within(nav).getByRole('tablist', { name: 'Home' })
     expect(within(tabs).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual(['Threads', 'Bots', 'Usage'])
@@ -54,7 +54,7 @@ describe('home dock', () => {
 describe('new project', () => {
   it('opens a folder on the computer as a project, and shows its refusal', async () => {
     renderApp({ signedIn: true })
-    await screen.findByText('Phone app redesign')
+    await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     fireEvent.click(screen.getByRole('button', { name: 'New project' }))
     const sheet = await screen.findByRole('dialog', { name: 'New project on Studio Mac' })
