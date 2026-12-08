@@ -2,13 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNo
 import type { ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
-import type { Computer, ListChat, ListProject, ListThread, Project } from '../../connection/types'
+import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { ChevronLeft, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
+import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { UsageTab } from '../usage/UsageTab'
 import type { UsageComputer } from '../usage/usage'
 
@@ -474,6 +474,33 @@ function RetryButton({ nodeId }: { nodeId: string }) {
   return <Button variant="ghost" onClick={() => store.retry()}>Try again</Button>
 }
 
+/**
+ * Whether a thread's panel (its files, its terminals) is offered to this phone. A check that could not reach the
+ * computer is asked again once the connection is back.
+ */
+function useOffered(panel: { supported(threadId: string): Promise<boolean> } | undefined, session: ComputerSession | undefined, threadId: string): boolean {
+  const [offered, setOffered] = useState(false)
+  useEffect(() => {
+    setOffered(false)
+    if (!panel) return undefined
+    let live = true
+    let settled = false
+    const check = () => {
+      panel.supported(threadId).then((yes) => {
+        settled = true
+        if (live) setOffered(yes)
+      }, () => undefined)
+    }
+    check()
+    const off = session?.onStateChange((state) => { if (state === 'open' && !settled) check() })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [panel, threadId, session])
+  return offered
+}
+
 /** One thread on its computer: the timeline and composer once connected, or why it cannot open. */
 function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId: string; name: string; wide: boolean }) {
   const router = useRouter()
@@ -497,31 +524,16 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
   const projectName = thread?.projectId ? lists?.projects.find((entry) => entry.id === thread.projectId)?.name : undefined
   const subtitle = chat ? `Chat · ${name}` : projectName ? `${projectName} · ${name}` : name
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
-  // The thread's terminals, when this computer lets phones use them (as the desktop's terminal panel).
-  const terminals = session?.terminals
-  const [terminalsOffered, setTerminalsOffered] = useState(false)
-  useEffect(() => {
-    setTerminalsOffered(false)
-    if (!terminals) return undefined
-    let live = true
-    // A check that could not reach the computer is asked again once the connection is back.
-    let settled = false
-    const check = () => {
-      terminals.supported(threadId).then((yes) => {
-        settled = true
-        if (live) setTerminalsOffered(yes)
-      }, () => undefined)
-    }
-    check()
-    const off = session?.onStateChange((state) => { if (state === 'open' && !settled) check() })
-    return () => {
-      live = false
-      off?.()
-    }
-  }, [terminals, threadId, session])
+  // The thread's files and terminals, when this computer lets phones use them (as the desktop's panels).
+  const filesOffered = useOffered(session?.files, session, threadId)
+  const terminalsOffered = useOffered(session?.terminals, session, threadId)
+  const filesButton = filesOffered
+    ? <IconButton label="Files" onClick={() => router.push({ name: 'files', nodeId, threadId })}><Folder size={20} /></IconButton>
+    : undefined
   const terminalButton = terminalsOffered
     ? <IconButton label="Terminal" onClick={() => router.push({ name: 'terminal', nodeId, threadId })}><Terminal size={20} /></IconButton>
     : undefined
+  const actions = filesButton || terminalButton ? <>{filesButton}{terminalButton}</> : undefined
   // If a bot started this thread, show a breadcrumb bar back to that bot's chat (desktop BotThreadHeader).
   const launcher = lists?.bots?.find((entry) => entry.threads?.some((launched) => launched.threadId === threadId))
   const launchedThread = launcher?.threads?.find((launched) => launched.threadId === threadId)
@@ -543,7 +555,7 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
     )
   } else if (session) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
-    body = <ThreadView session={session} threadId={threadId} computerName={name} header={{ leading: back, title, subtitle, trailing: terminalButton, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+    body = <ThreadView session={session} threadId={threadId} computerName={name} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
   } else {
     const failed = link === 'error' || link === 'closed'
     body = (
@@ -558,7 +570,7 @@ function ThreadPane({ nodeId, threadId, name, wide }: { nodeId: string; threadId
     )
   }
 
-  const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={terminalButton} />{botBanner}</>
+  const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
   if (wide) return <>{bar}{body}</>
   return (
     <main className="m-screen">
