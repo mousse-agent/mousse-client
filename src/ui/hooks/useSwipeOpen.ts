@@ -1,8 +1,10 @@
-// Swipe right on a bot's chat to open its page (BotPage.tsx): a horizontal drag with the finger moving right, the page
-// following it in from the left. It never takes a touch that scrolls the chat up or down, picks text, types, scrolls
-// something sideways (a code block, a table), or starts at the screen's edges, where Android's back gesture lives.
-import { useEffect, useRef, type RefObject } from 'react'
+// Swipe right on a chat to open the page that lies over it (a bot's page, BotPage.tsx; a thread's panels,
+// ThreadPanels.tsx): a horizontal drag with the finger moving right, the page following it in from the left. It never
+// takes a touch that scrolls the chat up or down, picks text, types, scrolls something sideways (a code block, a
+// table), or starts at the screen's edges, where Android's back gesture lives.
+import { useEffect, useRef, useState, type AnimationEvent, type RefObject } from 'react'
 import { EDGE_ZONE } from '../components/MessageSelection'
+import { useMotionScale } from '../bots/motion'
 
 /** How far a finger moves before the gesture is told apart from a tap or a scroll. */
 const SLOP = 10
@@ -113,4 +115,64 @@ export function useSwipeOpen(root: RefObject<HTMLElement | null>, enabled: boole
       if (mode === 'swipe') latest.current.onEnd(false)
     }
   }, [root, enabled])
+}
+
+/**
+ * A page over a chat, opened by a swipe right (useSwipeOpen) or a button, as the bot's page: while the finger drags it
+ * peeks in from the left; let go far enough and `onOpen` opens it (the screen then sets `open`); otherwise it slides
+ * back. Opened by a swipe it is already in place and does not slide in again. When `open` clears (Back, Android's
+ * back), it slides back out to the left before it goes, unless motion is reduced. `open` is what the page shows (a
+ * tab, a panel); `shown` is that, or what it showed while it slides away.
+ */
+export function useSwipePage<T>(screen: RefObject<HTMLElement | null>, open: T | undefined, enabled: boolean, onOpen: () => void) {
+  const layer = useRef<HTMLDivElement>(null)
+  const still = useMotionScale() === 0
+  const [peek, setPeek] = useState(false)
+  const [swiped, setSwiped] = useState(false)
+  useEffect(() => { if (!open) setSwiped(false) }, [open])
+  const [shownOpen, setShownOpen] = useState(open)
+  const [leaving, setLeaving] = useState<T>()
+  if (open !== shownOpen) {
+    setShownOpen(open)
+    setLeaving(!open && shownOpen && !still ? shownOpen : undefined)
+  }
+  useEffect(() => {
+    if (!leaving) return
+    // In case the animation never ends (a hidden page runs none).
+    const timer = window.setTimeout(() => setLeaving(undefined), 400)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
+  useSwipeOpen(screen, enabled && !open, {
+    onMove: (dx) => {
+      setPeek(true)
+      const element = layer.current
+      if (element) {
+        element.style.transition = 'none'
+        element.style.transform = `translateX(${Math.min(0, dx - element.offsetWidth)}px)`
+      }
+    },
+    onEnd: (opens) => {
+      const element = layer.current
+      if (opens) {
+        setSwiped(true)
+        if (element) { element.style.transition = ''; element.style.transform = '' }
+        onOpen()
+        setPeek(false)
+        return
+      }
+      if (!element || still) { setPeek(false); return }
+      element.style.transition = ''
+      element.style.transform = 'translateX(-100%)'
+      window.setTimeout(() => setPeek(false), 220)
+    },
+  })
+  const shown = open ?? leaving
+  const layerProps = {
+    ref: layer,
+    'data-state': open ? 'open' : leaving ? 'leaving' : 'peek',
+    'data-enter': open && !swiped && !still ? '' : undefined,
+    ...(open ? {} : { 'aria-hidden': true, inert: '' }),
+    onAnimationEnd: (event: AnimationEvent<HTMLDivElement>) => { if (event.target === event.currentTarget && leaving) setLeaving(undefined) },
+  }
+  return { present: Boolean(open || peek || leaving), shown, layerProps }
 }

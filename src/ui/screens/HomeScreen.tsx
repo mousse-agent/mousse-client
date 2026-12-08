@@ -38,8 +38,7 @@ import { BotThreadHeader } from '../bots/BotThreadHeader'
 import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
 import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
-import { useSwipeOpen } from '../bots/useSwipeOpen'
-import { useMotionScale } from '../bots/motion'
+import { useSwipePage } from '../hooks/useSwipeOpen'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -642,50 +641,8 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
 
   // Swipe right on the chat: the page follows the finger in from the left, and opens on Now when let go far enough.
   const screen = useRef<HTMLElement>(null)
-  const layer = useRef<HTMLDivElement>(null)
-  const still = useMotionScale() === 0
-  const [peek, setPeek] = useState(false)
-  // Opened by a swipe: it is already in place, so it does not slide in again.
-  const [swiped, setSwiped] = useState(false)
-  useEffect(() => { if (!panel) setSwiped(false) }, [panel])
-  // Closed (Back, Android's back): the page slides back out to the left before it goes, unless motion is reduced.
-  const [shownPanel, setShownPanel] = useState(panel)
-  const [leaving, setLeaving] = useState<BotPageTab>()
-  if (panel !== shownPanel) {
-    setShownPanel(panel)
-    setLeaving(!panel && shownPanel && !still ? shownPanel : undefined)
-  }
-  useEffect(() => {
-    if (!leaving) return
-    // In case the animation never ends (a hidden page runs none).
-    const timer = window.setTimeout(() => setLeaving(undefined), 400)
-    return () => window.clearTimeout(timer)
-  }, [leaving])
   const pageReady = Boolean(bot && session?.bots)
-  useSwipeOpen(screen, pageReady && !panel && !menu.open && !memory.open, {
-    onMove: (dx) => {
-      setPeek(true)
-      const element = layer.current
-      if (element) {
-        element.style.transition = 'none'
-        element.style.transform = `translateX(${Math.min(0, dx - element.offsetWidth)}px)`
-      }
-    },
-    onEnd: (open) => {
-      const element = layer.current
-      if (open) {
-        setSwiped(true)
-        if (element) { element.style.transition = ''; element.style.transform = '' }
-        openPage('now')
-        setPeek(false)
-        return
-      }
-      if (!element || still) { setPeek(false); return }
-      element.style.transition = ''
-      element.style.transform = 'translateX(-100%)'
-      window.setTimeout(() => setPeek(false), 220)
-    },
-  })
+  const swipePage = useSwipePage(screen, panel, pageReady && !menu.open && !memory.open, () => openPage('now'))
 
   const openThread = useCallback((threadId: string) => {
     router.push({ name: 'thread', nodeId, threadId })
@@ -711,22 +668,15 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   } else if (session && bot && session.bots) {
     const botsApi = session.bots
     const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))
-    if (panel || peek || leaving) {
+    if (swipePage.present) {
       page = (
-        <div
-          ref={layer}
-          className="bot-page-layer"
-          data-state={panel ? 'open' : leaving ? 'leaving' : 'peek'}
-          data-enter={panel && !swiped && !still ? '' : undefined}
-          {...(panel ? {} : { 'aria-hidden': true, inert: '' })}
-          onAnimationEnd={(event) => { if (event.target === event.currentTarget && leaving) setLeaving(undefined) }}
-        >
+        <div className="m-page-layer bot-page-layer" {...swipePage.layerProps}>
           <BotBoundary resetKey={botId}>
             <Suspense fallback={<div className="m-loading"><Spinner label="Loading" /></div>}>
               <BotPage
                 bot={bot}
                 bots={botsApi}
-                tab={panel ?? leaving ?? 'now'}
+                tab={swipePage.shown ?? 'now'}
                 {...(status ? { status } : {})}
                 live={headerLink === 'open'}
                 onTab={openPage}
