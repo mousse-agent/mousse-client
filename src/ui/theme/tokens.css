@@ -102,6 +102,10 @@
   --accent-text: color-mix(in srgb, var(--accent) 80%, #ffffff);
   --accent-tint: color-mix(in srgb, var(--accent) 18%, transparent);
   --accent-tint-strong: color-mix(in srgb, var(--accent) 28%, transparent);
+  /* A soft halo of the accent around a raised accent control (Send, the create button): a glow, never a dark drop
+     shadow. --accent-glow is the resting halo; --accent-glow-strong is the one for a control that is ready to act. */
+  --accent-glow: 0 0 12px color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-glow-strong: 0 0 16px 1px color-mix(in srgb, var(--accent) 42%, transparent), 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent);
   --ui-fill: color-mix(in srgb, var(--text-primary) 11%, transparent);
   --ui-fill-strong: color-mix(in srgb, var(--text-primary) 17%, transparent);
   --danger-text: var(--danger);
@@ -247,6 +251,8 @@ html[data-theme='light'] {
   --accent-text: color-mix(in srgb, var(--accent) 55%, #000000);
   --accent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-tint-strong: color-mix(in srgb, var(--accent) 26%, transparent);
+  --accent-glow: 0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-glow-strong: 0 0 16px 1px color-mix(in srgb, var(--accent) 36%, transparent), 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
   --ui-fill: color-mix(in srgb, var(--text-primary) 7%, transparent);
   --ui-fill-strong: color-mix(in srgb, var(--text-primary) 12%, transparent);
   --danger-text: color-mix(in srgb, var(--danger) 80%, #000000);
