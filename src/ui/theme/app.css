@@ -1228,7 +1228,7 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
 .m-model-search .m-search { flex: 1; }
 .m-model-search__favorites { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); border-radius: 12px; border: 0; background: var(--ui-fill); color: var(--text-secondary); }
 .m-model-search__favorites[aria-pressed='true'] { color: #f0c14b; background: rgba(240, 193, 75, 0.14); }
-.m-model-rail { margin: 0 -20px; padding: 0 20px; }
+.m-model-rail { flex: none; margin: 0 -20px; padding: 0 20px; }
 .m-chip--icon { display: inline-flex; align-items: center; gap: 6px; }
 .m-model-row { display: grid; grid-template-columns: 1fr auto; align-items: center; }
 .m-model-row__star { display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); border: 0; background: transparent; color: var(--ui-faint); }
