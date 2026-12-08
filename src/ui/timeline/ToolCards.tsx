@@ -47,17 +47,19 @@ import {
   ChevronDown,
   ChevronRight,
   CircleX,
-  ClipboardList,
   Copy,
   Eye,
+  FileText,
   GitBranch,
   MessageQuestion,
+  MessageSquarePlus,
   MousseToolIcon,
   RowEdit,
   RowSearch,
   RowSubagent,
   RowTodo,
   RowWeb,
+  Send,
   Sparkles,
   Terminal,
   Wrench,
@@ -156,7 +158,7 @@ interface RowProps {
   /** A failed call: the icon turns red, and the label too unless the agent got past it (`recovered`). */
   failed?: boolean
   recovered?: boolean
-  /** The icon draws its own state (the thinking atom); otherwise it pulses, dims or reddens with the row. */
+  /** The icon draws its own state (the thinking brain); otherwise it pulses, dims or reddens with the row. */
   plainIcon?: boolean
   /** Whether a running row's label shimmers; a thought turns its icon instead. */
   shimmer?: boolean
@@ -751,6 +753,8 @@ function QuickActionCard({ tool, state }: { tool: ChatToolCall; state: ToolState
   const payload = typeof input.payload === 'string' ? input.payload.trim() : ''
   const kind = input.kind
   const effect = kind === 'bash' ? 'is run in a new terminal tab' : kind === 'send-new-chat' ? 'is sent in new chat' : 'is sent in active chat'
+  // What pressing it will do, as the desktop's quick action card marks it (quick-action-tool.tsx actionMeta).
+  const KindIcon = kind === 'bash' ? Terminal : kind === 'send-new-chat' ? MessageSquarePlus : Send
   const rejected = /reject/i.test(typeof tool.output === 'string' ? tool.output : '')
   return (
     <ToolCard
@@ -759,7 +763,7 @@ function QuickActionCard({ tool, state }: { tool: ChatToolCall; state: ToolState
       animating={state === 'running'}
       header={
         <>
-          <Wrench size={16} className="m-tl-card__icon" />
+          <KindIcon size={16} className="m-tl-card__icon" />
           <Shimmer active={state === 'running'} className="m-tl-card__label">New quick action</Shimmer>
           <span className="m-tl-card__detail">{name}</span>
           {state === 'done' && (rejected ? <X size={14} className="m-tl-mark m-tl-mark--warn" /> : <Check size={14} className="m-tl-mark m-tl-mark--ok" />)}
@@ -922,7 +926,7 @@ export function PlanCard({ id, title, markdown, running = false }: { id: string;
   return (
     <div className="m-tl-plan" data-testid="plan-card" data-awaiting={awaiting || undefined}>
       <div className="m-tl-plan__header">
-        {running ? <Spinner /> : <ClipboardList size={16} className="m-tl-card__icon" />}
+        {running ? <Spinner /> : <FileText size={16} className="m-tl-card__icon" />}
         <span className="m-tl-plan__title">{title}</span>
         <span className="m-tl-plan__file">plan.md</span>
         <span className={`m-tl-plan__status${approved ? ' m-tl-plan__status--approved' : ''}`}>
