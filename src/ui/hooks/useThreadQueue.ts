@@ -39,6 +39,10 @@ export interface ThreadQueue {
   saveEdit(item: QueuedMessage, text: string): void
 }
 
+function sameQueue(a: readonly QueuedMessage[], b: readonly QueuedMessage[]): boolean {
+  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b)
+}
+
 export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.startsWith('optimistic:')
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */
@@ -79,7 +83,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     const asked = generation.current
     session.listQueue(threadId).then((items) => {
       if (!alive.current || asked !== generation.current) return
-      setListed(items)
+      // A poll that finds the queue as it was changes nothing, so the thread does not render again every few seconds.
+      setListed((current) => sameQueue(current, items) ? current : items)
       // A message sent now that the computer still lists stays hidden only while that call runs.
       setHidden((current) => current.size ? new Set([...current].filter((id) => items.some((item) => item.id === id))) : current)
     }, () => undefined)

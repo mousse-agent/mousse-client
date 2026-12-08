@@ -367,6 +367,12 @@ describe('voice chat on the phone', () => {
     expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
     expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled()
+    // The composer's one row: the bar's controls sit in the raised field, Send now is the circle beside it.
+    const bar = screen.getByRole('button', { name: 'End voice chat' }).closest('.m-composer--inline')!
+    const field = bar.querySelector('.m-composer__field') as HTMLElement
+    for (const name of ['Mute', 'End voice chat']) expect(within(field).getByRole('button', { name })).toHaveClass('m-composer__icon')
+    expect(screen.getByRole('button', { name: 'Send now' }).parentElement).toBe(bar)
+    expect(screen.getByRole('button', { name: 'Send now' })).toHaveClass('m-composer__action')
     // Interrupt by voice is a setting (Settings › Voice), not a control on the bar.
     expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
 

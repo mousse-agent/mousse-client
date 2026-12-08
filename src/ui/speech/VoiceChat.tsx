@@ -129,34 +129,38 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
     </>
   )
 
+  const voiceState = state.muted && state.phase === 'listening' ? 'muted' : state.phase
+
+  // The composer's one row (m-composer--inline): the raised field holds the status, Stop reply, Mute and End as 48px
+  // cells, and Send now is the 48px circle beside it, where send sits in the composer.
   return (
-    <div className="m-voice" data-voice-state={state.muted && state.phase === 'listening' ? 'muted' : state.phase} data-heard={state.heard || undefined}>
+    <div className="m-voice m-composer m-composer--inline" data-voice-state={voiceState} data-heard={state.heard || undefined}>
       {/* One live region for every phase, so a screen reader hears Speaking as it does Listening. */}
       <span className="m-voice__live" role="status" aria-live="polite">{state.phase === 'error' ? '' : `Voice chat: ${status}`}</span>
-      {state.notice && <p className="m-voice__notice" role="status">{state.notice}</p>}
-      {state.phase === 'error' ? (
-        <div className="m-voice__error" role="alert">
-          <p>{state.error}</p>
-          <div className="m-voice__error-actions">
-            <button type="button" onClick={() => void controller.start()}>Retry</button>
-            <button type="button" onClick={controller.exit}>Close</button>
-          </div>
-        </div>
-      ) : (
-        <div className="m-voice__bar">
-          {state.phase === 'speaking' ? (
-            <button type="button" className="m-voice__status" aria-label="Speaking. Tap to stop the voice" title="Stop the voice" onClick={controller.interrupt}>
-              {statusBody}
-            </button>
-          ) : (
-            <div className="m-voice__status">
-              {statusBody}
+      <div className="m-composer__field m-voice__field">
+        {state.notice && <p className="m-voice__notice" role="status">{state.notice}</p>}
+        {state.phase === 'error' ? (
+          <div className="m-voice__error" role="alert">
+            <p>{state.error}</p>
+            <div className="m-voice__error-actions">
+              <button type="button" onClick={() => void controller.start()}>Retry</button>
+              <button type="button" onClick={controller.exit}>Close</button>
             </div>
-          )}
-          <div className="m-voice__actions">
+          </div>
+        ) : (
+          <div className="m-composer__row m-voice__bar">
+            {state.phase === 'speaking' ? (
+              <button type="button" className="m-voice__status" aria-label="Speaking. Tap to stop the voice" title="Stop the voice" onClick={controller.interrupt}>
+                {statusBody}
+              </button>
+            ) : (
+              <div className="m-voice__status">
+                {statusBody}
+              </div>
+            )}
             {working && (
               <button type="button" className="m-composer__icon m-voice__stop" aria-label="Stop reply" title="Stop reply" onClick={controller.stopReply}>
-                <Stop size={18} />
+                <Stop size={20} />
               </button>
             )}
             <button
@@ -168,24 +172,26 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
               disabled={state.phase === 'starting'}
               onClick={controller.toggleMute}
             >
-              {state.muted ? <MicOff size={18} /> : <Mic size={18} />}
+              {state.muted ? <MicOff size={20} /> : <Mic size={20} />}
             </button>
             <button ref={end} type="button" className="m-composer__icon m-voice__end" aria-label="End voice chat" title="End voice chat" onClick={controller.exit}>
-              <X size={18} />
-            </button>
-            <button
-              type="button"
-              className="m-composer__action m-voice__send"
-              aria-label="Send now"
-              title="Send now"
-              data-ready={state.heard && state.phase === 'listening' ? '' : undefined}
-              disabled={!(state.phase === 'listening' && state.heard)}
-              onClick={controller.sendNow}
-            >
-              <ArrowUp size={19} />
+              <X size={20} />
             </button>
           </div>
-        </div>
+        )}
+      </div>
+      {state.phase !== 'error' && (
+        <button
+          type="button"
+          className="m-composer__action m-voice__send"
+          aria-label="Send now"
+          title="Send now"
+          data-ready={state.heard && state.phase === 'listening' ? '' : undefined}
+          disabled={!(state.phase === 'listening' && state.heard)}
+          onClick={controller.sendNow}
+        >
+          <ArrowUp size={20} />
+        </button>
       )}
       {speech && state.chooser && (
         <SpeechModelSheet

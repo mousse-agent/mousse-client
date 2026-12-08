@@ -24,7 +24,7 @@
 .m-attachment--transcribing > span { max-width: 200px; }
 @keyframes m-recording-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
 
-.m-speech-spin { animation: m-speech-spin 0.9s linear infinite; }
+.m-speech-spin { animation: m-speech-spin 0.9s linear infinite; will-change: transform; }
 @keyframes m-speech-spin { to { transform: rotate(360deg); } }
 
 /* Recording action (composer-action-btn-recording): a soft red fill and a red stop square in send's place. Scoped to
@@ -108,33 +108,27 @@
 .m-speech-icon-button--labelled { padding: 0 10px; }
 .m-speech-sheet__footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 
-/* Voice chat (the desktop's composer voice bar): it takes the composer's place while it runs. */
-.m-voice {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 8px 8px 12px;
-  border-radius: var(--composer-radius);
-  border: 1px solid var(--ui-line-strong);
-  background-color: var(--ui-raised);
-  box-shadow: var(--ui-raised-shadow);
-}
+/* Voice chat (the desktop's composer voice bar): it takes the composer's place while it runs, in the composer's one
+   row (app.css, m-composer--inline): the same raised 48px field, 48px icon cells and the send circle beside it. */
+.m-voice { position: relative; }
 .m-voice__live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.m-voice__bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.m-voice .m-voice__bar { align-items: center; min-width: 0; }
+/* The status starts where the composer's emoji does: the indicator's middle is 22px in, as the emoji's in its 44px cell. */
 .m-voice__status {
   flex: 1;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  min-height: 40px;
-  padding: 0;
+  min-height: 48px;
+  padding: 0 0 0 10px;
   border: 0;
+  border-radius: 24px 0 0 24px;
   background: transparent;
   color: var(--text-primary);
   text-align: left;
 }
+.m-voice__field > .m-voice__error { margin-bottom: 12px; }
 .m-voice__indicator { display: inline-flex; align-items: center; justify-content: center; width: 24px; color: var(--text-secondary); }
 .m-voice__indicator .m-speech-wave { height: 16px; gap: 3px; }
 .m-voice__indicator .m-speech-wave__bar { width: 3px; }
@@ -151,7 +145,6 @@
 .m-voice__text { display: flex; flex-direction: column; min-width: 0; }
 .m-voice__label { font-size: 14px; font-weight: 600; }
 .m-voice__caption { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-voice__actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .m-voice__mute[aria-pressed='true'] { color: var(--danger); }
 .m-voice__notice { padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 .m-voice__error { display: flex; flex-direction: column; gap: 4px; padding: 4px; font-size: 13px; color: var(--danger); }
