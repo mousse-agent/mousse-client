@@ -7,6 +7,7 @@ import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, u
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
+import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { UsageTab } from '../usage/UsageTab'
@@ -537,6 +538,9 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
+  const connection = useConnection()
+  const connecting = !session && link !== 'removed' && link !== 'error' && link !== 'closed'
+  const saved = useSavedThread(connection, nodeId, threadId, connecting)
   const unseen = lists?.status[threadId]?.state === 'completed'
   const runStatus = lists?.status[threadId]
   useEffect(() => {
@@ -642,6 +646,8 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
   } else if (session) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+  } else if (connecting && saved?.length) {
+    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} />
   } else {
     const failed = link === 'error' || link === 'closed'
     body = (
