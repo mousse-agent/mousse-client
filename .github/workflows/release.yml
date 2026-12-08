@@ -1,4 +1,6 @@
-# Builds the web bundle, a signed Android APK and App Bundle (AAB) and publishes them as a GitHub release.
+# Builds the web bundle, the mousse-net engine (native/mousse-phone-net, arm64), a signed Android
+# APK and App Bundle (AAB) and publishes them as a GitHub release. A build without the engine
+# library fails instead of shipping an app that quietly falls back to Mousse ID.
 #
 # Start a release by pushing a tag (`git tag v0.2.0 && git push origin v0.2.0`) or with
 # "Run workflow" in the Actions tab. The version must match package.json.
@@ -25,6 +27,9 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  RUST_VERSION: 1.99.0  # As in ci.yml: File::lock works on Android from 1.99
+
 jobs:
   check:
     name: Typecheck and test
@@ -39,9 +44,28 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  rust:
+    name: Rust transport crate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native/mousse-phone-net
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
+          rustup override set "$RUST_VERSION"
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
   build:
-    name: Build web bundle, APK and AAB
-    needs: check
+    name: Build web bundle, engine, APK and AAB
+    needs: [check, rust]
     runs-on: ubuntu-latest
     environment: release
     outputs:
@@ -96,6 +120,17 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Releasing $v (Android version code $code)"
 
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          rustup override set "$RUST_VERSION"
+      - name: Build the mousse-net engine for Android (arm64, release)
+        run: PROFILE=release ABIS=arm64-v8a bash scripts/build-rust-android.sh
+
       - run: npm ci
 
       - name: Build web bundle
@@ -131,9 +166,16 @@ jobs:
           apk=app/build/outputs/apk/release/app-release.apk
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs "$apk"
+          # Without the engine library the app would fall back to Mousse ID: refuse to ship that.
+          if ! unzip -l "$apk" | grep -q 'lib/arm64-v8a/libmousse_phone_net.so'; then
+            echo "::error::The APK has no lib/arm64-v8a/libmousse_phone_net.so (the mousse-net engine)"; exit 1
+          fi
           cp "$apk" "../out/mousse-client-$VERSION.apk"
           aab=app/build/outputs/bundle/release/app-release.aab
           jarsigner -verify "$aab" | tee /dev/stderr | grep -q 'jar verified'
+          if ! unzip -l "$aab" | grep -q 'base/lib/arm64-v8a/libmousse_phone_net.so'; then
+            echo "::error::The App Bundle has no base/lib/arm64-v8a/libmousse_phone_net.so (the mousse-net engine)"; exit 1
+          fi
           cp "$aab" "../out/mousse-client-$VERSION.aab"
 
       - name: Checksums
