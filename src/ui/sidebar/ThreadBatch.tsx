@@ -203,20 +203,18 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
     <div className="m-dock m-select-bar" role="toolbar" aria-label={`${threadCount(targets.length)} selected`}>
       <div className="m-select-bar__panel">
         <button type="button" className="m-select-bar__done" aria-label="Done selecting" onClick={stop}><X size={18} /></button>
-        <span className="m-select-bar__count" aria-live="polite">{targets.length ? `${targets.length} selected` : 'Select threads'}</span>
+        {/* Icons first: the count alone, read as "N threads selected". */}
+        <span className="m-select-bar__count" aria-live="polite" aria-label={`${threadCount(targets.length)} selected`}>{targets.length}</span>
         <button type="button" className="m-select-bar__action" aria-label={`${pinLabel} ${threadCount(pinTargets.targets.length)}`} disabled={!pinTargets.targets.length} onClick={() => void pin()}>
           {pinLabel === 'Pin' ? <Pin size={18} /> : <PinOff size={18} />}
-          <span>{pinLabel}</span>
         </button>
         {offersMarkRead && (
           <button type="button" className="m-select-bar__action" aria-label={`Mark ${threadCount(unread)} read`} disabled={!unread} onClick={() => void markRead()}>
             <Check size={18} />
-            <span>Read</span>
           </button>
         )}
         <button type="button" className="m-select-bar__action" aria-label={`Archive ${threadCount(canArchive.idle.length + canArchive.working.length)}`} disabled={!canArchive.idle.length && !canArchive.working.length} onClick={archiveSelected}>
           <Archive size={18} />
-          <span>Archive</span>
         </button>
         {/* A held card starts selection rather than opening its options, so the one picked thread's options are here. */}
         {onOptions && single && (
