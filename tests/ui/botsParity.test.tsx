@@ -744,7 +744,10 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     )
     const search = screen.getByRole('searchbox', { name: 'Find in chat' })
     fireEvent.change(search, { target: { value: 'Electricity' } })
-    expect(await screen.findByText('1/1')).toBeInTheDocument()
+    expect(await screen.findByText('1 of 1')).toBeInTheDocument()
+    // Another bot's message is searched by what it says, not the header around it.
+    fireEvent.change(search, { target: { value: 'Message from your bot' } })
+    expect(await screen.findByText('No matches')).toBeInTheDocument()
   })
 
   it('folds expired schedule action reviews into a collapsed details row', () => {
