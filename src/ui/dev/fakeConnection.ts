@@ -829,7 +829,7 @@ export class FakeThreadMenu extends SessionThreadActions {
     if (method === 'routed.threads.markSeen' && !this.threads.some((entry) => entry.id === threadId)) return { ok: true, result: { seen: false } }
     const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : undefined
     this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}), ...(params.force === true ? { force: true as const } : {}) })
-    await sleep(method === 'threads.regenerateTitle' ? this.latencyMs + 900 : this.latencyMs)
+    await sleep(method === 'threads.regenerateTitle' ? (this.latencyMs > 0 ? this.latencyMs + 900 : 0) : this.latencyMs)
     if (this.failNext) {
       const message = this.failNext
       this.failNext = undefined

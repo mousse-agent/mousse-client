@@ -4,9 +4,35 @@ import react from '@vitejs/plugin-react'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 
+// .test.ts files that use window, document or localStorage; every .test.tsx renders React.
+const DOM_TESTS = [
+  'tests/**/*.test.tsx',
+  'tests/connectionManager.test.ts',
+  'tests/hostedAuth.test.ts',
+  'tests/relayClient.test.ts',
+  'tests/sse.test.ts',
+  'tests/v2Transport.test.ts',
+  'tests/ui/appearance.test.ts',
+  'tests/ui/editingFocus.test.ts',
+  'tests/ui/faceGuard.test.ts',
+  'tests/ui/overscroll.test.ts',
+  'tests/ui/readAloudDevice.test.ts',
+  'tests/ui/saveBotFile.test.ts',
+  'tests/ui/voiceMode.test.ts'
+]
+
 export default defineConfig({
   plugins: [react()],
   define: { __APP_VERSION__: JSON.stringify(version) },
   // scripts/ holds node:test files that npm test runs with node --test.
-  test: { environment: 'jsdom', setupFiles: ['./tests/setup.ts'], exclude: [...configDefaults.exclude, 'scripts/**'] }
+  test: {
+    environment: 'node',
+    setupFiles: ['./tests/setup.ts'],
+    exclude: [...configDefaults.exclude, 'scripts/**'],
+    // Pure-logic tests run in node; only tests that touch the DOM pay for jsdom.
+    projects: [
+      { extends: true, test: { name: 'node', exclude: [...configDefaults.exclude, 'scripts/**', ...DOM_TESTS] } },
+      { extends: true, test: { name: 'jsdom', environment: 'jsdom', include: DOM_TESTS } }
+    ]
+  }
 })
