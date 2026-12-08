@@ -113,31 +113,62 @@
 .bot-chat { --bot-text: var(--chat-font-size); --bot-meta: 12.5px; }
 .bot-transcript { max-width: 760px; margin: 0 auto; padding: 8px 14px 20px; display: flex; flex-direction: column; }
 
-/* Find in chat bar. */
+/* Find in chat bar: one raised row floating over the top of the transcript, just below the bot's header (an error
+   notice above the chat already clears it), so opening or closing it never moves the messages. The transcript keeps
+   its first message and a match it scrolls to clear of it (--bot-find-h, see the .bot-screen rules below). */
+.bot-chat { position: relative; --bot-find-h: 52px; }
 .bot-find-bar {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 10px;
+  right: 10px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--ui-line);
-  background: color-mix(in srgb, var(--app-window-bg) 92%, var(--ui-raised));
-}
-.bot-find-bar__icon { flex: none; color: var(--ui-faint); }
-.bot-find-bar input {
-  flex: 1;
-  min-width: 0;
-  min-height: 36px;
-  padding: 4px 6px;
-  border: 0;
-  background: transparent;
+  gap: 2px;
+  height: 44px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: var(--ui-raised);
+  box-shadow: var(--ui-raised-shadow);
   color: var(--text-primary);
-  font-size: 15px;
-  outline: none;
 }
-.bot-find-bar__count { flex: none; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; padding: 0 4px; }
-.bot-find-bar button { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--text-secondary); }
+.bot-find-bar__icon { flex: none; color: var(--text-secondary); }
+.bot-find-bar input,
+.bot-find-bar input:focus,
+.bot-find-bar input:focus-visible {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0 4px 0 6px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  /* 16px keeps iOS from zooming the page when the field takes focus. */
+  font-size: 16px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.bot-find-bar input::placeholder { color: var(--text-secondary); opacity: .7; }
+.bot-find-bar input::-webkit-search-cancel-button { display: none; }
+.bot-find-bar__count { flex: none; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bot-find-bar__count[data-empty] { display: none; }
+.bot-find-bar__count[data-none] { color: var(--text-secondary); opacity: .8; }
+.bot-find-bar__steps { flex: none; display: flex; align-items: center; }
+.bot-find-bar button { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 10px; color: var(--text-secondary); }
 .bot-find-bar button:disabled { opacity: 0.35; }
 .bot-find-bar button:active:not(:disabled) { background: var(--ui-pressed); color: var(--text-primary); }
+.bot-find-bar__close { margin-left: 2px; }
+/* Each match is painted in the text (useBotChatFind.ts), the current one stronger. */
+::highlight(mousse-bot-find) { background-color: rgba(var(--accent-rgb), 0.26); color: inherit; }
+::highlight(mousse-bot-find-current) { background-color: rgba(var(--accent-rgb), 0.62); color: inherit; }
 
 /* Messages in groups. */
 .bot-msg { display: flex; gap: 10px; min-width: 0; color: var(--text-primary); margin-top: 0; }
@@ -172,6 +203,10 @@
   border-radius: 12px;
   box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.55);
   background: rgba(var(--accent-rgb), 0.08);
+}
+/* Where matches are painted in the text, the message holding the current one is only outlined. */
+@supports selector(::highlight(a)) {
+  .bot-msg.is-found { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); background: none; }
 }
 
 .bot-group-time { margin-top: 5px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
@@ -872,21 +907,29 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header button { pointer-events: auto; }
 .bot-screen > .m-scroll,
 .bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
-.bot-screen .bot-find-bar,
 .bot-screen > .bot-screen__notice { margin-top: var(--bot-header-h); }
+.bot-screen .bot-find-bar { top: var(--bot-header-h); }
 /* A bot error notice above the chat already clears the header. */
-.bot-screen__notice ~ .bot-chat .bot-find-bar { margin-top: 0; }
+.bot-screen__notice ~ .bot-chat .bot-find-bar { top: 4px; }
 .bot-screen .m-thread__scroll {
   -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 10px), transparent);
   mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px), #000 calc(100% - 10px), transparent);
 }
-/* Below the find bar or an error notice the transcript is clear of the header and the status bar. */
-.bot-screen__notice ~ .bot-chat .m-thread__scroll,
-.bot-screen .bot-find-bar ~ .m-thread__scroll {
+/* Below an error notice the transcript is clear of the header and the status bar. */
+.bot-screen__notice ~ .bot-chat .m-thread__scroll {
   padding-top: 0;
   scroll-padding-top: 0;
   -webkit-mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
   mask-image: linear-gradient(#000 calc(100% - 10px), transparent);
+}
+/* While the find bar floats over its top, the transcript's first message and the match it scrolls to stay below it. */
+.bot-screen .bot-find-bar ~ .m-thread__scroll {
+  padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
+  scroll-padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
+}
+.bot-screen__notice ~ .bot-chat .bot-find-bar ~ .m-thread__scroll {
+  padding-top: var(--bot-find-h);
+  scroll-padding-top: var(--bot-find-h);
 }
 .bot-header__side { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 18px; }
 .bot-header__side--end { justify-content: flex-end; }

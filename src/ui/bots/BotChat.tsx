@@ -901,7 +901,8 @@ export function BotChat({
     return operation
   }, [bot.id, bots])
 
-  const showMessage = useCallback(async (id: string) => {
+  /** Loads a message when it is older than what is held, and resolves its drawn row (none when it can't be shown). */
+  const revealMessage = useCallback(async (id: string): Promise<HTMLElement | null> => {
     let element = messageElement(id)
     for (let pages = 0; !element && pages < 40; pages += 1) {
       const before = chatRef.current
@@ -910,13 +911,18 @@ export function BotChat({
       if (!loaded) break
     }
     for (let frame = 0; frame < 10 && !(element = messageElement(id)); frame += 1) await nextFrame()
+    return element
+  }, [loadOlder])
+
+  const showMessage = useCallback(async (id: string) => {
+    const element = await revealMessage(id)
     if (!element) return
     element.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
     element.classList.remove('is-shown')
     void element.offsetWidth
     element.classList.add('is-shown')
-    window.setTimeout(() => element!.classList.remove('is-shown'), 1400)
-  }, [loadOlder])
+    window.setTimeout(() => element.classList.remove('is-shown'), 1400)
+  }, [revealMessage])
 
   useEffect(() => {
     setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
@@ -1021,9 +1027,10 @@ export function BotChat({
     rows: shown,
     hasMore: Boolean(chat?.hasMore),
     loadOlder,
-    onNavigate: (id) => {
+    scroller,
+    reveal: (id) => {
       anchor.current.atEnd = false
-      void showMessage(id)
+      return revealMessage(id)
     },
   })
   const openFindRef = useRef(find.openFind)
@@ -1265,29 +1272,31 @@ export function BotChat({
         <div className="m-thread bot-chat" style={style}>
           {find.open && (
             <div className="bot-find-bar" role="search" aria-label="Find in chat">
-              <Search size={15} className="bot-find-bar__icon" aria-hidden />
+              <Search size={16} className="bot-find-bar__icon" aria-hidden />
               <input
                 type="search"
                 autoFocus
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="Find in chat"
                 aria-label="Find in chat"
                 value={find.query}
                 onChange={(event) => find.setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') { event.preventDefault(); find.closeFind() }
-                  if (event.key === 'Enter') { event.preventDefault(); if (event.shiftKey) find.prev(); else find.next() }
+                  if (event.key === 'Enter') { event.preventDefault(); if (event.shiftKey) find.next(); else find.prev() }
                 }}
               />
-              <span className="bot-find-bar__count" role="status">
-                {find.query.trim()
-                  ? find.matches.length
-                    ? `${find.current + 1}/${find.matches.length}${find.loadingHistory ? '+' : ''}`
-                    : find.loadingHistory ? '…' : '0'
-                  : ''}
+              <span className="bot-find-bar__count" role="status" aria-live="polite" data-empty={!find.count || undefined} data-none={Boolean(find.query.trim() && !find.matches.length && !find.loadingHistory) || undefined}>
+                {find.count}
               </span>
-              <button type="button" aria-label="Previous match" disabled={!find.matches.length} onClick={find.prev}><ChevronUp size={16} /></button>
-              <button type="button" aria-label="Next match" disabled={!find.matches.length} onClick={find.next}><ChevronDown size={16} /></button>
-              <button type="button" aria-label="Close find" onClick={find.closeFind}><X size={16} /></button>
+              <span className="bot-find-bar__steps">
+                <button type="button" aria-label="Previous match" disabled={find.matches.length < 2} onClick={find.prev}><ChevronUp size={18} aria-hidden /></button>
+                <button type="button" aria-label="Next match" disabled={find.matches.length < 2} onClick={find.next}><ChevronDown size={18} aria-hidden /></button>
+              </span>
+              <button type="button" className="bot-find-bar__close" aria-label="Close find" onClick={find.closeFind}><X size={18} aria-hidden /></button>
             </div>
           )}
           <div
