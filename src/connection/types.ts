@@ -588,6 +588,11 @@ export interface ComputerSession {
 }
 
 export interface MousseConnection {
+  /**
+   * The thread as this phone saved it, without a session: drawn while the computer is still connecting. Undefined when
+   * nothing is saved or the connection keeps no copies.
+   */
+  savedThread?(nodeId: string, threadId: string): ChatItem[] | Promise<ChatItem[] | undefined> | undefined
   account(): AccountState
   onAccountChange(listener: (state: AccountState) => void): () => void
   signInWithPassword(email: string, password: string): Promise<void>

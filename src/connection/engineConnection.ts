@@ -14,8 +14,11 @@ import type {
 import type { SessionLink } from '../net/session'
 import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
+import { indexedDbThreadCacheBackend, ThreadCache, type CachedThread } from './threadCache'
+import { ThreadProjection } from './threadProjection'
 import type {
   AccountState,
+  ChatItem,
   Computer,
   ComputerSession,
   EnrollmentProgress,
@@ -30,7 +33,12 @@ export interface EngineConnectionDeps {
   deviceName?: string
   bootStorage?: BootStorage
   now?: () => number
+  /** Saved thread contents; `null` keeps none. Defaults to the webview's IndexedDB. */
+  threadCache?: ThreadCache | null
 }
+
+/** Engine pairings are not tied to a Mousse ID: their saved threads live under one account key. */
+export const ENGINE_CACHE_ACCOUNT = 'engine'
 
 /** A JS-side timing span, kept beside the engine's own spans for the diagnostics screen. */
 export interface JsPerfSpan {
@@ -61,6 +69,7 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
   private readonly sessions = new Map<string, Promise<ComputerSession>>()
   private readonly jsSpans: JsPerfSpan[] = []
+  private readonly threads?: ThreadCache
   private handles: MousseNetListenerHandle[] = []
   private started?: Promise<void>
 
@@ -71,6 +80,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.deviceName = deps.deviceName
     this.storage = deps.bootStorage
     this.now = deps.now ?? (() => Date.now())
+    this.threads = deps.threadCache === null ? undefined : deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
     // Paint from the boot cache until the engine answers.
     for (const c of readBootCache(this.storage).computers) {
       this.computers.set(c.nodeId, { identity: c.nodeId, name: c.name, kind: 'offline' })
@@ -109,8 +119,13 @@ export class EngineMousseConnection implements MousseConnection {
     this.revision = Math.max(this.revision, revision)
     this.computers = new Map(computers.filter((c) => c.kind !== 'removed').map((c) => [c.identity, c]))
     for (const c of computers) {
-      if (c.kind === 'removed') this.dropSession(c.identity)
+      if (c.kind === 'removed') {
+        this.dropSession(c.identity)
+        void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, c.identity)
+      }
     }
+    // The engine's own list is the truth: a computer no longer paired keeps nothing on the phone.
+    if (force && this.threads) void this.threads.retainComputers(ENGINE_CACHE_ACCOUNT, new Set(this.computers.keys()))
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
       for (const id of this.computers.keys()) if (cache.threads[id]) threads[id] = cache.threads[id]
@@ -280,11 +295,31 @@ export class EngineMousseConnection implements MousseConnection {
     }
     const opening = this.span('session.open', nodeId, async () => {
       const leaf = await this.openLink(nodeId)
-      return new RealComputerSession({ nodeId, leaf, privateThreadStreams: true, onClose: () => this.sessions.delete(nodeId) }) as ComputerSession
+      return new RealComputerSession({
+        nodeId,
+        leaf,
+        privateThreadStreams: true,
+        onClose: () => this.sessions.delete(nodeId),
+        ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
+      }) as ComputerSession
     })
     this.sessions.set(nodeId, opening)
     opening.catch(() => this.sessions.delete(nodeId))
     return opening
+  }
+
+  /** The saved copy's items: from memory at once when held there, else read from the phone's storage. */
+  savedThread(nodeId: string, threadId: string): ChatItem[] | Promise<ChatItem[] | undefined> | undefined {
+    if (!this.threads || !this.computers.has(nodeId)) return undefined
+    const scope = this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId)
+    const toItems = (saved: CachedThread | undefined): ChatItem[] | undefined => {
+      if (!saved) return undefined
+      const projection = new ThreadProjection(threadId)
+      return projection.restore(saved.state) ? projection.items() : undefined
+    }
+    const held = scope.peek(threadId)
+    if (held) return toItems(held)
+    return scope.read(threadId).then(toItems, () => undefined)
   }
 
   // --- Engine extras ---
@@ -329,6 +364,7 @@ export class EngineMousseConnection implements MousseConnection {
   async forgetComputer(identity: string): Promise<void> {
     await this.plugin.forgetComputer({ identity })
     this.dropSession(identity)
+    await this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity)
     if (this.computers.delete(identity)) {
       updateBootCache((cache) => {
         const threads = { ...cache.threads }
