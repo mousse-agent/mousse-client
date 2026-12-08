@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { resolveFilePath } from '../../src/ui/screens/FilesPanel'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -30,7 +31,74 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('the file screen’s bottom bar', () => {
+describe('the file viewer', () => {
+  it('renders a Markdown file as the transcript does, or shows its source, and keeps the choice for Markdown files', async () => {
+    const { unmount } = renderApp({ signedIn: true, routes: AT('README.md') })
+    const region = await screen.findByRole('region', { name: 'README.md' })
+    await waitFor(() => expect(within(region).getByRole('heading', { name: 'Redesign' })).toBeInTheDocument())
+    expect(region.querySelector('table')).not.toBeNull()
+    expect(pill('Rendered')).toHaveAttribute('aria-pressed', 'true')
+    expect(pill('Source')).toHaveAttribute('aria-pressed', 'false')
+    // Rendered Markdown has no line numbers to show; its code blocks follow Wrap.
+    expect(within(bar()).queryByRole('button', { name: 'Lines' })).not.toBeInTheDocument()
+    expect(pill('Wrap')).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(pill('Source'))
+    const source = await screen.findByRole('region', { name: 'README.md' })
+    expect(source.textContent).toContain('# Redesign')
+    expect(source.querySelectorAll('.m-files__no').length).toBeGreaterThan(3)
+    unmount()
+
+    // The next Markdown file opens as source too.
+    renderApp({ signedIn: true, routes: AT('README.md') })
+    await screen.findByRole('toolbar')
+    expect(pill('Source')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('opens a Markdown file’s relative links in Files, and draws its relative pictures from the folder', async () => {
+    renderApp({ signedIn: true, routes: AT('README.md') })
+    const region = await screen.findByRole('region', { name: 'README.md' })
+    const picture = await within(region).findByRole('img', { name: 'The mark' })
+    expect(picture.getAttribute('src')).toMatch(/^blob:/)
+    expect(blobs.some((blob) => blob.type === 'image/svg+xml')).toBe(true)
+    fireEvent.click(within(region).getByRole('link', { name: 'the app' }))
+    await waitFor(() => expect(heading()).toBe('app.ts'))
+    expect(await screen.findByRole('region', { name: 'app.ts' })).toHaveTextContent("console.log('started')")
+  })
+
+  it('wraps long lines and shows line numbers by default on a phone, each a pill to turn off', async () => {
+    renderApp({ signedIn: true, routes: AT('src/app.ts') })
+    const text = await screen.findByRole('region', { name: 'app.ts' })
+    expect(text).toHaveAttribute('data-wrap')
+    expect(text.querySelectorAll('.m-files__no')).toHaveLength(4)
+    // Code has no Rendered or Source: only Wrap and Lines.
+    expect(within(bar()).queryByRole('button', { name: 'Source' })).not.toBeInTheDocument()
+
+    fireEvent.click(pill('Wrap'))
+    const unwrapped = screen.getByRole('region', { name: 'app.ts' })
+    expect(unwrapped).not.toHaveAttribute('data-wrap')
+    expect(unwrapped.querySelector('.m-files__gutter')?.textContent).toBe('1\n2\n3\n4')
+    fireEvent.click(pill('Lines'))
+    expect(screen.getByRole('region', { name: 'app.ts' }).querySelector('.m-files__gutter')).toBeNull()
+    expect(JSON.parse(localStorage.getItem('mousse.files.view')!).ts).toEqual({ mode: 'shown', wrap: false, numbers: false })
+  })
+
+  it('draws an SVG only as an <img> of a blob address, never in the page, and shows its source on request', async () => {
+    renderApp({ signedIn: true, routes: AT('assets/mark.svg') })
+    const picture = await screen.findByRole('img', { name: 'mark.svg' })
+    expect(picture.tagName).toBe('IMG')
+    expect(picture.getAttribute('src')).toMatch(/^blob:/)
+    expect(blobs.at(-1)?.type).toBe('image/svg+xml')
+    const body = document.querySelector('.m-files__body')!
+    expect(body.querySelector('circle, object, iframe, embed')).toBeNull()
+    expect(picture.closest('.m-files__checker')).not.toBeNull()
+    expect(pill('Preview')).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(pill('Source'))
+    expect(await screen.findByRole('region', { name: 'mark.svg' })).toHaveTextContent('<svg xmlns=')
+    expect(document.querySelector('.m-files__body circle')).toBeNull()
+  })
+
   it('keeps the title bar to Back, the name and the path, and puts Download on the bottom bar', async () => {
     renderApp({ signedIn: true, routes: AT('src/app.ts') })
     await screen.findByRole('region', { name: 'app.ts' })
@@ -72,5 +140,20 @@ describe('holding a file in a folder', () => {
     expect(screen.getByRole('list', { name: 'Files' })).toBeInTheDocument()
     fireEvent.click(within(list).getByRole('button', { name: 'package.json' }))
     expect(await screen.findByRole('region', { name: 'package.json' })).toBeInTheDocument()
+  })
+})
+
+describe('relative paths of a Markdown file', () => {
+  it('resolve within the thread’s folder and never outside it or to the web', () => {
+    expect(resolveFilePath('docs', 'setup.md')).toBe('docs/setup.md')
+    expect(resolveFilePath('docs', './img/a.png?x=1#top')).toBe('docs/img/a.png')
+    expect(resolveFilePath('docs/guide', '../README.md')).toBe('docs/README.md')
+    expect(resolveFilePath('docs', '/src/app.ts')).toBe('src/app.ts')
+    expect(resolveFilePath('docs', 'a%20b.md')).toBe('docs/a b.md')
+    expect(resolveFilePath('', '../secret')).toBeUndefined()
+    expect(resolveFilePath('docs', 'https://example.com/a.png')).toBeUndefined()
+    expect(resolveFilePath('docs', 'data:image/png;base64,AAAA')).toBeUndefined()
+    expect(resolveFilePath('docs', '#section')).toBeUndefined()
+    expect(resolveFilePath('docs', '//cdn.example/x.png')).toBeUndefined()
   })
 })

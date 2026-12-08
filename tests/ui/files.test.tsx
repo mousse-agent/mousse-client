@@ -28,8 +28,9 @@ describe('the files screen', () => {
     const src = await screen.findByRole('list', { name: 'src' })
     fireEvent.click(within(src).getByRole('button', { name: 'app.ts' }))
     const text = await screen.findByRole('region', { name: 'app.ts' })
-    expect(text.querySelector('.m-files__gutter')?.textContent).toBe('1\n2\n3\n4')
-    expect(text.querySelector('.m-files__code')?.textContent).toContain("console.log('started')")
+    // Wrapped by default on a phone: a row a line, each with its number.
+    expect([...text.querySelectorAll('.m-files__no')].map((no) => no.textContent)).toEqual(['1', '2', '3', '4'])
+    expect(text.textContent).toContain("console.log('started')")
     // The bar names the file, with its folder under it.
     expect(heading()).toBe('app.ts')
     expect(screen.getByRole('banner').querySelector('p')?.textContent).toBe('src')

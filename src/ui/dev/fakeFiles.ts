@@ -8,7 +8,7 @@ const PIXEL = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ
 
 /** Paths to their content: a string is a text file, bytes a picture, null a folder. */
 const TREE: Record<string, string | Uint8Array | null> = {
-  'README.md': '# Redesign\n\nThe phone app, in the desktop app\'s design language.\n',
+  'README.md': '# Redesign\n\nThe phone app, in the desktop app\'s design language. It starts in [the app](src/app.ts).\n\n![The mark](assets/mark.svg)\n\n| Screen | Done |\n| --- | --- |\n| Files | yes |\n',
   'package.json': '{\n  "name": "redesign",\n  "private": true\n}\n',
   src: null,
   'src/main.ts': "import { start } from './app'\n\nstart()\n",
@@ -16,6 +16,7 @@ const TREE: Record<string, string | Uint8Array | null> = {
   'src/empty': null,
   'assets': null,
   'assets/logo.png': PIXEL,
+  'assets/mark.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#a785c7"/></svg>',
   'assets/data.bin': 'ab\0cd',
 }
 

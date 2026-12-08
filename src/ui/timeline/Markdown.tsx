@@ -74,14 +74,42 @@ export function CodeBlock({ code, language, streaming = false }: { code: string;
  */
 export const MarkdownImageRenderer = createContext<((image: { src: string; alt?: string }) => ReactNode) | undefined>(undefined)
 
+/**
+ * How a view opens a link that is not a web address (a Markdown file's `docs/setup.md` in the Files panel): an action,
+ * or undefined to leave the link as the transcript does.
+ */
+export const MarkdownLinkOpener = createContext<((href: string) => (() => void) | undefined) | undefined>(undefined)
+
 function ImageToken({ href, alt, title }: { href: string; alt: string; title?: string }) {
   const render = useContext(MarkdownImageRenderer)
-  if (render) return <>{render({ src: href, alt })}</>
+  // A renderer that answers nothing leaves the image to the transcript's own drawing.
+  const drawn = render?.({ src: href, alt })
+  if (drawn !== undefined) return <>{drawn}</>
   // A picture file on the thread's computer, read from there (ReplyImages.tsx), or a `data:` picture.
   if (isThreadPictureSource(href)) return <ReplyMarkdownImage src={href} alt={alt} title={title} />
   const src = safeHref(href)
   // Images open large on a tap, as the desktop's MessageImage.
   return src && !src.startsWith('mailto:') ? <MessageImage src={src} alt={alt} title={title} /> : <>{alt}</>
+}
+
+/** A link that is not a web address: opened by the view's `MarkdownLinkOpener` where it has one, else plain words. */
+function LocalLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+  const opener = useContext(MarkdownLinkOpener)
+  const open = opener?.(href)
+  if (!open) return <span>{children}</span>
+  return (
+    <a
+      className="m-md-link"
+      href={href}
+      title={title}
+      onClick={(event) => {
+        event.preventDefault()
+        open()
+      }}
+    >
+      {children}
+    </a>
+  )
 }
 
 interface BareLinkToken { type: 'mousseBareLink'; raw: string; text: string }
@@ -140,7 +168,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
         return <MousseLinkChip key={key} link={mousse} label={linkLabel(plainText(link.tokens), mousse)} fallback={<span>{inline(link.tokens, key, true)}</span>} />
       }
       const href = safeHref(link.href)
-      if (!href) return <span key={key}>{inline(link.tokens, key, true)}</span>
+      if (!href) return <LocalLink key={key} href={link.href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</LocalLink>
       return (
         <a
           key={key}

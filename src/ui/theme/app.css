@@ -1693,6 +1693,32 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-files__picture { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px 16px calc(16px + var(--safe-bottom)); }
 .m-files__picture > button { display: flex; max-width: 100%; max-height: 100%; padding: 0; border: 0; background: none; }
 .m-files__picture img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* Wrapped text: long lines break; with numbers each line is a row, its number beside its first line. */
+.m-files__text[data-wrap] .m-files__code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.m-files__rows { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; font-variant-ligatures: none; }
+.m-files__line { display: flex; }
+.m-files__no { flex: none; min-width: 3ch; padding: 0 12px; text-align: right; color: color-mix(in srgb, var(--text-secondary) 60%, transparent); user-select: none; -webkit-user-select: none; }
+.m-files__line .m-files__code { flex: 1; font: inherit; padding-right: 16px; white-space: pre-wrap; }
+/* A picture or a drawn SVG on a checkerboard, so a transparent one shows. */
+.m-files__checker, .m-files__picture > .m-files__checker {
+  background-color: color-mix(in srgb, var(--text-primary) 7%, var(--app-window-bg));
+  background-image: conic-gradient(color-mix(in srgb, var(--text-primary) 16%, transparent) 25%, transparent 0 50%, color-mix(in srgb, var(--text-primary) 16%, transparent) 0 75%, transparent 0);
+  background-size: 16px 16px;
+  border-radius: 8px;
+}
+.m-files__picture > .m-files__checker img { width: 100%; height: auto; }
+/* Rendered Markdown, fitted to the phone: tables and wide code scroll sideways in their own box. */
+.m-files__md { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px calc(24px + var(--safe-bottom)); max-width: 760px; width: 100%; margin: 0 auto; }
+.m-files__md table { display: block; max-width: 100%; overflow-x: auto; }
+.m-files__md pre { max-width: 100%; overflow-x: auto; }
+.m-files__md[data-wrap] pre, .m-files__md[data-wrap] pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-files__md-image { display: block; max-width: 100%; overflow-x: auto; }
+.m-files__md-image > button { display: block; padding: 0; border: 0; background: none; }
+.m-files__md-image img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+/* An SVG may have no size of its own: it takes the width, as a drawn SVG file does. */
+.m-files__md-image > button:has(img[data-svg]) { width: 100%; }
+.m-files__md-image img[data-svg] { width: 100%; }
+.m-files__md-missing { color: var(--text-secondary); font-style: italic; }
 /* The bottom bar: a file's options and its Download on one raised bar within the thumb's reach (as a bot page's tabs and
    the home dock), above the system bar; the content scrolls under it through a fade. */
 .m-files { position: relative; }
@@ -1728,8 +1754,40 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
   box-shadow: var(--ui-raised-shadow);
 }
 html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
-.m-files-bar__pills { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.m-files-bar__pills {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* On a narrow phone the pills scroll: their right edge fades rather than cuts. */
+  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+}
 .m-files-bar__pills::-webkit-scrollbar { display: none; }
+.m-files-bar__pair { flex: none; display: flex; gap: 4px; }
+/* A 48-tall tap around a 32-tall filled pill. */
+.m-files-pill { flex: none; display: flex; align-items: center; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; font: inherit; -webkit-tap-highlight-color: transparent; }
+.m-files-pill__face {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px 0 9px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.m-files-pill__face[data-icon-only] { padding: 0 10px; }
+.m-files-pill[aria-pressed='true'] .m-files-pill__face { background: var(--accent-tint); color: var(--accent-text); }
+.m-files-pill:active .m-files-pill__face { filter: brightness(1.1); }
+.m-files-pill:focus-visible { outline: none; }
+.m-files-pill:focus-visible .m-files-pill__face { box-shadow: 0 0 0 2px var(--accent); }
 /* A download under the bar: how far it is, or why it failed. */
 .m-files__download { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px 8px; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .m-files__download-bar { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 20%, transparent); overflow: hidden; }

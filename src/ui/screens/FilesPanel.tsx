@@ -2,15 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { downloadLimit, filesMessage, type ThreadFiles, type WorkspaceEntry, type WorkspacePreview } from '../../connection/workspaceFiles'
 import { useComputer, useComputers } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
-import { ChevronRight, Copy, Download, FileCode, FileText, Folder, Image, X } from '../components/icons'
+import { ChevronRight, Copy, Download, Eye, FileCode, FileText, Folder, Image, LineNumbers, SourceCode, TextWrap, X } from '../components/icons'
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { fetchReplyFile, fileSizeText, replyFileFailureLine, shareReplyFile, stopReplyFile, useReplyFile, type ReplyFileFailure } from '../lib/replyFiles'
+import { useFileViewPrefs, type FileViewPrefs } from '../lib/fileViewPrefs'
 import { ImageLightbox } from '../timeline/ImageLightbox'
+import { Markdown, MarkdownImageRenderer, MarkdownLinkOpener } from '../timeline/Markdown'
 import { copyText } from '../timeline/actions'
 
 const PICTURE = /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico)$/i
 const CODE = /\.(c|cc|cpp|cs|css|go|h|hpp|html?|java|js|json|jsx|kt|kts|lua|mjs|cjs|php|py|rb|rs|scss|sh|sql|swift|toml|ts|tsx|vue|xml|ya?ml|zig)$/i
+const MARKDOWN = /\.(md|markdown|mdx)$/i
+const SVG = /\.svg$/i
+/** Pictures the computer reads as bytes (`ThreadFiles.preview`); an SVG comes as its text and is drawn from that. */
+const BITMAP = /\.(png|jpe?g|gif|webp|bmp|avif)$/i
+
 /** The icon for an entry, by its kind and extension. */
 function EntryIcon({ entry }: { entry: WorkspaceEntry }) {
   if (entry.directory) return <Folder size={22} />
@@ -21,6 +28,38 @@ function EntryIcon({ entry }: { entry: WorkspaceEntry }) {
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
+
+/** How a file shows: rendered Markdown, a drawn SVG, a picture, or text. */
+export type FileKind = 'markdown' | 'svg' | 'image' | 'text'
+export function fileKindOf(path: string): FileKind {
+  if (MARKDOWN.test(path)) return 'markdown'
+  if (SVG.test(path)) return 'svg'
+  if (BITMAP.test(path)) return 'image'
+  return 'text'
+}
+
+/**
+ * A link or image of a Markdown file, as a path in the thread's folder: relative to the file's own folder, or to the
+ * thread's folder when it starts with `/`. Undefined for a web address or anything else outside the folder.
+ */
+export function resolveFilePath(folder: string, href: string): string | undefined {
+  if (!href || href.startsWith('#') || href.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return undefined
+  let target = href.replace(/[?#].*$/, '')
+  try {
+    target = decodeURIComponent(target)
+  } catch {
+    return undefined
+  }
+  const parts = target.startsWith('/') ? [] : folder.split('/').filter(Boolean)
+  for (const part of target.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (!parts.length) return undefined
+      parts.pop()
+    } else parts.push(part)
+  }
+  return parts.length ? parts.join('/') : undefined
+}
 
 // ------------------------------------------------------------------------------------------------ Folder
 
@@ -87,21 +126,125 @@ function FolderView({ files, threadId, path, onOpen, onHold }: { files: ThreadFi
 
 // ------------------------------------------------------------------------------------------------ File
 
-/** A picture's bytes as an address the page can show, released when it is no longer shown. */
-function usePictureUrl(preview: WorkspacePreview | undefined): string | undefined {
+/** An address the page can show bytes or an SVG's text at, released when it is no longer shown. */
+function useBlobUrl(content: Uint8Array | string | undefined, type: string): string | undefined {
   const url = useMemo(() => {
-    if (preview?.kind !== 'image' || typeof URL.createObjectURL !== 'function') return undefined
-    return URL.createObjectURL(new Blob([preview.bytes as BlobPart], { type: preview.mimeType }))
-  }, [preview])
+    if (content === undefined || typeof URL.createObjectURL !== 'function') return undefined
+    return URL.createObjectURL(new Blob([content as BlobPart], { type }))
+  }, [content, type])
   useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
   return url
 }
 
-/** A file: its text with line numbers, or its picture (tap to view it full screen). */
-function FileView({ files, threadId, path }: { files: ThreadFiles; threadId: string; path: string }) {
+/**
+ * A picture fitted to the width, on a checkerboard so a transparent one shows; a tap opens it full screen. An SVG
+ * comes here only as an `<img>` of a `blob:` address: drawn that way it runs no script and loads nothing.
+ */
+function Picture({ url, name, onError }: { url: string | undefined; name: string; onError(): void }) {
+  const [viewing, setViewing] = useState(false)
+  return (
+    <div className="m-files__picture">
+      <button type="button" className="m-files__checker" aria-label={`Open picture ${name}`} onClick={() => setViewing(true)}>
+        <img src={url} alt={name} onError={onError} />
+      </button>
+      {viewing && <ImageLightbox src={url} name={name} onClose={() => setViewing(false)} />}
+    </div>
+  )
+}
+
+/** A file's text: line numbers beside the lines if wanted, long lines wrapped or scrolling sideways. */
+function TextLines({ content, name, wrap, numbers }: { content: string; name: string; wrap: boolean; numbers: boolean }) {
+  const lines = useMemo(() => content.split(/\r?\n/), [content])
+  const region = { role: 'region', 'aria-label': name, tabIndex: 0 } as const
+  // Wrapped with numbers: a row a line, so each number stays beside the start of its line.
+  if (wrap && numbers) {
+    return (
+      <div className="m-files__text" data-wrap="" {...region}>
+        <div className="m-files__rows">
+          {lines.map((line, index) => (
+            <div key={index} className="m-files__line">
+              <span className="m-files__no" aria-hidden="true">{index + 1}</span>
+              <span className="m-files__code">{line || ' '}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+  // Otherwise two columns that scroll together: the numbers, right-aligned to the widest, and the text.
+  return (
+    <div className="m-files__text" data-wrap={wrap || undefined} {...region}>
+      {numbers && <pre className="m-files__gutter" aria-hidden="true">{lines.map((_, index) => index + 1).join('\n')}</pre>}
+      <pre className="m-files__code">{lines.join('\n')}</pre>
+    </div>
+  )
+}
+
+/** A picture a Markdown file shows from the thread's folder, read through the Files calls. */
+function FolderImage({ files, threadId, path, alt }: { files: ThreadFiles; threadId: string; path: string; alt: string }) {
+  const [read, setRead] = useState<{ bytes: Uint8Array | string; type: string }>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    files.preview(threadId, path).then(
+      (preview) => {
+        if (!live) return
+        if (preview.kind === 'image') setRead({ bytes: preview.bytes, type: preview.mimeType })
+        else if (SVG.test(path)) setRead({ bytes: preview.content, type: 'image/svg+xml' })
+        else setFailed(true)
+      },
+      () => { if (live) setFailed(true) },
+    )
+    return () => { live = false }
+  }, [files, threadId, path])
+  const url = useBlobUrl(read?.bytes, read?.type ?? '')
+  const [viewing, setViewing] = useState(false)
+  if (failed) return <span className="m-files__md-missing">{alt || nameOf(path)}</span>
+  if (!url) return <span className="m-files__md-missing" aria-busy="true">{alt || nameOf(path)}</span>
+  return (
+    <span className="m-files__md-image">
+      <button type="button" aria-label={`Open picture ${alt || nameOf(path)}`} onClick={() => setViewing(true)}>
+        <img src={url} alt={alt} data-svg={SVG.test(path) || undefined} />
+      </button>
+      {viewing && <ImageLightbox src={url} name={alt || nameOf(path)} onClose={() => setViewing(false)} />}
+    </span>
+  )
+}
+
+/** A Markdown file as the transcript renders Markdown; its relative pictures and links lead into the thread's folder. */
+function RenderedMarkdown({ files, threadId, path, content, wrap, onOpenPath }: {
+  files: ThreadFiles
+  threadId: string
+  path: string
+  content: string
+  wrap: boolean
+  onOpenPath(folder: string, file?: string): void
+}) {
+  const folder = folderOf(path)
+  const renderImage = useCallback((image: { src: string; alt?: string }) => {
+    const target = resolveFilePath(folder, image.src)
+    return target ? <FolderImage files={files} threadId={threadId} path={target} alt={image.alt ?? ''} /> : undefined
+  }, [files, threadId, folder])
+  const openLink = useCallback((href: string) => {
+    const target = resolveFilePath(folder, href)
+    if (!target) return undefined
+    return href.replace(/[?#].*$/, '').endsWith('/') ? () => onOpenPath(target) : () => onOpenPath(folderOf(target), target)
+  }, [folder, onOpenPath])
+  return (
+    <div className="m-files__md" data-wrap={wrap || undefined} role="region" aria-label={nameOf(path)} tabIndex={0}>
+      <MarkdownImageRenderer.Provider value={renderImage}>
+        <MarkdownLinkOpener.Provider value={openLink}>
+          <Markdown text={content} />
+        </MarkdownLinkOpener.Provider>
+      </MarkdownImageRenderer.Provider>
+    </div>
+  )
+}
+
+/** A file: rendered Markdown, a drawn SVG, a picture, or its text, as the bottom bar's choices say. */
+function FileView({ files, threadId, path, prefs, onOpenPath }: { files: ThreadFiles; threadId: string; path: string; prefs: FileViewPrefs; onOpenPath(folder: string, file?: string): void }) {
   const [preview, setPreview] = useState<WorkspacePreview>()
   const [error, setError] = useState<string>()
-  const [viewing, setViewing] = useState(false)
   useEffect(() => {
     let live = true
     files.preview(threadId, path).then(
@@ -110,11 +253,13 @@ function FileView({ files, threadId, path }: { files: ThreadFiles; threadId: str
     )
     return () => { live = false }
   }, [files, threadId, path])
-  const url = usePictureUrl(preview)
+  const kind = fileKindOf(path)
   const name = nameOf(path)
-  const lines = useMemo(() => (preview?.kind === 'text' ? preview.content.split(/\r?\n/) : []), [preview])
+  const svgText = kind === 'svg' && preview?.kind === 'text' ? preview.content : undefined
+  const url = useBlobUrl(preview?.kind === 'image' ? preview.bytes : svgText, preview?.kind === 'image' ? preview.mimeType : 'image/svg+xml')
+  const failedPicture = () => setError(kind === 'svg' ? 'Couldn’t draw this SVG. Its source is under Source.' : 'Couldn’t display this image.')
 
-  if (error) {
+  if (error && !(kind === 'svg' && prefs.mode === 'source' && preview)) {
     return (
       <div className="m-files__state" role="alert">
         <FileText size={28} aria-hidden="true" />
@@ -123,23 +268,12 @@ function FileView({ files, threadId, path }: { files: ThreadFiles; threadId: str
     )
   }
   if (!preview) return <div className="m-loading m-loading--late"><Spinner label="Loading file" /></div>
-  if (preview.kind === 'image') {
-    return (
-      <div className="m-files__picture">
-        <button type="button" aria-label={`Open picture ${name}`} onClick={() => setViewing(true)}>
-          <img src={url} alt={name} onError={() => setError('Couldn’t display this image.')} />
-        </button>
-        {viewing && <ImageLightbox src={url} name={name} onClose={() => setViewing(false)} />}
-      </div>
-    )
+  if (preview.kind === 'image') return <Picture url={url} name={name} onError={failedPicture} />
+  if (kind === 'svg' && prefs.mode === 'shown') return <Picture url={url} name={name} onError={failedPicture} />
+  if (kind === 'markdown' && prefs.mode === 'shown') {
+    return <RenderedMarkdown files={files} threadId={threadId} path={path} content={preview.content} wrap={prefs.wrap} onOpenPath={onOpenPath} />
   }
-  // Two columns that scroll together: the numbers, right-aligned to the widest, and the text, unwrapped.
-  return (
-    <div className="m-files__text" role="region" aria-label={name} tabIndex={0}>
-      <pre className="m-files__gutter" aria-hidden="true">{lines.map((_, index) => index + 1).join('\n')}</pre>
-      <pre className="m-files__code">{lines.join('\n')}</pre>
-    </div>
-  )
+  return <TextLines content={preview.content} name={name} wrap={prefs.wrap} numbers={prefs.numbers} />
 }
 
 // ------------------------------------------------------------------------------------------------ Download
@@ -212,6 +346,39 @@ function useDownload(files: ThreadFiles | undefined, nodeId: string, threadId: s
   return { offered: Boolean(download), start, cancel, reading: reading ? { path: path!, percent } : undefined, status }
 }
 
+// ------------------------------------------------------------------------------------------------ Bottom bar
+
+/** A small filled pill of the bottom bar: an option, on or off (`pressed`). */
+function Pill({ icon, label, pressed, onClick, word = true }: { icon: ReactNode; label: string; pressed: boolean; onClick(): void; word?: boolean }) {
+  return (
+    <button type="button" className="m-files-pill" aria-pressed={pressed} onClick={onClick}>
+      <span className="m-files-pill__face" data-icon-only={word ? undefined : ''}>{icon}<span className={word ? undefined : 'm-sr-only'}>{label}</span></span>
+    </button>
+  )
+}
+
+/** The view's options for a file of `kind`: shown or source, Wrap, Line numbers. */
+function ViewPills({ kind, prefs, onChange }: { kind: FileKind; prefs: FileViewPrefs; onChange(change: Partial<FileViewPrefs>): void }) {
+  if (kind === 'image') return null
+  const pair = kind === 'markdown' ? 'Rendered' : kind === 'svg' ? 'Preview' : undefined
+  const source = !pair || prefs.mode === 'source'
+  // A drawn SVG has no lines to wrap; rendered Markdown wraps its code blocks.
+  const wraps = source || kind === 'markdown'
+  return (
+    <>
+      {pair && (
+        <div className="m-files-bar__pair" role="group" aria-label="View">
+          {/* The pair names the side chosen; the other shows its icon (its name is still read out). */}
+          <Pill icon={<Eye size={16} aria-hidden="true" />} label={pair} pressed={prefs.mode === 'shown'} word={prefs.mode === 'shown'} onClick={() => onChange({ mode: 'shown' })} />
+          <Pill icon={<SourceCode size={16} aria-hidden="true" />} label="Source" pressed={prefs.mode === 'source'} word={prefs.mode === 'source'} onClick={() => onChange({ mode: 'source' })} />
+        </div>
+      )}
+      {wraps && <Pill icon={<TextWrap size={16} aria-hidden="true" />} label="Wrap" pressed={prefs.wrap} onClick={() => onChange({ wrap: !prefs.wrap })} />}
+      {source && <Pill icon={<LineNumbers size={16} aria-hidden="true" />} label="Lines" pressed={prefs.numbers} onClick={() => onChange({ numbers: !prefs.numbers })} />}
+    </>
+  )
+}
+
 // ------------------------------------------------------------------------------------------------ Panel
 
 export interface FilesPanelProps {
@@ -230,8 +397,8 @@ export interface FilesPanelProps {
 /**
  * The files of a thread's folder on its computer, as Mousse Mobile's Files screen, in a panel of the thread's page
  * (ThreadPanels.tsx): a folder's entries, folders first when the computer sorts them so; a folder opens as a step of
- * its own and a file shows its text or picture. Back (the button or Android's) goes up one step.
- * The title bar names what is shown, with the folder it is in under it; a file's Download sits on a bar at
+ * its own and a file shows its text, picture or rendered Markdown. Back (the button or Android's) goes up one step.
+ * The title bar names what is shown, with the folder it is in under it; a file's options and Download sit on a bar at
  * the bottom, within the thumb's reach. Holding a file in a folder offers Download and Copy path.
  */
 export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailing, onOpen }: FilesPanelProps) {
@@ -244,6 +411,7 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
   const subtitle = shown.includes('/') ? shown.slice(0, shown.lastIndexOf('/')) : undefined
   const open = (entry: WorkspaceEntry) => (entry.directory ? onOpen(entry.path) : onOpen(path, entry.path))
   const download = useDownload(files, nodeId, threadId, computerName)
+  const [prefs, setPrefs] = useFileViewPrefs(file ?? '')
   const [held, setHeld] = useState<WorkspaceEntry>()
   const [copied, setCopied] = useState<string>()
 
@@ -258,7 +426,7 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
     )
   } else if (!session) body = <div className="m-loading"><Spinner label="Connecting" /><span>Connecting…</span></div>
   else if (!files) body = <Notice>This computer does not offer its files to phones.</Notice>
-  else if (file) body = <FileView files={files} threadId={threadId} path={file} />
+  else if (file) body = <FileView files={files} threadId={threadId} path={file} prefs={prefs} onOpenPath={onOpen} />
   else body = <FolderView files={files} threadId={threadId} path={path} onOpen={open} onHold={setHeld} />
 
   // The bottom bar: a file's options and its Download; a folder only while a download from it runs or failed.
@@ -270,13 +438,14 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
   ) : !file && reading
     ? <IconButton label={`Cancel downloading ${nameOf(reading.path)}, ${reading.percent}%`} onClick={download.cancel}><X size={20} /></IconButton>
     : undefined
-  const bar = downloadButton || download.status || copied ? (
+  const pills = file && files ? <ViewPills kind={fileKindOf(file)} prefs={prefs} onChange={setPrefs} /> : null
+  const bar = pills || downloadButton || download.status || copied ? (
     <div className="m-files-bar-wrap">
       {download.status}
       {copied && !download.status && <div className="m-files__download" role="status">{copied}</div>}
-      {downloadButton && (
+      {(pills || downloadButton) && (
         <div className="m-files-bar" role="toolbar" aria-label={file ? `${nameOf(file)} options` : 'Download'}>
-          <div className="m-files-bar__pills" />
+          <div className="m-files-bar__pills">{pills}</div>
           {downloadButton}
         </div>
       )}
