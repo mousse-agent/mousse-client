@@ -22,7 +22,7 @@
   justify-content: center;
   border-radius: 50%;
   background: rgba(var(--accent-rgb), 0.16);
-  color: var(--accent);
+  color: var(--accent-text);
   opacity: var(--swipe-ready, 0.4);
   transform: none !important;
 }
@@ -61,7 +61,7 @@
   font: inherit;
   -webkit-tap-highlight-color: transparent;
 }
-.m-selection-bar__done { color: var(--accent); font-weight: 600; }
+.m-selection-bar__done { color: var(--accent-text); font-weight: 600; }
 .m-selection-bar__button:disabled { opacity: 0.4; }
 .m-selection-bar__button:active:not(:disabled),
 .m-selection-bar__done:active { background: rgba(var(--accent-rgb), 0.14); }

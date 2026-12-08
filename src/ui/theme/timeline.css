@@ -320,7 +320,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
   border: 1.5px solid var(--an-tool-color-muted);
   color: var(--ui-on-accent);
 }
-.m-tl-todo--in_progress .m-tl-todo__mark { border-color: var(--accent); color: var(--accent); }
+.m-tl-todo--in_progress .m-tl-todo__mark { border-color: var(--accent); color: var(--accent-text); }
 .m-tl-todo--completed .m-tl-todo__mark { border-color: transparent; background: var(--success); }
 .m-tl-todo--completed .m-tl-todo__text { text-decoration: line-through; color: var(--an-tool-color-muted); }
 
@@ -374,7 +374,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-plan__body--open { max-height: none; }
 .m-tl-plan__body--open::after { display: none; }
 .m-tl-plan__actions { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--an-tool-border-color); }
-.m-tl-plan__toggle { border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 14px; padding: 6px 2px; }
+.m-tl-plan__toggle { border: 0; background: transparent; color: var(--accent-text); font: inherit; font-size: 14px; padding: 6px 2px; }
 .m-tl-plan__approve {
   margin-left: auto;
   display: inline-flex;
@@ -384,9 +384,10 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
   padding: 0 16px;
   border: 0;
   border-radius: var(--ui-control-radius);
-  background: var(--gradient-accent);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
   box-shadow: var(--ui-specular-accent);
-  color: var(--ui-on-accent);
+  color: var(--accent-ink);
   font: inherit;
   font-size: 14px;
   font-weight: 550;
@@ -423,11 +424,10 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-md-check { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--accent); }
 /* Inline code: the code font at 0.85em on a light tint, no border and no token colours. */
 .m-md-code { padding: 0.1em 0.35em; border-radius: 5px; background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.85em; }
-.m-md-file { color: var(--accent); }
+.m-md-file { color: var(--accent-text); }
 /* Links are not underlined at rest; on a light surface the accent is darkened toward the text. */
-.m-md-link { color: var(--m-md-link, var(--accent)); text-decoration: none; text-underline-offset: 2px; }
+.m-md-link { color: var(--m-md-link, var(--accent-text)); text-decoration: none; text-underline-offset: 2px; }
 .m-md-link:active, .m-md-link:focus-visible { text-decoration: underline; }
-html[data-theme='light'] .m-md { --m-md-link: color-mix(in srgb, var(--accent) 70%, var(--text-primary)); }
 /* Quotes stay upright in the prose colour, with a 2px bar in that colour. */
 .m-md-quote { margin-inline: 0; padding-left: 12px; border-left: 2px solid color-mix(in srgb, currentColor 35%, transparent); font-style: normal; }
 .m-md-hr { border: 0; border-top: 1px solid var(--an-border-color); }
@@ -449,8 +449,8 @@ html[data-theme='light'] .m-md { --m-md-link: color-mix(in srgb, var(--accent) 7
 .m-applet__name { display: inline-flex; max-width: 100%; min-height: 28px; align-items: center; margin: 0 0 4px -6px; padding: 0 6px; overflow: hidden; border: 0; border-radius: var(--ui-control-radius, 6px); background: none; color: var(--ui-faint, var(--text-secondary)); font: inherit; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; -webkit-tap-highlight-color: transparent; }
 button.m-applet__name:active { background: var(--ui-pressed); color: var(--text-secondary); }
 button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.m-applet__button { min-height: 32px; padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius, 6px); background: transparent; color: inherit; font: inherit; font-size: 13px; }
-.m-applet__button--primary { border-color: transparent; background: var(--accent); color: var(--ui-on-accent, #fff); }
+.m-applet__button { min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--ui-control-radius, 6px); background: var(--ui-fill); color: inherit; font: inherit; font-size: 13px; }
+.m-applet__button--primary { background: var(--accent); color: var(--accent-ink); }
 .m-applet__frame { display: block; width: 100%; border: 0; background: transparent; }
 .m-applet__idle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 96px; padding: 16px; border-radius: 10px; background: var(--surface-soft, var(--surface-strong)); color: var(--text-secondary); font-size: 13px; text-align: center; }
 .m-applet__error { margin: 0; padding: 4px 0; color: var(--danger); font-size: 13px; }
@@ -542,9 +542,8 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   gap: 5px;
   max-width: 220px;
   padding: 3px 9px;
-  border: 1px solid var(--ui-line-strong);
   border-radius: 999px;
-  background: var(--an-tool-background);
+  background: var(--ui-fill);
   color: var(--text-secondary);
   font-size: 12.5px;
   white-space: nowrap;
@@ -707,26 +706,26 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   gap: 10px;
   min-height: var(--touch-target);
   padding: 6px 10px;
-  border: 1px solid var(--ui-line-strong);
+  border: 0;
   border-radius: var(--ui-control-radius);
-  background: transparent;
+  background: var(--ui-fill);
   color: var(--text-primary);
   font: inherit;
   font-size: 15px;
   text-align: left;
 }
-.m-tl-question__option--on { border-color: var(--accent); background: var(--ui-selected); }
+.m-tl-question__option--on { background: var(--accent-tint); }
 .m-tl-question__badge { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: var(--ui-hover); color: var(--text-secondary); font-size: 12px; font-weight: 600; }
-.m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--ui-on-accent); }
+.m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--accent-ink); }
 .m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--surface-muted); color: var(--text-primary); font: inherit; font-size: 15px; }
 .m-tl-question__custom:focus { outline: none; border-color: var(--accent); box-shadow: var(--ui-focus-ring); }
 .m-tl-question__nav, .m-tl-question__approval { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .m-tl-question__back, .m-tl-question__decide {
   min-height: 40px;
   padding: 0 16px;
-  border: 1px solid var(--ui-line-strong);
+  border: 0;
   border-radius: var(--ui-control-radius);
-  background: transparent;
+  background: var(--ui-fill);
   color: var(--text-primary);
   font: inherit;
   font-size: 14.5px;
@@ -739,9 +738,10 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   padding: 0 18px;
   border: 0;
   border-radius: var(--ui-control-radius);
-  background: var(--gradient-accent);
+  background-color: var(--accent);
+  background-image: var(--accent-fill-light);
   box-shadow: var(--ui-specular-accent);
-  color: var(--ui-on-accent);
+  color: var(--accent-ink);
   font: inherit;
   font-size: 14.5px;
   font-weight: 550;
@@ -800,22 +800,24 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 /* A thread or bot link in a message (links/MousseLinks.tsx): a small pill with the target's title and status. */
 .m-link-chip {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: baseline;
-  margin: 0 1px; padding: 1px 8px 1px 6px; border: 1px solid var(--border); border-radius: 999px;
-  background: var(--surface-soft, transparent); color: var(--m-md-link, var(--accent));
+  margin: 0 1px; padding: 1px 8px 1px 6px; border: 0; border-radius: 999px;
+  background: var(--accent-tint); color: var(--m-md-link, var(--accent-text));
   font: inherit; font-size: 0.92em; line-height: 1.4; cursor: pointer;
 }
 .m-link-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .m-link-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-link-chip__status { flex: none; color: var(--text-secondary); font-size: 0.88em; }
-.m-link-chip[data-quiet] { color: var(--text-secondary); }
-.m-link-chip[data-tone='working'] .m-link-chip__status { color: var(--accent); }
+.m-link-chip[data-quiet] { background: var(--ui-fill); color: var(--text-secondary); }
+.m-link-chip:active { background: var(--accent-tint-strong); }
+.m-link-chip[data-quiet]:active { background: var(--ui-fill-strong); }
+.m-link-chip[data-tone='working'] .m-link-chip__status { color: var(--accent-text); }
 .m-link-chip[data-tone='waiting'] .m-link-chip__status { color: var(--warning, var(--accent)); }
 .m-link-chip[data-tone='done'] .m-link-chip__status { color: var(--success, var(--text-secondary)); }
 .m-link-chip[data-tone='failed'] .m-link-chip__status { color: var(--danger, var(--text-secondary)); }
 .m-link-notice { margin: 0; color: var(--text-secondary); line-height: 1.5; }
 
 /* A long settled reply drawn in part (Markdown LONG_TEXT): the rest on request. */
-.m-md-more { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--m-md-link, var(--accent)); font: inherit; font-size: 0.92em; cursor: pointer; }
+.m-md-more { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--m-md-link, var(--accent-text)); font: inherit; font-size: 0.92em; cursor: pointer; }
 .m-md-more:focus-visible { text-decoration: underline; }
 
 /* Zoom in the image lightbox: the page never scrolls or zooms under it, and a zoomed picture moves only with the finger. */

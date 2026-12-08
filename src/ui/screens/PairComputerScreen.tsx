@@ -269,8 +269,8 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
           <>
             <div className="m-pair__modes" role="group" aria-label="How to pair">
               {canScan && <Button block variant="primary" icon={<QrCode size={18} />} onClick={() => void onScan()}>Scan QR code</Button>}
-              <Button block variant={mode === 'link' ? 'secondary' : 'ghost'} icon={<Link2 size={18} />} aria-pressed={mode === 'link'} onClick={() => { setError(undefined); setMode('link') }}>Paste link</Button>
-              <Button block variant={mode === 'ip' ? 'secondary' : 'ghost'} icon={<Monitor size={18} />} aria-pressed={mode === 'ip'} onClick={() => { setError(undefined); setMode('ip') }}>Pair with IP</Button>
+              <Button block icon={<Link2 size={18} />} aria-pressed={mode === 'link'} onClick={() => { setError(undefined); setMode('link') }}>Paste link</Button>
+              <Button block icon={<Monitor size={18} />} aria-pressed={mode === 'ip'} onClick={() => { setError(undefined); setMode('ip') }}>Pair with IP</Button>
             </div>
 
             {mode === 'link' && (
