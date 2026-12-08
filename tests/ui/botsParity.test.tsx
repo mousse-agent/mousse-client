@@ -609,8 +609,7 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(screen.getByRole('note')).toHaveTextContent(/Snoozed until/)
   })
 
-  it('renders BotCards (facts, checklist, progress, watcher, automation) and BotSteps open thread', () => {
-    const onStopWatcher = vi.fn(async () => undefined)
+  it('renders BotCards (facts, checklist, progress, automation; not watcher) and BotSteps open thread', () => {
     const onOpenAbout = vi.fn()
     const onOpenThread = vi.fn()
     render(
@@ -619,9 +618,7 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
           bots={stubBots()}
           botId="b1"
           messageId="m1"
-          watchers={[{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }]}
           runs={[{ id: 'r1', jobId: 'j1', kind: 'schedule', label: 'every day · 08:00', name: 'Daily digest' }]}
-          onStopWatcher={onStopWatcher}
           onOpenAbout={onOpenAbout}
           cards={[
             { type: 'facts', title: 'Status', rows: [{ label: 'Build', value: 'Green' }] },
@@ -637,8 +634,9 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(screen.getByText('Green')).toBeInTheDocument()
     expect(screen.getByText('Tests')).toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3')
-    fireEvent.click(screen.getByRole('button', { name: 'Stop Wait for deploy' }))
-    expect(onStopWatcher).toHaveBeenCalledWith('w1')
+    // A background command is not a card in the transcript (it is listed above the composer).
+    expect(screen.queryByText('Wait for deploy')).toBeNull()
+    expect(screen.queryByTestId('bot-watcher-card')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Manage' }))
     expect(onOpenAbout).toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
@@ -854,6 +852,32 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     const noteRow = screen.getByText('Bank emails arrive on Fridays.').closest('li')!
     fireEvent.click(within(noteRow).getByRole('button', { name: 'Ask Pip' }))
     expect(onAskAbout).toHaveBeenCalledWith('Bank emails arrive on Fridays.')
+  })
+
+  it('leaves background commands out of the transcript: running ones are listed above the composer', async () => {
+    const stopWork = vi.fn(async () => undefined)
+    const watcherCard = { type: 'watcher' as const, watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }
+    const messages: BotChatMessage[] = [
+      stubMessage({ seq: 1, id: 'o1', author: 'owner', text: 'Tell me when the deploy is done' }),
+      // A reply that only started the command: no row at all.
+      stubMessage({ seq: 2, id: 'b-launch', text: 'Background: Wait for deploy · gh run watch', plainFrom: 0, cards: [watcherCard] }),
+      // A reply with words keeps them; the command is one of its steps.
+      stubMessage({ seq: 3, id: 'b-words', text: 'Watching it now.\n\nBackground: Wait for deploy · gh run watch', plainFrom: 16, cards: [watcherCard] }),
+    ]
+    const bot = stubBot({ watchers: [{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }] })
+    const { container } = render(<BotChat bot={bot} bots={stubBots({ chat: vi.fn(async () => ({ messages })), stopWork })} />)
+    expect(await screen.findByText('Watching it now.')).toBeInTheDocument()
+    const transcript = container.querySelector('.bot-transcript')!
+    expect(transcript.querySelector('[data-message-id="b-launch"]')).toBeNull()
+    expect(within(transcript as HTMLElement).queryByText(/Wait for deploy/)).toBeNull()
+    fireEvent.click(within(transcript as HTMLElement).getByRole('button', { name: 'Steps' }))
+    expect(within(transcript as HTMLElement).getByText('Ran in the background · Wait for deploy')).toBeInTheDocument()
+
+    const work = screen.getByRole('list', { name: "Pip's work" })
+    expect(container.querySelector('.bot-chat__composer')?.contains(work)).toBe(true)
+    expect(within(work).getByText('Wait for deploy')).toBeInTheDocument()
+    fireEvent.click(within(work).getByRole('button', { name: 'Stop Wait for deploy' }))
+    await waitFor(() => expect(stopWork).toHaveBeenCalledWith('bot-1', 'w1'))
   })
 
   it('hides the checklist pill until the owner chooses Show checklist, and remembers the choice', async () => {

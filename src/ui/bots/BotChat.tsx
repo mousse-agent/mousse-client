@@ -19,6 +19,7 @@ import {
   type BotDetail,
   type BotError,
   type BotSnoozeChoice,
+  type BotWatcherItem,
   type BotWorkItem,
   type ComputerBots,
   type ListBot,
@@ -45,6 +46,7 @@ import {
   Search,
   Shield,
   Sparkles,
+  Terminal,
   User,
   X,
   type IconComponent,
@@ -75,6 +77,7 @@ import {
   formatWorkedFor,
   liveResumeLine,
   plainCards,
+  runningFor,
   withNotes,
   workedMs,
   type BotChatRow,
@@ -301,7 +304,6 @@ interface MessageProps {
   onAnswerAction(actionId: string, digest: string, answer: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null>
   onAnswerQuestion(questionId: string, choice: string): Promise<boolean>
   onSnoozeReminder(messageId: string, choice: BotSnoozeChoice): Promise<boolean>
-  onStopWatcher(watcherId: string): Promise<void>
   onResume(): void
   onRetry?: () => void
   onOpenMemory?(focus?: string): void
@@ -331,11 +333,11 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
-  a.onSnoozeReminder === b.onSnoozeReminder && a.onStopWatcher === b.onStopWatcher &&
+  a.onSnoozeReminder === b.onSnoozeReminder &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
   a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
-  a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs && a.bot.watchers === b.bot.watchers &&
+  a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name &&
   a.bot.look.colour === b.bot.look.colour && a.bot.look.accessory === b.bot.look.accessory &&
   a.bot.look.kind === b.bot.look.kind && a.bot.look.eyes === b.bot.look.eyes
@@ -359,7 +361,6 @@ const Message = memo(function Message({
   onAnswerAction,
   onAnswerQuestion,
   onSnoozeReminder,
-  onStopWatcher,
   onResume,
   onRetry,
   onOpenMemory,
@@ -441,7 +442,11 @@ const Message = memo(function Message({
 
   const label = botMessageLabel(message)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
-  const steps = message.chips
+  // A background command the reply started is one of its steps, not a card in the transcript (as on the computer).
+  const commands = cards?.filter((card) => card.type === 'watcher') ?? []
+  const steps = commands.length
+    ? [...message.chips, ...commands.map((card): BotChip => ({ icon: 'schedule', text: 'ran in the background', highlight: card.title, ...(card.command ? { title: card.command } : {}) }))]
+    : message.chips
   const ms = workedMs(message, asked)
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
@@ -503,9 +508,7 @@ const Message = memo(function Message({
             bots={bots}
             botId={bot.id}
             messageId={message.id}
-            watchers={bot.watchers}
             runs={runs}
-            onStopWatcher={onStopWatcher}
             onOpenAbout={onOpenAbout}
           />
         )}
@@ -612,6 +615,23 @@ const WorkLine = memo(function WorkLine({ item, chip, onStop }: { item: BotWorkI
   )
 })
 
+/** A background command the bot left running: listed above the composer with its Stop, never in the transcript. */
+const WatcherLine = memo(function WatcherLine({ item, onStop }: { item: BotWatcherItem; onStop(): void }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return (
+    <li className="bot-work-line is-background" title={item.command}>
+      <Terminal size={13} aria-hidden />
+      <span className="bot-work-title">{item.title}</span>
+      <span className="bot-work-doing">Background · {runningFor(item.startedAt, now)}</span>
+      <button type="button" aria-label={`Stop ${item.title}`} onClick={onStop}><X size={13} aria-hidden /></button>
+    </li>
+  )
+})
+
 /**
  * The computer answered request `request` with an empty chat, or refused it for lost access (`bots_off`/`setting_off`
  * drops every saved chat of the computer, a gone bot or an empty chat its own). Copies saved from requests that started
@@ -625,6 +645,7 @@ function purgeFor(bots: ComputerBots, botId: string, request: number | undefined
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
 const NO_WORK: BotWorkItem[] = []
+const NO_WATCHERS: BotWatcherItem[] = []
 const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
 
@@ -940,6 +961,7 @@ export function BotChat({
   const working = Boolean(bot.chat) || (legacy && bot.state === 'working')
   const offline = bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet'
   const work = bot.work ?? NO_WORK
+  const watchers = bot.watchers ?? NO_WATCHERS
 
   const resumeOn = useMemo(() => liveResumeLine(messages, { state: bot.state }), [messages, bot.state])
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
@@ -982,7 +1004,7 @@ export function BotChat({
     else if (held.atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd: held.atEnd }
-  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length, tasksPill])
+  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length, watchers.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
     const element = scroller.current
@@ -1326,7 +1348,6 @@ export function BotChat({
                               onAnswerAction={answerAction}
                               onAnswerQuestion={answerQuestion}
                               onSnoozeReminder={snoozeReminder}
-                              onStopWatcher={stopWatcher}
                               onResume={resume}
                               onOpenMemory={onOpenMemory}
                               onOpenAbout={onOpenAbout}
@@ -1366,7 +1387,6 @@ export function BotChat({
                       onAnswerAction={answerAction}
                       onAnswerQuestion={answerQuestion}
                       onSnoozeReminder={snoozeReminder}
-                      onStopWatcher={stopWatcher}
                       onResume={resume}
                       onRetry={message.id === retryOn ? retryFailed : undefined}
                       onOpenMemory={onOpenMemory}
@@ -1413,10 +1433,13 @@ export function BotChat({
                 <button type="button" aria-label="Dismiss" onClick={() => setError(undefined)}><X size={14} aria-hidden /></button>
               </div>
             )}
-            {!!work.length && (
+            {!!(work.length || watchers.length) && (
               <ul className="bot-work" aria-label={`${bot.name}'s work`}>
                 {work.map((item) => (
                   <WorkLine key={item.id} item={item} chip={item.status === 'running' && !bot.chat ? bot.activity : undefined} onStop={() => void bots.stopWork(bot.id, item.id).catch((failure) => setError(errorText(failure)))} />
+                ))}
+                {watchers.map((item) => (
+                  <WatcherLine key={item.id} item={item} onStop={() => void stopWatcher(item.id)} />
                 ))}
               </ul>
             )}

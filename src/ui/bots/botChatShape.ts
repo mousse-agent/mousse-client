@@ -99,6 +99,15 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
   return { titles: starts.map(workTitle), queued: starts.length > 0 && starts.every((chip) => chip.text === 'will start'), noted, only, details }
 }
 
+/** A bot's reply whose only content is background command (watcher) cards, which the transcript doesn't draw. */
+export function backgroundOnly(message: BotChatMessage): boolean {
+  return message.author === 'bot' && message.kind === 'text' && Boolean(message.cards?.length) &&
+    message.cards!.every((card) => card.type === 'watcher') &&
+    !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.question &&
+    !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
+    !message.applets?.length && !message.reminder
+}
+
 export type BotChatRow =
   | { kind: 'message'; message: BotChatMessage }
   | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; expiredReviews?: BotChatMessage[] }
@@ -201,6 +210,9 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string): 
       rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}) })
       continue
     }
+    // A reply that only started background commands has nothing to show: a running one is listed above the
+    // composer, as on the computer, so it never takes a row of the transcript.
+    if (backgroundOnly(message)) continue
     const signals = workSignalsOf(message)
     if (signals) {
       const target = message.replyTo?.author === 'owner' ? message.replyTo.id : lastOwner

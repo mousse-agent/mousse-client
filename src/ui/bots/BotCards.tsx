@@ -1,6 +1,6 @@
-// Structured cards on a bot's message (facts, checklist, progress, gallery, automation, watcher, offer, sandbox),
+// Structured cards on a bot's message (facts, checklist, progress, gallery, automation, offer, sandbox),
 // ported from mousse/src/renderer/components/bots/BotCards.tsx and BotStartedCards.tsx.
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type {
   BotAutomationCard,
   BotChecklistCard,
@@ -11,14 +11,12 @@ import type {
   BotProgressCard,
   BotRemoteGalleryCard,
   BotRunItem,
-  BotWatcherCard,
-  BotWatcherItem,
   ComputerBots,
   RemoteBotCard,
 } from '../../connection/bots'
-import { Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleMinus, Clock, Paperclip, ArrowTurnForward, Terminal, X } from '../components/icons'
+import { Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleMinus, Clock, Paperclip, ArrowTurnForward } from '../components/icons'
 import { openLink } from '../timeline/actions'
-import { offerStateText, runningFor, sandboxTitle } from './botChatShape'
+import { offerStateText, sandboxTitle } from './botChatShape'
 import { BotImageFiles } from './BotImages'
 
 /** A fact's value: plain words with inline `code`, **bold**, and [links](url). */
@@ -126,43 +124,6 @@ function GalleryCard({ card, bots, botId, messageId }: { card: BotRemoteGalleryC
   )
 }
 
-export function BotWatcherRow({ card, watcher, onStop }: {
-  card: BotWatcherCard
-  watcher?: BotWatcherItem
-  onStop?(): Promise<void>
-}) {
-  const [now, setNow] = useState(() => Date.now())
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    if (!watcher) return
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    return () => window.clearInterval(timer)
-  }, [watcher])
-  const stop = () => {
-    if (busy || !onStop) return
-    setBusy(true)
-    void onStop().finally(() => setBusy(false))
-  }
-  return (
-    <div className="bot-started-card" data-testid="bot-watcher-card" data-state={watcher ? 'running' : 'ended'} title={card.command}>
-      <span className="bot-started-card__icon" aria-hidden><Terminal size={14} /></span>
-      <span className="bot-started-card__body">
-        <span className="bot-started-card__head">
-          <span className="bot-started-card__title">{card.title}</span>
-          <span className="bot-started-card__tag">Background</span>
-        </span>
-        <span className="bot-started-card__line">{watcher ? `Running · ${runningFor(watcher.startedAt, now)}` : 'Ended'}</span>
-      </span>
-      {watcher && onStop && (
-        <button type="button" className="bot-started-card__action" disabled={busy} aria-label={`Stop ${card.title}`} onClick={stop}>
-          <X size={13} aria-hidden />
-          <span>Stop</span>
-        </button>
-      )}
-    </div>
-  )
-}
-
 export function BotAutomationRow({ card, runs, onOpenAbout }: {
   card: BotAutomationCard
   runs?: readonly BotRunItem[]
@@ -235,17 +196,19 @@ export function galleryIndices(cards: readonly RemoteBotCard[] | undefined): Rea
   return indices
 }
 
-export function BotCards({ cards, bots, botId, messageId, watchers, runs, onStopWatcher, onOpenAbout }: {
+/**
+ * A message's cards in the order the bot made them. A background command (watcher) is not drawn here, as on the
+ * computer: a running one is listed above the composer with its Stop, and the message's steps name it.
+ */
+export function BotCards({ cards, bots, botId, messageId, runs, onOpenAbout }: {
   cards: readonly RemoteBotCard[]
   bots: ComputerBots
   botId: string
   messageId: string
-  watchers?: readonly BotWatcherItem[]
   runs?: readonly BotRunItem[]
-  onStopWatcher?(watcherId: string): Promise<void>
   onOpenAbout?(): void
 }) {
-  if (!cards.length) return null
+  if (!cards.some((card) => card.type !== 'watcher')) return null
   return (
     <div className="bot-cards">
       {cards.map((card, index) => {
@@ -253,10 +216,6 @@ export function BotCards({ cards, bots, botId, messageId, watchers, runs, onStop
         if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
         if (card.type === 'progress') return <ProgressCard key={index} card={card} />
         if (card.type === 'gallery') return <GalleryCard key={index} card={card} bots={bots} botId={botId} messageId={messageId} />
-        if (card.type === 'watcher') {
-          const running = watchers?.find((item) => item.id === card.watcherId)
-          return <BotWatcherRow key={index} card={card} watcher={running} {...(onStopWatcher ? { onStop: () => onStopWatcher(card.watcherId) } : {})} />
-        }
         if (card.type === 'offer') return <OfferCard key={index} card={card} />
         if (card.type === 'sandbox') return <SandboxCard key={index} card={card} />
         if (card.type === 'automation') return <BotAutomationRow key={index} card={card} runs={runs} onOpenAbout={onOpenAbout} />
