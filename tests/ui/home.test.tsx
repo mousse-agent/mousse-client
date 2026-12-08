@@ -259,3 +259,14 @@ describe('New thread worktree picker', () => {
     expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true, baseBranch: 'feature/login' }])
   })
 })
+
+describe('New thread project picker', () => {
+  it('shows each project with its avatar, as Home’s rows do', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Project, mousse' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Project' })
+    const rows = within(sheet).getAllByRole('button').filter((row) => row.querySelector('.m-sb-avatar'))
+    expect(rows.length).toBeGreaterThan(1)
+    expect(within(sheet).getByText('mousse').closest('button')!.querySelector('.m-sb-avatar')).toHaveTextContent(/^\w{1,2}$/)
+  })
+})

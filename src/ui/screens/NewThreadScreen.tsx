@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Computer, ComposerOptions, ComputerSession, ModelSelection, PermissionMode, ProjectBranches } from '../../connection/types'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelSelection, PermissionMode, ProjectBranches } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { ACCESS_ORDER } from '../hooks/useThreadSettings'
@@ -13,6 +13,9 @@ import { EmptyState } from '../components/EmptyState'
 import { Check, ChevronLeft, Folder, GitBranch, Monitor, Sparkles } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { ProjectAvatar } from '../sidebar/Sidebar'
+import { mergedKey } from '../sidebar/model'
+import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer } from '../lib/composerPrefs'
 import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, sortedProjects, threadComputers, type ProjectGroup } from '../lib/newThread'
 
@@ -51,6 +54,12 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   )
   const online = useMemo(() => new Set(usable.filter((entry) => entry.online).map((entry) => entry.nodeId)), [usable])
   const nameOf = (id: string) => usable.find((entry) => entry.nodeId === id)?.name ?? 'Computer'
+  // Each project's real icon, read through the computer it is listed on, as on Home's rows.
+  const iconProjects = useMemo(() => groups.map((group) => ({ id: mergedKey(group.places[0]!.nodeId, group.places[0]!.projectId), name: group.name })) as ListProject[], [groups])
+  const projectIcons = useProjectIcons(iconProjects, useCallback((id: string) => {
+    const view = views.get(id)
+    return view?.link === 'open' ? view.session : undefined
+  }, [views]))
   const currentGroup = current?.projectId ? groups.find((group) => group.places.some((place) => place.nodeId === current.nodeId && place.projectId === current.projectId)) : undefined
 
   const choose = (next: string, projectId?: string, group?: string) => {
@@ -121,7 +130,7 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
       <Sheet open={pickingProject} title="Project" onClose={() => setPickingProject(false)}>
         <div className="m-list">
           <ListRow
-            leading={<Folder />}
+            leading={<ProjectAvatar />}
             title="No project"
             detail={computer ? `On ${computer.name}` : undefined}
             trailing={current?.projectId === '' ? <Check size={18} /> : undefined}
@@ -137,7 +146,7 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
             return (
               <ListRow
                 key={group.key}
-                leading={<Folder />}
+                leading={<ProjectAvatar projectId={mergedKey(group.places[0]!.nodeId, group.places[0]!.projectId)} name={group.name} icon={projectIcons.get(mergedKey(group.places[0]!.nodeId, group.places[0]!.projectId))} />}
                 title={group.name}
                 detail={path ?? where}
                 trailing={chosen ? <Check size={18} /> : undefined}
