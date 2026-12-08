@@ -265,7 +265,7 @@ describe('timeline', () => {
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(screen.getByText('Looking at the relay first.')).toBeInTheDocument()
     // Work written after the answer moves above it, and reading a file twice counts once.
-    const texts = [...container.querySelectorAll('.m-tl-answer > *')].map((node) => node.textContent)
+    const texts = [...container.querySelectorAll('.m-tl-answer > :not(.m-collapse), .m-tl-answer .m-collapse__inner > *')].map((node) => node.textContent)
     expect(texts[texts.length - 1]).toContain('All fixed.')
     expect(screen.getByRole('button', { name: /Read 2 files/ })).toBeInTheDocument()
   })
@@ -339,7 +339,7 @@ describe('timeline', () => {
     expect(screen.queryByText('Turn stopped.')).not.toBeInTheDocument()
     // The text written before the command stays above it, and the cut-off command reads Interrupted.
     fireEvent.click(within(first).getByRole('button'))
-    const rows = [...container.querySelectorAll('.m-tl-turn')[0].querySelectorAll('.m-tl-answer > *')].map((node) => node.textContent)
+    const rows = [...container.querySelectorAll('.m-tl-turn')[0].querySelectorAll('.m-tl-answer > :not(.m-collapse), .m-tl-answer .m-collapse__inner > *')].map((node) => node.textContent)
     expect(rows[0]).toContain('Running the tests first.')
     expect(rows[1]).toContain('Interrupted')
   })

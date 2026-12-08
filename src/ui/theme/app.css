@@ -1761,3 +1761,13 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-pr__comment code { font-family: var(--font-mono); font-size: 12px; }
 .m-pr__body { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .m-browser__url { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+
+/* Expand and collapse (Collapse.tsx): the row grows from nothing while the content fades in. */
+.m-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms ease; }
+.m-collapse[data-open] { grid-template-rows: 1fr; opacity: 1; }
+.m-collapse__inner { min-height: 0; overflow: hidden; }
+.m-collapse[data-open] > .m-collapse__inner { overflow: visible; }
+@media (prefers-reduced-motion: reduce) { .m-collapse { transition: none; } }
+/* Every fold's chevron turns with the same timing. */
+.m-sb-chevron, .bot-section-chevron, .m-tl-row__chevron, .m-set-fold__chevron, .m-collapse-chevron { transition: transform 200ms cubic-bezier(0.2, 0, 0, 1) !important; }
+@media (prefers-reduced-motion: reduce) { .m-sb-chevron, .bot-section-chevron, .m-tl-row__chevron, .m-set-fold__chevron, .m-collapse-chevron { transition: none !important; } }

@@ -69,6 +69,7 @@ import { CodeBlock, Markdown } from './Markdown'
 import { RecoveredFailuresContext, useTimelineActions } from './context'
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
+import { Collapse } from '../components/Collapse'
 
 export function Shimmer({ active, children, className = '' }: { active: boolean; children: ReactNode; className?: string }) {
   return <span className={`m-tl-shimmer${active ? ' m-tl-shimmer--active' : ''} ${className}`.trim()}>{children}</span>
@@ -234,9 +235,7 @@ export function ToolRow({
       ) : (
         <div className="m-tl-row__header">{header}</div>
       )}
-      {expandable && open && (
-<div className="m-tl-row__body">{children}</div>
-      )}
+      {expandable && <Collapse open={open}><div className="m-tl-row__body">{children}</div></Collapse>}
     </div>
   )
 }
@@ -557,7 +556,7 @@ function ToolCard({ header, children, error = false, animating = false, defaultO
       ) : (
         <div className="m-tl-card__header">{header}</div>
       )}
-      {expandable && open && <div className="m-tl-card__body">{children}</div>}
+      {expandable && <Collapse open={open}><div className="m-tl-card__body">{children}</div></Collapse>}
     </div>
   )
 }

@@ -94,6 +94,7 @@ import { botFullTime, botGroupTime, botMessageLabel, placeMessages } from './mes
 import { useMotionScale } from './motion'
 import { useBotChatFind } from './useBotChatFind'
 import './bots.css'
+import { Collapse } from '../components/Collapse'
 
 export { nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSections'
 export { workElapsed } from './BotPresenceSheet'
@@ -532,7 +533,7 @@ const Message = memo(function Message({
         )}
         {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
-        {stepsOpen && <BotSteps chips={steps} onOpenThread={onOpenThread} />}
+        <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
         {steps.length > 0 && (
           <div className="bot-bubble-foot">
             <button
