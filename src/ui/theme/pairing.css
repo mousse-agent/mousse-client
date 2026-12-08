@@ -3,9 +3,11 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  position: relative;
   padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
   overflow-y: auto;
 }
+.m-pair__back { position: absolute; top: calc(var(--safe-top) + 4px); left: 4px; z-index: 1; }
 .m-pair__panel { margin-block: auto; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 18px; }
 .m-pair__brand { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
 .m-pair__brand h1 { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; }

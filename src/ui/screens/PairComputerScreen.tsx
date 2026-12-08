@@ -3,8 +3,8 @@ import { Capacitor } from '@capacitor/core'
 import type { PairingPhase, PairingUpdateEvent } from '../../net/engine/contract'
 import type { EngineMousseConnection } from '../../connection/engineConnection'
 import { errorMessage } from '../hooks/useAsync'
-import { Button, Field, MousseLogo, Notice, Spinner } from '../components/primitives'
-import { CircleCheck, Link2, Monitor, QrCode } from '../components/icons'
+import { Button, Field, IconButton, MousseLogo, Notice, Spinner } from '../components/primitives'
+import { ChevronLeft, CircleCheck, Link2, Monitor, QrCode } from '../components/icons'
 import '../theme/pairing.css'
 
 export type PairingEngine = Pick<
@@ -220,6 +220,8 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
 
   return (
     <main className="m-screen m-pair">
+      {/* Opened from Settings: Back returns there, as on every other pushed screen. */}
+      {onClose && <IconButton label="Back" className="m-pair__back" onClick={onClose}><ChevronLeft size={22} /></IconButton>}
       <div className="m-pair__panel">
         <div className="m-pair__brand">
           <MousseLogo size={30} />
