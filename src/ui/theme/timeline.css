@@ -805,6 +805,11 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   font: inherit; font-size: 0.92em; line-height: 1.4; cursor: pointer;
 }
 .m-link-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A bot's tag: its face and name on a tint of its own colour (the desktop's bot tag). */
+.m-link-chip[data-bot] { gap: 5px; padding-left: 3px; background: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 22%, transparent); color: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 55%, var(--text-primary)); font-weight: 600; }
+.m-link-chip[data-bot]:active { background: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 32%, transparent); }
+html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(--m-chip-tint, var(--accent)) 60%, #000); }
+.m-link-chip__face { flex: none; }
 .m-link-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-link-chip__status { flex: none; color: var(--text-secondary); font-size: 0.88em; }
 .m-link-chip[data-quiet] { background: var(--ui-fill); color: var(--text-secondary); }
