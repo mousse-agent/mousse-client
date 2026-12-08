@@ -1,6 +1,6 @@
 // Phone versions of the desktop composer's menus (ModelFamilyMenu with its run settings from
 // ComposerEffortPicker, the /skills picker and the context-usage popover), as bottom sheets.
-import { useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { ComposerSkill, ContextUsage, LlmProviderOption, PermissionMode, QueuedMessage } from '../../connection/types'
 import {
   extractFamilyLabel,
@@ -50,6 +50,8 @@ export function SheetOption({ selected, onClick, leading, title, detail, trailin
 interface FlatEntry {
   providerId: string
   providerLabel: string
+  /** The provider account (instance) the model is served by; models are listed under a heading per account. */
+  account: string
   family: ModelFamily
   key: string
 }
@@ -85,17 +87,25 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
     const unique = new Map<string, LlmProviderOption>()
     for (const provider of providers) {
       if (!provider.models.length) continue
-      const existing = unique.get(provider.id)
-      if (!existing) { unique.set(provider.id, provider); continue }
+      // One section per account: two accounts of a provider are two instances.
+      const account = provider.instanceId ?? provider.id
+      const existing = unique.get(account)
+      if (!existing) { unique.set(account, provider); continue }
       const models = new Map(existing.models.map((model) => [model.id, model]))
       for (const model of provider.models) models.set(model.id, model)
-      unique.set(provider.id, { ...existing, models: [...models.values()] })
+      unique.set(account, { ...existing, models: [...models.values()] })
     }
-    return [...unique.values()].map((provider) => groupProviderModels(provider.id, provider.label, provider.models))
+    return [...unique.values()].map((provider) => ({ ...groupProviderModels(provider.id, provider.label, provider.models), account: provider.instanceId ?? provider.id }))
   }, [providers])
+  // How many accounts each provider has: with one, a model's subtitle need not name it.
+  const accounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const provider of grouped) counts.set(provider.providerId, (counts.get(provider.providerId) ?? 0) + 1)
+    return counts
+  }, [grouped])
 
   const entries = useMemo((): FlatEntry[] => grouped.flatMap((provider) =>
-    provider.families.map((family) => ({ providerId: provider.providerId, providerLabel: provider.label, family, key: `${provider.providerId}:${family.familyId}` }))), [grouped])
+    provider.families.map((family) => ({ providerId: provider.providerId, providerLabel: provider.label, account: provider.account, family, key: `${provider.providerId}:${family.familyId}` }))), [grouped])
 
   const preferredEffort = modelId ? parseThinkingSuffixFromModelId(modelId).effort : undefined
   const needle = query.trim().toLowerCase()
@@ -159,17 +169,29 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
           )}
           <div className="m-options" role="menu" aria-label="Models">
             {visible.length === 0 && <p className="m-sheet__lead">{favoritesOnly ? 'No favorite models yet. Tap a star to add one.' : 'No models match.'}</p>}
-            {visible.map((entry) => {
+            {visible.map((entry, index) => {
+              // A heading with the provider's mark starts each account's models.
+              const heading = grouped.length > 1 && visible[index - 1]?.account !== entry.account
+              const several = (accounts.get(entry.providerId) ?? 0) > 1
+              const brand = entry.family.brandLabel !== entry.providerLabel ? entry.family.brandLabel : undefined
+              const detail = several ? [brand, entry.providerLabel].filter(Boolean).join(' · ') : brand
               const selected = entry.providerId === providerId && selectedFamily?.familyId === entry.family.familyId
               const favorite = favorites.has(entry.key)
               return (
-                <div key={entry.key} className="m-model-row">
+                <Fragment key={`${entry.account}:${entry.key}`}>
+                {heading && (
+                  <h3 className="m-model-heading">
+                    <span className="m-model-heading__mark" aria-hidden="true"><ProviderIcon providerId={entry.providerId} size={18} /></span>
+                    {entry.providerLabel}
+                  </h3>
+                )}
+                <div className="m-model-row">
                   <SheetOption
                     selected={selected}
                     label={`${entry.family.familyLabel}, ${entry.providerLabel}`}
                     leading={<ProviderIcon providerId={entry.family.brandId === 'anthropic' ? 'claude' : entry.family.brandId} size={20} />}
                     title={entry.family.familyLabel}
-                    detail={grouped.length > 1 && entry.family.brandLabel !== entry.providerLabel ? `${entry.family.brandLabel} · ${entry.providerLabel}` : entry.family.brandLabel}
+                    detail={detail || undefined}
                     onClick={() => choose(entry)}
                   />
                   <button
@@ -198,6 +220,7 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
                     </div>
                   )}
                 </div>
+                </Fragment>
               )
             })}
           </div>
