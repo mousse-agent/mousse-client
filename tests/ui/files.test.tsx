@@ -37,7 +37,7 @@ describe('the files screen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('list', { name: 'Files' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
 
     const files = (connection as FakeMousseConnection).sessions.get('node-studio')!.files
@@ -45,7 +45,7 @@ describe('the files screen', () => {
   })
 
   it('shows a picture, and says why a file has no preview', async () => {
-    renderApp({ signedIn: true, routes: [...THREAD, { name: 'files', nodeId: 'node-studio', threadId: 't-redesign', path: 'assets' }] })
+    renderApp({ signedIn: true, routes: [...THREAD, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'files', path: 'assets' }] })
     const assets = await screen.findByRole('list', { name: 'assets' })
     fireEvent.click(within(assets).getByRole('button', { name: 'logo.png' }))
     expect(await screen.findByRole('button', { name: 'Open picture logo.png' })).toBeInTheDocument()

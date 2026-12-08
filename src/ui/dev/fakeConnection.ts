@@ -19,6 +19,7 @@ import type {
   EnrollmentProgress,
   JoinPlan,
   ListChat,
+  ListThread,
   ListsHandlers,
   ThreadStatus,
   MousseConnection,
@@ -37,6 +38,7 @@ import { NetError } from '../../net/errors'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
+import { FakeThreadPanels } from './fakePanels'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -214,6 +216,8 @@ export class FakeSession implements ComputerSession {
   readonly terminals: FakeTerminals
   /** The threads' folders: one small project for every thread. */
   readonly files: FakeFiles
+  /** The threads' changes, pull request and browser. */
+  readonly panels: FakeThreadPanels
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
@@ -222,6 +226,7 @@ export class FakeSession implements ComputerSession {
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
     this.files = new FakeFiles(opts.latencyMs)
+    this.panels = new FakeThreadPanels(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
   }
 
@@ -248,7 +253,7 @@ export class FakeSession implements ComputerSession {
       : { ...chat })
     return {
       projects: this.projects.map((project, order) => ({ id: project.id, name: project.name, path: project.path, order, pinned: false })),
-      threads: this.threads.map((thread, order) => ({
+      threads: this.threads.map((thread, order): ListThread => ({
         id: thread.id,
         title: thread.title,
         projectId: thread.projectId,
@@ -259,7 +264,10 @@ export class FakeSession implements ComputerSession {
         settled: !!thread.settled,
         started: true,
         ...this.threadMenu.expiryOf(thread.id)
-      })),
+      })).concat(this.threads.some((thread) => thread.id === 't-redesign')
+        // A side chat of the redesign thread: listed in its Side chats panel only.
+        ? [{ id: 't-redesign-side', title: 'Try a bottom tab bar', projectId: 'p-client', createdAt: BASE_TIME - 9 * 60_000, updatedAt: BASE_TIME - 9 * 60_000, order: this.threads.length, pinned: false, settled: false, started: true, sideChat: true, sideOf: 't-redesign' }]
+        : []),
       chats,
       bots: this.bots.list(),
       status,

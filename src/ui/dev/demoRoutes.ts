@@ -1,4 +1,6 @@
-import type { Route } from '../state/router'
+import type { Route, ThreadPanelView } from '../state/router'
+
+const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pullRequest', 'sideChats'])
 
 /**
  * Dev-only deep links for the fake connection, used for screenshots:
@@ -6,7 +8,7 @@ import type { Route } from '../state/router'
  *   ?signedIn&screen=new:node-studio
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=bot:node-studio:bot-inbox
- *   ?signedIn&screen=terminal:node-studio:t-redesign
+ *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
  */
 export function demoRoutesFromQuery(search: string): Route[] | undefined {
   const screen = new URLSearchParams(search).get('screen')
@@ -17,6 +19,6 @@ export function demoRoutesFromQuery(search: string): Route[] | undefined {
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]
   if (name === 'thread' && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }]
   if (name === 'bot' && nodeId && threadId) return [root, { name: 'bot', nodeId, botId: threadId }]
-  if (name === 'terminal' && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }, { name: 'terminal', nodeId, threadId }]
+  if (name && PANELS.has(name) && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }, { name: 'thread', nodeId, threadId, panel: name as ThreadPanelView }]
   return undefined
 }

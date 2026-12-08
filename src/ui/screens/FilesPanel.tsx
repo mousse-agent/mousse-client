@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { filesMessage, type ThreadFiles, type WorkspaceEntry, type WorkspacePreview } from '../../connection/workspaceFiles'
 import { useComputer } from '../hooks/connection'
-import { useRouter } from '../state/router'
-import { ChevronLeft, ChevronRight, FileCode, FileText, Folder, Image } from '../components/icons'
-import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
+import { ChevronRight, FileCode, FileText, Folder, Image } from '../components/icons'
+import { Button, Notice, Spinner, TopBar } from '../components/primitives'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 
 const PICTURE = /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico)$/i
@@ -122,20 +121,32 @@ function FileView({ files, threadId, path }: { files: ThreadFiles; threadId: str
   )
 }
 
+export interface FilesPanelProps {
+  nodeId: string
+  threadId: string
+  /** The folder shown ('' for the thread's own), or the folder of `file`. */
+  path?: string
+  file?: string
+  /** The page's own buttons for its title bar. */
+  leading: ReactNode
+  trailing?: ReactNode
+  /** Opens a folder (`file` absent) or a file, as a step of its own. */
+  onOpen(path: string, file?: string): void
+}
+
 /**
- * The files of a thread's folder on its computer, as Mousse Mobile's Files screen: a folder's entries, folders first
- * when the computer sorts them so; a folder opens in its own screen and a file shows its text or picture. Back (the
- * button or Android's) goes up one step. The bar names what is shown, with the folder it is in under it.
+ * The files of a thread's folder on its computer, as Mousse Mobile's Files screen, in a panel of the thread's page
+ * (ThreadPanels.tsx): a folder's entries, folders first when the computer sorts them so; a folder opens as a step of
+ * its own and a file shows its text or picture. Back (the button or Android's) goes up one step. The bar names what
+ * is shown, with the folder it is in under it.
  */
-export function FilesScreen({ nodeId, threadId, path = '', file }: { nodeId: string; threadId: string; path?: string; file?: string }) {
-  const router = useRouter()
+export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailing, onOpen }: FilesPanelProps) {
   const { session, link, error: linkError, store } = useComputer(nodeId)
   const files = session?.files
   const shown = file ?? path
   const title = shown ? nameOf(shown) : 'Files'
   const subtitle = shown.includes('/') ? shown.slice(0, shown.lastIndexOf('/')) : undefined
-  const back = <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
-  const open = (entry: WorkspaceEntry) => router.push(entry.directory ? { name: 'files', nodeId, threadId, path: entry.path } : { name: 'files', nodeId, threadId, path, file: entry.path })
+  const open = (entry: WorkspaceEntry) => (entry.directory ? onOpen(entry.path) : onOpen(path, entry.path))
 
   let body
   if (!session && link === 'removed') body = <Notice>This computer removed this phone.</Notice>
@@ -152,9 +163,9 @@ export function FilesScreen({ nodeId, threadId, path = '', file }: { nodeId: str
   else body = <FolderView files={files} threadId={threadId} path={path} onOpen={open} />
 
   return (
-    <main className="m-screen m-files">
-      <TopBar leading={back} title={title} subtitle={subtitle} />
+    <div className="m-screen m-files">
+      <TopBar leading={leading} title={title} subtitle={subtitle} trailing={trailing} />
       <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'}>{body}</div>
-    </main>
+    </div>
   )
 }

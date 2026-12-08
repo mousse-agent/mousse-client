@@ -107,6 +107,8 @@ import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon'
 import CpuIcon from '@hugeicons/core-free-icons/CpuIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
+import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
+import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
 import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
@@ -249,6 +251,8 @@ export const Eye = /* @__PURE__ */ createIcon('Eye', ViewIcon)
 export const EyeOff = /* @__PURE__ */ createIcon('EyeOff', ViewOffSlashIcon)
 export const FolderSearch = /* @__PURE__ */ createIcon('FolderSearch', FolderSearchIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
+export const GitCompare = /* @__PURE__ */ createIcon('GitCompare', GitCompareIcon)
+export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquare02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)
 export const WifiOff = /* @__PURE__ */ createIcon('WifiOff', WifiDisconnected02Icon)

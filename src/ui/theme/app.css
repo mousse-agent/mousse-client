@@ -1621,3 +1621,103 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
   .m-page-layer { transition: none; }
   .m-page-layer[data-enter], .m-page-layer[data-state='leaving'] { animation: none; }
 }
+
+/* ---------- A thread's page (ThreadPanels.tsx): one panel at a time over the thread, as the desktop's panels ---------- */
+.thread-screen { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; overflow: hidden; }
+.thread-screen__chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+.m-thread-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-panels .m-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+/* The list to pick from, as the desktop's "Add a panel": an icon and a name on each 48px row. */
+.m-panels__list { list-style: none; margin: 0 auto; padding: 4px 8px calc(16px + var(--safe-bottom)); max-width: 760px; display: flex; flex-direction: column; gap: 2px; }
+.m-panels__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 12px 6px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 15px;
+  text-align: left;
+}
+.m-panels__row:active:not(:disabled) { background: var(--ui-pressed); }
+.m-panels__row:disabled { color: var(--text-secondary); }
+.m-panels__row:disabled .m-panels__icon { opacity: .5; }
+.m-panels__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--text-secondary); }
+.m-panels__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.m-panels__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-panels__text small { font-size: 12.5px; color: var(--text-secondary); }
+.m-panels__chevron { flex: none; color: var(--ui-faint); }
+.m-panels__empty { margin: 0; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
+
+/* A panel of a thread's page beyond Terminal and Files: Changes, Pull request, Browser, Side chats. */
+.m-panel__scopes { padding: 4px 16px 8px; }
+.m-diff__summary { margin: 0; padding: 8px 22px 4px; font-size: 13px; color: var(--text-secondary); }
+.m-diff__counts { display: inline-flex; gap: 6px; margin-left: 6px; font-family: var(--font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; flex: none; }
+.m-diff__add { color: var(--success); }
+.m-diff__del { color: var(--danger); }
+.m-diff__folder { display: block; font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-diff__status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+.m-diff__status[data-status='added'], .m-diff__status[data-status='untracked'] { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.m-diff__status[data-status='deleted'] { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+/* One file's diff: unwrapped lines on a sunken fill, old and new numbers beside them. */
+.m-diff {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--text-primary) 3%, var(--app-window-bg));
+  padding: 0 0 calc(16px + var(--safe-bottom));
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  font-variant-ligatures: none;
+}
+.m-diff__hunk { width: max-content; min-width: 100%; }
+.m-diff__hunk-head { padding: 4px 12px; color: var(--text-secondary); background: color-mix(in srgb, var(--accent) 8%, transparent); white-space: pre; }
+.m-diff__line { display: flex; white-space: pre; }
+.m-diff__line[data-kind='add'] { background: color-mix(in srgb, var(--success) 13%, transparent); }
+.m-diff__line[data-kind='del'] { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.m-diff__no { flex: none; width: 4ch; padding: 0 4px; text-align: right; color: color-mix(in srgb, var(--text-secondary) 60%, transparent); user-select: none; -webkit-user-select: none; }
+.m-diff__sign { flex: none; width: 2ch; text-align: center; color: var(--text-secondary); user-select: none; -webkit-user-select: none; }
+.m-diff__text { padding-right: 16px; font: inherit; color: var(--text-primary); background: none; user-select: text; -webkit-user-select: text; }
+/* The pull request and the browser: a head, then sections. */
+.m-pr { max-width: 760px; margin: 0 auto; padding: 8px 20px calc(24px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 16px; }
+.m-pr__head { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.m-pr__head h2 { margin: 0; font-size: 18px; line-height: 1.35; font-weight: 600; overflow-wrap: anywhere; }
+.m-pr__number { color: var(--text-secondary); font-weight: 400; }
+.m-pr__meta { margin: 0; font-size: 13px; color: var(--text-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.m-pr__state { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 600; color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.m-pr__state[data-state='merged'] { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.m-pr__state[data-state='closed'] { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.m-pr__state[data-state='draft'] { color: var(--text-secondary); background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+.m-pr__branches { font-family: var(--font-mono); font-size: 12px; }
+.m-pr__section { display: flex; flex-direction: column; gap: 8px; }
+.m-pr__section h3 { margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-secondary); }
+.m-pr__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.m-pr__check { display: flex; align-items: center; gap: 10px; font-size: 14px; min-height: 28px; }
+.m-pr__check > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-pr__check--pass { color: var(--success); flex: none; }
+.m-pr__check--fail { color: var(--danger); flex: none; }
+.m-pr__check--wait { color: var(--warning); flex: none; }
+.m-pr__comment { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.m-pr__comment[aria-current] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); }
+.m-pr__comment code { font-family: var(--font-mono); font-size: 12px; }
+.m-pr__body { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.m-browser__url { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }

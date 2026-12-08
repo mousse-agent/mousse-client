@@ -9,8 +9,6 @@ import { SignInScreen } from './screens/SignInScreen'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
-import { TerminalScreen } from './screens/TerminalScreen'
-import { FilesScreen } from './screens/FilesScreen'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -32,12 +30,10 @@ function RouteScreen({ route }: { route: Route }) {
   const router = useRouter()
   switch (route.name) {
     case 'home': return <HomeScreen />
-    case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId }} />
+    case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId, ...(route.panel ? { panel: route.panel, path: route.path, file: route.file } : {}) }} />
     case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId, ...(route.panel ? { panel: route.panel } : {}) }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />
-    case 'terminal': return <TerminalScreen key={`${route.nodeId}:${route.threadId}`} nodeId={route.nodeId} threadId={route.threadId} />
-    case 'files': return <FilesScreen key={`${route.nodeId}:${route.threadId}:${route.path ?? ''}:${route.file ?? ''}`} nodeId={route.nodeId} threadId={route.threadId} path={route.path} file={route.file} />
     case 'pair':
       return isEngineConnection(connection)
         ? <PairComputerScreen connection={connection} onPaired={() => router.reset({ name: 'home' })} onClose={router.pop} />
