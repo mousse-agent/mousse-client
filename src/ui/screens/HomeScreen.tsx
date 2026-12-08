@@ -432,7 +432,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // The dock shows with the lists; until then there is nothing for its tabs to show.
   const home = (
     <div className="m-home" data-dock={lists ? '' : undefined}>
-      <div className="m-scroll m-home__scroll"><div ref={listView} className="m-content">{list}</div></div>
+      <div className="m-scroll m-home__scroll" data-overscroll=""><div ref={listView} className="m-content">{list}</div></div>
       {lists && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )

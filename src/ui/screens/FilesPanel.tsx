@@ -165,7 +165,7 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
   return (
     <div className="m-screen m-files">
       <TopBar leading={leading} title={title} subtitle={subtitle} trailing={trailing} />
-      <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'}>{body}</div>
+      <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'} data-overscroll="">{body}</div>
     </div>
   )
 }

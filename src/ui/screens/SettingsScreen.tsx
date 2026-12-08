@@ -254,7 +254,7 @@ export function SettingsScreen() {
   return (
     <main className="m-screen">
       <TopBar leading={<IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>} title="Settings" />
-      <div className="m-scroll"><div className="m-content m-settings">
+      <div className="m-scroll" data-overscroll=""><div className="m-content m-settings">
         <SettingsGroup
           title="Account"
           icon={UserCircle}

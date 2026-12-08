@@ -1304,6 +1304,7 @@ export function BotChat({
           <div
             ref={scroller}
             className="m-thread__scroll"
+            data-overscroll=""
             {...{ [QUOTE_SOURCE_ATTRIBUTE]: '' }}
             onScroll={(event) => {
               const element = event.currentTarget

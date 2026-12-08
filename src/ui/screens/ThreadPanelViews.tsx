@@ -155,7 +155,7 @@ export function ChangesPanel({ panels, threadId, file, bar, onOpen }: { panels: 
       {!file && (
         <div className="m-panel__scopes"><Segmented label="Which changes" options={SCOPES} value={scope} onChange={(next: ReviewScopeKind) => setScope(next)} /></div>
       )}
-      <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'}>{body}</div>
+      <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'} data-overscroll="">{body}</div>
     </div>
   )
 }
@@ -261,7 +261,7 @@ export function PullRequestPanel({ panels, threadId, threadTitle, bar }: { panel
   return (
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Pull request" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={refresh}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />
-      <div className="m-files__body">{body}</div>
+      <div className="m-files__body" data-overscroll="">{body}</div>
     </div>
   )
 }
@@ -321,7 +321,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: T
   return (
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reload}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />
-      <div className="m-files__body">{body}</div>
+      <div className="m-files__body" data-overscroll="">{body}</div>
     </div>
   )
 }
@@ -358,7 +358,7 @@ export function SideChatsPanel({ nodeId, threadId, threadTitle, bar, onOpenThrea
   return (
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Side chats" subtitle={threadTitle} trailing={bar.trailing} />
-      <div className="m-files__body">{body}</div>
+      <div className="m-files__body" data-overscroll="">{body}</div>
     </div>
   )
 }
