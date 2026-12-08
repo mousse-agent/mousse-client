@@ -26,6 +26,17 @@ const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex')
 
 describe('a thread’s files', () => {
+  it('reads an engine link’s answers, which come already unwrapped', async () => {
+    const files = new SessionFiles(fakeLink({
+      'net.info': () => ({ routed: ROWS }),
+      'routed.files.list': () => ({ entries: [{ name: 'a.ts', path: 'a.ts', kind: 'file' }] }),
+      'routed.files.read': () => ({ path: 'a.ts', content: 'x' }),
+    }).link)
+    expect(await files.supported('t1')).toBe(true)
+    expect(await files.list('t1', '')).toEqual([{ name: 'a.ts', path: 'a.ts', directory: false }])
+    expect(await files.preview('t1', 'a.ts')).toEqual({ kind: 'text', content: 'x' })
+  })
+
   it('lists a folder of the thread with routed.files.list', async () => {
     const { link, calls } = fakeLink({
       'routed.files.list': () => ok({ entries: [{ name: 'src', path: 'src', kind: 'directory' }, { name: 'README.md', path: 'README.md', kind: 'file' }] }),
