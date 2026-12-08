@@ -1092,12 +1092,44 @@ html[data-keyboard='open'] .m-emoji-panel[data-searching] { height: auto; max-he
 .m-emoji__item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* An empty thread's welcome mark fills with the draft (ThreadWelcome). */
-.m-welcome-mark { position: relative; }
-.m-welcome-mark > div { width: 100%; height: 100%; }
-.m-welcome-mark__fill { position: absolute; inset: 0; clip-path: inset(calc(100% - var(--mark-fill, 0) * 100%) 0 0 0); transition: clip-path 240ms ease; }
-.m-welcome-mark__fill svg { display: block; width: 100%; height: 100%; }
-.m-welcome-mark__fill svg path { fill: currentColor; }
-@media (prefers-reduced-motion: reduce) { .m-welcome-mark__fill { transition: none; } }
+/* The new thread's mark, as the desktop's empty-thread logo (empty-logo.css): it draws itself in, fills with accent
+   liquid as the draft grows, and its swirl sways. Inside the SVG, px lengths are the logo's own 514-unit space. Only
+   transform, opacity and (for the draw-in) the dash offset animate; the loops move in steps, about 12 a second. */
+.m-welcome-mark { position: relative; --m-mark-liquid: rgba(var(--accent-rgb), 0.3); }
+html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rgb), 0.24); }
+.m-welcome-mark__art { display: block; width: 100%; height: 100%; overflow: visible; }
+.m-welcome-mark__art g { transform-box: view-box; }
+.m-welcome-mark__swirl { position: absolute; inset: 0; transform-origin: 49.8% 29.57%; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__path { stroke-dasharray: 1 1; animation: m-mark-draw 440ms cubic-bezier(0.45, 0, 0.2, 1) both; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__inner { animation-delay: 70ms; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__stem { animation-delay: 110ms; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__swirl-path { animation-delay: 160ms; }
+.m-welcome-mark:not([data-drawn]) .m-welcome-mark__eye { animation-duration: 200ms; animation-delay: 400ms; }
+@keyframes m-mark-draw { from { stroke-dashoffset: 1; opacity: 0; } 10% { opacity: 1; } to { stroke-dashoffset: 0; opacity: 1; } }
+.m-welcome-mark[data-drawn] .m-welcome-mark__swirl { animation: m-mark-wobble 9s ease-in-out infinite; }
+@keyframes m-mark-wobble {
+  0%, 100% { transform: none; }
+  20% { transform: rotate(-9deg) skewX(4deg); animation-timing-function: steps(6); }
+  26% { transform: rotate(-5.5deg) skewX(1.5deg) scale(1.015, 0.985); animation-timing-function: steps(6); }
+  31% { transform: rotate(-7.5deg) skewX(3deg); }
+  50% { transform: scale(0.97, 1.05); animation-timing-function: steps(6); }
+  55% { transform: scale(1.025, 0.975); animation-timing-function: steps(6); }
+  59% { transform: scale(0.99, 1.02); }
+  70% { transform: rotate(9deg) skewX(-4deg); animation-timing-function: steps(6); }
+  76% { transform: rotate(5.5deg) skewX(-1.5deg) scale(1.015, 0.985); animation-timing-function: steps(6); }
+  81% { transform: rotate(7.5deg) skewX(-3deg); }
+}
+.m-welcome-mark__body { fill: var(--m-mark-liquid); }
+.m-welcome-mark__surface { fill: none; stroke: currentColor; stroke-width: 5; opacity: 0.75; }
+/* Level 0 puts the surface just under the bowl, level 1 just under its top edge; empty until drawn. */
+.m-welcome-mark__liquid { transform: translateY(374px); transition: transform 520ms cubic-bezier(0.3, 0.7, 0.25, 1); }
+.m-welcome-mark[data-drawn] .m-welcome-mark__liquid { transform: translateY(calc(178px + (1 - var(--mark-fill, 0)) * 196px)); }
+.m-welcome-mark__liquid[data-filled] .m-welcome-mark__wave { animation: m-mark-wave 2.6s steps(32) infinite; }
+@keyframes m-mark-wave { from { transform: none; } to { transform: translateX(-64px); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-welcome-mark *, .m-welcome-mark__swirl { animation: none !important; transition: none !important; }
+  .m-welcome-mark__swirl { transform: none; }
+}
 
 /* Queued messages at the end of the conversation (QueuedMessages, queued-messages.css): each one a sent
    prompt's bubble, dimmed until it sends, with a line of actions under it. A phone has no hover, so the
