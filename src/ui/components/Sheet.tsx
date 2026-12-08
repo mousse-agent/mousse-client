@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from './icons'
 import { IconButton } from './primitives'
@@ -34,10 +34,53 @@ function containTab(panel: HTMLElement, event: KeyboardEvent): void {
   else if (!event.shiftKey && (!inside || active === last)) { event.preventDefault(); first.focus() }
 }
 
-/** Bottom sheet on phones, centred dialog on wide screens (see app.css). */
+/** How long a sheet takes to slide away; it slides in (app.css) a little slower, as it eases out. */
+const CLOSE_MS = 200
+const WIDE = '(min-width: 768px)'
+
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+/**
+ * Bottom sheet on phones, centred dialog on wide screens (see app.css). It slides up when it opens and back down when it
+ * closes (a centred dialog fades and settles instead); with reduced motion, or where the page cannot animate, it goes
+ * at once.
+ */
 export function Sheet({ open, title, onClose, children, footer, dismissible = true }: SheetProps) {
   const titleId = useId()
   const panel = useRef<HTMLDivElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  // Still drawn while it slides away after `open` turned false.
+  const [shown, setShown] = useState(open)
+  if (open && !shown) setShown(true)
+  const closing = shown && !open
+
+  useEffect(() => {
+    // React 18 has no `inert` prop: a sheet on its way out takes no taps or focus.
+    backdrop.current?.toggleAttribute('inert', closing)
+    if (!closing) return undefined
+    const sheet = panel.current
+    const shade = backdrop.current
+    if (!sheet || !shade || typeof sheet.animate !== 'function' || reducedMotion()) {
+      setShown(false)
+      return undefined
+    }
+    const wide = typeof window.matchMedia === 'function' && window.matchMedia(WIDE).matches
+    const timing: KeyframeAnimationOptions = { duration: CLOSE_MS, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' }
+    const slide = sheet.animate(
+      wide ? [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(12px) scale(0.98)' }] : [{ transform: 'none' }, { transform: 'translateY(100%)' }],
+      timing,
+    )
+    const fade = shade.animate([{ opacity: 1 }, { opacity: 0 }], timing)
+    let live = true
+    void slide.finished.then(() => { if (live) setShown(false) }, () => undefined)
+    return () => {
+      live = false
+      slide.cancel()
+      fade.cancel()
+    }
+  }, [closing])
 
   useEffect(() => {
     if (!open) return
@@ -54,14 +97,14 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
     }
   }, [open, dismissible, onClose])
 
-  if (!open) return null
+  if (!open && !shown) return null
   return createPortal(
-    <div className="m-sheet" onClick={() => dismissible && onClose()}>
+    <div ref={backdrop} className="m-sheet" data-closing={closing || undefined} onClick={() => !closing && dismissible && onClose()}>
       <div
         ref={panel}
         className="m-sheet__panel"
         role="dialog"
-        aria-modal="true"
+        aria-modal={closing ? undefined : 'true'}
         aria-labelledby={titleId}
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
