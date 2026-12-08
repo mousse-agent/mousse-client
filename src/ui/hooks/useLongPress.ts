@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, type KeyboardEvent, type MouseEvent, ty
 
 /** How long a finger rests on a row before its options open, as on Android. */
 export const LONG_PRESS_MS = 500
+/** How long a finger rests on a thread row before selection starts with it picked. */
+export const SELECT_PRESS_MS = 450
 /** How far the finger may drift, in CSS pixels, before the press counts as a scroll and is let go. */
 export const LONG_PRESS_SLOP_PX = 10
 
-/** A light tick when the options open, where the device can vibrate. */
+/** A light tick when a hold takes, where the device can vibrate. */
 function tick(): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(10)
@@ -58,19 +60,31 @@ export interface LongPressHandlers {
   onKeyDown(event: KeyboardEvent<HTMLElement>): void
 }
 
+export interface LongPressOptions {
+  /** How long the finger rests first; `LONG_PRESS_MS` by default. */
+  ms?: number
+  /**
+   * What a mouse's right-click, the context-menu key and Shift+F10 do, when that differs from a held finger (a held
+   * thread row starts selection, while those open its options). `onHold` by default.
+   */
+  onMenu?: () => void
+}
+
 /**
- * Press and hold on a row: `onHold` runs after `LONG_PRESS_MS` unless the finger moved (a scroll) or lifted first.
- * The tap that ends a hold does not also activate the row. A right-click, the context-menu key and Shift+F10 open
- * the same thing, and the system's own long-press menu (text selection, link preview) never shows. Without `onHold`
+ * Press and hold on a row: `onHold` runs after `ms` unless the finger moved (a scroll) or lifted first. The tap that
+ * ends a hold does not also activate the row. A right-click, the context-menu key and Shift+F10 run `onMenu` (or the
+ * same `onHold`), and the system's own long-press menu (text selection, link preview) never shows. Without `onHold`
  * the handlers do nothing, so a row can spread them unconditionally.
  */
-export function useLongPress(onHold: (() => void) | undefined, ms = LONG_PRESS_MS): LongPressHandlers {
+export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS_MS, onMenu }: LongPressOptions = {}): LongPressHandlers {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const start = useRef<{ x: number; y: number }>(undefined)
-  /** This press already opened the options. */
+  /** This press already ran its hold. */
   const held = useRef(false)
   const hold = useRef(onHold)
   hold.current = onHold
+  const menu = useRef(onMenu)
+  menu.current = onMenu
 
   const cancel = useCallback(() => {
     clearTimeout(timer.current)
@@ -108,8 +122,14 @@ export function useLongPress(onHold: (() => void) | undefined, ms = LONG_PRESS_M
     onPointerLeave: cancel,
     onContextMenu(event) {
       if (!hold.current) return
-      // Android sends this for its own long press, a mouse for a right-click: either way the options, once.
       event.preventDefault()
+      // A mouse's right-click opens the menu; Android sends this for its own long press too, which is the hold, once.
+      const mouse = (event.nativeEvent as Partial<globalThis.PointerEvent>).pointerType === 'mouse'
+      if (mouse && menu.current && start.current === undefined) {
+        held.current = false
+        menu.current()
+        return
+      }
       if (!held.current) fire()
     },
     onKeyDown(event) {
@@ -117,7 +137,7 @@ export function useLongPress(onHold: (() => void) | undefined, ms = LONG_PRESS_M
       if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
         event.preventDefault()
         held.current = false
-        hold.current()
+        ;(menu.current ?? hold.current)()
       }
     },
   }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
+import { SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
 import { installMatchMedia, renderApp } from './helpers'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
@@ -58,6 +59,15 @@ function card(title: string): HTMLElement {
   return found
 }
 
+/** Holds a card like a finger, which starts selection with it picked; the lift's click is dropped on the row. */
+async function holdCard(title: string) {
+  const row = card(title)
+  fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 100 })
+  await act(() => new Promise((resolve) => setTimeout(resolve, SELECT_PRESS_MS + 60)))
+  fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
+  fireEvent.click(row)
+}
+
 describe('triage filters', () => {
   it('shows unread, needs-input and working threads, with their counts', async () => {
     renderApp({ signedIn: true })
@@ -101,10 +111,7 @@ describe('selecting threads', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    const bar = screen.getByRole('toolbar', { name: '0 threads selected' })
-    expect(within(bar).getByRole('button', { name: 'Pin 0 threads' })).toBeDisabled()
-    fireEvent.click(card('Landing page copy'))
+    await holdCard('Landing page copy')
     fireEvent.click(card('Fetch extra Kokoro voices on first use'))
     expect(card('Landing page copy')).toHaveAttribute('aria-pressed', 'true')
     // A tap in selection mode picks the thread; it does not open it.
@@ -120,8 +127,7 @@ describe('selecting threads', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Landing page copy'))
+    await holdCard('Landing page copy')
     fireEvent.click(card('Phone app redesign'))
     fireEvent.click(screen.getByRole('button', { name: 'Archive 2 threads' }))
     const dialog = await screen.findByRole('dialog', { name: 'This thread is still working' })
@@ -137,7 +143,7 @@ describe('selecting threads', () => {
     const connection = renderGranted()
     await screen.findByText('Relay reconnect backoff')
     const session = await studio(connection)
-    fireEvent.contextMenu(card('Relay reconnect backoff'))
+    fireEvent.keyDown(card('Relay reconnect backoff'), { key: 'F10', shiftKey: true })
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('menuitem', { name: /Select/ }))
     expect(card('Relay reconnect backoff')).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(await screen.findByRole('button', { name: 'Mark 1 thread read' }))
@@ -247,8 +253,7 @@ describe('archive safeguards and results', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Landing page copy'))
+    await holdCard('Landing page copy')
     fireEvent.click(card('Scratch notes'))
     session.threadMenu.failNext = 'Disk full'
     fireEvent.click(screen.getByRole('button', { name: 'Archive 2 threads' }))
@@ -272,8 +277,7 @@ describe('archive safeguards and results', () => {
     const connection = renderGranted()
     await screen.findByText('Relay reconnect backoff')
     const session = await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Relay reconnect backoff'))
+    await holdCard('Relay reconnect backoff')
     fireEvent.click(await screen.findByRole('button', { name: 'Mark 1 thread read' }))
     // Within a moment, well before the computer answers (the demo computer takes its time).
     await waitFor(() => expect(screen.getByRole('button', { name: /^Unread, / })).toHaveAccessibleName('Unread, 0 threads'), { timeout: 100, interval: 5 })
@@ -285,8 +289,7 @@ describe('archive safeguards and results', () => {
     connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
     await screen.findByText('Relay reconnect backoff')
     await studio(connection)
-    fireEvent.click(screen.getByRole('button', { name: 'Select threads' }))
-    fireEvent.click(card('Relay reconnect backoff'))
+    await holdCard('Relay reconnect backoff')
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     expect(screen.queryByRole('button', { name: /^Mark / })).toBeNull()
   })
@@ -324,14 +327,14 @@ describe('new thread, offline computer', () => {
 })
 
 describe('gestures and the new thread composer', () => {
-  it('does not archive when the finger that opened the options moves on', async () => {
+  it('does not archive when the finger that started selection moves on', async () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
     const row = card('Landing page copy')
     fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 100 })
     await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('toolbar', { name: '1 thread selected' })).toBeInTheDocument()
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 100 })
     fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
     // Past the hold's guard on the lift's click, which would take the next test's first tap.

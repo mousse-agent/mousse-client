@@ -429,19 +429,6 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.m-sb-triage__select {
-  flex: none;
-  min-width: 48px;
-  min-height: 48px;
-  margin: -8px 0;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: var(--m-accent-text);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-}
 
 .m-sb-swipe { position: relative; overflow: hidden; touch-action: pan-y; }
 .m-sb-swipe__reveal {
