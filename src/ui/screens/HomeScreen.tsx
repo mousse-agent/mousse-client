@@ -153,8 +153,11 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
     return { name: computer.name, offline: isOffline(computer, views.get(computer.nodeId)) }
   }, [byNode, views])
 
-  const batch = useThreadBatch({ lists, views, computerOf, onResult: optionsResult })
+  const batch = useThreadBatch({ lists, views, computerOf, onResult: optionsResult, onOptions: openOptions })
   const stopSelecting = batch.stop
+  const { start: startSelecting, toggle: toggleSelected } = batch
+  /** Starts selection with one thread picked: a held card, or Select in its options. */
+  const selectWith = useCallback((thread: ListThread) => { startSelecting(); toggleSelected(thread) }, [startSelecting, toggleSelected])
   const changeTab = useCallback((next: SidebarTab) => {
     stopSelecting()
     setTab(next)
@@ -315,7 +318,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         onThreadOptions={openOptions}
         {...(batch.selection ? { selection: batch.selection } : {})}
         onToggleSelect={batch.toggle}
-        onStartSelect={batch.start}
+        onStartSelect={selectWith}
         onSwipeArchive={batch.archiveThread}
         projectIcons={projectIcons}
         onSwapView={swapView}
@@ -382,7 +385,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
         onResult={optionsResult}
         onClose={closeOptions}
         onArchive={batch.archiveThread}
-        {...(tab === 'threads' ? { onSelect: (thread: ListThread) => { closeOptions(); batch.start(); batch.toggle(thread) } } : {})}
+        {...(tab === 'threads' ? { onSelect: (thread: ListThread) => { closeOptions(); selectWith(thread) } } : {})}
       />
       {batch.confirm}
     </>

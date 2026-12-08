@@ -33,7 +33,7 @@ import {
 } from '../components/icons'
 import { Button, SearchField, SectionHeading } from '../components/primitives'
 import { ProviderIcon } from '../components/providerIcons'
-import { useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
+import { LONG_PRESS_MS, SELECT_PRESS_MS, useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
 import { SWIPE_COMMIT_PX, useSwipe, type SwipeHandlers } from '../hooks/useSwipe'
 import {
   chatColor,
@@ -115,8 +115,9 @@ export interface RowComputer {
 }
 
 /**
- * Pressing and holding a thread row opens its options; screen readers reach them through a hidden button after the
- * row, outside the tab order (keyboards use the context-menu key or Shift+F10 on the row).
+ * A thread row's options: screen readers reach them through a hidden button after the row, outside the tab order;
+ * keyboards use the context-menu key or Shift+F10 on the row, and a mouse its right-click. Pressing and holding a
+ * project-view row opens them too; a held Threads-tab card starts selection instead, whose bar offers them again.
  */
 function OptionsButton({ thread, onOptions }: { thread: ListThread; onOptions?(): void }) {
   if (!onOptions) return null
@@ -146,7 +147,7 @@ function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongP
   }
 }
 
-function ThreadCard({ thread, projectName, projectIcon, status, active, now, computer, selected, onOpen, onOptions, onSwipe }: {
+function ThreadCard({ thread, projectName, projectIcon, status, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
   thread: ListThread
   projectName?: string
   /** The project's picture from its computer, when it has one. */
@@ -159,13 +160,19 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
   selected?: boolean
   onOpen(): void
   onOptions?(): void
+  /** Pressing and holding the row: starts selection with this row picked. Without it a hold opens the options. */
+  onHoldSelect?(): void
   /** Swiping the row to the left (archive or unarchive). */
   onSwipe?(): void
 }) {
   const selecting = selected !== undefined
   const swipe = useSwipe(selecting ? undefined : onSwipe)
-  // Once a hold opens the options, the same finger moving on can no longer archive the row behind the sheet.
-  const hold = useLongPress(selecting || !onOptions ? undefined : () => { swipe.cancel(); onOptions() })
+  // Once a hold takes, the same finger moving on can no longer archive the row (or the one behind the options sheet).
+  const onHold = onHoldSelect ?? onOptions
+  const hold = useLongPress(selecting || !onHold ? undefined : () => { swipe.cancel(); onHold() }, {
+    ms: onHoldSelect ? SELECT_PRESS_MS : LONG_PRESS_MS,
+    ...(onOptions ? { onMenu: onOptions } : {}),
+  })
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
   const since = status?.state === 'processing' ? status.since ?? thread.updatedAt : thread.updatedAt
   const age = threadAge(since, now)
@@ -580,8 +587,8 @@ export interface SidebarProps {
   selection?: ReadonlySet<string>
   /** Picks or drops a thread in selection mode. */
   onToggleSelect?(thread: ListThread): void
-  /** Starts selection mode; without it the Threads tab offers no Select. */
-  onStartSelect?(): void
+  /** Starts selection mode with this thread picked (a held card); without it a held card opens its options. */
+  onStartSelect?(thread: ListThread): void
   /** Swiping a Threads tab card to the left archives (or unarchives) it. */
   onSwipeArchive?(thread: ListThread): void
   /** What the Usage tab shows. */
@@ -670,6 +677,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       {...(selection ? { selected: selection.has(thread.id) } : {})}
       onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
       {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})}
+      {...(onStartSelect ? { onHoldSelect: () => onStartSelect(thread) } : {})}
       {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
@@ -777,9 +785,6 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                   </button>
                 ))}
               </div>
-              {onStartSelect && !selection && (model.threads.length > 0 || model.settled.length > 0) && (
-                <button type="button" className="m-sb-triage__select" aria-label="Select threads" onClick={onStartSelect}>Select</button>
-              )}
             </div>
             {filtered.length === 0 && <p className="m-sb-empty">{emptyLine}</p>}
             <div className="m-sb-feed">{filtered.map(card)}</div>
