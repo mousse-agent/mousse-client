@@ -48,6 +48,7 @@ import type {
 } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
+import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
 
 /** How long a reply may run before the phone stops waiting for its result. */
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
@@ -1028,6 +1029,20 @@ export class RealComputerSession implements ComputerSession {
 
   messageImage(threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
     return readMessageImage((method, params) => this.pictureCall(method, params), threadId, messageId, index)
+  }
+
+  handedFile(
+    threadId: string,
+    messageId: string,
+    file: Pick<HandedFileRef, 'id' | 'size'>,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<{ size: number; mimeType: string }> {
+    return readHandedFile((method, params) => this.pictureCall(method, params), threadId, messageId, file, sink, signal)
+  }
+
+  handedFileStates(threadId: string, messageId: string): Promise<Map<string, HandedFileState>> {
+    return readHandedFileStates((method, params) => this.pictureCall(method, params), threadId, messageId)
   }
 
   /** A picture read, whole even when the computer pages its answer. */

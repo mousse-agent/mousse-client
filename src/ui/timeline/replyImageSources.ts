@@ -2,6 +2,7 @@
 // computer, the thread and reply they belong to, and the thread's gallery with those pictures once read.
 import { createContext, useContext, useMemo } from 'react'
 import type { ThreadPicture } from '../../connection/threadPictures'
+import type { HandedFilePiece, HandedFileRef, HandedFileState } from '../../connection/handedFiles'
 import type { GalleryImage } from './ImageLightbox'
 import { pictureUrl, subscribePictures } from './pictureStore'
 
@@ -74,6 +75,15 @@ export interface ThreadPictureSource {
   computer: string
   replyImage?: (messageId: string, src: string) => Promise<ThreadPicture>
   messageImage?: (messageId: string, index: number) => Promise<ThreadPicture>
+  /** Reads a file a reply hands over, piece by piece (`thread.handedFile`). */
+  handedFile?: (
+    messageId: string,
+    file: Pick<HandedFileRef, 'id' | 'size'>,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ) => Promise<{ size: number; mimeType: string }>
+  /** What each file a reply hands is now (`thread.handedFileStates`). */
+  handedFileStates?: (messageId: string) => Promise<Map<string, HandedFileState>>
 }
 
 export const ThreadPicturesContext = createContext<ThreadPictureSource | undefined>(undefined)
