@@ -28,5 +28,7 @@ Every WebSocket binary message begins with `[u8 version = 1][u8 op]`:
 | `PONG` | `0x08` | Both | `[u64 seq]` |
 
 ## Engine Pin
-- `mousse-net-core` and `mousse-net-io` are pinned to `50936f5271182a3c23ee916eb4416f2902082df3` (wire protocol `1.4`, matching desktop's `native/net-helper/ENGINE_COMMIT`, enabling Pair with IP). Switch to `tag = "v1.4.0"` once tagged upstream.
+- `mousse-net-core` and `mousse-net-io` are pinned to tag `v1.4.0` (`50936f5271182a3c23ee916eb4416f2902082df3`, wire protocol `1.4`, the desktop's `native/net-helper/ENGINE_COMMIT`, enabling Pair with IP). The phone and the desktop move to a new engine together.
+- Pair with IP needs desktop `v0.2.0` or newer; older desktops answer it with `UNSUPPORTED_VERSION`.
+- Android ships the engine. The iOS Xcode project does not link `MoussePhoneNet.xcframework` yet, so iOS builds answer every call with "unavailable" and use Mousse ID.
 - Minimum platforms: Android `minSdk 24` (`arm64-v8a`, `x86_64`), iOS `15.0`.
