@@ -1,179 +1,225 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, afterEach, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { chatPreview, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
-import type { ComputerLists } from '../../src/connection/types'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
+import type { ComputerLists } from '../../src/connection/types'
 
-beforeEach(() => installMatchMedia())
+describe('sidebar', () => {
+  beforeEach(() => installMatchMedia())
 
-const computer = [{ name: 'home' as const }]
+  const computer = [{ name: 'home' as const }]
 
-describe('thread list', () => {
-  it('has Threads (as a list or by project) and Bots tabs that all work', async () => {
-    renderApp({ signedIn: true, routes: computer })
-    const tabs = await screen.findByRole('tablist', { name: 'Home' })
-    const threadsTab = within(tabs).getByRole('tab', { name: 'Threads' })
-    expect(threadsTab).toHaveAttribute('aria-selected', 'true')
-    // The tabs are icons: their names are read, not shown.
-    expect(threadsTab).toHaveTextContent('')
+  describe('thread list', () => {
+    it('has Threads (as a list or by project) and Bots tabs that all work', async () => {
+      renderApp({ signedIn: true, routes: computer })
+      const tabs = await screen.findByRole('tablist', { name: 'Home' })
+      const threadsTab = within(tabs).getByRole('tab', { name: 'Threads' })
+      expect(threadsTab).toHaveAttribute('aria-selected', 'true')
+      // The tabs are icons: their names are read, not shown.
+      expect(threadsTab).toHaveTextContent('')
 
-    // Threads: flat cards with the desktop's statuses; settled threads are folded away.
-    await screen.findByText('Relay reconnect backoff')
-    // A working thread is in the Working section, which starts closed.
-    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
-    const working = screen.getByText('Phone app redesign').closest('button')!
-    expect(within(working).getByLabelText('Working')).toBeInTheDocument()
-    expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
-    expect(within(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!).getByLabelText('Needs you')).toBeInTheDocument()
-    expect(screen.queryByText('Swap lucide for Hugeicons')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
-    expect(screen.getByText('Swap lucide for Hugeicons')).toBeInTheDocument()
+      // Threads: flat cards with the desktop's statuses; settled threads are folded away.
+      await screen.findByText('Relay reconnect backoff')
+      // A working thread is in the Working section, which starts closed.
+      fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
+      const working = screen.getByText('Phone app redesign').closest('button')!
+      expect(within(working).getByLabelText('Working')).toBeInTheDocument()
+      expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
+      expect(within(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!).getByLabelText('Needs you')).toBeInTheDocument()
+      expect(screen.queryByText('Swap lucide for Hugeicons')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
+      expect(screen.getByText('Swap lucide for Hugeicons')).toBeInTheDocument()
 
-    // Projects: the search row's swap button groups the threads by project; tap a project to see its threads.
-    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
-    expect(threadsTab).toHaveAttribute('aria-selected', 'true')
-    const project = screen.getByRole('button', { name: /^mousse Studio Mac( \d+)?$/ })
-    expect(project).toHaveAttribute('aria-expanded', 'false')
-    fireEvent.click(project)
-    expect(project).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText('Relay reconnect backoff')).toBeInTheDocument()
+      // Projects: the search row's swap button groups the threads by project; tap a project to see its threads.
+      fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+      expect(threadsTab).toHaveAttribute('aria-selected', 'true')
+      const project = screen.getByRole('button', { name: /^mousse Studio Mac( \d+)?$/ })
+      expect(project).toHaveAttribute('aria-expanded', 'false')
+      fireEvent.click(project)
+      expect(project).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByText('Relay reconnect backoff')).toBeInTheDocument()
 
-    // Bots: bots, groups and direct chats; a chat opens in the thread view.
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Bots' }))
-    expect(screen.getByText('Release crew')).toBeInTheDocument()
-    expect(screen.getByText('Space conversation')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('Team space'))
-    expect(await screen.findByText(/is a Space conversation/)).toBeInTheDocument()
-    fireEvent.click(screen.getByText('Reviewer'))
-    expect(await screen.findByRole('heading', { name: 'Reviewer' })).toBeInTheDocument()
-    expect(screen.getByText('Chat · Studio Mac')).toBeInTheDocument()
-  })
-
-  it('goes back to the lists without reconnecting or reloading', async () => {
-    renderApp({ signedIn: true, routes: computer, latencyMs: 30 })
-    fireEvent.click(await screen.findByText('Landing page copy'))
-    expect(await screen.findByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    // Drawn straight from the store: no spinner, no "Connecting".
-    expect(screen.getByText('Landing page copy')).toBeInTheDocument()
-    expect(screen.queryByText(/Connecting to/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('status', { name: /Loading/ })).not.toBeInTheDocument()
-  })
-
-  it('updates a thread status live when a reply runs and finishes', async () => {
-    renderApp({ signedIn: true, routes: computer })
-    fireEvent.click(await screen.findByText('Landing page copy'))
-    const field = await screen.findByLabelText('Message')
-    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
-    fireEvent.change(field, { target: { value: 'Tighten the hero copy' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await screen.findByText('Tighten the hero copy')
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    // At work, it folds into the Working section; once done, it is back among the others.
-    fireEvent.click(await screen.findByRole('button', { name: /^Working · / }))
-    const card = () => screen.getByText('Landing page copy').closest('button')!
-    await waitFor(() => expect(within(card()).getByLabelText('Working')).toBeInTheDocument())
-    expect(card().closest('.m-sb-section')).not.toBeNull()
-    await waitFor(() => expect(within(card()).getByLabelText('Done')).toBeInTheDocument(), { timeout: 4000 })
-    expect(card().closest('.m-sb-section')).toBeNull()
-  })
-})
-
-describe('sidebar model', () => {
-  const lists: ComputerLists = {
-    projects: [{ id: 'p', name: 'mousse-client', order: 0, pinned: false }],
-    threads: [
-      { id: 'b', title: 'Second', projectId: 'p', createdAt: 0, updatedAt: 0, order: 2, pinned: false, settled: false, started: true },
-      { id: 'a', title: 'First', projectId: 'p', createdAt: 0, updatedAt: 0, order: 1, pinned: false, settled: false, started: true },
-      { id: 'draft', title: 'New thread', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: false },
-      { id: 'chat', title: 'Reviewer', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true },
-      { id: 'loose', title: 'Loose', createdAt: 0, updatedAt: 0, order: 3, pinned: false, settled: false, started: true },
-    ],
-    chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'chat', network: false, agents: ['Reviewer'], updatedAt: 0 }],
-    bots: [],
-    status: {},
-    receivedAt: 0,
-  }
-
-  it('orders threads like the desktop and hides drafts and chat threads', () => {
-    const model = sidebarModel(lists)
-    expect(model.threads.map((thread) => thread.id)).toEqual(['a', 'b', 'loose'])
-    expect(model.byProject.get('p')!.map((thread) => thread.id)).toEqual(['a', 'b'])
-    expect(model.standalone.map((thread) => thread.id)).toEqual(['loose'])
-    expect(sidebarModel(lists, 'sec').threads.map((thread) => thread.id)).toEqual(['b'])
-  })
-
-  it('leaves out subagents under a listed parent and side chats, like the desktop', () => {
-    const thread = { createdAt: 0, updatedAt: 0, pinned: false, settled: false, started: true }
-    const model = sidebarModel({
-      ...lists,
-      threads: [
-        ...lists.threads,
-        { ...thread, id: 'sub', title: 'API reviewer', projectId: 'p', order: 4, parentId: 'a' },
-        { ...thread, id: 'orphan', title: 'Orphan', order: 5, parentId: 'gone' },
-        { ...thread, id: 'side', title: 'Side chat', order: 6, sideChat: true },
-      ],
+      // Bots: bots, groups and direct chats; a chat opens in the thread view.
+      fireEvent.click(within(tabs).getByRole('tab', { name: 'Bots' }))
+      expect(screen.getByText('Release crew')).toBeInTheDocument()
+      expect(screen.getByText('Space conversation')).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Team space'))
+      expect(await screen.findByText(/is a Space conversation/)).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Reviewer'))
+      expect(await screen.findByRole('heading', { name: 'Reviewer' })).toBeInTheDocument()
+      expect(screen.getByText('Chat · Studio Mac')).toBeInTheDocument()
     })
-    expect(model.threads.map((entry) => entry.id)).toEqual(['a', 'b', 'loose', 'orphan'])
-    expect(model.byProject.get('p')!.map((entry) => entry.id)).toEqual(['a', 'b'])
+
+    it('goes back to the lists without reconnecting or reloading', async () => {
+      renderApp({ signedIn: true, routes: computer, latencyMs: 30 })
+      fireEvent.click(await screen.findByText('Landing page copy'))
+      expect(await screen.findByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      // Drawn straight from the store: no spinner, no "Connecting".
+      expect(screen.getByText('Landing page copy')).toBeInTheDocument()
+      expect(screen.queryByText(/Connecting to/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('status', { name: /Loading/ })).not.toBeInTheDocument()
+    })
+
+    it('updates a thread status live when a reply runs and finishes', async () => {
+      renderApp({ signedIn: true, routes: computer })
+      fireEvent.click(await screen.findByText('Landing page copy'))
+      const field = await screen.findByLabelText('Message')
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
+      fireEvent.change(field, { target: { value: 'Tighten the hero copy' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await screen.findByText('Tighten the hero copy')
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      // At work, it folds into the Working section; once done, it is back among the others.
+      fireEvent.click(await screen.findByRole('button', { name: /^Working · / }))
+      const card = () => screen.getByText('Landing page copy').closest('button')!
+      await waitFor(() => expect(within(card()).getByLabelText('Working')).toBeInTheDocument())
+      expect(card().closest('.m-sb-section')).not.toBeNull()
+      await waitFor(() => expect(within(card()).getByLabelText('Done')).toBeInTheDocument(), { timeout: 4000 })
+      expect(card().closest('.m-sb-section')).toBeNull()
+    })
   })
 
-  it('formats like the desktop', () => {
-    const now = 10 * 86_400_000
-    expect(threadAge(now - 10_000, now)).toBe('now')
-    expect(threadAge(now - 5 * 60_000, now)).toBe('5m')
-    expect(threadAge(now - 30 * 3_600_000, now)).toBe('30h')
-    expect(threadAge(now - 3 * 86_400_000, now)).toBe('3d')
-    expect(projectInitials('mousse-client')).toBe('MC')
-    expect(projectInitials('mousse')).toBe('MO')
-    expect(chatPreview({ ...lists.chats[0], run: { id: 'r', state: 'running', startedAt: 0 } })).toBe('Working…')
-    expect(chatPreview({ ...lists.chats[0], network: true })).toBe('Space conversation')
-    expect(chatPreview(lists.chats[0])).toBe('1 agent')
-  })
-
-  it('names the computer on a thread card even with one computer paired, and leaves chat rows alone', () => {
-    const one: ComputerLists = {
-      projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
-      threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, prCount: 2 }],
-      chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: 0 }],
+  describe('sidebar model', () => {
+    const lists: ComputerLists = {
+      projects: [{ id: 'p', name: 'mousse-client', order: 0, pinned: false }],
+      threads: [
+        { id: 'b', title: 'Second', projectId: 'p', createdAt: 0, updatedAt: 0, order: 2, pinned: false, settled: false, started: true },
+        { id: 'a', title: 'First', projectId: 'p', createdAt: 0, updatedAt: 0, order: 1, pinned: false, settled: false, started: true },
+        { id: 'draft', title: 'New thread', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: false },
+        { id: 'chat', title: 'Reviewer', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true },
+        { id: 'loose', title: 'Loose', createdAt: 0, updatedAt: 0, order: 3, pinned: false, settled: false, started: true },
+      ],
+      chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'chat', network: false, agents: ['Reviewer'], updatedAt: 0 }],
       bots: [],
       status: {},
       receivedAt: 0,
     }
-    const where = () => ({ name: 'animatrix-k', offline: false })
-    const { unmount } = render(<Sidebar lists={one} tab="threads" order="recent" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
-    const row = screen.getByText('Only thread').closest('button')!
-    expect(within(row).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
-    expect(within(row).getByLabelText('2 pull requests')).toHaveTextContent('2')
-    unmount()
-    render(<Sidebar lists={one} tab="chats" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
-    expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()
+
+    it('orders threads like the desktop and hides drafts and chat threads', () => {
+      const model = sidebarModel(lists)
+      expect(model.threads.map((thread) => thread.id)).toEqual(['a', 'b', 'loose'])
+      expect(model.byProject.get('p')!.map((thread) => thread.id)).toEqual(['a', 'b'])
+      expect(model.standalone.map((thread) => thread.id)).toEqual(['loose'])
+      expect(sidebarModel(lists, 'sec').threads.map((thread) => thread.id)).toEqual(['b'])
+    })
+
+    it('leaves out subagents under a listed parent and side chats, like the desktop', () => {
+      const thread = { createdAt: 0, updatedAt: 0, pinned: false, settled: false, started: true }
+      const model = sidebarModel({
+        ...lists,
+        threads: [
+          ...lists.threads,
+          { ...thread, id: 'sub', title: 'API reviewer', projectId: 'p', order: 4, parentId: 'a' },
+          { ...thread, id: 'orphan', title: 'Orphan', order: 5, parentId: 'gone' },
+          { ...thread, id: 'side', title: 'Side chat', order: 6, sideChat: true },
+        ],
+      })
+      expect(model.threads.map((entry) => entry.id)).toEqual(['a', 'b', 'loose', 'orphan'])
+      expect(model.byProject.get('p')!.map((entry) => entry.id)).toEqual(['a', 'b'])
+    })
+
+    it('formats like the desktop', () => {
+      const now = 10 * 86_400_000
+      expect(threadAge(now - 10_000, now)).toBe('now')
+      expect(threadAge(now - 5 * 60_000, now)).toBe('5m')
+      expect(threadAge(now - 30 * 3_600_000, now)).toBe('30h')
+      expect(threadAge(now - 3 * 86_400_000, now)).toBe('3d')
+      expect(projectInitials('mousse-client')).toBe('MC')
+      expect(projectInitials('mousse')).toBe('MO')
+      expect(chatPreview({ ...lists.chats[0], run: { id: 'r', state: 'running', startedAt: 0 } })).toBe('Working…')
+      expect(chatPreview({ ...lists.chats[0], network: true })).toBe('Space conversation')
+      expect(chatPreview(lists.chats[0])).toBe('1 agent')
+    })
+
+    it('names the computer on a thread card even with one computer paired, and leaves chat rows alone', () => {
+      const one: ComputerLists = {
+        projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
+        threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, prCount: 2 }],
+        chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: 0 }],
+        bots: [],
+        status: {},
+        receivedAt: 0,
+      }
+      const where = () => ({ name: 'animatrix-k', offline: false })
+      const { unmount } = render(<Sidebar lists={one} tab="threads" order="recent" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+      const row = screen.getByText('Only thread').closest('button')!
+      expect(within(row).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
+      expect(within(row).getByLabelText('2 pull requests')).toHaveTextContent('2')
+      unmount()
+      render(<Sidebar lists={one} tab="chats" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+      expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()
+    })
+
+    it('merges several computers into one list ordered by recent activity, pinned first', () => {
+      const other: ComputerLists = {
+        projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
+        threads: [
+          { id: 'a', title: 'Newest', projectId: 'p', createdAt: 0, updatedAt: 50, order: 9, pinned: false, settled: false, started: true },
+        ],
+        chats: [],
+        bots: [],
+        status: { a: { state: 'processing' } },
+        receivedAt: 7,
+      }
+      const dated = { ...lists, threads: lists.threads.map((thread, index) => ({ ...thread, updatedAt: index * 10, pinned: thread.id === 'loose' })) }
+      const merged = mergeLists([{ nodeId: 'n1', lists: dated }, { nodeId: 'n2', lists: other }])
+      // The same thread id on two computers stays two threads.
+      expect(merged.threads.filter((thread) => splitKey(thread.id)?.id === 'a')).toHaveLength(2)
+      expect(merged.status[mergedKey('n2', 'a')]).toEqual({ state: 'processing' })
+      expect(merged.status[mergedKey('n1', 'a')]).toBeUndefined()
+      expect(merged.chats[0].threadId).toBe(mergedKey('n1', 'chat'))
+      expect(projectHue(mergedKey('n1', 'p'))).toBe(projectHue('p'))
+      const model = sidebarModel(merged, '', 'recent')
+      expect(model.threads.map((thread) => thread.id)).toEqual([mergedKey('n1', 'loose'), mergedKey('n2', 'a'), mergedKey('n1', 'a'), mergedKey('n1', 'b')])
+      // Each computer's project keeps its own threads in the desktop order.
+      expect(model.byProject.get(mergedKey('n1', 'p'))!.map((thread) => splitKey(thread.id)?.id)).toEqual(['a', 'b'])
+      expect(merged.projects.map((project) => project.name)).toEqual(['mousse-client', 'notes'])
+    })
+  })
+})
+
+describe('sidebarPaging', () => {
+  // Only the observers the test fires report an element on screen.
+  const observers: { callback: IntersectionObserverCallback; nodes: Element[] }[] = []
+  class FakeObserver {
+    nodes: Element[] = []
+    constructor(public callback: IntersectionObserverCallback) { observers.push(this) }
+    observe(node: Element) { this.nodes.push(node) }
+    disconnect() { this.nodes = [] }
+    unobserve() {}
+    takeRecords() { return [] }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    observers.length = 0
   })
 
-  it('merges several computers into one list ordered by recent activity, pinned first', () => {
-    const other: ComputerLists = {
-      projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
-      threads: [
-        { id: 'a', title: 'Newest', projectId: 'p', createdAt: 0, updatedAt: 50, order: 9, pinned: false, settled: false, started: true },
-      ],
-      chats: [],
-      bots: [],
-      status: { a: { state: 'processing' } },
-      receivedAt: 7,
-    }
-    const dated = { ...lists, threads: lists.threads.map((thread, index) => ({ ...thread, updatedAt: index * 10, pinned: thread.id === 'loose' })) }
-    const merged = mergeLists([{ nodeId: 'n1', lists: dated }, { nodeId: 'n2', lists: other }])
-    // The same thread id on two computers stays two threads.
-    expect(merged.threads.filter((thread) => splitKey(thread.id)?.id === 'a')).toHaveLength(2)
-    expect(merged.status[mergedKey('n2', 'a')]).toEqual({ state: 'processing' })
-    expect(merged.status[mergedKey('n1', 'a')]).toBeUndefined()
-    expect(merged.chats[0].threadId).toBe(mergedKey('n1', 'chat'))
-    expect(projectHue(mergedKey('n1', 'p'))).toBe(projectHue('p'))
-    const model = sidebarModel(merged, '', 'recent')
-    expect(model.threads.map((thread) => thread.id)).toEqual([mergedKey('n1', 'loose'), mergedKey('n2', 'a'), mergedKey('n1', 'a'), mergedKey('n1', 'b')])
-    // Each computer's project keeps its own threads in the desktop order.
-    expect(model.byProject.get(mergedKey('n1', 'p'))!.map((thread) => splitKey(thread.id)?.id)).toEqual(['a', 'b'])
-    expect(merged.projects.map((project) => project.name)).toEqual(['mousse-client', 'notes'])
+  describe('Chats tab', () => {
+    it('draws Recent 30 rows at a time, adding more as the reader nears the end', () => {
+      vi.stubGlobal('IntersectionObserver', FakeObserver)
+      const lists: ComputerLists = {
+        projects: [],
+        threads: [],
+        chats: Array.from({ length: 70 }, (_, index) => ({ id: `c${index}`, kind: 'direct' as const, name: `Chat ${index}`, threadId: `t${index}`, network: false, agents: ['A'], updatedAt: 1000 - index })),
+        bots: [],
+        status: {},
+        receivedAt: 0,
+      }
+      render(<Sidebar lists={lists} tab="chats" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+      expect(screen.getAllByText(/^Chat \d+$/)).toHaveLength(30)
+      const more = () => {
+        const sentinel = document.querySelector('.m-sb-more')!
+        const observer = observers.find((entry) => entry.nodes.includes(sentinel))!
+        act(() => observer.callback([{ isIntersecting: true, target: sentinel } as IntersectionObserverEntry], observer as unknown as IntersectionObserver))
+      }
+      more()
+      expect(screen.getAllByText(/^Chat \d+$/)).toHaveLength(60)
+      more()
+      expect(screen.getAllByText(/^Chat \d+$/)).toHaveLength(70)
+      expect(document.querySelector('.m-sb-more')).toBeNull()
+    })
   })
 })

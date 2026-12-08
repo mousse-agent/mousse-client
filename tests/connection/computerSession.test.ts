@@ -30,6 +30,9 @@ async function setup(options: { privateThreadStreams?: boolean } = {}) {
   return { session, remote, leaf, closed: () => closed }
 }
 
+/** How long a send waits for an early failure before it counts as started (`SEND_EARLY_WINDOW_MS` in computerSession). */
+const SEND_EARLY_WINDOW_MS = 1_500
+
 describe('leaf session snapshots', () => {
   it('lets a slow snapshot finish while chunks keep arriving, and fails one that stalls', async () => {
     const { leaf, remote } = await setup()
@@ -360,31 +363,38 @@ describe('computer session', () => {
 
   it('sends, stops its own run and refuses runs from elsewhere', async () => {
     const { session, remote, closed } = await setup()
-    await expect(session.abort('t1')).rejects.toThrow(/another device/)
+    // The send waits out its early-failure window: jump past it instead of sleeping.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await expect(session.abort('t1')).rejects.toThrow(/another device/)
 
-    const sending = session.send('t1', 'Do it')
-    const request = await remote.next('rpc.request')
-    expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Do it' } })
-    expect(request.idem).toBeTruthy()
-    expect(request.deadlineMs).toBe(6 * 60 * 60 * 1000)
-    await sending
-    await expect(session.send('t1', 'again')).rejects.toThrow(/already running/)
+      const sending = session.send('t1', 'Do it')
+      const request = await remote.next('rpc.request')
+      expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Do it' } })
+      expect(request.idem).toBeTruthy()
+      expect(request.deadlineMs).toBe(6 * 60 * 60 * 1000)
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await sending
+      await expect(session.send('t1', 'again')).rejects.toThrow(/already running/)
 
-    const stopping = session.abort('t1')
-    const abort = await remote.next('rpc.request')
-    expect(abort).toMatchObject({ method: 'orchestrator.abort', params: { threadId: 't1', run: request.id } })
-    await remote.send({ t: 'rpc.result', id: abort.id, result: { ok: true } })
-    await stopping
-    await remote.send({ t: 'rpc.result', id: request.id, result: { ok: true } })
+      const stopping = session.abort('t1')
+      const abort = await remote.next('rpc.request')
+      expect(abort).toMatchObject({ method: 'orchestrator.abort', params: { threadId: 't1', run: request.id } })
+      await remote.send({ t: 'rpc.result', id: abort.id, result: { ok: true } })
+      await stopping
+      await remote.send({ t: 'rpc.result', id: request.id, result: { ok: true } })
 
-    const active = session.isTurnActive('t1')
-    const check = await remote.answer('orchestrator.isTurnActive', { active: true, running: true })
-    expect(check.params).toEqual({ threadId: 't1' })
-    expect(await active).toBe(true)
+      const active = session.isTurnActive('t1')
+      const check = await remote.answer('orchestrator.isTurnActive', { active: true, running: true })
+      expect(check.params).toEqual({ threadId: 't1' })
+      expect(await active).toBe(true)
 
-    session.close()
-    await until(() => closed() === 1)
-    expect(session.state()).toBe('closed')
+      session.close()
+      await until(() => closed() === 1)
+      expect(session.state()).toBe('closed')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the close error message as one short line', async () => {
@@ -449,17 +459,24 @@ describe('composer controls', () => {
 
   it('stages images in chunks, then sends them with the mode', async () => {
     const { session, remote } = await setup()
-    const data = 'A'.repeat(48 * 1024 + 8)
-    const sending = session.send('t1', 'Look', { mode: 'plan', images: [{ name: 'shot.png', mimeType: 'image/png', data }] })
-    const first = await remote.answer('attachments.stage', { ok: true, received: 1, total: 2 })
-    const upload = (first.params as { upload: string }).upload
-    expect(first.params).toMatchObject({ index: 0, total: 2, name: 'shot.png', mimeType: 'image/png', data: 'A'.repeat(48 * 1024) })
-    const second = await remote.answer('attachments.stage', { ok: true, received: 2, total: 2 })
-    expect(second.params).toMatchObject({ upload, index: 1, data: 'AAAAAAAA' })
-    const request = await remote.next('rpc.request')
-    expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Look', mode: 'plan', attachments: [upload] } })
-    await sending
-    session.close()
+    // The send waits out its early-failure window: jump past it instead of sleeping.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const data = 'A'.repeat(48 * 1024 + 8)
+      const sending = session.send('t1', 'Look', { mode: 'plan', images: [{ name: 'shot.png', mimeType: 'image/png', data }] })
+      const first = await remote.answer('attachments.stage', { ok: true, received: 1, total: 2 })
+      const upload = (first.params as { upload: string }).upload
+      expect(first.params).toMatchObject({ index: 0, total: 2, name: 'shot.png', mimeType: 'image/png', data: 'A'.repeat(48 * 1024) })
+      const second = await remote.answer('attachments.stage', { ok: true, received: 2, total: 2 })
+      expect(second.params).toMatchObject({ upload, index: 1, data: 'AAAAAAAA' })
+      const request = await remote.next('rpc.request')
+      expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Look', mode: 'plan', attachments: [upload] } })
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await sending
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('surfaces a turn the computer refused', async () => {
@@ -541,13 +558,20 @@ describe('composer controls', () => {
 
   it('steers its own run directly', async () => {
     const { session, remote } = await setup()
-    const sending = session.send('t1', 'Do it')
-    const run = await remote.next('rpc.request')
-    await sending
-    const steering = session.steer('t1', 'Faster')
-    const steer = await remote.answer('orchestrator.steer', { ok: true })
-    expect(steer.params).toEqual({ threadId: 't1', run: run.id, text: 'Faster' })
-    await steering
-    session.close()
+    // The send waits out its early-failure window: jump past it instead of sleeping.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const sending = session.send('t1', 'Do it')
+      const run = await remote.next('rpc.request')
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await sending
+      const steering = session.steer('t1', 'Faster')
+      const steer = await remote.answer('orchestrator.steer', { ok: true })
+      expect(steer.params).toEqual({ threadId: 't1', run: run.id, text: 'Faster' })
+      await steering
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

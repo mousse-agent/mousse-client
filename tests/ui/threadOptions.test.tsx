@@ -35,13 +35,19 @@ beforeEach(() => {
   if (typeof window.PointerEvent === 'undefined') vi.stubGlobal('PointerEvent', TestPointerEvent)
   vi.stubGlobal('localStorage', memoryStorage())
   installMatchMedia()
+  // A fake clock that still runs on its own, so the app's own waits and findBy/waitFor keep working, while the holds
+  // below jump straight to the time they test instead of sleeping it out.
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 /** The app on the demo computers, and the demo connection to inspect what each computer was asked. */
 const renderFake = () => renderApp({ signedIn: true }).connection as FakeMousseConnection
 
-const wait = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
 /** The card of a thread in the Threads tab, by title (and computer, when two computers list the same title). */
 function card(title: string, computer?: string): HTMLElement {
@@ -361,7 +367,7 @@ describe('threads of several computers', () => {
     saveLaptopLists()
     const connection = renderFake()
     connection.setOnline('node-laptop', true)
-    await screen.findByText('Landing page copy')
+    await screen.findAllByText('Landing page copy')
     // The laptop comes online with its own copy of the demo threads, under the same ids as Studio Mac's.
     await waitFor(() => expect([...document.querySelectorAll('.m-sb-card')].filter((element) => element.textContent?.includes('Landing page copy'))).toHaveLength(2), { timeout: 40_000 })
     const laptop = connection.sessions.get('node-laptop')!

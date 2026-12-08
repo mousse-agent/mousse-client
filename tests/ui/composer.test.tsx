@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -12,6 +12,17 @@ function openModelSheet() {
 
 
 beforeEach(() => installMatchMedia())
+afterEach(() => vi.useRealTimers())
+
+/**
+ * An emoji button of the panel by its name. Exactly what `getByRole('button', { name })` finds, without computing the
+ * accessible name of each of the panel's hundreds of buttons.
+ */
+function emojiButton(panel: HTMLElement, name: string): HTMLElement {
+  const found = panel.querySelectorAll<HTMLElement>(`button[aria-label="${name}"]`)
+  expect(found).toHaveLength(1)
+  return found[0]
+}
 
 const SHOWCASE = 't-showcase'
 
@@ -213,6 +224,8 @@ describe('composer controls', () => {
   })
 
   it('queues a message while a turn runs and runs it after', async () => {
+    // A clock that runs on its own but can be pushed on, so the reply streams out at once instead of tick by tick.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const { session } = await open('t-voices', { tickMs: 40 })
     type('First')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -223,6 +236,8 @@ describe('composer controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(within(queue).getByText('Second')).toBeInTheDocument()
+    // The first reply streams out (a tick per word) and the queued message runs after it.
+    for (let step = 0; step < 100 && session().sent.length < 3; step++) await act(() => vi.advanceTimersByTimeAsync(40))
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', 'First'], ['queue', 'Second'], ['send', 'Second']]), { timeout: 8000 })
   })
 
@@ -407,12 +422,12 @@ describe('composer emoji, mentions and recents', () => {
     box.setSelectionRange(4, 4)
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
     const panel = await screen.findByRole('region', { name: 'Emoji' })
-    const rocket = within(panel).getByRole('button', { name: 'rocket' })
+    const rocket = emojiButton(panel, 'rocket')
     rocket.focus()
     fireEvent.click(rocket)
     // The panel keeps focus on the emoji, so the next pick is a tap or keypress away.
     expect(document.activeElement).toBe(rocket)
-    fireEvent.click(within(panel).getByRole('button', { name: 'party popper' }))
+    fireEvent.click(emojiButton(panel, 'party popper'))
     expect(box.value).toBe('Ship🚀🎉 it')
     fireEvent.change(within(panel).getByLabelText('Search emoji'), { target: { value: 'thumbs up' } })
     expect(within(panel).getAllByRole('button', { name: /thumbs up/ })[0]).toHaveTextContent('👍')
@@ -453,6 +468,8 @@ describe('composer emoji, mentions and recents', () => {
   })
 
   it('closes the emoji panel on Back or a tap on the transcript, and goes anyway when no soft keyboard comes', async () => {
+    // A clock that runs on its own but can be pushed past the wait for a soft keyboard.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
     await open()
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
     await screen.findByRole('region', { name: 'Emoji' })
@@ -466,7 +483,7 @@ describe('composer emoji, mentions and recents', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
     const panel = await screen.findByRole('region', { name: 'Emoji' })
     // A tap in the panel keeps it; one outside the composer closes it.
-    fireEvent.pointerDown(within(panel).getByRole('button', { name: 'rocket' }))
+    fireEvent.pointerDown(emojiButton(panel, 'rocket'))
     expect(screen.getByRole('region', { name: 'Emoji' })).toBeInTheDocument()
     fireEvent.pointerDown(document.querySelector('.m-transcript')!)
     expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument()
@@ -475,6 +492,8 @@ describe('composer emoji, mentions and recents', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
     await screen.findByRole('region', { name: 'Emoji' })
     fireEvent.focus(screen.getByLabelText('Message'))
+    expect(screen.getByRole('region', { name: 'Emoji' })).toBeInTheDocument()
+    await act(() => vi.advanceTimersByTimeAsync(600))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument())
   })
 

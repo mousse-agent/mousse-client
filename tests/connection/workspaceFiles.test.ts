@@ -151,7 +151,8 @@ describe('downloading a thread’s file', () => {
   }
 
   it('reads a PDF, an Office file, a picture or a video whole with files.readAsset, a piece at a time', async () => {
-    const bytes = Uint8Array.from({ length: DOWNLOAD_PIECE + 10 }, (_, index) => index % 251)
+    const bytes = new Uint8Array(DOWNLOAD_PIECE + 10)
+    for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251
     const { link, calls } = fakeLink({
       'routed.files.readAsset': (params) => {
         const offset = params.offset as number
@@ -165,7 +166,7 @@ describe('downloading a thread’s file', () => {
       { threadId: 't1', path: 'docs/plan.pdf', offset: DOWNLOAD_PIECE, length: DOWNLOAD_PIECE },
     ])
     expect(pieces.map((piece) => [piece.offset, piece.bytes, piece.size])).toEqual([[0, DOWNLOAD_PIECE, bytes.length], [DOWNLOAD_PIECE, 10, bytes.length]])
-    expect(Buffer.concat(pieces.map((piece) => Buffer.from(piece.data, 'base64')))).toEqual(Buffer.from(bytes))
+    expect(Buffer.concat(pieces.map((piece) => Buffer.from(piece.data, 'base64'))).equals(Buffer.from(bytes))).toBe(true)
   })
 
   it('stops between pieces when cancelled, and refuses a file that changed while it came', async () => {

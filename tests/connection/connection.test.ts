@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { botChatCache, type CachedBotChat } from '../../src/connection/botChatCache'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createMousseConnection, type ConnectionDeps } from '../../src/connection'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import { ENDPOINTS_METHOD } from '../../src/connection/pathSession'
@@ -501,7 +501,10 @@ describe('real connection', () => {
   })
 
   it('keeps a session open over the hosted relay for several registration lifetimes', async () => {
-    // Scaled from production: 60 s registrations, a 30 s relay renewal and a 60 s lease cap.
+    // Scaled from production: 60 s registrations, a 30 s relay renewal and a 60 s lease cap. The clock is fake so the
+    // lifetimes pass at once; it also moves on its own so the handshakes' real async work keeps going.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    onTestFinished(() => void vi.useRealTimers())
     const { w, connection, deps } = await enrolled((w) => (w.registrationMs = 600))
     let relayClosed = false
     const stops: Array<() => void> = []
@@ -522,7 +525,11 @@ describe('real connection', () => {
     }
     const session = await connection.openComputer(w.computer.node)
     try {
-      await new Promise((resolve) => setTimeout(resolve, 2_000))
+      // Over three registration lifetimes, in small steps so each renewal's real async work lands between them.
+      for (let elapsed = 0; elapsed < 2_000; elapsed += 50) {
+        await vi.advanceTimersByTimeAsync(50)
+        await new Promise((resolve) => setImmediate(resolve))
+      }
       expect(relayClosed).toBe(false)
       expect(session.state()).toBe('open')
     } finally {
