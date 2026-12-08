@@ -42,6 +42,10 @@ public class MainActivity extends BridgeActivity {
                 if (safeAreaScript != null) view.evaluateJavascript(safeAreaScript, null);
             }
         });
+        // Android's WebView multiplies every font size by the system font scale (often 1.15–1.3 by default on
+        // phones), which blows text up against icons sized in CSS pixels and makes the app look zoomed in. Draw the
+        // page at its own sizes, which match the native app's on the same screen.
+        bridge.getWebView().getSettings().setTextZoom(100);
         keepWebViewAboveKeyboard(bridge.getWebView());
     }
 

@@ -135,7 +135,7 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --keyboard-inset: 0px;
-  --chat-font-size: 16.5px;
+  --chat-font-size: 16px;
   --chat-line-height: 1.55;
   --composer-radius: 16px;
   --topbar-height: 52px;
