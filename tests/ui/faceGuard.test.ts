@@ -6,7 +6,8 @@ import { faceDiagnosticsLines, type FaceDiagnosticsInput } from '../../src/ui/bo
 // Imported up front: loading BotFace inside the test compiles it on the test's clock, which can time out under full-suite load.
 import { createElement } from 'react'
 import { act, render } from '@testing-library/react'
-import { BotFace } from '../../src/ui/bots/face/BotFace'
+// The live face itself, as `BotFace` loads it with `LIVE_FACES`.
+import { LiveBotFace as BotFace } from '../../src/ui/bots/face/LiveBotFace'
 import { resetSharedFaceRenderer } from '../../src/ui/bots/face/faceRenderer'
 
 function memoryStore(initial: string | null) {

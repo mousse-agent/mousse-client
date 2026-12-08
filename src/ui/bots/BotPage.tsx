@@ -3,7 +3,7 @@
 // background commands with Stop, its threads, automations, reminders). Checklist. Models: Runs on (pick each row's
 // model and effort), usage left, context and cache. Settings: its face and name, what it can use, memory, Pause. The
 // tabs are icons; the title names the open one. Opened from the chat's header or by swiping right on the chat.
-import { useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import type { ComputerBots, ListBot } from '../../connection/bots'
 import { Activity, ChevronLeft, Cpu, RowTodo, Settings, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
@@ -23,6 +23,7 @@ import {
 import { BotPresenceList } from './BotPresenceSheet'
 import { BotRunsOn } from './BotRunsOn'
 import { BotTasksList } from './BotTasksSheet'
+import { releasePageFace } from './face/BotPageFace'
 import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSetting'
 import type { BotHeaderStatusKind } from './botChatShape'
 import type { BotPageTab } from '../state/router'
@@ -58,6 +59,8 @@ export interface BotPageProps {
 
 export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError, onStopWork, onOpenThread, onOpenMemory, onRename, onLook }: BotPageProps) {
   const about = useBotAbout(bot, bots, onError)
+  // The page's live face lets its WebGL context go as the page closes, not some time later.
+  useEffect(() => releasePageFace, [])
   const tabs = useRef<Array<HTMLButtonElement | null>>([])
   const current = BOT_PAGE_TABS.find((entry) => entry.tab === tab) ?? BOT_PAGE_TABS[0]!
   const checklistHidden = useBotChecklistHidden(bot.id)

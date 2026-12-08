@@ -1,15 +1,14 @@
-import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { lazy, Suspense, useId, useState } from 'react'
 import type { BotState } from '../../../connection/bots'
 import { BOT_ACCESSORY_HEX, BOT_ACCESSORY_LABELS, BOT_COLOUR_HEX, botEyesOf, botKindOf, normalizeBotLook, type BotLook, type KnownBotLook } from '../look'
 import { useMotionScale } from '../motion'
 import { hexToRgb, mousseEyesWhite } from './facePoses'
-import { facePixelRatio, sharedFaceRenderer, sharedFaceRendererStatus, stillFrameKey, subscribeSharedFaceRenderer, type FaceHandle, type FaceSpec } from './faceRenderer'
-import { faceGuardWaiting, faceMode } from './faceGuard'
-import { faceShot } from './faceShots'
 import { bakedFaceLayers, bakedFaceUrl, type BakedFaceView } from './bakedFaces'
 import { LIVE_FACES } from './liveFaces'
-import { BotBoundary } from '../BotBoundary'
 import './face.css'
+
+// The live face (with `LIVE_FACES`) loads with the renderer in a chunk of its own, never with the main bundle.
+const LiveBotFace = lazy(() => import('./LiveBotFace').then((module) => ({ default: module.LiveBotFace })))
 
 /**
  * A bot's face (Bot Phase 1 §5.12, bot-ui §4.3): its clay mouse or Mousse, whose pose shows the state.
@@ -57,41 +56,19 @@ export function normalizeFaceProps(props: Pick<BotFaceProps, 'look' | 'state' | 
   }
 }
 
-function a11y(label: string | undefined) {
+export function a11y(label: string | undefined) {
   return label ? ({ role: 'img', 'aria-label': label } as const) : ({ 'aria-hidden': true } as const)
 }
 
-/**
- * How a face shows right now:
- * - `live`: the WebGL renderer is compiling (in the background) or ready; the canvas is mounted and
- *   fades in on its first frame.
- * - `waiting`: the live face will come (the guard is saving its mark, or `hold`); the loader moves.
- * - `off`: no 3D faces on this phone (no WebGL, a failed or stalled renderer, or turned off in Settings).
- * Until the live face draws, the face shows its saved picture from an earlier visit, or its baked
- * picture. On failure or when off, it shows the saved picture if there is one, otherwise the baked one.
- */
-type FaceShow = 'live' | 'waiting' | 'off'
-
-function useFaceShow(hold: boolean | undefined): FaceShow {
-  const status = useSyncExternalStore(subscribeSharedFaceRenderer, sharedFaceRendererStatus, () => 'unavailable' as const)
-  const guardWaiting = useSyncExternalStore(subscribeSharedFaceRenderer, faceGuardWaiting, () => false)
-  // Turned off in Settings: faces already live stop too, not only ones made from now on.
-  const off = useSyncExternalStore(subscribeSharedFaceRenderer, faceMode, () => 'live' as const) === 'still'
-  if (off) return 'off'
-  if (status === 'pending' || status === 'ready') return hold ? 'waiting' : 'live'
-  if (guardWaiting) return 'waiting'
-  return 'off'
-}
-
 export function BotFace(props: BotFaceProps) {
-  return LIVE_FACES ? <LiveBotFace {...props} /> : <BakedBotFace {...props} />
+  return LIVE_FACES ? <Suspense fallback={<BakedBotFace {...props} />}><LiveBotFace {...props} /></Suspense> : <BakedBotFace {...props} />
 }
 
 /**
  * The face as its baked pictures, stacked. Nothing moves but the paused "z". A picture that fails to
  * load (a build without them) shows the flat `BotFaceStill` instead of a broken image.
  */
-function BakedBotFace(props: BotFaceProps) {
+export function BakedBotFace(props: BotFaceProps) {
   const { look, state, size, view } = normalizeFaceProps(props)
   const [failed, setFailed] = useState(false)
   const motionOff = useMotionScale() === 0
@@ -116,7 +93,7 @@ function BakedBotFace(props: BotFaceProps) {
 }
 
 /** The face's baked layers, bottom first, filling the face. */
-function BakedLayers({ look, state, view, size, onError }: { look: KnownBotLook; state: BotFaceState; view: BakedFaceView; size: number; onError(): void }) {
+export function BakedLayers({ look, state, view, size, onError }: { look: KnownBotLook; state: BotFaceState; view: BakedFaceView; size: number; onError(): void }) {
   return (
     <span className="bot-face-layers" aria-hidden>
       {bakedFaceLayers(look, state, view, size).map((face) => (
@@ -126,95 +103,12 @@ function BakedLayers({ look, state, view, size, onError }: { look: KnownBotLook;
   )
 }
 
-function PausedZ({ size }: { size: number }) {
+export function PausedZ({ size }: { size: number }) {
   return (
     <span className="bot-face-z" style={{ fontSize: Math.max(8, Math.round(size * 0.18)) }} aria-hidden>
       z
     </span>
   )
-}
-
-function LiveBotFace(props: BotFaceProps) {
-  const { look, state, size, view } = normalizeFaceProps(props)
-  const show = useFaceShow(props.hold)
-  const [broken, setBroken] = useState(false)
-  const [drawn, setDrawn] = useState(false)
-  const motionOff = useMotionScale() === 0
-  const still = props.still === true || motionOff
-  const ratio = facePixelRatio(typeof window === 'undefined' ? 1 : window.devicePixelRatio)
-  // The renderer saves each face's still pose under this key (its look, pose, view, size and canvas side).
-  const shot = faceShot(stillFrameKey({ look, state, view, size }, Math.max(1, Math.round(size * ratio))))
-  const live = show === 'live' && !broken
-  const off = show === 'off' || broken
-  // A face that goes back to waiting (a lost context) shows its picture until it draws again.
-  if (!live && drawn) setDrawn(false)
-  if (off && !shot) return <BakedBotFace {...props} />
-  return (
-    <span
-      className={`bot-face${props.className ? ` ${props.className}` : ''}`}
-      style={{ width: size, height: size, ['--bot-face-colour' as string]: BOT_COLOUR_HEX[look.colour] } as CSSProperties}
-      data-state={state}
-      data-view={view}
-      data-colour={look.colour}
-      data-accessory={look.accessory}
-      data-kind={botKindOf(look)}
-      data-eyes={botEyesOf(look)}
-      data-still={still ? 'true' : undefined}
-      data-drawn={live && drawn ? 'true' : undefined}
-      {...a11y(props.label)}
-    >
-      {!(live && drawn) && (shot
-        ? <img className="bot-face-shot" src={shot} alt="" aria-hidden draggable={false} />
-        : <BakedLayers look={look} state={state} view={view} size={size} onError={() => {}} />)}
-      {live && (
-        // A live face that throws (a lost context, a driver quirk) falls back to the picture or still face, never a blank app.
-        <BotBoundary fallback={<OnBroken onBroken={() => setBroken(true)} />}>
-          <BotFaceCanvas spec={{ look, state, size, view, still }} onDrawn={() => setDrawn(true)} onBroken={() => setBroken(true)} />
-        </BotBoundary>
-      )}
-      {state === 'paused' && <PausedZ size={size} />}
-    </span>
-  )
-}
-
-function OnBroken({ onBroken }: { onBroken(): void }) {
-  useLayoutEffect(onBroken, [onBroken])
-  return null
-}
-
-/** The canvas the shared WebGL renderer draws this face into. */
-function BotFaceCanvas({ spec, onDrawn, onBroken }: { spec: FaceSpec; onDrawn(): void; onBroken(): void }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const handleRef = useRef<FaceHandle | null>(null)
-  const specRef = useRef(spec)
-  specRef.current = spec
-  const onDrawnRef = useRef(onDrawn)
-  onDrawnRef.current = onDrawn
-
-  useLayoutEffect(() => {
-    const canvas = canvasRef.current
-    const handle = canvas
-      ? sharedFaceRenderer()?.register(canvas, specRef.current, { onDrawn: () => onDrawnRef.current() }) ?? null
-      : null
-    if (!handle) {
-      onBroken()
-      return
-    }
-    handleRef.current = handle
-    return () => {
-      handle.dispose()
-      handleRef.current = null
-    }
-    // Registered once per mount; changes go through update() below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  const { look, state, size, view, still } = spec
-  useLayoutEffect(() => {
-    handleRef.current?.update(specRef.current)
-  }, [look.colour, look.accessory, look.kind, look.eyes, state, size, view, still])
-
-  return <canvas ref={canvasRef} className="bot-face-canvas" aria-hidden />
 }
 
 /**
