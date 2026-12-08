@@ -63,6 +63,29 @@ export function listThread(value: unknown): ListThread | undefined {
     ...lineageOf(value),
     ...rowExtras(value),
     ...expiryOf(value),
+    ...botsOf(value),
+  }
+}
+
+/** Whether a thread is hidden or the Automation manager's, and the bots it was started by or is answered as. */
+function botsOf(value: Record<string, unknown>): Pick<ListThread, 'hidden' | 'startedByBot' | 'answeredAs' | 'automationManager'> {
+  const started = isObject(value.startedByBot) ? value.startedByBot : undefined
+  const answered = isObject(value.answeredAs) ? value.answeredAs : undefined
+  return {
+    ...(value.hidden === true ? { hidden: true } : {}),
+    ...(value.automationManager === true ? { automationManager: true } : {}),
+    ...(started
+      ? {
+          startedByBot: {
+            botId: typeof started.botId === 'string' ? started.botId : '',
+            name: text(started.name) ?? 'a bot',
+            ...(text(started.node) ? { node: started.node as string } : {}),
+          },
+        }
+      : {}),
+    ...(answered && text(answered.botId) && text(answered.name)
+      ? { answeredAs: { botId: answered.botId as string, name: answered.name as string } }
+      : {}),
   }
 }
 

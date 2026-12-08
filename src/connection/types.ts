@@ -134,6 +134,14 @@ export interface ListThread {
   expiresAt?: string
   /** At that time a running turn is stopped too; kept when the time changes. */
   expiryStopsRun?: boolean
+  /** Kept out of the sidebar by the agent or bot that started it (`Thread.hidden`). */
+  hidden?: boolean
+  /** The personal bot that started it; `botId` is `''` when the computer redacted an unshared bot. */
+  startedByBot?: { botId: string; name: string; node?: string }
+  /** The bot the thread is answered as (`Thread.answeredAs`). */
+  answeredAs?: { botId: string; name: string }
+  /** The Automation manager's thread: never listed. */
+  automationManager?: boolean
 }
 
 /** A conversation with agents (the desktop's Chats tab). Its messages live in a backing thread. */
