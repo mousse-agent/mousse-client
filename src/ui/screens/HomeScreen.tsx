@@ -24,7 +24,8 @@ import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../comp
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
-import { mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
+import { DOCK_TABS, dockTabOf, mergedKey, mergeLists, savedListView, saveListView, savedTab, saveTab, splitKey, type DockTab, type SidebarTab } from '../sidebar/model'
+import { TAB_MS, TAB_SHIFT_PX, useEnterOnChange } from '../lib/transitions'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { threadComputers } from '../lib/newThread'
@@ -97,6 +98,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const connection = useConnection()
   const join = useAutoJoin()
   const [tab, setTab] = useState<SidebarTab>(savedTab)
+  // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
+  const listView = useRef<HTMLDivElement>(null)
+  useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
   const [notice, setNotice] = useState<string>()
   const [newBotOpen, setNewBotOpen] = useState(false)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
@@ -425,7 +429,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // The dock shows with the lists; until then there is nothing for its tabs to show.
   const home = (
     <div className="m-home" data-dock={lists ? '' : undefined}>
-      <div className="m-scroll m-home__scroll"><div className="m-content">{list}</div></div>
+      <div className="m-scroll m-home__scroll"><div ref={listView} className="m-content">{list}</div></div>
       {lists && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )
