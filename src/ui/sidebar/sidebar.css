@@ -473,14 +473,23 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 }
 .m-sb-check.is-on { background: var(--accent); border-color: var(--accent); }
 
-/* The selection bar takes the bottom bar's place, on its surface and at its height. */
+/* The selection bar takes the dock's place: one floating pill in the same raised material. */
 .m-select-bar__panel {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: var(--m-dock-height, 64px);
+  gap: 2px;
+  height: var(--m-dock-size, 56px);
   max-width: 100%;
-  padding: 0 8px;
+  padding: 3px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 999px;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, var(--ui-glint), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  background-clip: padding-box;
+  box-shadow: var(--ui-raised-shadow);
 }
 .m-select-bar__done,
 .m-select-bar__action {
@@ -505,5 +514,6 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-select-bar__done:active { background-color: var(--ui-pressed); }
 .m-select-bar__action:disabled { opacity: 0.38; }
 .m-select-bar__count { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 4px 0 0; color: var(--text-secondary); font-size: 13px; white-space: nowrap; }
-@media (max-width: 360px) { .m-select-bar__action > span { display: none; } }
+/* Icons only where the pill would not fit their names (the bar is 32 narrower than the screen). */
+@media (max-width: 400px) { .m-select-bar__action > span { display: none; } }
 .m-sb-swipe__reveal[data-ready] { background: var(--accent); color: var(--accent-ink, #fff); }

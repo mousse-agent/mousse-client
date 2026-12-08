@@ -1,6 +1,6 @@
-// The home screen's bottom bar, as the native phone app draws it (MousseBars.kt): three equal tabs, Threads, Bots and
-// Usage, each an icon with no visible label, the open one on a tinted pill. Above it at the right, a square button
-// makes what the open tab lists (a thread, a project or a bot); Usage has none.
+// The home screen's dock, floating over the bottom of the list: a raised pill of three icon-only tabs, Threads, Bots
+// and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and beside it a round button
+// that makes what the open tab lists (a thread, a project or a bot). Usage has none.
 import { useRef, type KeyboardEvent } from 'react'
 import { Bot, CircleGauge, FolderKanban, MessageSquare, type IconComponent } from '../components/icons'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
@@ -14,7 +14,7 @@ export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent }
   usage: { label: 'Usage', icon: CircleGauge },
 }
 
-/** The bottom bar's tabs. Arrow keys, Home and End move between them, as in any tab list. */
+/** The dock's tabs. Arrow keys, Home and End move between them, as in any tab list. */
 export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(tab: DockTab): void }) {
   const current = dockTabOf(value)
   const refs = useRef<Record<string, HTMLButtonElement | null>>({})
@@ -50,9 +50,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
             onClick={() => onChange(tab)}
           >
-            <span className="m-sidebar-tab__pill">
-              <Icon size={24} strokeWidth={1.75} />
-            </span>
+            <Icon size={24} strokeWidth={1.75} />
           </button>
         )
       })}
@@ -60,7 +58,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
   )
 }
 
-/** What the square button makes on the open tab. */
+/** What the round button makes on the open tab. */
 export interface DockAction {
   label: string
   icon: IconComponent
@@ -71,16 +69,14 @@ export interface DockAction {
 export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: DockTab): void; action?: DockAction }) {
   const Icon = action?.icon
   return (
-    <>
+    <nav className="m-dock" aria-label="Home">
+      <SidebarTabs value={tab} onChange={onTab} />
       {action && Icon && (
         <button type="button" className="m-dock__create" aria-label={action.label} disabled={action.disabled} onClick={action.onClick}>
           {/* Keyed by tab so the new icon eases in when the tab changes. */}
-          <Icon key={tab} size={24} strokeWidth={1.75} className="m-dock__create-icon" />
+          <Icon key={tab} size={24} strokeWidth={1.9} className="m-dock__create-icon" />
         </button>
       )}
-      <nav className="m-dock" aria-label="Home">
-        <SidebarTabs value={tab} onChange={onTab} />
-      </nav>
-    </>
+    </nav>
   )
 }
