@@ -50,7 +50,7 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
             onClick={() => onChange(tab)}
           >
-            <Icon size={26} strokeWidth={1.75} />
+            <Icon size={24} strokeWidth={1.75} />
           </button>
         )
       })}
