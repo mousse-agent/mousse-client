@@ -13,7 +13,9 @@ import type {
   BotLook,
   BotOutgoingFile,
   BotMemoryItem,
+  BotModelPick,
   BotModelsRead,
+  BotModelSlotKey,
   BotTalkUsage,
   BotPermissionItem,
   BotReminderItem,
@@ -386,10 +388,21 @@ export class FakeBots implements ComputerBots {
   }
 
   /** Pip's computer lets this phone use bots, not set them up: `bots.model.get` is refused as the desktop does. */
+  /** Each bot's rows as Runs on changed them here. */
+  private readonly slots = new Map<string, Record<string, unknown>>()
+
   async models(botId: string): Promise<BotModelsRead> {
     this.find(botId)
     if (botId === 'bot-inbox') return { needsFull: true }
-    return parseModels(DEMO_MODEL_ANSWER)!
+    return parseModels({ ...DEMO_MODEL_ANSWER, slots: { ...DEMO_MODEL_ANSWER.slots, ...this.slots.get(botId) } })!
+  }
+
+  async setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
+    const entry = this.find(botId)
+    if (botId === 'bot-inbox') throw new Error('Give this phone Full access to bots on the computer to change this.')
+    this.slots.set(botId, { ...this.slots.get(botId), ...slots })
+    this.changed()
+    return { ...entry.bot }
   }
 
   /** The `talk.usage` each bot's chat stream snapshot carries (desktop `BotTalkUsage`), parsed as the session reads it. */
@@ -411,7 +424,7 @@ const DEMO_MODEL_ANSWER = {
   images: { today: 3, perDay: 20, perTurn: 4 },
   custom: [],
   models: [],
-  providers: [{ id: 'claude', instanceId: 'claude-cli', label: 'Claude', models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' }] }],
+  providers: [{ id: 'claude', instanceId: 'claude-cli', label: 'Claude', models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high' }, { id: 'claude-haiku-5-5', label: 'Haiku 5.5' }] }],
   computers: [],
 }
 
