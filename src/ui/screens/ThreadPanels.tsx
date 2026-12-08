@@ -111,7 +111,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
     content = (
       <div className="m-screen m-panels">
         <TopBar leading={toThread} title="Panels" subtitle={threadTitle} />
-        <div className="m-scroll"><PanelChooser offers={offers} onPick={onShow} /></div>
+        <div className="m-scroll" data-overscroll=""><PanelChooser offers={offers} onPick={onShow} /></div>
       </div>
     )
   } else if (view === 'terminal') {

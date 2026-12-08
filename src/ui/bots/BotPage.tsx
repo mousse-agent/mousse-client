@@ -130,7 +130,7 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
         title={current.label}
         subtitle={bot.name}
       />
-      <div className="m-scroll bot-page__scroll">
+      <div className="m-scroll bot-page__scroll" data-overscroll="">
         <div className="bot-about bot-page__panel" id="bot-page-panel" role="tabpanel" aria-labelledby={`bot-page-tab-${tab}`}>
           {body}
         </div>

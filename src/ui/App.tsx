@@ -7,6 +7,7 @@ import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
 import { useIsWide } from './hooks/useMediaQuery'
 import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
+import { useOverscrollStretch } from './lib/overscroll'
 import { SignInScreen } from './screens/SignInScreen'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
@@ -110,6 +111,8 @@ export interface AppProps {
 }
 
 export function App({ connection, initialRoutes, joinOptions }: AppProps) {
+  // Android's stretch at the ends of the lists (iOS bounces them itself).
+  useOverscrollStretch()
   return (
     <AppearanceProvider>
       <ConnectionProvider connection={connection} joinOptions={joinOptions}>

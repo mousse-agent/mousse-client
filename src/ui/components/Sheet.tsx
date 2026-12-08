@@ -116,7 +116,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
           <h2 id={titleId}>{title}</h2>
           {dismissible && <IconButton label="Close" onClick={onClose}><X /></IconButton>}
         </div>
-        <div className="m-sheet__body">{children}</div>
+        <div className="m-sheet__body" data-overscroll="">{children}</div>
         {footer && <div className="m-sheet__footer">{footer}</div>}
       </div>
     </div>,
