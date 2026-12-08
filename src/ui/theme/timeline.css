@@ -620,8 +620,9 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 .m-tl-handoff { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--an-foreground-muted); font-size: 12px; }
 .m-tl-warning { padding: 8px 12px; border-left: 3px solid var(--an-warning-text); border-radius: 4px; background: color-mix(in srgb, var(--an-warning-text) 8%, transparent); font-size: 14.5px; }
 .m-tl-progress { color: var(--text-secondary); font-size: 14.5px; }
-.m-tl-system { align-self: center; max-width: 100%; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-secondary); font-size: 12.5px; line-height: 1.4; text-align: center; }
-.m-tl-system--error { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+/* Mousse's own quiet line (the desktop's ThreadNotice): left-aligned muted text across the turn, never a pill. */
+.m-tl-system { align-self: stretch; min-width: 0; padding: 4px 0; color: var(--text-secondary); font-size: 13px; line-height: 18px; text-align: left; overflow-wrap: anywhere; }
+.m-tl-system--error { padding: 8px 12px; border-radius: 8px; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 
 /* ---------- Turn decorations ---------- */
 /* global.css .turn-work: "Working · 1m 4s" while the turn runs, then "Worked for …" above the reply; no hairline. A step
