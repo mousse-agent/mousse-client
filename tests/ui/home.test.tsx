@@ -123,7 +123,7 @@ describe('new thread', () => {
     const card = screen.getByRole('group', { name: 'New thread settings' })
     await within(card).findByRole('button', { name: 'Model, Opus 4.8' })
     expect(within(card).getAllByRole('button').map((row) => row.getAttribute('aria-label'))).toEqual([
-      'Project, mousse', 'Computer, Studio Mac', 'Worktree, main', 'Model, Opus 4.8', 'Effort, High', 'Access, Auto-accept edits',
+      'Project, mousse', 'Computer, Studio Mac', 'Worktree, main', 'Model, Opus 4.8', 'Access, Auto-accept edits',
     ])
     const form = screen.getByLabelText('Message').closest('form')!
     expect(form).toHaveClass('m-composer--inline')

@@ -37,7 +37,7 @@ function StateIcon({ state }: { state: ThreadLiveState }) {
   return <AlertTriangle size={14} strokeWidth={1.75} />
 }
 
-type Open = 'thread' | 'model' | 'effort' | 'access' | 'context'
+type Open = 'thread' | 'model' | 'access' | 'context'
 
 /** The phone app's effort icon: signal bars that fill with the level. */
 export function EffortIcon({ level, size = 24 }: { level?: string; size?: number }) {
@@ -66,8 +66,8 @@ export const ACCESS_DETAIL: Record<PermissionMode, string> = {
  * A thread's title bar, as the phone app's (ThreadScreen.kt's DetailBar): Back, the title with where the thread is under
  * it (after a spinner while a reply runs, or the Needs you or Failed mark), then the thread settings button and the screen's own actions. The button is the
  * model's provider mark, with a shield at its corner for Full access, the one mode that acts without asking. It opens
- * the Thread sheet (ThreadSettings.kt): Model, Effort and Access rows, each showing its value. Model opens the model
- * sheet; Effort and Access open their own choices. On a wide screen the context ring sits beside the button.
+ * the Thread sheet (ThreadSettings.kt): Model and Access rows, each showing its value. Model opens the model
+ * sheet, whose Reasoning row sets the effort; Access opens its own choices. On a wide screen the context ring sits beside the button.
  */
 export function ThreadTitleBar({ header, settings, state, wide }: { header: ThreadHeader; settings: ThreadSettings; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
@@ -144,9 +144,6 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
             <div className="m-thread-settings">
               <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
-              {efforts.levels.length > 0 && (
-                <SettingRow label="Effort" value={effortName} icon={<EffortIcon level={efforts.current} />} onClick={() => setOpen('effort')} />
-              )}
               <SettingRow label="Access" value={accessName} icon={<AccessIcon mode={access} />} warning={full} onClick={() => setOpen('access')} />
               {settings.error && <p className="m-settings__note m-settings__note--error" role="alert">{settings.error}</p>}
             </div>
@@ -163,22 +160,6 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
             permission={settings.permission}
             disabled={disabled}
           />
-          <Sheet open={open === 'effort'} title="Effort" onClose={close}>
-            <fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><div className="m-options" role="menu" aria-label="Effort">
-              {efforts.levels.map((level) => (
-                <SheetOption
-                  key={level}
-                  selected={efforts.current === level}
-                  leading={<EffortIcon level={level} />}
-                  title={reasoningLevelLabel(level)}
-                  onClick={() => {
-                    close()
-                    if (providerId && modelId && level !== efforts.current) settings.selectModel(providerId, modelWithEffort(providers, providerId, modelId, level))
-                  }}
-                />
-              ))}
-            </div></fieldset>
-          </Sheet>
           <Sheet open={open === 'access'} title="Access" onClose={close}>
             {settings.accessChoices.length ? (
               <fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><div className="m-options" role="menu" aria-label="Access">
