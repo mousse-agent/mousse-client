@@ -108,22 +108,31 @@ describe('message selection', () => {
     expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
   })
 
-  it('replies to a whole message with a swipe to the right, and from the bar', () => {
+  it('replies to a whole message with a swipe to the left, and from the bar', () => {
     const quotes: ComposerQuoteDetail[] = []
     const listen = (event: Event) => quotes.push((event as CustomEvent<ComposerQuoteDetail>).detail)
     window.addEventListener(COMPOSER_QUOTE_EVENT, listen)
     try {
       renderThread()
       const composer = screen.getByRole('textbox', { name: 'Message' })
-      fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 40, clientY: 50 }] })
-      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 80, clientY: 52 }] })
+      // A swipe to the right does nothing in a thread.
+      fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 200, clientY: 50 }] })
+      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 260, clientY: 52 }] })
+      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 330, clientY: 52 }] })
+      expect(row('a1')).not.toHaveClass('is-swiping')
+      fireEvent.touchEnd(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
+      expect(quotes).toHaveLength(0)
+      // To the left, the message follows the finger and its reply mark shows at its right.
+      fireEvent.touchStart(row('a1'), { touches: [{ identifier: 0, clientX: 300, clientY: 50 }] })
+      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 260, clientY: 52 }] })
       expect(row('a1')).toHaveClass('is-swiping')
-      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 130, clientY: 52 }] })
+      expect(row('a1').style.getPropertyValue('--swipe')).toMatch(/^-\d+px$/)
+      fireEvent.touchMove(row('a1'), { touches: [{ identifier: 0, clientX: 210, clientY: 52 }] })
       fireEvent.touchEnd(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(quotes).toEqual([{ target: composer, quote: { text: 'Done.\nThe relay retries now.', sourceId: 'a1' } }])
       // A short pull springs back without replying.
-      fireEvent.touchStart(row('u1'), { touches: [{ identifier: 0, clientX: 40, clientY: 50 }] })
-      fireEvent.touchMove(row('u1'), { touches: [{ identifier: 0, clientX: 70, clientY: 50 }] })
+      fireEvent.touchStart(row('u1'), { touches: [{ identifier: 0, clientX: 300, clientY: 50 }] })
+      fireEvent.touchMove(row('u1'), { touches: [{ identifier: 0, clientX: 270, clientY: 50 }] })
       fireEvent.touchEnd(row('u1'), { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(quotes).toHaveLength(1)
       fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
@@ -162,7 +171,7 @@ describe('message selection', () => {
 describe('message selection: review fixes', () => {
   const swipe = (element: Element, from: number, to: number) => {
     fireEvent.touchStart(element, { touches: [{ identifier: 0, clientX: from, clientY: 50 }] })
-    fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: from + 30, clientY: 51 }] })
+    fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: from + Math.sign(to - from) * 30, clientY: 51 }] })
     fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: to, clientY: 51 }] })
   }
   const listenQuotes = () => {
@@ -176,7 +185,7 @@ describe('message selection: review fixes', () => {
     const { quotes, stop } = listenQuotes()
     try {
       renderThread()
-      swipe(row('a1'), 40, 140)
+      swipe(row('a1'), 300, 200)
       expect(row('a1')).toHaveClass('is-swiping')
       fireEvent.touchCancel(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(row('a1')).not.toHaveClass('is-swiping')
@@ -186,11 +195,11 @@ describe('message selection: review fixes', () => {
     }
   })
 
-  it('leaves a drag from the left edge to the system back gesture', () => {
+  it('leaves a drag from the right edge to the system back gesture', () => {
     const { quotes, stop } = listenQuotes()
     try {
       renderThread()
-      swipe(row('a1'), 10, 140)
+      swipe(row('a1'), window.innerWidth - 10, window.innerWidth - 140)
       expect(row('a1')).not.toHaveClass('is-swiping')
       fireEvent.touchEnd(row('a1'), { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(quotes).toHaveLength(0)
@@ -317,9 +326,9 @@ describe('message selection: touches beyond the row', () => {
     try {
       renderThread()
       const copy = within(row('a1')).getByRole('button', { name: 'Copy' })
-      fireEvent.touchStart(copy, { touches: [{ identifier: 0, clientX: 40, clientY: 50 }] })
-      fireEvent.touchMove(copy, { touches: [{ identifier: 0, clientX: 80, clientY: 51 }] })
-      fireEvent.touchMove(copy, { touches: [{ identifier: 0, clientX: 140, clientY: 51 }] })
+      fireEvent.touchStart(copy, { touches: [{ identifier: 0, clientX: 300, clientY: 50 }] })
+      fireEvent.touchMove(copy, { touches: [{ identifier: 0, clientX: 260, clientY: 51 }] })
+      fireEvent.touchMove(copy, { touches: [{ identifier: 0, clientX: 200, clientY: 51 }] })
       expect(row('a1')).not.toHaveClass('is-swiping')
       fireEvent.touchEnd(copy, { touches: [], changedTouches: [{ identifier: 0 }] })
       expect(quotes).toHaveLength(0)
