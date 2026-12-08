@@ -160,9 +160,11 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
       {imageRow && <div className="bot-about-surface">{imageRow}</div>}
       {error && <p className="m-settings__note m-settings__note--error" role="alert">{error}</p>}
 
-      <Sheet open={picking?.step === 'model'} title={picking ? `${picking.row.label} model` : 'Model'} onClose={() => setPicking(undefined)}>
+      {/* One sheet for both steps, as the desktop's picker stays put: the levels fade in where the models were
+          (ModelFamilyMenu's `model-picker-list.is-switched`). */}
+      <Sheet open={!!picking} title={picking?.step === 'effort' ? 'Effort' : picking ? `${picking.row.label} model` : 'Model'} onClose={() => setPicking(undefined)}>
         {picking?.step === 'model' && (
-          <div className="m-options bot-runs-on__models" role="menu" aria-label={`${picking.row.label} model`}>
+          <div key="model" className="m-options bot-runs-on__models bot-runs-on__step" role="menu" aria-label={`${picking.row.label} model`}>
             {entries.map((entry) => (
               <div key={entry.instanceId} role="group" aria-label={entry.label}>
                 {entries.length > 1 && <h4 className="bot-sheet-heading">{entry.label}</h4>}
@@ -180,10 +182,8 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
             ))}
           </div>
         )}
-      </Sheet>
-      <Sheet open={picking?.step === 'effort'} title="Effort" onClose={() => setPicking(undefined)}>
         {picking?.step === 'effort' && (
-          <div className="m-options" role="menu" aria-label="Effort">
+          <div key="effort" className="m-options bot-runs-on__step is-switched" role="menu" aria-label="Effort">
             {picking.model.efforts.map((level) => {
               const chosen = current?.model === picking.model.id && current.instanceId === picking.entry.instanceId
                 ? current.effort ?? picking.model.defaultEffort
