@@ -55,7 +55,8 @@ import { Composer, type ComposerFiles, type SendExtras } from '../components/Com
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
-import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
+import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
+import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
@@ -1267,6 +1268,7 @@ export function BotChat({
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
 
   return (
+    <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
     <MarkdownImageRenderer.Provider value={renderBotImage}>
       <ShowQuotedContext.Provider value={show}>
       <TimelineActionsContext.Provider value={appletActions}>
@@ -1461,6 +1463,8 @@ export function BotChat({
                 <button type="button" aria-label="Don't reply to this message" onClick={() => setReplying(undefined)}><X size={14} aria-hidden /></button>
               </div>
             )}
+            <ReadAloudBar />
+            <SelectionActions source={scroller} />
             {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
               key={bot.id}
               active={working}
@@ -1483,5 +1487,6 @@ export function BotChat({
       </TimelineActionsContext.Provider>
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
+    </SpeechProvider>
   )
 }

@@ -12,6 +12,7 @@
 // the list that can still scroll that way.
 import { useEffect } from 'react'
 import { Capacitor } from '@capacitor/core'
+import { picksText } from './textPicking'
 
 /** The most a list stretches, as a share of its height (the system's stretch tops out about here). */
 export const MAX_STRETCH = 0.07
@@ -75,10 +76,6 @@ function innerScrollTakes(target: EventTarget | null, scroller: HTMLElement, edg
   return false
 }
 
-function picksText(): boolean {
-  const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
-  return Boolean(selection && !selection.isCollapsed && selection.toString().trim())
-}
 
 /** The parts of a box that stretch: its children in the flow, each scaled from the box's edge in its own terms. */
 interface Part { element: HTMLElement; origin: string }

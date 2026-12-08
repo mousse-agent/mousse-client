@@ -15,7 +15,6 @@ import { SettingsScreen } from './screens/SettingsScreen'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { SelectionReplyButton } from './components/SelectionReplyButton'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import './theme/fonts.css'
 import './theme/tokens.css'
@@ -116,7 +115,7 @@ export function App({ connection, initialRoutes, joinOptions }: AppProps) {
   return (
     <AppearanceProvider>
       <ConnectionProvider connection={connection} joinOptions={joinOptions}>
-        <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /><SelectionReplyButton /></ErrorBoundary></div>
+        <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
       </ConnectionProvider>
     </AppearanceProvider>
   )
