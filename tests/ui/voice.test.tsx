@@ -197,7 +197,10 @@ class FakeRecognition {
   onresult: ((event: unknown) => void) | null = null
   onerror: ((event: { error: string }) => void) | null = null
   onend: (() => void) | null = null
+  onaudiostart: (() => void) | null = null
   constructor() { FakeRecognition.instances.push(this) }
+  /** The microphone opened, after any permission prompt. */
+  audioStart() { this.onaudiostart?.() }
   start() {
     const error = FakeRecognition.failWith
     if (error) queueMicrotask(() => { this.onerror?.({ error }); this.onend?.() })
@@ -234,6 +237,31 @@ describe('dictation with the phone recognizer', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('hello from the phone'))
     expect(getUserMedia).not.toHaveBeenCalled()
     expect(session.speech.selections.dictation).toBeNull()
+  })
+
+  it('starts the timer only once the microphone opens, not while the permission prompt is up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      // The prompt is up for a few seconds: no recording state and no time counted.
+      act(() => { vi.advanceTimersByTime(4000) })
+      expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
+      act(() => recognition.audioStart())
+      expect(await screen.findByRole('status', { name: 'Recording 0:00' })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows no timer when the microphone is denied at the prompt', async () => {
+    await open()
+    FakeRecognition.failWith = 'not-allowed'
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Speech recognition was denied/)
+    expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
   })
 
   it('throws the words away when the app is hidden mid-dictation', async () => {

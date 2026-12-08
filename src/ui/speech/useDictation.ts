@@ -267,20 +267,30 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     }
     if (!current()) return session.cancel()
     listening.current = session
-    const startedAt = Date.now()
-    setRecordingDuration(0)
-    setRecordingPending(false)
-    setIsRecording(true)
-    timer.current = setInterval(() => {
-      const seconds = Math.floor((Date.now() - startedAt) / 1000)
-      setRecordingDuration(seconds)
-      if (seconds >= MAX_RECORDING_SECONDS) session.stop()
-    }, 200)
+    let ended = false
+    // The timer and the recording state wait for the microphone to open: Android's permission prompt can be up
+    // first, and a denied or failed start shows no timer at all.
+    const startTimer = () => {
+      if (ended || !current()) return
+      const startedAt = Date.now()
+      setRecordingDuration(0)
+      setRecordingPending(false)
+      setIsRecording(true)
+      timer.current = setInterval(() => {
+        const seconds = Math.floor((Date.now() - startedAt) / 1000)
+        setRecordingDuration(seconds)
+        if (seconds >= MAX_RECORDING_SECONDS) session.stop()
+      }, 200)
+    }
+    if (session.listening) void session.listening.then(startTimer)
+    else startTimer()
     const finish = () => {
+      ended = true
       if (timer.current) clearInterval(timer.current)
       timer.current = null
       if (listening.current === session) listening.current = null
       if (mounted.current) {
+        setRecordingPending(false)
         setIsRecording(false)
         setPartial('')
       }

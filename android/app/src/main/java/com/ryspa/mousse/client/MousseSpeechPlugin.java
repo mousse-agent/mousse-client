@@ -220,7 +220,11 @@ public class MousseSpeechPlugin extends Plugin {
             this.owner = owner;
         }
 
-        @Override public void onReadyForSpeech(Bundle params) {}
+        // The microphone is open (after any permission prompt): the app starts its timer now.
+        @Override
+        public void onReadyForSpeech(Bundle params) {
+            if (recognizer == owner) notifyListeners("listening", new JSObject());
+        }
         @Override public void onBeginningOfSpeech() {}
         @Override public void onRmsChanged(float rmsdB) {}
         @Override public void onBufferReceived(byte[] buffer) {}
