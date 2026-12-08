@@ -1811,3 +1811,75 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 .m-model-heading { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 12px 16px 2px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
 .m-model-heading:first-child { margin-top: 0; }
 .m-model-heading__mark { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--surface-soft, rgba(255, 255, 255, 0.06)); }
+
+/* ---------- A thread's background work above its composer (BackgroundRail.tsx; the desktop's BackgroundWorkIsland) ---------- */
+/* The ring tones, as the desktop's island: a subagent, one that needs you, a command, a monitor or hold, a wake-up, a job. */
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='agent'] { --bg-tone: var(--accent); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='attention'] { --bg-tone: var(--warning); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='command'] { --bg-tone: var(--success); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='monitor'] { --bg-tone: var(--hue-1); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='wake'] { --bg-tone: var(--hue-4); }
+:is(.m-bg-ring, .m-bg-pill__face, .m-bg-row)[data-tone='schedule'] { --bg-tone: var(--text-secondary); }
+/* Out to the screen's edges (the composer pads 8), the pills 16 in; the 48-tall taps overlap the gaps around the row. */
+.m-bg-rail { margin: -8px -8px -8px; }
+.m-bg-rail[data-enter] { animation: m-bg-rail-in 200ms cubic-bezier(.2, .8, .2, 1); }
+.m-bg-rail[data-state='leaving'] { animation: m-bg-rail-out 160ms cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
+@keyframes m-bg-rail-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes m-bg-rail-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px); } }
+.m-bg-rail__list {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-padding-inline: 16px;
+}
+.m-bg-rail__list::-webkit-scrollbar { display: none; }
+.m-bg-rail__list > li { flex: none; }
+/* A 48-tall tap around a 32-tall filled pill. */
+.m-bg-pill { display: flex; align-items: center; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+.m-bg-pill__face {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  max-width: 220px;
+  padding: 0 12px 0 9px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-tone) 14%, var(--surface-strong, var(--app-window-bg)));
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.m-bg-pill:active .m-bg-pill__face { background: color-mix(in srgb, var(--bg-tone) 22%, var(--surface-strong, var(--app-window-bg))); }
+.m-bg-pill:focus-visible { outline: none; }
+.m-bg-pill:focus-visible .m-bg-pill__face { box-shadow: 0 0 0 2px var(--accent); }
+.m-bg-pill__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-pill__meta { flex: none; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The ring: a faint track and the tone's arc, turning while the job works. */
+.m-bg-ring { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--bg-tone); }
+.m-bg-ring svg { display: block; transform: rotate(-90deg); }
+.m-bg-ring circle { fill: none; stroke-width: 2.4; }
+.m-bg-ring__track { stroke: color-mix(in srgb, var(--bg-tone) 28%, transparent); }
+.m-bg-ring__arc { stroke: var(--bg-tone); stroke-linecap: round; }
+.m-bg-ring[data-turning] svg { animation: m-bg-turn 1s linear infinite; }
+@keyframes m-bg-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+.m-bg-ring__icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+/* The sheet's list: a ring with the kind's icon, the title and what it runs, its time, and Open and Stop or Cancel. */
+.m-bg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.m-bg-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 4px 0; }
+.m-bg-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.m-bg-row__title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__detail { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__command { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__progress { display: block; height: 4px; margin-top: 4px; border-radius: 2px; background: color-mix(in srgb, var(--bg-tone) 20%, transparent); overflow: hidden; }
+.m-bg-row__progress > span { display: block; height: 100%; border-radius: inherit; background: var(--bg-tone); }
+.m-bg-row__meta { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.m-bg-row__actions { flex: none; display: flex; }
+.m-bg-row__stop { color: var(--danger); }
+.m-bg-note { margin: 0; font-size: 13px; color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] svg { animation: none; }
+}

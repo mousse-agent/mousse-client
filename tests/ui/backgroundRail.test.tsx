@@ -1,0 +1,157 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeBackground } from '../../src/ui/dev/fakeBackground'
+import { NetError } from '../../src/net/errors'
+import { dueIn, elapsed } from '../../src/ui/components/BackgroundRail'
+import { installMatchMedia, renderApp } from './helpers'
+
+beforeEach(() => installMatchMedia())
+afterEach(() => vi.restoreAllMocks())
+
+const THREAD = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign' }]
+const OTHER = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-voices' }]
+
+const rail = () => screen.findByRole('region', { name: 'Background work' })
+const pills = (region: HTMLElement) => within(region).getAllByRole('button')
+const backgroundOf = (connection: unknown) => (connection as FakeMousseConnection).sessions.get('node-studio')!.background
+const hour = 3_600_000
+
+describe('the background work rail', () => {
+  it('shows one pill per job, each with a ring that turns only while it works and a short time', async () => {
+    renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const buttons = pills(region)
+    expect(buttons.map((pill) => pill.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Review the tablet layout', 'npm test', 'Deploy log', 'Check CI'])
+    // No word for a state on screen: it is in each pill's label.
+    expect(buttons[0]).toHaveAccessibleName(/^Subagent: Review the tablet layout, running, 2m 1\ds$/)
+    expect(buttons[1]).toHaveAccessibleName(/^Command: npm test, running, 1m 1\ds$/)
+    expect(buttons[2]).toHaveAccessibleName(/^Monitor: Deploy log, running, 10m 0\ds$/)
+    expect(buttons[3]).toHaveAccessibleName('Wake-up: Check CI, waiting to wake, when checks settle')
+    expect(region.textContent).not.toMatch(/running|waiting/i)
+    // Each kind has its colour; a wake-up that only waits does not turn.
+    const rings = buttons.map((pill) => pill.querySelector('.m-bg-ring')!)
+    expect(rings.map((ring) => ring.getAttribute('data-tone'))).toEqual(['agent', 'command', 'monitor', 'wake'])
+    expect(rings.map((ring) => ring.hasAttribute('data-turning'))).toEqual([true, true, true, false])
+    // The rail sits in the composer's area, above the composer.
+    const composerArea = region.closest('.m-thread__composer')!
+    expect(composerArea).not.toBeNull()
+    expect(region.compareDocumentPosition(within(composerArea as HTMLElement).getByLabelText('Message')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('is hidden when nothing runs, slides in when work starts and out when it ends', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: OTHER })
+    await screen.findByLabelText('Message')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('region', { name: 'Background work' })).not.toBeInTheDocument()
+
+    backgroundOf(connection).set('t-voices', { work: { providerWork: false, items: [{ id: 'b', kind: 'background', description: 'build', startedAt: new Date().toISOString(), until: new Date(Date.now() + hour).toISOString() }] } })
+    const region = await rail()
+    expect(region).toHaveAttribute('data-enter')
+
+    backgroundOf(connection).set('t-voices', { work: { providerWork: false, items: [] } })
+    await waitFor(() => expect(region).toHaveAttribute('data-state', 'leaving'))
+    fireEvent.animationEnd(region)
+    expect(screen.queryByRole('region', { name: 'Background work' })).not.toBeInTheDocument()
+  })
+
+  it('comes and goes at once with reduced motion', async () => {
+    installMatchMedia((query) => query.includes('reduced-motion'))
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    expect(region).not.toHaveAttribute('data-enter')
+    backgroundOf(connection).set('t-redesign', { subagents: [], work: { providerWork: false, items: [] } })
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Background work' })).not.toBeInTheDocument())
+  })
+
+  it('shows nothing when the computer does not send background work to phones', async () => {
+    vi.spyOn(FakeBackground.prototype, 'access').mockResolvedValue(undefined)
+    renderApp({ signedIn: true, routes: THREAD })
+    await screen.findByLabelText('Message')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByRole('region', { name: 'Background work' })).not.toBeInTheDocument()
+  })
+
+  it('lists every kind in the sheet with its own icon, and a timed wake-up’s wait as a bar', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: OTHER })
+    await screen.findByLabelText('Message')
+    const now = Date.now()
+    const iso = (ms: number) => new Date(now + ms).toISOString()
+    backgroundOf(connection).set('t-voices', {
+      work: {
+        providerWork: false,
+        items: [
+          { id: 'h', kind: 'keep_working', description: 'Waiting on CI', startedAt: iso(-60_000), until: iso(hour) },
+          { id: 'w', kind: 'wake', description: 'Look again', startedAt: iso(-hour), until: iso(hour) },
+        ],
+        jobs: [{ id: 'j', name: 'Daily digest', schedule: { kind: 'daily' }, nextRunAt: null, paused: true }],
+      },
+    })
+    fireEvent.click(pills(await rail())[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    const rows = within(list).getAllByRole('listitem')
+    expect(rows.every((row) => row.querySelector('.m-bg-ring__icon svg'))).toBe(true)
+    // Each row's kind is read out, as its icon shows it.
+    expect(rows.map((row) => row.querySelector('.m-bg-row__title')?.textContent)).toEqual([
+      'Waiting: Waiting on CI, running',
+      'Wake-up: Look again, waiting to wake',
+      'Scheduled job: Daily digest, paused',
+    ])
+    const bar = within(rows[1]!).getByRole('progressbar', { name: 'Look again: time waited' })
+    expect(Number(bar.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(49)
+    expect(within(rows[1]!).getByText(/^in (59|60)m$|^in 1h 00m$/)).toBeInTheDocument()
+    // A scheduled job outlives the thread: nothing to stop or cancel here.
+    expect(within(rows[2]!).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('stops a command, cancels a wake-up and opens or stops a subagent from the sheet', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(pills(await rail())[1]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4)
+
+    fireEvent.click(within(list).getByRole('button', { name: 'Stop npm test' }))
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(3))
+    expect(within(list).queryByRole('button', { name: 'Stop npm test' })).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: 'Cancel Check CI' }))
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(2))
+    expect(within(list).getByRole('button', { name: 'Stop Review the tablet layout' })).toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: /^Cancel/ })).not.toBeInTheDocument()
+    expect(backgroundOf(connection).stops.map((stop) => stop.key)).toEqual(['bg-tests', 'wake-ci'])
+
+    // Open shows the subagent's thread.
+    fireEvent.click(within(list).getByRole('button', { name: 'Open Review the tablet layout' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).toBeInTheDocument()
+  })
+
+  it('says why a Stop failed', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(pills(await rail())[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    backgroundOf(connection).failNext = new NetError('peer_offline')
+    fireEvent.click(within(list).getByRole('button', { name: 'Stop Review the tablet layout' }))
+    expect(await screen.findByText('The computer didn’t answer.')).toBeInTheDocument()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4)
+  })
+
+  it('offers no Stop or Cancel when the computer lets this phone view threads only', async () => {
+    vi.spyOn(FakeBackground.prototype, 'access').mockResolvedValue({ act: false })
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(pills(await rail())[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    expect(within(list).queryByRole('button', { name: /^(Stop|Cancel) / })).not.toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: 'Open Review the tablet layout' })).toBeInTheDocument()
+    expect(screen.getByText(/view its threads only/)).toBeInTheDocument()
+  })
+})
+
+describe('background work times', () => {
+  it('reads as the desktop’s', () => {
+    expect(elapsed(14_000)).toBe('14s')
+    expect(elapsed(134_000)).toBe('2m 14s')
+    expect(elapsed(3_900_000)).toBe('1h 05m')
+    expect(dueIn(38 * 60_000)).toBe('in 38m')
+    expect(dueIn(125 * 60_000)).toBe('in 2h 05m')
+    expect(dueIn(72 * hour)).toBe('in 3d')
+  })
+})

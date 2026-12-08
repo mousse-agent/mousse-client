@@ -641,7 +641,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
     )
   } else if (session) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
-    body = <ThreadView session={session} threadId={threadId} computerName={name} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+    body = <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
   } else {
     const failed = link === 'error' || link === 'closed'
     body = (

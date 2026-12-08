@@ -1,0 +1,305 @@
+// A thread's background work above its composer (the desktop's strip, BackgroundWorkRow.tsx and BackgroundWorkIsland.tsx):
+// a row of small pills that scrolls sideways, one per job (subagents, commands, monitors, holds, wake-ups, scheduled
+// jobs), each with a ring in its kind's colour that turns while it works, its title and its time. A tap opens a sheet
+// that lists them all, with Open for a subagent's thread and Stop or Cancel where the computer lets this phone.
+import { useCallback, useEffect, useState } from 'react'
+import type { ComputerSession } from '../../connection/types'
+import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind } from '../../connection/backgroundWork'
+import { Activity, Bell, ChevronRight, Clock, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
+import { IconButton, Notice } from './primitives'
+import { Sheet } from './Sheet'
+import { useMotionScale } from '../bots/motion'
+
+/** The current time every second while `enabled` and the page shows, for running times and countdowns. */
+function useNow(enabled: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!enabled) return undefined
+    setNow(Date.now())
+    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') setNow(Date.now()) }, 1000)
+    return () => window.clearInterval(timer)
+  }, [enabled])
+  return now
+}
+
+/** The thread's background work as the computer tells it, and what this phone may do with it; none while it offers none. */
+export function useBackgroundJobs(session: ComputerSession, threadId: string): { jobs: BackgroundJob[]; access?: BackgroundAccess } {
+  const api = session.background
+  const [access, setAccess] = useState<BackgroundAccess>()
+  const [jobs, setJobs] = useState<BackgroundJob[]>([])
+  useEffect(() => {
+    setJobs([])
+    if (!api) return undefined
+    let live = true
+    let unwatch: (() => void) | undefined
+    api.access().then(
+      (granted) => {
+        if (!live || !granted) return
+        setAccess(granted)
+        unwatch = api.watch(threadId, (next) => { if (live) setJobs(next) })
+      },
+      () => undefined,
+    )
+    return () => {
+      live = false
+      unwatch?.()
+    }
+  }, [api, threadId])
+  return { jobs, ...(access ? { access } : {}) }
+}
+
+// ------------------------------------------------------------------------------------------------ Words and times
+
+const KIND_WORDS: Record<BackgroundJobKind, string> = {
+  subagent: 'Subagent',
+  command: 'Command',
+  monitor: 'Monitor',
+  waiting: 'Waiting',
+  wake: 'Wake-up',
+  schedule: 'Scheduled job',
+}
+
+const KIND_ICONS: Record<BackgroundJobKind, IconComponent> = {
+  subagent: Subagent,
+  command: Terminal,
+  monitor: Activity,
+  waiting: Clock,
+  wake: Bell,
+  schedule: Repeat,
+}
+
+/** The ring's colour: the desktop island's tones (a subagent that needs you, a hold that waits as a monitor does). */
+function toneOf(job: BackgroundJob): string {
+  if (job.kind === 'subagent') return job.asks ? 'attention' : 'agent'
+  if (job.kind === 'waiting') return 'monitor'
+  return job.kind
+}
+
+/** "14s", "2m 14s", "1h 05m": how long it has run (the desktop's `formatElapsed`). */
+export function elapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
+}
+
+/** "in 38m", "in 2h 05m": how long until a wake-up is due (the desktop's `dueIn`). */
+export function dueIn(ms: number): string {
+  const minutes = Math.max(0, Math.ceil(ms / 60_000))
+  if (minutes < 60) return `in ${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  return hours < 48 ? `in ${hours}h ${String(minutes % 60).padStart(2, '0')}m` : `in ${Math.round(hours / 24)}d`
+}
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+/** The short time or wait a job shows: how long it ran, when it wakes, what it waits for, or a job's next run. */
+export function jobMeta(job: BackgroundJob, now: number): string {
+  if (job.since !== undefined) return elapsed(now - job.since)
+  if (job.due) return dueIn(job.due.at - now)
+  if (job.waitsFor) return job.waitsFor
+  if (job.kind === 'schedule' && job.nextRunAt && !job.paused) return `next ${clock(job.nextRunAt)}`
+  return ''
+}
+
+/** What a job is doing, for screen readers only: the rail shows it by its ring. */
+function stateWords(job: BackgroundJob): string {
+  if (job.finished) return 'finished, not read yet'
+  if (job.asks) return 'needs input'
+  if (job.kind === 'schedule') return job.paused ? 'paused' : 'scheduled'
+  if (job.kind === 'wake') return 'waiting to wake'
+  if (job.kind === 'subagent' && !job.working) return job.state === 'paused' ? 'paused' : 'waiting'
+  return 'running'
+}
+
+export function jobLabel(job: BackgroundJob, now: number): string {
+  return [`${KIND_WORDS[job.kind]}: ${job.title}`, stateWords(job), jobMeta(job, now)].filter(Boolean).join(', ')
+}
+
+/** The share of a timed wake-up's wait already gone, 0 to 1. */
+const waited = (job: BackgroundJob, now: number) => (job.due ? Math.min(1, Math.max(0, (now - job.due.from) / (job.due.at - job.due.from))) : undefined)
+
+// ------------------------------------------------------------------------------------------------ Ring
+
+/**
+ * A job's ring in its kind's colour: an arc turning while it works, a still ring while nothing of it runs (a wake-up, a
+ * job, a subagent that waits), or a timed wake-up's wait still to go. `icon` puts its kind's icon inside (the sheet).
+ */
+function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size: number; icon?: boolean }) {
+  const turning = job.working && !job.finished
+  const gone = waited(job, now)
+  const r = 8
+  const round = 2 * Math.PI * r
+  const Icon = KIND_ICONS[job.kind]
+  return (
+    <span className="m-bg-ring" data-tone={toneOf(job)} data-turning={turning || undefined} style={{ width: size, height: size }} aria-hidden="true">
+      <svg viewBox="0 0 20 20" width={size} height={size}>
+        <circle className="m-bg-ring__track" cx="10" cy="10" r={r} />
+        <circle
+          className="m-bg-ring__arc"
+          cx="10"
+          cy="10"
+          r={r}
+          strokeDasharray={turning ? `${round * 0.3} ${round}` : gone !== undefined ? `${round * (1 - gone)} ${round}` : undefined}
+        />
+      </svg>
+      {icon && <span className="m-bg-ring__icon"><Icon size={Math.round(size * 0.5)} aria-hidden="true" /></span>}
+    </span>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ Rail
+
+/**
+ * The rail above the composer: hidden while nothing runs, it slides in when work starts and out when the last ends
+ * (at once with reduced motion).
+ */
+export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }: {
+  jobs: readonly BackgroundJob[]
+  access?: BackgroundAccess
+  threadId: string
+  onStop(job: BackgroundJob): Promise<void>
+  onOpenThread?(threadId: string): void
+}) {
+  const still = useMotionScale() === 0
+  const [shown, setShown] = useState<readonly BackgroundJob[]>(jobs)
+  const [leaving, setLeaving] = useState(false)
+  const [entering, setEntering] = useState(false)
+  const [open, setOpen] = useState(false)
+  if (jobs.length && (shown !== jobs || leaving)) {
+    if (!shown.length && !still) setEntering(true)
+    setShown(jobs)
+    setLeaving(false)
+  } else if (!jobs.length && shown.length && !leaving) {
+    if (still) setShown(jobs)
+    else setLeaving(true)
+  }
+  // Each thread starts closed.
+  useEffect(() => { setOpen(false) }, [threadId])
+  // The sheet closes once nothing is left in it.
+  useEffect(() => { if (!jobs.length) setOpen(false) }, [jobs.length])
+  // In case the slide never ends (a hidden page runs none).
+  useEffect(() => {
+    if (!leaving) return undefined
+    const timer = window.setTimeout(() => { setShown([]); setLeaving(false) }, 400)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
+  const timed = shown.some((job) => job.since !== undefined || job.due !== undefined)
+  const now = useNow(timed && !leaving)
+
+  return (
+    <>
+      {shown.length > 0 && (
+        <section
+          className="m-bg-rail"
+          aria-label="Background work"
+          data-state={leaving ? 'leaving' : undefined}
+          data-enter={entering || undefined}
+          {...(leaving ? { inert: '' } : {})}
+          onAnimationEnd={(event) => {
+            if (event.target !== event.currentTarget) return
+            if (leaving) { setShown([]); setLeaving(false) }
+            setEntering(false)
+          }}
+        >
+          <ul className="m-bg-rail__list">
+            {shown.map((job) => {
+              const meta = jobMeta(job, now)
+              return (
+                <li key={job.key}>
+                  <button type="button" className="m-bg-pill" aria-label={jobLabel(job, now)} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+                    <span className="m-bg-pill__face" data-tone={toneOf(job)}>
+                      <Ring job={job} now={now} size={14} />
+                      <span className="m-bg-pill__title">{job.title}</span>
+                      {job.kind === 'schedule' && job.paused && <Pause size={12} aria-hidden="true" className="m-bg-pill__meta" />}
+                      {meta && <span className="m-bg-pill__meta">{meta}</span>}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+      <BackgroundSheet open={open} jobs={shown} access={access} now={now} onClose={() => setOpen(false)} onStop={onStop} {...(onOpenThread ? { onOpenThread } : {})} />
+    </>
+  )
+}
+
+// ------------------------------------------------------------------------------------------------ Sheet
+
+function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThread }: {
+  open: boolean
+  jobs: readonly BackgroundJob[]
+  access?: BackgroundAccess
+  now: number
+  onClose(): void
+  onStop(job: BackgroundJob): Promise<void>
+  onOpenThread?(threadId: string): void
+}) {
+  const [busy, setBusy] = useState<string>()
+  const [error, setError] = useState<string>()
+  useEffect(() => { if (!open) setError(undefined) }, [open])
+  const act = access?.act === true
+  const stop = useCallback((job: BackgroundJob) => {
+    setBusy(job.key)
+    setError(undefined)
+    onStop(job).then(
+      () => setBusy(undefined),
+      (failure: unknown) => {
+        setBusy(undefined)
+        setError(backgroundMessage(failure, job.kind === 'wake' ? 'Couldn’t cancel it.' : 'Couldn’t stop it.'))
+      },
+    )
+  }, [onStop])
+  return (
+    <Sheet open={open} title="Background work" onClose={onClose}>
+      {error && <Notice>{error}</Notice>}
+      <ul className="m-bg-list" aria-label="What runs in the background">
+        {jobs.map((job) => {
+          const meta = jobMeta(job, now)
+          const gone = waited(job, now)
+          const detail = job.detail ?? job.latest
+          const canStop = act && (job.childThreadId ? job.kind === 'subagent' : job.stopId !== undefined)
+          const verb = job.kind === 'wake' ? 'Cancel' : 'Stop'
+          return (
+            <li key={job.key} className="m-bg-row" data-tone={toneOf(job)}>
+              <Ring job={job} now={now} size={32} icon />
+              <div className="m-bg-row__body">
+                <span className="m-bg-row__title">
+                  <span className="m-sr-only">{`${KIND_WORDS[job.kind]}: `}</span>
+                  {job.title}
+                  <span className="m-sr-only">{`, ${stateWords(job)}`}</span>
+                </span>
+                {detail && <span className="m-bg-row__detail">{detail}</span>}
+                {job.command && job.command !== job.title && <code className="m-bg-row__command">{job.command}</code>}
+                {gone !== undefined && (
+                  <span className="m-bg-row__progress" role="progressbar" aria-label={`${job.title}: time waited`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(gone * 100)}>
+                    <span style={{ width: `${gone * 100}%` }} />
+                  </span>
+                )}
+              </div>
+              {meta && <span className="m-bg-row__meta">{meta}</span>}
+              <span className="m-bg-row__actions">
+                {job.childThreadId && onOpenThread && (
+                  <IconButton label={`Open ${job.title}`} onClick={() => { onClose(); onOpenThread(job.childThreadId!) }}>
+                    <ChevronRight size={18} />
+                  </IconButton>
+                )}
+                {canStop && (
+                  <IconButton label={`${verb} ${job.title}`} className="m-bg-row__stop" disabled={busy === job.key} onClick={() => stop(job)}>
+                    {verb === 'Cancel' ? <X size={18} /> : <Stop size={16} />}
+                  </IconButton>
+                )}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      {!act && access && jobs.some((job) => job.stopId || job.childThreadId) && (
+        <p className="m-bg-note">This computer lets this phone view its threads only, so stop work on the computer.</p>
+      )}
+    </Sheet>
+  )
+}

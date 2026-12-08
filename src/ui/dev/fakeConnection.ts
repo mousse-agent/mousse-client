@@ -39,6 +39,7 @@ import { SessionThreadActions, type ThreadActionSupport } from '../../connection
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
 import { FakeThreadPanels } from './fakePanels'
+import { FakeBackground } from './fakeBackground'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -218,6 +219,8 @@ export class FakeSession implements ComputerSession {
   readonly files: FakeFiles
   /** The threads' changes, pull request and browser. */
   readonly panels: FakeThreadPanels
+  /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
+  readonly background: FakeBackground
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
@@ -229,6 +232,7 @@ export class FakeSession implements ComputerSession {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
+    this.background = new FakeBackground(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
   }
 

@@ -6,6 +6,7 @@ import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
+import { SessionBackground, STREAM_OPENED, type ThreadBackgroundApi, type ThreadNote } from './backgroundWork'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
@@ -301,6 +302,8 @@ class ThreadWatch {
     private readonly leaf: SessionLink,
     readonly threadId: string,
     private readonly cache?: ThreadCacheScope,
+    /** Gets the notes the stream carries besides the transcript, and when it (re)opens (`STREAM_OPENED`). */
+    private readonly onNote?: (note: ThreadNote) => void,
   ) {
     this.projection = new ThreadProjection(threadId)
     this.ready = new Promise<void>((resolve) => (this.markReady = resolve))
@@ -339,6 +342,7 @@ class ThreadWatch {
     if (seed && seed.stream === stream && this.head && (!head || (head.epoch === this.head.epoch && head.seq >= this.head.seq))) {
       this.stream = stream
       this.follow(this.head, true)
+      this.onNote?.({ type: STREAM_OPENED })
       void this.readQuestions()
       return
     }
@@ -400,6 +404,7 @@ class ThreadWatch {
     if (changed) this.emit()
     this.markReady()
     this.follow(this.head, false)
+    this.onNote?.({ type: STREAM_OPENED })
   }
 
   private follow(after: StreamHead, resumed: boolean): void {
@@ -410,6 +415,7 @@ class ThreadWatch {
       records: (records) => this.receive(records),
       delta: (data) => {
         if (this.projection.applyDelta(data)) this.emit()
+        else if (this.onNote && isObject(data) && data.threadId === this.threadId && typeof data.type === 'string') this.onNote({ type: data.type, data: data.data })
       },
       caughtUp: () => {
         this.caught = true
@@ -551,6 +557,11 @@ export interface RealSessionOptions {
   threadCache?: ThreadCacheScope
   /** Saved bot chats for this account and computer; without it every bot chat opens from the computer. */
   botChatCache?: BotChatCacheScope
+  /**
+   * A thread's stream is this phone's own (an engine link's `routed.stream.open`), which carries what the thread runs
+   * in the background as it changes; otherwise that is read again every few seconds.
+   */
+  privateThreadStreams?: boolean
 }
 
 /** The desktop's default name for a new thread (mousse/src/shared/threadTitle.ts). */
@@ -564,7 +575,10 @@ export class RealComputerSession implements ComputerSession {
   readonly terminals: ThreadTerminals
   readonly files: ThreadFiles
   readonly panels: ThreadPanelsApi
+  readonly background: ThreadBackgroundApi
   private readonly leaf: SessionLink
+  /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
+  private readonly noteListeners = new Map<string, Set<(note: ThreadNote) => void>>()
   private readonly watches = new Map<string, WatchEntry>()
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
   private readonly runs = new Map<string, string>()
@@ -592,6 +606,18 @@ export class RealComputerSession implements ComputerSession {
     this.terminals = new SessionTerminals(this.leaf)
     this.files = new SessionFiles(this.leaf)
     this.panels = new SessionThreadPanels(this.leaf)
+    this.background = new SessionBackground(this.leaf, {
+      live: options.privateThreadStreams === true,
+      notes: (threadId, listener) => {
+        let listeners = this.noteListeners.get(threadId)
+        if (!listeners) this.noteListeners.set(threadId, (listeners = new Set()))
+        listeners.add(listener)
+        return () => {
+          listeners!.delete(listener)
+          if (!listeners!.size && this.noteListeners.get(threadId) === listeners) this.noteListeners.delete(threadId)
+        }
+      },
+    })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
       this.endedWith ??= shortMessage(error)
@@ -732,7 +758,9 @@ export class RealComputerSession implements ComputerSession {
 
   /** Starts following a thread, from its saved copy when the phone has one. */
   private watchThread(threadId: string): WatchEntry {
-    const watch = new ThreadWatch(this.leaf, threadId, this.cache)
+    const watch = new ThreadWatch(this.leaf, threadId, this.cache, (note) => {
+      for (const listener of [...(this.noteListeners.get(threadId) ?? [])]) listener(note)
+    })
     const entry: WatchEntry = { watch, restored: false }
     this.watches.set(threadId, entry)
     const fail = (error: unknown) => {

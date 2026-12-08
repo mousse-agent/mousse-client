@@ -110,6 +110,8 @@ import CpuIcon from '@hugeicons/core-free-icons/CpuIcon'
 import FolderSearchIcon from '@hugeicons/core-free-icons/FolderSearchIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
+import AiNetworkIcon from '@hugeicons/core-free-icons/AiNetworkIcon'
+import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon'
 import LinkSquare02Icon from '@hugeicons/core-free-icons/LinkSquare02Icon'
 import MinusSignCircleIcon from '@hugeicons/core-free-icons/MinusSignCircleIcon'
 import Moon02Icon from '@hugeicons/core-free-icons/Moon02Icon'
@@ -257,6 +259,8 @@ export const EyeOff = /* @__PURE__ */ createIcon('EyeOff', ViewOffSlashIcon)
 export const FolderSearch = /* @__PURE__ */ createIcon('FolderSearch', FolderSearchIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
 export const GitCompare = /* @__PURE__ */ createIcon('GitCompare', GitCompareIcon)
+export const Subagent = /* @__PURE__ */ createIcon('Subagent', AiNetworkIcon)
+export const Repeat = /* @__PURE__ */ createIcon('Repeat', RepeatIcon)
 export const ExternalLink = /* @__PURE__ */ createIcon('ExternalLink', LinkSquare02Icon)
 export const Moon = /* @__PURE__ */ createIcon('Moon', Moon02Icon)
 export const Plug = /* @__PURE__ */ createIcon('Plug', PlugIcon)

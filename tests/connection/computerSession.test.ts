@@ -11,7 +11,7 @@ import { streamPair } from '../../src/net/stream'
 import { delegate, roster, testComputer, testUser } from '../net/fixtures'
 import { appletReply, channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
 
-async function setup() {
+async function setup(options: { privateThreadStreams?: boolean } = {}) {
   const user = testUser()
   const computer = testComputer(user)
   const phone = newId('node')
@@ -26,7 +26,7 @@ async function setup() {
   await remote.handshake()
   await leaf.opened
   let closed = 0
-  const session = new RealComputerSession({ nodeId: computer.node, leaf, onClose: () => closed++ })
+  const session = new RealComputerSession({ nodeId: computer.node, leaf, onClose: () => closed++, ...options })
   return { session, remote, leaf, closed: () => closed }
 }
 
@@ -293,6 +293,29 @@ describe('computer session', () => {
     await until(() => seen.at(-1)?.length === 3)
     expect(seen.at(-1)?.map((item) => item.id)).toEqual(['m1', 'm2', 'm3'])
     expect(remote.has('snapshot.get')).toBe(false)
+    session.close()
+  })
+
+  it('hands the background work its thread’s stream pushes to whoever follows it', async () => {
+    const { session, remote } = await setup({ privateThreadStreams: true })
+    const opening = session.openThread('t1', () => undefined)
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    const seen: string[][] = []
+    const stop = session.background.watch('t1', (jobs) => seen.push(jobs.map((job) => job.key)))
+    await remote.answer('routed.threads.backgroundWork', { ok: true, result: { threadId: 't1', providerWork: false, items: [] } })
+    await remote.answer('routed.subagents.list', { ok: true, result: { threadId: 't1', subagents: [] } })
+    await remote.delta('str_t1', {
+      threadId: 't1',
+      type: 'thread.backgroundWork',
+      data: { threadId: 't1', providerWork: false, items: [{ id: 'b1', kind: 'background', description: 'npm test', startedAt: '2026-12-08T10:00:00Z', until: '2026-12-08T11:00:00Z' }] },
+    })
+    await until(() => seen.at(-1)?.[0] === 'b1')
+    stop()
     session.close()
   })
 
