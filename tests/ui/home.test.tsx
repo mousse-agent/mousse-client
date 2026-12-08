@@ -123,7 +123,7 @@ describe('new thread', () => {
     const card = screen.getByRole('group', { name: 'New thread settings' })
     await within(card).findByRole('button', { name: 'Model, Opus 4.8' })
     expect(within(card).getAllByRole('button').map((row) => row.getAttribute('aria-label'))).toEqual([
-      'Project, mousse', 'Computer, Studio Mac', 'Start in a worktree', 'Model, Opus 4.8', 'Effort, High', 'Access, Auto-accept edits',
+      'Project, mousse', 'Computer, Studio Mac', 'Worktree, main', 'Model, Opus 4.8', 'Effort, High', 'Access, Auto-accept edits',
     ])
     const form = screen.getByLabelText('Message').closest('form')!
     expect(form).toHaveClass('m-composer--inline')
@@ -136,8 +136,9 @@ describe('new thread', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Access, Auto-accept edits' }))
     fireEvent.click(within(await screen.findByRole('menu', { name: 'Access' })).getByRole('menuitemradio', { name: /^Full access/ }))
     expect(await screen.findByRole('button', { name: 'Access, Full access' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Start in a worktree' }))
-    expect(screen.getByRole('button', { name: 'Start in a worktree' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(await screen.findByRole('button', { name: /^Worktree, / }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Where to work' })).getByRole('menuitemradio', { name: /^main \(new\)/ }))
+    expect(await screen.findByRole('button', { name: 'Worktree, main (new)' })).toBeInTheDocument()
 
     const field = screen.getByLabelText('Message')
     await waitFor(() => expect(field).not.toBeDisabled())
@@ -154,7 +155,7 @@ describe('new thread', () => {
     localStorage.setItem('mousse.newThread.choice.node-studio.p-mousse', JSON.stringify({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, worktree: true }))
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
     expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Start in a worktree' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'Worktree, main (new)' })).toBeInTheDocument()
 
     const field = screen.getByLabelText('Message')
     await waitFor(() => expect(field).not.toBeDisabled())
@@ -171,12 +172,13 @@ describe('new thread', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Model, Opus 4.8' }))
     fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
     expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Start in a worktree' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Worktree, / }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Where to work' })).getByRole('menuitemradio', { name: /^main \(new\)/ }))
     first.unmount()
 
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
     expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Start in a worktree' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'Worktree, main (new)' })).toBeInTheDocument()
   })
 
   it('remembers the model and worktree picked for a project, and drops a remembered model the computer no longer offers', async () => {
@@ -188,7 +190,7 @@ describe('new thread', () => {
     fireEvent.change(field, { target: { value: 'Remember this' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByText('Remember this')).toBeInTheDocument()
-    expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' } })
+    expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' } })
 
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(true)
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.4', label: 'GPT 5.4' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(false)
@@ -234,5 +236,26 @@ describe('the default computer of a new thread', () => {
     expect(defaultProject(projects, 'gone', 'gone')).toBe('p1')
     expect(defaultProject(projects, undefined, '')).toBe('')
     expect(defaultProject([], undefined, undefined)).toBe('')
+  })
+})
+
+describe('New thread worktree picker', () => {
+  it('lists the project’s branches as the desktop does, starts a worktree from one, and remembers it', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Worktree, main' }))
+    const menu = await screen.findByRole('menu', { name: 'Where to work' })
+    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent?.split('A new')[0].split('The project')[0])).toEqual(['main (new)', 'feature/login (new)', 'current'])
+    expect(within(menu).getByRole('separator')).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitemradio', { name: /^current/ })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: /^feature\/login \(new\)/ }))
+    expect(await screen.findByRole('button', { name: 'Worktree, feature/login (new)' })).toBeInTheDocument()
+    expect(loadProjectChoice('node-studio', 'p-mousse')).toMatchObject({ worktree: true, baseBranch: 'feature/login' })
+
+    const field = screen.getByLabelText('Message')
+    await waitFor(() => expect(field).not.toBeDisabled())
+    fireEvent.change(field, { target: { value: 'Branch off' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Branch off')).toBeInTheDocument()
+    expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true, baseBranch: 'feature/login' }])
   })
 })
