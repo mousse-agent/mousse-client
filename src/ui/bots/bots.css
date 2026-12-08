@@ -207,6 +207,9 @@
 /* Where matches are painted in the text, the message holding the current one is only outlined. */
 @supports selector(::highlight(a)) {
   .bot-msg.is-found { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); background: none; }
+  /* Your own message is outlined round its bubble, not the whole row with its tools. */
+  .bot-msg.bot-you.is-found { box-shadow: none; }
+  .bot-you.is-found .bot-you-bubble { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); }
 }
 
 .bot-group-time { margin-top: 5px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
