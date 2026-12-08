@@ -102,7 +102,7 @@ html[data-keyboard='open'] .m-dock {
   background-color: var(--accent-tint, rgba(var(--accent-rgb), 0.16));
 }
 
-/* ---------- Create button: an accent circle at the bar's right end, flat (no border, no shine) ---------- */
+/* ---------- Create button: an accent circle at the bar's right end, lit on top and haloed in the accent ---------- */
 .m-dock__create {
   display: grid;
   place-items: center;
@@ -113,15 +113,16 @@ html[data-keyboard='open'] .m-dock {
   border: 0;
   border-radius: 50%;
   background-color: var(--accent);
-  /* A light on its top edge only; no shadow under it. */
+  /* A light on its top edge and a soft accent halo around it, as Send has when it is ready (--accent-glow-strong);
+     no dark shadow under it. */
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 45%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), var(--accent-glow-strong);
   color: var(--accent-ink);
   transition: transform 120ms ease, filter 120ms ease;
   -webkit-tap-highlight-color: transparent;
 }
 .m-dock__create:active:not(:disabled) { transform: scale(0.94); filter: brightness(1.06); }
-.m-dock__create:disabled { opacity: 0.45; }
+.m-dock__create:disabled { opacity: 0.45; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); }
 .m-dock__create-icon { animation: m-dock-icon 180ms ease-out; }
 @keyframes m-dock-icon { from { opacity: 0; transform: scale(0.7) rotate(-45deg); } }
 @media (prefers-reduced-motion: reduce) {
