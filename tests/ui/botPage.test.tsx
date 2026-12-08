@@ -242,6 +242,11 @@ describe('Now: what the bot owns, as coloured cards', () => {
     expect(bill).toHaveAttribute('data-kind', 'reminder')
     expect(deploy).toHaveAttribute('data-kind', 'follow-up')
     expect(deploy!.querySelector('.bot-own-chip')).toHaveTextContent('When CI finishes')
+    expect(deploy!.querySelector('.bot-own-card__next')).toHaveTextContent('in 3h')
+    // A one-off reminder says its time once, as when it is next, with no chip repeating it.
+    expect(bill!.querySelector('.bot-own-chip')).toBeNull()
+    expect(bill!.querySelector('.bot-own-card__next')).toHaveTextContent(/^next \S+/)
+    expect(bill!.querySelector('.bot-own-card__meta')!.textContent!.match(/\d{1,2}:\d{2}/g)).toHaveLength(1)
     for (const card of [bill!, deploy!]) {
       for (const button of within(card).getAllByRole('button')) expect(button).toHaveClass('bot-own-card__action')
     }

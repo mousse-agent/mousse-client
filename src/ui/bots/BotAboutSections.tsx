@@ -602,7 +602,9 @@ export function BotRemindersSection({ bot, bots, about }: { bot: ListBot; bots: 
               key={reminder.id}
               kind={kind}
               title={reminder.text}
-              chip={reminder.wake ? capital(reminder.wake) : reminderWhenText(reminder.dueAt)}
+              // A reminder is once: its time shows once, as when it is next ("in 3h", "next Wed 11:50 PM"). A chip only
+              // for what adds to it: what a follow-up waits for.
+              {...(reminder.wake ? { chip: capital(reminder.wake) } : {})}
               next={nextRunWords(reminder.dueAt, about.now)}
               actions={<OwnedAction icon={X} label={`Cancel reminder: ${reminder.text}`} onClick={() => void about.change(() => bots.cancelReminder(bot.id, reminder.id), 'Cancel this reminder')} />}
             />
