@@ -1044,7 +1044,33 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-command-suggestions__label { margin: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--ui-faint); }
 .m-command-suggestions__note { margin: 6px 10px; font-size: 12.5px; color: var(--text-secondary); }
 
-/* Emoji sheet (EmojiSheet). */
+/* The emoji panel (EmojiPanel), in the keyboard's place under the composer, as WhatsApp's. Its height is the
+   keyboard's last full height less what of the keyboard is still up: as the keyboard goes down the panel grows into
+   its space by as much, so the composer stays where it was, and the reverse when the keyboard comes back. Its top 8px
+   is the composer's gap (the wrap's gap is pulled back), and it reaches the screen's edge, with the gesture bar's
+   inset inside it. */
+.m-emoji-panel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: max(8px, calc(var(--keyboard-height) + 8px - var(--keyboard-inset)));
+  margin: -8px -8px -8px;
+  padding: 8px 8px var(--safe-bottom);
+  overflow: hidden;
+  background:
+    linear-gradient(var(--ui-line), var(--ui-line)) 0 8px / 100% 1px no-repeat,
+    linear-gradient(var(--ui-raised), var(--ui-raised)) 0 8px / 100% 100% no-repeat;
+}
+/* Searching brings the keyboard up under it: the panel is then the search and a few rows of results above the keyboard. */
+html[data-keyboard='open'] .m-emoji-panel[data-searching] { height: auto; max-height: 200px; }
+/* With the panel open the composer has no safe-area padding of its own: the panel holds it (as with the keyboard). */
+.m-thread__composer:has(> .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
+.m-emoji-panel__search { flex: none; padding: 8px 0 0; }
+.m-emoji-panel .m-emoji__groups { flex: none; margin: 8px -8px 0; padding: 0 8px; }
+.m-emoji-panel__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }
+.m-emoji-panel__body > .m-emoji__section:first-child { margin-top: 6px; }
+.m-emoji-panel__empty { margin: 12px 4px; font-size: 14px; color: var(--text-secondary); }
 .m-emoji__groups { margin: 10px 0 2px; }
 .m-emoji__section { margin-top: 10px; }
 .m-emoji__title { margin: 0 2px 4px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }

@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Clock, FileText, Image, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Clock, FileText, Image, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Square, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { formatDuration, useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -10,7 +10,9 @@ import { useFinePointer } from '../hooks/useMediaQuery'
 import { loadBotTokens, loadDraft, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
-import { EmojiSheet } from './EmojiSheet'
+import { EmojiPanel } from './EmojiPanel'
+import { useKeyboardOpen } from '../hooks/useVisualViewport'
+import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
 import { ProviderIcon } from './providerIcons'
@@ -20,6 +22,9 @@ import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { expandQuotes, quotesOfMessage, registerQuote } from '../lib/composerQuotes'
+
+/** How long a closing emoji panel waits for the soft keyboard to take its place before it goes anyway. */
+const KEYBOARD_WAIT_MS = 600
 
 /**
  * The model button in the composer's footer, with the context ring (a new thread). A thread leaves it out: its title
@@ -150,8 +155,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const composing = useRef(false)
   const latestText = useRef(text)
   latestText.current = text
-  const [emojiOpen, setEmojiOpen] = useState(false)
+  // The emoji panel takes the keyboard's place under the composer. 'leaving': the keyboard is coming back into its
+  // space, and the panel stays (shrinking as the keyboard rises) until it is up, so the composer does not jump.
+  const [emoji, setEmoji] = useState<'closed' | 'open' | 'leaving'>('closed')
   const emojiRange = useRef<{ start: number; end: number }>()
+  const emojiPanelId = useId()
+  const wrap = useRef<HTMLDivElement>(null)
   const [images, setImages] = useState<PendingImage[]>([])
   const [files, setFiles] = useState<PendingFile[]>([])
   // Thumbnails are object URLs: the files still here when the composer goes give theirs back.
@@ -540,16 +549,47 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setFiles((current) => current.filter((entry) => entry.id !== id))
   }
 
-  // Stable, so a pick that changes the text does not move focus back to the sheet's panel.
-  const closeEmoji = useCallback(() => setEmojiOpen(false), [])
+  const closeEmoji = useCallback(() => setEmoji('closed'), [])
 
+  /** Emoji in the keyboard's place: the keyboard goes down and the panel opens in its space. */
   function openEmoji() {
     const element = field.current
     emojiRange.current = element ? { start: element.selectionStart, end: element.selectionEnd } : undefined
-    setEmojiOpen(true)
+    if (element && document.activeElement === element) element.blur()
+    setEmoji('open')
   }
 
-  /** An emoji goes where the caret (or selection) was when the sheet opened; the next one follows it. */
+  /** The keyboard back in the panel's place, with the caret after the last emoji. */
+  function showKeyboard() {
+    const element = field.current
+    if (!element) return
+    setEmoji('leaving')
+    element.focus()
+    const range = emojiRange.current
+    if (range) element.setSelectionRange(range.start, range.end)
+  }
+
+  // Leaving, the panel goes once the keyboard is up; without a soft keyboard (a hardware one, a desktop), soon after.
+  const keyboardOpen = useKeyboardOpen()
+  useEffect(() => {
+    if (emoji !== 'leaving') return undefined
+    if (keyboardOpen) { setEmoji('closed'); return undefined }
+    const timer = window.setTimeout(() => setEmoji('closed'), KEYBOARD_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [emoji, keyboardOpen])
+  // Back, or a tap outside the composer (on the transcript), closes the panel.
+  useBackHandler(emoji === 'open', closeEmoji)
+  useEffect(() => {
+    if (emoji !== 'open') return undefined
+    const onDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || wrap.current?.contains(event.target)) return
+      setEmoji('closed')
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [emoji])
+
+  /** An emoji goes where the caret (or selection) was when the panel opened; the next one follows it. */
   function insertEmoji(emoji: string) {
     const range = emojiRange.current
     const start = range ? Math.min(range.start, text.length) : text.length
@@ -660,6 +700,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
+      // A tap on the box while the emoji panel is open brings the keyboard back in its place.
+      onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
     />
   )
   const modeButton = modeShown && (
@@ -679,7 +721,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   )
 
   return (
-    <div className="m-composer-wrap">
+    <div ref={wrap} className="m-composer-wrap">
       {suggestions.length > 0 && (
         <div className="m-command-suggestions" role="listbox" aria-label={commandQuery !== undefined ? 'Commands' : 'Suggestions'}>
           {suggestions.map((item, index) => (
@@ -711,7 +753,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             <div className="m-composer__field">
               {top}
               <div className="m-composer__row">
-                <EmojiButton disabled={disabled} onOpen={openEmoji} />
+                <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                 {input}
                 {modeButton}
                 {(controls || fileOptions) && (
@@ -731,7 +773,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
               {input}
               {!controls && (
                 <>
-                  <EmojiButton disabled={disabled} onOpen={openEmoji} />
+                  <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                   {fileOptions && (
                     <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                       <Paperclip size={18} />
@@ -755,7 +797,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 </div>
                 <div className="m-composer__tools">
                   {model.usage && !isPlanless(model.providerId) && <ContextRing usage={model.usage} onClick={() => setSheet('context')} />}
-                  <EmojiButton disabled={disabled} onOpen={openEmoji} />
+                  <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                   <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={18} />
                   </button>
@@ -810,7 +852,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
         </div>
       </Sheet>
-      <EmojiSheet open={emojiOpen} onClose={closeEmoji} onPick={insertEmoji} />
+      <EmojiPanel id={emojiPanelId} open={emoji !== 'closed'} onClose={closeEmoji} onPick={insertEmoji} />
       {speech && (
         <SpeechModelSheet
           open={dictation.chooser.open}
@@ -875,11 +917,23 @@ function SuggestionBody({ item }: { item: Suggestion }) {
   }
 }
 
-/** Opens the emoji sheet; the box keeps its caret, so the emoji go where it was. */
-function EmojiButton({ disabled, onOpen }: { disabled: boolean; onOpen(): void }) {
+/**
+ * Opens the emoji panel in the keyboard's place; the box keeps its caret, so the emoji go where it was. While the
+ * panel is open it is the keyboard button, which brings the keyboard back in the same space.
+ */
+function EmojiButton({ disabled, panel, open, onOpen, onKeyboard }: { disabled: boolean; panel: string; open: boolean; onOpen(): void; onKeyboard(): void }) {
   return (
-    <button type="button" className="m-composer__icon" aria-label="Emoji" aria-haspopup="dialog" disabled={disabled} onPointerDown={(event) => event.preventDefault()} onClick={onOpen}>
-      <Smile size={18} />
+    <button
+      type="button"
+      className="m-composer__icon"
+      aria-label={open ? 'Show keyboard' : 'Emoji'}
+      aria-expanded={open}
+      aria-controls={open ? panel : undefined}
+      disabled={disabled}
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={open ? onKeyboard : onOpen}
+    >
+      {open ? <Keyboard size={18} /> : <Smile size={18} />}
     </button>
   )
 }

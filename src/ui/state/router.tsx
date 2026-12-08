@@ -1,6 +1,6 @@
 // A tiny stack router. Screens push and pop routes; the Android back button
 // pops. No URL syncing: the app runs in a Capacitor webview.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 
@@ -41,6 +41,32 @@ interface RouterValue {
 }
 
 const RouterContext = createContext<RouterValue | null>(null)
+
+/** Things open over a screen that Back closes first (newest first), before it leaves the screen. */
+const backHandlers: Array<() => void> = []
+
+/** Gives Back to the newest open thing that takes it; false when none does, so Back leaves the screen. */
+export function takeBack(): boolean {
+  const handler = backHandlers[backHandlers.length - 1]
+  if (!handler) return false
+  handler()
+  return true
+}
+
+/** While `active`, the system Back runs `onBack` instead of leaving the screen (an inline panel that closes on Back). */
+export function useBackHandler(active: boolean, onBack: () => void): void {
+  const latest = useRef(onBack)
+  latest.current = onBack
+  useEffect(() => {
+    if (!active) return undefined
+    const handler = () => latest.current()
+    backHandlers.push(handler)
+    return () => {
+      const at = backHandlers.lastIndexOf(handler)
+      if (at >= 0) backHandlers.splice(at, 1)
+    }
+  }, [active])
+}
 const ROOT: Route = { name: 'home' }
 
 export function RouterProvider({ children, initial = [ROOT] }: { children: ReactNode; initial?: Route[] }) {
@@ -59,6 +85,7 @@ export function RouterProvider({ children, initial = [ROOT] }: { children: React
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     const handle = CapacitorApp.addListener('backButton', () => {
+      if (takeBack()) return
       setStack((current) => {
         if (current.length > 1) return current.slice(0, -1)
         void CapacitorApp.exitApp()

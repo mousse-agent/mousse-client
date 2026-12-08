@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { takeBack } from '../../src/ui/state/router'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
 function openModelSheet() {
@@ -405,21 +406,76 @@ describe('composer emoji, mentions and recents', () => {
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     box.setSelectionRange(4, 4)
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
-    const sheet = await screen.findByRole('dialog', { name: 'Emoji' })
-    const rocket = within(sheet).getByRole('button', { name: 'rocket' })
+    const panel = await screen.findByRole('region', { name: 'Emoji' })
+    const rocket = within(panel).getByRole('button', { name: 'rocket' })
     rocket.focus()
     fireEvent.click(rocket)
-    // The sheet keeps focus on the emoji, so the next pick is a tap or keypress away.
+    // The panel keeps focus on the emoji, so the next pick is a tap or keypress away.
     expect(document.activeElement).toBe(rocket)
-    fireEvent.click(within(sheet).getByRole('button', { name: 'party popper' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'party popper' }))
     expect(box.value).toBe('Ship🚀🎉 it')
-    fireEvent.change(within(sheet).getByLabelText('Search emoji'), { target: { value: 'thumbs up' } })
-    expect(within(sheet).getAllByRole('button', { name: /thumbs up/ })[0]).toHaveTextContent('👍')
-    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    fireEvent.change(within(panel).getByLabelText('Search emoji'), { target: { value: 'thumbs up' } })
+    expect(within(panel).getAllByRole('button', { name: /thumbs up/ })[0]).toHaveTextContent('👍')
+    fireEvent.keyDown(within(panel).getByLabelText('Search emoji'), { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
-    const recent = within(await screen.findByRole('dialog', { name: 'Emoji' })).getByRole('region', { name: 'Recent' })
+    const recent = within(await screen.findByRole('region', { name: 'Emoji' })).getByRole('region', { name: 'Recent' })
     expect(within(recent).getAllByRole('button').map((button) => button.textContent)).toEqual(['🎉', '🚀'])
+  })
+
+  it('opens emoji in the keyboard’s place, under the composer, and gives the space back to the keyboard', async () => {
+    await open()
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    box.focus()
+    type('Hi')
+    box.setSelectionRange(2, 2)
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    // The keyboard goes down (the box lets go of focus) and the panel opens under the composer, not in a sheet.
+    const panel = await screen.findByRole('region', { name: 'Emoji' })
+    expect(screen.queryByRole('dialog', { name: 'Emoji' })).not.toBeInTheDocument()
+    expect(document.activeElement).not.toBe(box)
+    expect(box.closest('.m-composer-wrap')!.lastElementChild).toBe(panel)
+    // The emoji button is now the keyboard button.
+    const toggle = screen.getByRole('button', { name: 'Show keyboard' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-controls', panel.id)
+
+    // It brings the keyboard back, the caret where it was; the panel holds the space until the keyboard is up.
+    fireEvent.click(toggle)
+    expect(document.activeElement).toBe(box)
+    expect(box.selectionStart).toBe(2)
+    expect(screen.getByRole('region', { name: 'Emoji' })).toBeInTheDocument()
+    document.documentElement.dataset.keyboard = 'open'
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Emoji' })).toHaveAttribute('aria-expanded', 'false')
+    document.documentElement.dataset.keyboard = 'closed'
+  })
+
+  it('closes the emoji panel on Back or a tap on the transcript, and goes anyway when no soft keyboard comes', async () => {
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    await screen.findByRole('region', { name: 'Emoji' })
+    // Back closes the panel and stays on the thread.
+    let taken = false
+    act(() => { taken = takeBack() })
+    expect(taken).toBe(true)
+    expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument()
+    expect(takeBack()).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    const panel = await screen.findByRole('region', { name: 'Emoji' })
+    // A tap in the panel keeps it; one outside the composer closes it.
+    fireEvent.pointerDown(within(panel).getByRole('button', { name: 'rocket' }))
+    expect(screen.getByRole('region', { name: 'Emoji' })).toBeInTheDocument()
+    fireEvent.pointerDown(document.querySelector('.m-transcript')!)
+    expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument()
+
+    // A tap on the box with no soft keyboard (a hardware one): the panel goes after a moment.
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    await screen.findByRole('region', { name: 'Emoji' })
+    fireEvent.focus(screen.getByLabelText('Message'))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument())
   })
 
   it('offers skills for an @ word, attaches the pick and keeps the text around the word', async () => {

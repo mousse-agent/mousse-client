@@ -10,6 +10,7 @@ import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
 import PinOffIcon from '@hugeicons/core-free-icons/PinOffIcon'
 import SmileIcon from '@hugeicons/core-free-icons/SmileIcon'
+import KeyboardIcon from '@hugeicons/core-free-icons/KeyboardIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
@@ -190,6 +191,7 @@ export const Search = /* @__PURE__ */ createIcon('Search', Search01Icon)
 export const Settings = /* @__PURE__ */ createIcon('Settings', Settings01Icon)
 export const Smartphone = /* @__PURE__ */ createIcon('Smartphone', SmartPhone01Icon)
 export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
+export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
 /** An account: the person in a circle (the desktop's Mousse ID avatar and sign-in). */
