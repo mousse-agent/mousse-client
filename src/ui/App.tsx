@@ -33,7 +33,7 @@ function RouteScreen({ route }: { route: Route }) {
   switch (route.name) {
     case 'home': return <HomeScreen />
     case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId }} />
-    case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId }} />
+    case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId, ...(route.panel ? { panel: route.panel } : {}) }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />
     case 'terminal': return <TerminalScreen key={`${route.nodeId}:${route.threadId}`} nodeId={route.nodeId} threadId={route.threadId} />

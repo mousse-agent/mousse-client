@@ -1,11 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
-import { useRouter } from '../state/router'
+import { useRouter, type BotPageTab } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
@@ -38,13 +38,13 @@ import { BotThreadHeader } from '../bots/BotThreadHeader'
 import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
 import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
+import { useSwipeOpen } from '../bots/useSwipeOpen'
+import { useMotionScale } from '../bots/motion'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
-const BotAboutSheet = lazy(() => import('../bots/BotAboutSheet').then((module) => ({ default: module.BotAboutSheet })))
+const BotPage = lazy(() => import('../bots/BotPage').then((module) => ({ default: module.BotPage })))
 const BotMemorySheet = lazy(() => import('../bots/BotMemorySheet').then((module) => ({ default: module.BotMemorySheet })))
-const BotPresenceSheet = lazy(() => import('../bots/BotPresenceSheet').then((module) => ({ default: module.BotPresenceSheet })))
-const BotTasksSheet = lazy(() => import('../bots/BotTasksSheet').then((module) => ({ default: module.BotTasksSheet })))
 const BotMenuSheet = lazy(() => import('../bots/BotMenuSheet').then((module) => ({ default: module.BotMenuSheet })))
 const NewBotSheet = lazy(() => import('../bots/NewBotSheet').then((module) => ({ default: module.NewBotSheet })))
 
@@ -84,7 +84,7 @@ function JoinLine() {
  * Each row names its computer; a computer that is offline keeps its threads listed from the lists
  * saved on this phone. Opening a thread shows it on its computer, side by side at 768px and wider.
  */
-export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: string; threadId: string }; selectedBot?: { nodeId: string; botId: string } }) {
+export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: string; threadId: string }; selectedBot?: { nodeId: string; botId: string; panel?: BotPageTab } }) {
   const router = useRouter()
   const wide = useIsWide()
   const computers = useComputers()
@@ -374,7 +374,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: { nodeId: str
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
     ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
-    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
+    : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} panel={selectedBot.panel} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
       <ThreadOptionsHost
@@ -615,15 +615,12 @@ function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: str
   )
 }
 
-/** One bot's chat on its computer, or why it cannot open. */
-function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string; name: string; wide: boolean }) {
+/** One bot's chat on its computer, or why it cannot open; its page (BotPage.tsx) opens over it at `panel`. */
+function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: string; panel?: BotPageTab; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, listsState, session, store } = computer
-  const [about, setAbout] = useState(false)
   const [memory, setMemory] = useState<{ open: boolean; focus?: string }>({ open: false })
-  const [presenceOpen, setPresenceOpen] = useState(false)
-  const [tasksOpen, setTasksOpen] = useState(false)
   const [menu, setMenu] = useState<{ open: boolean; view: BotMenuView }>({ open: false, view: 'menu' })
   const [findSignal, setFindSignal] = useState(0)
   const [prefill, setPrefill] = useState<{ text: string; key: number; append?: boolean }>()
@@ -631,12 +628,51 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
   const bot = lists?.bots?.find((entry) => entry.id === botId)
   const headerLink = botHeaderLink(link, listsState)
   const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
-  // Activity shows live work only: close it when the link drops, so it never reopens on old data.
-  useEffect(() => { if (headerLink !== 'open') setPresenceOpen(false) }, [headerLink])
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
   const more = bot && session?.bots
     ? <IconButton label="Bot menu" onClick={() => setMenu({ open: true, view: 'menu' })}><MoreHorizontal /></IconButton>
     : undefined
+
+  // The page is a step of its own: Back (and Android's back) closes it, and its tabs replace each other.
+  const openPage = useCallback((tab: BotPageTab) => {
+    if (panel) router.replace({ name: 'bot', nodeId, botId, panel: tab })
+    else router.push({ name: 'bot', nodeId, botId, panel: tab })
+  }, [router, nodeId, botId, panel])
+  const closePage = useCallback(() => { if (panel) router.pop() }, [router, panel])
+
+  // Swipe right on the chat: the page follows the finger in from the left, and opens on Now when let go far enough.
+  const screen = useRef<HTMLElement>(null)
+  const layer = useRef<HTMLDivElement>(null)
+  const still = useMotionScale() === 0
+  const [peek, setPeek] = useState(false)
+  // Opened by a swipe: it is already in place, so it does not slide in again.
+  const [swiped, setSwiped] = useState(false)
+  useEffect(() => { if (!panel) setSwiped(false) }, [panel])
+  const pageReady = Boolean(bot && session?.bots)
+  useSwipeOpen(screen, pageReady && !panel && !menu.open && !memory.open, {
+    onMove: (dx) => {
+      setPeek(true)
+      const element = layer.current
+      if (element) {
+        element.style.transition = 'none'
+        element.style.transform = `translateX(${Math.min(0, dx - element.offsetWidth)}px)`
+      }
+    },
+    onEnd: (open) => {
+      const element = layer.current
+      if (open) {
+        setSwiped(true)
+        if (element) { element.style.transition = ''; element.style.transform = '' }
+        openPage('now')
+        setPeek(false)
+        return
+      }
+      if (!element || still) { setPeek(false); return }
+      element.style.transition = ''
+      element.style.transform = 'translateX(-100%)'
+      window.setTimeout(() => setPeek(false), 220)
+    },
+  })
 
   const openThread = useCallback((threadId: string) => {
     router.push({ name: 'thread', nodeId, threadId })
@@ -647,10 +683,12 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
   }, [])
 
   const askAboutMemory = useCallback((text: string) => {
+    if (panel) router.pop()
     setPrefill({ text: `"${text}"\n\n`, key: Date.now(), append: true })
-  }, [])
+  }, [panel, router])
 
   let body: ReactNode
+  let page: ReactNode = null
   if (link === 'removed') {
     body = <div className="m-scroll"><div className="m-content"><Notice>{`${name} removed this phone.`}</Notice><Button onClick={() => router.reset()}>Back to threads</Button></div></div>
   } else if (session && lists && !bot) {
@@ -659,6 +697,38 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
     body = <div className="m-scroll"><div className="m-content"><Notice tone="info">{`Update Mousse on ${name} to chat with ${bot.name} from this phone.`}</Notice></div></div>
   } else if (session && bot && session.bots) {
     const botsApi = session.bots
+    const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))
+    if (panel || peek) {
+      page = (
+        <div
+          ref={layer}
+          className="bot-page-layer"
+          data-state={panel ? 'open' : 'peek'}
+          data-enter={panel && !swiped && !still ? '' : undefined}
+          {...(panel ? {} : { 'aria-hidden': true, inert: '' })}
+        >
+          <BotBoundary resetKey={botId}>
+            <Suspense fallback={<div className="m-loading"><Spinner label="Loading" /></div>}>
+              <BotPage
+                bot={bot}
+                bots={botsApi}
+                tab={panel ?? 'now'}
+                {...(status ? { status } : {})}
+                live={headerLink === 'open'}
+                onTab={openPage}
+                onClose={closePage}
+                onError={setError}
+                onStopWork={stopWork}
+                onOpenThread={openThread}
+                onOpenMemory={() => openMemory()}
+                onRename={() => setMenu({ open: true, view: 'rename' })}
+                onLook={() => setMenu({ open: true, view: 'look' })}
+              />
+            </Suspense>
+          </BotBoundary>
+        </div>
+      )
+    }
     body = <>
       {error && <div className="m-content bot-screen__notice"><Notice>{error}</Notice></div>}
       <BotBoundary resetKey={botId} fallback={(retry) => (
@@ -674,24 +744,9 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}
-            onOpenAbout={() => setAbout(true)}
+            onOpenAbout={() => openPage('now')}
             onOpenThread={openThread}
-            onOpenTasks={() => setTasksOpen(true)}
-          />
-        </Suspense>
-      </BotBoundary>
-      <BotBoundary resetKey={about}>
-        <Suspense fallback={null}>
-          <BotAboutSheet
-            open={about}
-            bot={bot}
-            bots={botsApi}
-            {...(status ? { status } : {})}
-            onClose={() => setAbout(false)}
-            onError={setError}
-            onOpenMemory={() => openMemory()}
-            onOpenRename={() => setMenu({ open: true, view: 'rename' })}
-            onOpenLook={() => setMenu({ open: true, view: 'look' })}
+            onOpenTasks={() => openPage('checklist')}
           />
         </Suspense>
       </BotBoundary>
@@ -709,32 +764,6 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
           </Suspense>
         </BotBoundary>
       )}
-      {presenceOpen && headerLink === 'open' && (
-        <BotBoundary resetKey={presenceOpen}>
-          <Suspense fallback={null}>
-            <BotPresenceSheet
-              open={presenceOpen}
-              bot={bot}
-              {...(status ? { status: status.label } : {})}
-              onClose={() => setPresenceOpen(false)}
-              onStopWork={(workId) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))}
-              onOpenThread={openThread}
-            />
-          </Suspense>
-        </BotBoundary>
-      )}
-      {tasksOpen && (
-        <BotBoundary resetKey={tasksOpen}>
-          <Suspense fallback={null}>
-            <BotTasksSheet
-              open={tasksOpen}
-              botName={bot.name}
-              tasks={bot.tasks}
-              onClose={() => setTasksOpen(false)}
-            />
-          </Suspense>
-        </BotBoundary>
-      )}
       {menu.open && (
         <BotBoundary resetKey={`${menu.open}:${menu.view}`}>
           <Suspense fallback={null}>
@@ -745,9 +774,9 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
               bots={botsApi}
               existing={lists?.bots ?? []}
               onClose={() => setMenu({ open: false, view: 'menu' })}
-              onAbout={() => setAbout(true)}
-              onFind={() => setFindSignal((value) => value + 1)}
-              onOpenTasks={() => setTasksOpen(true)}
+              onAbout={() => openPage('settings')}
+              onFind={() => { closePage(); setFindSignal((value) => value + 1) }}
+              onOpenTasks={() => openPage('checklist')}
             />
           </Suspense>
         </BotBoundary>
@@ -771,16 +800,18 @@ function BotPane({ nodeId, botId, name, wide }: { nodeId: string; botId: string;
       link={headerLink}
       leading={back}
       trailing={more}
-      onAbout={bot && session?.bots ? () => setAbout(true) : undefined}
-      // Saved activity from before a reconnect is old: Activity opens only on live lists.
-      onPresence={bot && session?.bots && headerLink === 'open' ? () => setPresenceOpen(true) : undefined}
+      onAbout={pageReady ? () => openPage('settings') : undefined}
+      // Saved activity from before a reconnect is old: Now opens from the status only on live lists.
+      onPresence={pageReady && headerLink === 'open' ? () => openPage('now') : undefined}
     />
   )
-  if (wide) return <div className="bot-screen">{header}{body}</div>
+  // While the page is open the chat under it is out of reach: no taps, focus or screen reader.
+  const chat = <div className="bot-screen__chat" {...(panel ? { inert: '', 'aria-hidden': true } : {})}>{header}{body}</div>
+  if (wide) return <div className="bot-screen" ref={screen as RefObject<HTMLDivElement>}>{chat}{page}</div>
   return (
-    <main className="m-screen bot-screen">
-      {header}
-      {body}
+    <main className="m-screen bot-screen" ref={screen}>
+      {chat}
+      {page}
     </main>
   )
 }

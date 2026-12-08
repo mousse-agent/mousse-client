@@ -58,7 +58,7 @@ import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE } from '../components/SelectionReplyButton'
 import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
-import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
@@ -95,7 +95,7 @@ import { useMotionScale } from './motion'
 import { useBotChatFind } from './useBotChatFind'
 import './bots.css'
 
-export { BotAboutSheet, nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSheet'
+export { nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSections'
 export { workElapsed } from './BotPresenceSheet'
 
 const CHIP_ICONS: Record<BotChipIcon, IconComponent> = {
@@ -402,7 +402,6 @@ const Message = memo(function Message({
         data-message-id={message.id}
         title={pending ? undefined : botFullTime(message.at)}
       >
-        <SwipeReplyMark />
         {quoted && <ReplyQuote quote={message.replyTo!} botName={bot.name} onShow={onShow} />}
         <div className="bot-you-line">
           {!pending && onReply && (
@@ -463,7 +462,6 @@ const Message = memo(function Message({
       style={selectable.style ? { ...fromStyle, ...selectable.style } : fromStyle}
       title={botFullTime(message.at)}
     >
-      <SwipeReplyMark />
       {/* The chat's own bot is named in the header: its replies take the full width, with no face or name. Another
           bot's message keeps its face and name, so it reads as that bot's. */}
       {from && (starts
@@ -1245,7 +1243,9 @@ export function BotChat({
     const message = messages.find((candidate) => candidate.id === id)
     if (message) reply(message)
   }, [messages, reply])
-  const selectionContext = useMemo(() => ({ selection, eligible, reply: replyById }), [selection, eligible, replyById])
+  // No swipe-to-reply here: a swipe right on a bot's chat opens its page (BotPage.tsx). Each message keeps its Reply
+  // button, and a selected message's Reply in the bar.
+  const selectionContext = useMemo(() => ({ selection, eligible }), [selection, eligible])
   const picked = useMemo<SelectedMessage[]>(
     () => (selection.selecting ? messages.filter((message) => selection.ids.has(message.id) && eligible.has(message.id)).map((message) => ({ id: message.id, text: botMessageWords(message) })) : []),
     [messages, selection, eligible],

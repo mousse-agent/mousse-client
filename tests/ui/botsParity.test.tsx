@@ -19,7 +19,7 @@ import {
 import type { ComputerLists } from '../../src/connection/types'
 import { botChatCache } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
-import { BotAboutSheet } from '../../src/ui/bots/BotAboutSheet'
+import { BotPage } from '../../src/ui/bots/BotPage'
 import { BotActionCard } from '../../src/ui/bots/BotActionCard'
 import { BotAskReplies } from '../../src/ui/bots/BotAskReplies'
 import { resetBotChecklistSettingForTests, setBotChecklistHidden } from '../../src/ui/bots/botChecklistSetting'
@@ -28,11 +28,11 @@ import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotHeader } from '../../src/ui/bots/BotHeader'
 import { BotMemorySheet } from '../../src/ui/bots/BotMemorySheet'
 import { BotMenuSheet } from '../../src/ui/bots/BotMenuSheet'
-import { BotPresenceSheet } from '../../src/ui/bots/BotPresenceSheet'
+import { BotPresenceList } from '../../src/ui/bots/BotPresenceSheet'
 import { BotQuestionReplies } from '../../src/ui/bots/BotQuestionReplies'
 import { BotReminderReplies } from '../../src/ui/bots/BotReminderReplies'
 import { BotSteps } from '../../src/ui/bots/BotSteps'
-import { BotTasksButton, BotTasksSheet } from '../../src/ui/bots/BotTasksSheet'
+import { BotTasksButton, BotTasksList } from '../../src/ui/bots/BotTasksSheet'
 import { BotThreadHeader } from '../../src/ui/bots/BotThreadHeader'
 import { Mascot, mascotEyeOffset } from '../../src/ui/bots/Mascot'
 import { botChatActivity, botHeaderLink, botHeaderStatus, botRowLine, chatRows, presenceOf } from '../../src/ui/bots/botChatShape'
@@ -804,10 +804,11 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       setPermission,
     })
 
-    const { rerender: rerenderAbout } = render(<BotAboutSheet open bot={stubBot()} bots={bots} status={{ kind: 'typing', label: 'Typing…' }} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
-    // About says the header's status, so a tap through from its icon never contradicts it.
+    const props = { bots, live: true, onTab: vi.fn(), onClose: vi.fn(), onError: vi.fn(), onStopWork: vi.fn(), onOpenMemory: vi.fn() }
+    const { rerender: rerenderAbout } = render(<BotPage {...props} bot={stubBot()} tab="settings" status={{ kind: 'typing', label: 'Typing…' }} />)
+    // The page says the header's status, so a tap through from its icon never contradicts it.
     expect(document.querySelector('.bot-about__doing')).toHaveTextContent('Typing…')
-    rerenderAbout(<BotAboutSheet open bot={stubBot()} bots={bots} onClose={vi.fn()} onError={vi.fn()} onOpenMemory={vi.fn()} />)
+    rerenderAbout(<BotPage {...props} bot={stubBot()} tab="settings" />)
     const webSwitch = await screen.findByRole('switch', { name: 'search the web' })
     expect(webSwitch).toHaveAttribute('aria-checked', 'true')
     // Built-in permission has no Remove button; extra permission does.
@@ -817,9 +818,9 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     fireEvent.click(webSwitch)
     await waitFor(() => expect(setPermission).toHaveBeenCalledWith('bot-1', 'p-builtin', false))
 
-    // Open Context and cache fold.
-    fireEvent.click(screen.getByRole('button', { name: /Context and cache/i }))
-    expect(screen.getByTestId('bot-about-context')).toHaveTextContent('25%')
+    // Context and cache is on the Models and usage tab.
+    rerenderAbout(<BotPage {...props} bot={stubBot()} tab="models" />)
+    expect(await screen.findByTestId('bot-about-context')).toHaveTextContent('25%')
     expect(screen.getByTestId('bot-about-usage')).toHaveTextContent('75% cached')
   })
 
@@ -951,8 +952,8 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
           trailing={<button type="button">Menu</button>}
         />
         <BotTasksButton botId={busyBot.id} tasks={busyBot.tasks} onOpen={vi.fn()} />
-        <BotPresenceSheet open bot={busyBot} status="Busy: Audit inbox +1" onClose={vi.fn()} onStopWork={onStopWork} onOpenThread={onOpenThread} />
-        <BotTasksSheet open botName="Pip" tasks={busyBot.tasks} onClose={vi.fn()} />
+        <BotPresenceList bot={busyBot} status="Busy: Audit inbox +1" onStopWork={onStopWork} onOpenThread={onOpenThread} />
+        <BotTasksList tasks={busyBot.tasks} />
         <BotMenuSheet open bot={busyBot} bots={bots} onClose={vi.fn()} onAbout={vi.fn()} onFind={vi.fn()} />
         <BotThreadHeader bot={busyBot} onBackToBot={onBackToBot} />
       </>,
@@ -962,10 +963,10 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(screen.getAllByRole('button', { name: 'Checklist, 1 of 2 done' })).toHaveLength(1)
     expect(screen.getByText('Reply to Sam')).toBeInTheDocument()
 
-    // The Activity sheet says the header's status in words, as a touch can't show the icon's tooltip.
+    // Now says the header's status in words, as a touch can't show the icon's tooltip.
     expect(screen.getByText('Busy: Audit inbox +1')).toBeInTheDocument()
 
-    // Presence sheet opens thread and stops running work.
+    // Now opens a thread and stops running work.
     fireEvent.click(screen.getByRole('button', { name: /Fix billing/ }))
     expect(onOpenThread).toHaveBeenCalledWith('th-42')
     fireEvent.click(screen.getByRole('button', { name: 'Stop Audit inbox' }))

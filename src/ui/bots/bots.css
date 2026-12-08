@@ -893,7 +893,9 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 /* The header floats over the chat with no band of its own: only its glass bubbles and pills show.
    BotHeader.tsx keeps --bot-header-h on .bot-screen so the content starts below it and scrolls under
    it, fading out behind the status bar instead of behind a box. */
-.bot-screen { --bot-header-h: calc(var(--safe-top) + 104px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+.bot-screen { --bot-header-h: calc(var(--safe-top) + 104px); display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; overflow: hidden; }
+/* The chat and its floating header; the bot's page (BotPage.tsx) lies over it. */
+.bot-screen__chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
 .bot-header {
   position: absolute;
   inset: 0 0 auto;
@@ -908,9 +910,9 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 /* Only the controls take touches; drags on the labels scroll the transcript underneath. */
 .bot-header button { pointer-events: auto; }
-.bot-screen > .m-scroll,
+.bot-screen__chat > .m-scroll,
 .bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
-.bot-screen > .bot-screen__notice { margin-top: var(--bot-header-h); }
+.bot-screen__chat > .bot-screen__notice { margin-top: var(--bot-header-h); }
 .bot-screen .bot-find-bar { top: var(--bot-header-h); }
 /* A bot error notice above the chat already clears the header. */
 .bot-screen__notice ~ .bot-chat .bot-find-bar { top: 4px; }
@@ -1065,3 +1067,63 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-file-pill__note { color: var(--text-secondary); opacity: 0.8; }
 .bot-file-pill__note::before { content: '·'; margin-inline-end: 6px; }
 .bot-file-error { font-size: var(--bot-meta); color: var(--danger); }
+
+/* ---------- A bot's page (BotPage.tsx) ---------- */
+/* A full page over the chat. It slides in from the left: with the finger while a swipe right pulls it (BotPane sets
+   its transform), else by itself when opened from the header or the menu. */
+.bot-page-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-window-bg);
+  transition: transform 220ms cubic-bezier(.2, .8, .2, 1);
+  will-change: transform;
+}
+.bot-page-layer[data-state='peek'] { transform: translateX(-100%); box-shadow: 8px 0 24px rgba(0, 0, 0, .25); }
+.bot-page-layer[data-enter] { animation: bot-page-in 220ms cubic-bezier(.2, .8, .2, 1); }
+@keyframes bot-page-in { from { transform: translateX(-100%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .bot-page-layer { transition: none; }
+  .bot-page-layer[data-enter] { animation: none; }
+}
+.bot-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Icons only: each tab's name is its accessible name and tooltip, and the title bar says the open one. */
+.bot-page__tabs {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px 8px;
+  border-bottom: 1px solid var(--ui-line);
+}
+.bot-page__tab {
+  flex: 1 1 0;
+  max-width: 88px;
+  display: grid;
+  place-items: center;
+  height: 48px;
+  min-width: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.bot-page__tab:active { background: var(--ui-pressed); }
+/* The open tab is a filled chip: accent tint with accent ink. */
+.bot-page__tab.is-selected { background: var(--accent-tint); color: var(--accent-text); }
+.bot-page__tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .bot-page__tab { transition: none; } }
+.bot-page__scroll { padding-bottom: calc(var(--safe-bottom, 0px) + 24px); }
+.bot-page__panel { max-width: 640px; margin: 0 auto; padding: 14px 16px 0; gap: 14px; }
+.bot-page-section { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.bot-page-section__title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-page-section__title > svg { flex: none; }
+.bot-page-section__summary { flex: 1; min-width: 0; text-align: right; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-page-pause { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+.bot-runs-on { margin: 0; }
+.bot-runs-on__models .bot-sheet-heading { margin: 10px 4px 4px; }
