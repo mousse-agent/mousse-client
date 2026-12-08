@@ -97,7 +97,7 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
 const STATUS_TONES: Partial<Record<ThreadStatus['state'], string>> = { processing: 'working', awaiting_input: 'waiting', completed: 'done', failed: 'error' }
 
 /**
- * A project's picture, as large as a contact's (the native app's row avatar): its icon from the computer, else its
+ * A project's picture, 40 round (the native app's row avatar, a step smaller): its icon from the computer, else its
  * initials on its colour, or a folder for a thread in no project. Decorative: the row says the project in words.
  */
 export function ProjectAvatar({ projectId, name, icon }: { projectId?: string; name?: string; icon?: string }) {
@@ -109,7 +109,7 @@ export function ProjectAvatar({ projectId, name, icon }: { projectId?: string; n
       </span>
     )
   }
-  if (!projectId || !name) return <span className="m-sb-avatar m-sb-avatar--empty" aria-hidden="true"><Folder size={22} strokeWidth={1.75} /></span>
+  if (!projectId || !name) return <span className="m-sb-avatar m-sb-avatar--empty" aria-hidden="true"><Folder size={20} strokeWidth={1.75} /></span>
   return <span className="m-sb-avatar" style={{ ['--avatar-hue' as string]: `var(--hue-${projectHue(projectId)})` }} aria-hidden="true">{projectInitials(name)}</span>
 }
 
