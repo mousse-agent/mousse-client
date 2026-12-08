@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type AnimationEvent, type RefObject } from 'react'
 import { EDGE_ZONE } from '../components/MessageSelection'
 import { useMotionScale } from '../bots/motion'
+import { picksText } from '../lib/textPicking'
 
 /** How far a finger moves before the gesture is told apart from a tap or a scroll. */
 const SLOP = 10
@@ -27,10 +28,6 @@ function scrollsSideways(target: EventTarget | null, root: HTMLElement): boolean
   return false
 }
 
-function picksText(): boolean {
-  const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
-  return Boolean(selection && !selection.isCollapsed && selection.toString().trim())
-}
 
 /** Whether a drag of `dx` px across a `width` px screen, ending at `speed` px/ms to the right, opens the page. */
 export function swipeOpens(dx: number, speed: number, width: number): boolean {
@@ -68,7 +65,7 @@ export function useSwipeOpen(root: RefObject<HTMLElement | null>, enabled: boole
       mode = 'off'
       if (touch.clientX < EDGE_ZONE || touch.clientX > width - EDGE_ZONE) return
       const target = event.target instanceof Element ? event.target : null
-      if (target?.closest(IGNORE) || scrollsSideways(target, element) || picksText()) return
+      if (target?.closest(IGNORE) || scrollsSideways(target, element) || picksText(target)) return
       start = { x: touch.clientX, y: touch.clientY, at: event.timeStamp, id: touch.identifier }
       recent = [{ x: touch.clientX, at: event.timeStamp }]
       dx = 0

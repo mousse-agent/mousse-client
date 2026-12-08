@@ -173,6 +173,9 @@ describe('replying to selected text in a bot chat', () => {
     })
     const passage = texts.find((text) => text.trim().length > 12)!.trim().slice(0, 12).trim()
     select(log, passage)
+    // The same bar as in a thread: Reply, Read aloud (with the computer's voice) and Copy.
+    const actions = await screen.findByRole('toolbar', { name: 'Selected text' })
+    expect(within(actions).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Reply to the selected text', 'Read the selected text aloud', 'Copy the selected text'])
     await replyToSelection()
     expect(within(screen.getByRole('list', { name: 'Replying to' })).getByText(passage)).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Tell me more' } })

@@ -2,13 +2,15 @@
 // selects a message and taps add or remove more; a bar over the top then offers Reply and Select text (one message),
 // Copy and Share (the selected messages, oldest first). A swipe to the left replies to a message (as Telegram's); a
 // swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
-// one message's words for picking with the phone's own handles, and the Reply button beside the selection quotes them.
+// one message's words for picking with the phone's own handles, and the bar beside the selection (SelectionActions)
+// replies with them, reads them aloud or copies them.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type RefCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, Reply, SelectMessage, Share, TextSelect, X } from './icons'
 import { COMPOSER_QUOTE_EVENT } from '../lib/composerQuotes'
 import { joinMessages, shareText, showNotice } from '../lib/messageShare'
 import { copyText } from '../timeline/actions'
+import { picksText } from '../lib/textPicking'
 import '../theme/selection.css'
 
 /** How long (ms) a finger rests on a message before it is selected. */
@@ -171,7 +173,12 @@ export function useMessageRow(id: string): MessageRowProps {
         reset()
         return
       }
-      if (latest.current.picking) return
+      // Words are being picked (this message's, or a selection the handles hold): the touch is the system's, not a
+      // press that selects the message or a swipe that replies to it.
+      if (latest.current.picking || picksText(event.target)) {
+        start = undefined
+        return
+      }
       const touch = event.touches[0]!
       start = { x: touch.clientX, y: touch.clientY, touch: touch.identifier }
       swallowClick = false
@@ -338,7 +345,7 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText }:
     return createPortal(
       <div className="m-selection-bar" role="toolbar" aria-label="Select text">
         <span className="m-selection-bar__title">Select text</span>
-        <span className="m-selection-bar__hint">Press and drag over words, then Reply</span>
+        <span className="m-selection-bar__hint">Press and hold words to select them</span>
         <button type="button" className="m-selection-bar__done" onClick={selection.endText}>Done</button>
       </div>,
       document.body,

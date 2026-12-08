@@ -365,7 +365,7 @@ class ReadAloudStore {
 
 export const readAloud = new ReadAloudStore()
 
-function useReadAloud(): ReadAloudState {
+export function useReadAloud(): ReadAloudState {
   return useSyncExternalStore(readAloud.subscribe, readAloud.get)
 }
 
