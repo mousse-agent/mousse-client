@@ -1807,6 +1807,16 @@ function releaseIdleRenderer(): void {
   notifyShared()
 }
 
+/**
+ * Lets the shared renderer's WebGL context (and Worker) go at once when no face shows: a screen that alone had a live
+ * face (the bot page) calls it when it closes, rather than holding the GPU for `IDLE_RELEASE_MS`.
+ */
+export function releaseSharedFaceRendererNow(): void {
+  if (sharedListeners.size > 0 || !shared) return
+  cancelIdleRelease?.()
+  releaseIdleRenderer()
+}
+
 export function faceRendererStats(): FaceRendererStats | null {
   return shared ? shared.stats() : null
 }

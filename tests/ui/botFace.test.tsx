@@ -3,8 +3,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // These tests cover the live 3D renderer, which `LIVE_FACES` keeps for a rollback; the app shows baked pictures.
 vi.mock('../../src/ui/bots/face/liveFaces', () => ({ LIVE_FACES: true }))
-import { BotFace, normalizeFaceProps, type BotFaceState } from '../../src/ui/bots/face/BotFace'
-import { LazyBotFace, resetLazyFaces } from '../../src/ui/bots/face/LazyBotFace'
+import { normalizeFaceProps, type BotFaceState } from '../../src/ui/bots/face/BotFace'
+// The live faces themselves, as `BotFace` and `LazyBotFace` load them with `LIVE_FACES` (lazily, in their own chunk).
+import { LiveBotFace as BotFace, LiveLazyBotFace as LazyBotFace, resetLazyFaces } from '../../src/ui/bots/face/LiveBotFace'
 import { currentFaceDiagnosticsLines } from '../../src/ui/bots/face/faceDiagnosticsText'
 import { faceShot, resetFaceShots, saveFaceShot, type FaceFrameStore, type SavedFrameImage } from '../../src/ui/bots/face/faceShots'
 import { FaceMotion, faceUniforms, hop, stillPose, type FaceUniforms } from '../../src/ui/bots/face/facePoses'
