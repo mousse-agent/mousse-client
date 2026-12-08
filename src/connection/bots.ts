@@ -562,6 +562,11 @@ export interface ComputerBots {
   /** About → Models: the models it runs on by level (`bots.model.get`, Full access only). Absent where not offered. */
   models?(botId: string): Promise<BotModelsRead>
   /**
+   * Runs on: picks the model (and reasoning level) of some of the bot's rows (`bots.model.setSlots`, Full access), as
+   * the desktop's About → Runs on does. Every row given gets a pick on one of the computer's entries.
+   */
+  setModelSlots?(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot>
+  /**
    * The usage of the provider the bot talks on, from one read of its chat stream's snapshot (`bridge.bot.open`); no
    * subscription is left open. Undefined when the computer tells none (an older computer, or this phone can't reach it).
    */
@@ -575,12 +580,46 @@ export interface BotModelRow {
   detail?: string
 }
 
+/** A bot's model rows: Talk for every chat turn, and one per work level (desktop `BotModelSlots`). */
+export type BotModelSlotKey = 'talk' | 'light' | 'medium' | 'hard'
+export const BOT_MODEL_SLOT_KEYS: readonly BotModelSlotKey[] = ['talk', 'light', 'medium', 'hard']
+
+/** One row's pick: a model on one of the computer's provider entries, at one of its reasoning levels (absent: its default). */
+export interface BotModelPick {
+  instanceId?: string
+  model: string
+  effort?: string
+}
+
+/** One model an entry offers for a bot, with its reasoning levels. */
+export interface BotModelOption {
+  id: string
+  label: string
+  efforts: string[]
+  defaultEffort?: string
+}
+
+/** A provider entry on the bot's computer that can run a bot, and its models. */
+export interface BotModelEntry {
+  instanceId: string
+  /** The provider (`anthropic`, `openai`…), for its icon. */
+  providerId: string
+  label: string
+  models: BotModelOption[]
+}
+
+/** What Runs on offers: the entries and the rows' picks now (null: a row not picked yet). Absent on an older computer. */
+export interface BotModelChoices {
+  entries: BotModelEntry[]
+  slots: Record<BotModelSlotKey, BotModelPick | null>
+}
+
 /** What `bots.model.get` tells a phone, or that the computer shows the models only at Full access (`bots_full_needed`). */
 export type BotModelsRead =
-  | { rows: BotModelRow[]; images?: { today: number; perDay: number } }
+  | { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
   | { needsFull: true }
 
-type ModelLevel = 'talk' | 'light' | 'medium' | 'hard'
+type ModelLevel = BotModelSlotKey
 const MODEL_LEVELS: ReadonlyArray<readonly [ModelLevel, string]> = [['talk', 'Talk'], ['light', 'Light work'], ['medium', 'Medium work'], ['hard', 'Hard work']]
 /** The row an unpicked row runs on: the first picked one in this order (desktop `pickSourceOf`, modelSlots.ts). */
 const BORROW_ORDER: readonly ModelLevel[] = ['medium', 'talk', 'light', 'hard']
@@ -630,7 +669,34 @@ export function parseModels(value: unknown): BotModelsRead | undefined {
   const count = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined)
   const today = count(images?.today)
   const perDay = count(images?.perDay)
-  return { rows, ...(today !== undefined && perDay !== undefined && perDay > 0 ? { images: { today, perDay } } : {}) }
+  const choices = slots ? modelChoicesOf(providers, slots) : undefined
+  return {
+    rows,
+    ...(today !== undefined && perDay !== undefined && perDay > 0 ? { images: { today, perDay } } : {}),
+    ...(choices ? { choices } : {}),
+  }
+}
+
+function pickOf(value: unknown): BotModelPick | null {
+  if (!isObject(value) || !str(value.model)) return null
+  return { model: value.model as string, ...(str(value.instanceId) ? { instanceId: value.instanceId as string } : {}), ...(str(value.effort) ? { effort: value.effort as string } : {}) }
+}
+
+/** The entries Runs on offers (each with an entry id and at least one model) and the rows' picks; none without entries. */
+function modelChoicesOf(providers: ReadonlyArray<Record<string, unknown>>, slots: Record<string, unknown>): BotModelChoices | undefined {
+  const entries: BotModelEntry[] = []
+  for (const provider of providers) {
+    if (!str(provider.instanceId)) continue
+    const models: BotModelOption[] = []
+    for (const model of Array.isArray(provider.models) ? provider.models.filter(isObject) : []) {
+      if (!str(model.id)) continue
+      const efforts = Array.isArray(model.efforts) ? model.efforts.filter((effort): effort is string => typeof effort === 'string' && effort !== '' && effort !== 'off') : []
+      models.push({ id: model.id as string, label: str(model.label) ? model.label as string : model.id as string, efforts, ...(str(model.defaultEffort) ? { defaultEffort: model.defaultEffort as string } : {}) })
+    }
+    if (models.length) entries.push({ instanceId: provider.instanceId as string, providerId: str(provider.id) ? provider.id as string : '', label: str(provider.label) ? provider.label as string : provider.instanceId as string, models })
+  }
+  if (!entries.length) return undefined
+  return { entries, slots: { talk: pickOf(slots.talk), light: pickOf(slots.light), medium: pickOf(slots.medium), hard: pickOf(slots.hard) } }
 }
 
 /** One limit of the provider a bot talks on: its window, the share left (0 to 100) and when it next resets. */
@@ -1315,6 +1381,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     if (method === 'bots.permissions.set') return new Error('Allow this on the computer.')
     // A method a computer does not offer phones is refused with no reason.
     if (reason === undefined) return new BotsUnsupportedError()
+    if (reason === 'bots_full_needed') return new Error('Give this phone Full access to bots on the computer to change this.')
     return new Error('This phone may not do this on the computer.')
   }
   if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
@@ -1626,6 +1693,16 @@ export class SessionBots implements ComputerBots {
     const value = parseDetail(await this.call('bots.permissions.revoke', { botId, permissionId }, true))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.permissions.revoke.')
     return value
+  }
+
+  setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
+    // Only the keys a computer takes from a client: the entry, the model and its reasoning level.
+    const rows = Object.fromEntries(Object.entries(slots).map(([key, pick]) => [key, {
+      model: pick!.model,
+      ...(pick!.instanceId ? { instanceId: pick!.instanceId } : {}),
+      ...(pick!.effort ? { effort: pick!.effort } : {}),
+    }]))
+    return this.summary('bots.model.setSlots', { botId, slots: rows })
   }
 
   async models(botId: string): Promise<BotModelsRead> {
