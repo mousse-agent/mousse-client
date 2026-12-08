@@ -3,7 +3,6 @@ package com.ryspa.mousse.client
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import java.math.BigInteger
 import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
@@ -88,7 +87,12 @@ internal class MousseNetKeys(alias: String = "com.ryspa.mousse.client.identity.v
                 if (Build.VERSION.SDK_INT >= 28) {
                     try {
                         generate(alias, strongBox = true)
-                    } catch (_: StrongBoxUnavailableException) {
+                    } catch (error: Exception) {
+                        // StrongBox can fail in more ways than StrongBoxUnavailableException (a
+                        // ProviderException or InvalidAlgorithmParameterException on some phones).
+                        // Any of them falls back to the ordinary keystore; a failure there is real.
+                        if (error !is GeneralSecurityException && error !is ProviderException) throw error
+                        if (store.containsAlias(alias)) store.deleteEntry(alias)
                         generate(alias, strongBox = false)
                     }
                 } else {
