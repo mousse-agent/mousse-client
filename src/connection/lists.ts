@@ -21,7 +21,7 @@ export const LISTS_POLL_MS = 10_000
 export const LISTS_STREAM_RETRY_MS = 60_000
 const CHUNK_BYTES = 32 * 1024
 const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024
-const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed'])
+const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed', 'waiting', 'paused'])
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)

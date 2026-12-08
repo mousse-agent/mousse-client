@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
+import type { ComputerLists, ListProject, ListThread, RunState } from '../../src/connection/types'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unreadTargets } from '../../src/ui/sidebar/batch'
-import { mergeLists, threadsAtWork, triageCounts, triageMatches } from '../../src/ui/sidebar/model'
+import { mergeLists, rolledUpStates, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, type TriageFilter } from '../../src/ui/sidebar/model'
 import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
 const thread = (id: string, extra: Partial<ListThread> = {}): ListThread => ({ id, title: id, createdAt: 1, updatedAt: 1, order: 0, pinned: false, settled: false, started: true, ...extra })
@@ -20,7 +20,47 @@ describe('triage filters', () => {
     expect(triageMatches(undefined, 'working')).toBe(false)
     expect(triageMatches(undefined, 'all')).toBe(true)
     const all = [thread('a'), thread('b'), thread('c')]
-    expect(triageCounts(all, { a: { state: 'completed' }, b: { state: 'processing' } })).toEqual({ all: 3, unread: 1, input: 0, working: 1 })
+    const states: Record<string, RunState> = { a: 'completed', b: 'processing' }
+    expect(triageCounts(all, (entry) => states[entry.id])).toEqual({ all: 3, idle: 2, unread: 1, input: 0, working: 1, waiting: 0 })
+  })
+})
+
+describe('each chip’s rule', () => {
+  const states: (RunState | undefined)[] = [undefined, 'processing', 'waiting', 'awaiting_input', 'completed', 'failed', 'paused']
+  const kept = (filter: TriageFilter) => states.filter((state) => triageMatches(state, filter))
+  it('All keeps every thread', () => expect(kept('all')).toEqual(states))
+  it('Idle keeps what is not Working, Waiting or Needs you: quiet, finished, failed and paused', () => expect(kept('idle')).toEqual([undefined, 'completed', 'failed', 'paused']))
+  it('Unread keeps a finished thread not seen yet', () => expect(kept('unread')).toEqual(['completed']))
+  it('Needs you keeps a question or an approval for the person', () => expect(kept('input')).toEqual(['awaiting_input']))
+  it('Working keeps a running turn', () => expect(kept('working')).toEqual(['processing']))
+  it('Waiting keeps a thread blocked on something that is not the person', () => expect(kept('waiting')).toEqual(['waiting']))
+  it('lists the chips in the asked order', () => expect([...TRIAGE_FILTERS]).toEqual(['all', 'idle', 'unread', 'input', 'working', 'waiting']))
+})
+
+describe('subagents counted, as the desktop rolls them up', () => {
+  const family = (own: RunState | undefined, below: (RunState | undefined)[]) => {
+    const children = below.map((state, index) => thread(`c${index}`, { parentId: 'p' }))
+    const status: ComputerLists['status'] = {}
+    if (own) status.p = { state: own }
+    below.forEach((state, index) => { if (state) status[`c${index}`] = { state } })
+    return rolledUpStates(lists([thread('p'), ...children], status)).get('p')
+  }
+  it('puts Needs you first, its own or below', () => {
+    expect(family('awaiting_input', ['processing'])).toBe('awaiting_input')
+    expect(family('processing', ['awaiting_input'])).toBe('awaiting_input')
+  })
+  it('then Working, then Paused', () => {
+    expect(family(undefined, ['processing', 'paused'])).toBe('processing')
+    expect(family('completed', ['paused'])).toBe('paused')
+  })
+  it('turns a finished or quiet thread Waiting while a subagent waits, but not a failed one', () => {
+    expect(family('completed', ['waiting'])).toBe('waiting')
+    expect(family(undefined, ['waiting'])).toBe('waiting')
+    expect(family('failed', ['waiting'])).toBe('failed')
+  })
+  it('leaves a thread alone when its subagents are done or quiet', () => {
+    expect(family('completed', ['completed', undefined])).toBe('completed')
+    expect(family(undefined, [undefined])).toBeUndefined()
   })
 })
 
@@ -35,6 +75,10 @@ describe('threads at work (Group by status)', () => {
       helper: { state: 'processing' },
     }))
     expect([...atWork].sort()).toEqual(['child', 'grandchild', 'helper', 'parent', 'run'])
+  })
+
+  it('counts Waiting as work, as the desktop folds it into Working', () => {
+    expect([...threadsAtWork(lists([thread('w'), thread('q')], { w: { state: 'waiting' } }))]).toEqual(['w'])
   })
 
   it('survives a loop in the parent links', () => {

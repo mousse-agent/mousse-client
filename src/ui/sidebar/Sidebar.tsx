@@ -17,6 +17,7 @@ import {
   Check,
   CircleAlert,
   CircleCheck,
+  CircleDotDashed,
   Folder,
   FolderOpen,
   GitBranch,
@@ -24,6 +25,7 @@ import {
   Loader2,
   MessageSquarePlus,
   Monitor,
+  Pause,
   Pin,
   AlertTriangle,
   ArrowLeftRight,
@@ -50,6 +52,7 @@ import {
   savedGroupByStatus,
   savedWorkingOpen,
   saveWorkingOpen,
+  rolledUpStates,
   threadsAtWork,
   triageCounts,
   triageMatches,
@@ -73,12 +76,16 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
       return <CircleCheck size={15} className="m-sb-status m-sb-status--done" aria-label="Agent finished" />
     case 'failed':
       return <AlertTriangle size={15} className="m-sb-status m-sb-status--error" aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+    case 'waiting':
+      return <CircleDotDashed size={15} className="m-sb-status m-sb-status--running" aria-label="Waiting" />
+    case 'paused':
+      return <Pause size={15} className="m-sb-status" aria-label="Paused" />
     default:
       return null
   }
 }
 
-/** A card's status mark, before its time: Working, Waiting, Done or Failed (labelled for screen readers); idle shows none. */
+/** A card's status mark, before its time: Working, Needs you, Done, Failed, Waiting or Paused (labelled for screen readers); idle shows none. */
 function CardStatus({ status }: { status?: ThreadStatus }) {
   switch (status?.state) {
     case 'processing':
@@ -89,12 +96,17 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
       return <CircleCheck size={15} strokeWidth={1.75} aria-label="Done" />
     case 'failed':
       return <AlertTriangle size={15} strokeWidth={1.75} aria-label={status.error ? `Failed: ${status.error}` : 'Failed'} />
+    // The desktop's Waiting (its dashed circle) and Paused (a usage limit), where the computer reports them.
+    case 'waiting':
+      return <CircleDotDashed size={15} strokeWidth={1.75} aria-label="Waiting" />
+    case 'paused':
+      return <Pause size={15} strokeWidth={1.75} aria-label="Paused" />
     default:
       return null
   }
 }
 
-const STATUS_TONES: Partial<Record<ThreadStatus['state'], string>> = { processing: 'working', awaiting_input: 'waiting', completed: 'done', failed: 'error' }
+const STATUS_TONES: Partial<Record<ThreadStatus['state'], string>> = { processing: 'working', waiting: 'working', awaiting_input: 'waiting', completed: 'done', failed: 'error' }
 
 /**
  * A project's picture, 40 round (the native app's row avatar, a step smaller): its icon from the computer, else its
@@ -712,16 +724,17 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
-  // At work counts a thread's subagents, so the Working chip lists what the Working section holds.
+  // Every chip reads a thread's state with its subagents counted, as the Working section does, so the Working and
+  // Waiting chips together list what that section holds.
+  const rolled = useMemo(() => rolledUpStates(lists), [lists])
+  const stateOf = (thread: ListThread) => (rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state)
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
-  const counts = { ...triageCounts(model.threads, lists.status), working: model.threads.filter((thread) => atWork.has(thread.id)).length }
-  const filtered = filter === 'all' ? model.threads
-    : filter === 'working' ? model.threads.filter((thread) => atWork.has(thread.id))
-    : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter))
-  // With Group by status on, All lists the threads free for a next task, and the ones at work fold into a Working
-  // section under them, above Archived; a thread moves back up, to its place, once its work ends. The Working chip
-  // lists them plainly. The open thread (beside the list on a wide screen) stays in its section until another opens,
-  // so a send from it does not fold it away.
+  const counts = triageCounts(model.threads, stateOf)
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter))
+  // With Group by status on, All lists the threads free for a next task, and the ones at work (Working or Waiting, as
+  // on the desktop) fold into a Working section under them, above Archived; a thread moves back up, to its place, once
+  // its work ends. The Working and Waiting chips list them plainly. The open thread (beside the list on a wide screen)
+  // stays in its section until another opens, so a send from it does not fold it away.
   const grouping = byStatus && filter === 'all'
   const lastWorking = useRef<ReadonlySet<string>>(new Set())
   const { feedRows, workingRows } = useMemo(() => {

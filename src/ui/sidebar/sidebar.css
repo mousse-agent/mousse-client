@@ -433,7 +433,8 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 
 /* ---------- Threads tab: triage filters, selection and swipe to archive ---------- */
 .m-sb-triage { display: flex; align-items: center; gap: 8px; padding: 0 0 8px; }
-.m-sb-triage .m-sb-triage__chips { flex: 1; min-width: 0; margin-right: 0; padding-right: 0; }
+/* Six chips scroll sideways under the screen's edges, 16 in from each side at rest. */
+.m-sb-triage .m-sb-triage__chips { flex: 1; min-width: 0; }
 /* Chips: 32 to see, 48 to tap, 8 apart; filled like every chip (app.css .m-chip). */
 .m-sb-triage__chips,
 .m-sb-scope { gap: 8px; padding-top: 8px; padding-bottom: 8px; margin-top: -8px; margin-bottom: -8px; }
