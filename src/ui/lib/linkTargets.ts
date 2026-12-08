@@ -1,7 +1,7 @@
 // Where a thread or bot link leads on this phone, from the lists its computers last sent. Nothing here asks a
 // computer: a link to a thread or bot the lists don't hold says it can't open here instead of guessing.
 import type { ComputerLists, ThreadStatus } from '../../connection/types'
-import type { BotLaunchedThreadStatus } from '../../connection/bots'
+import type { BotLaunchedThreadStatus, BotLook } from '../../connection/bots'
 import type { MousseLink } from './mousseLinks'
 
 /** One of the account's computers this phone can open, with the lists it last sent. */
@@ -30,6 +30,8 @@ export interface LinkTarget {
   /** Shown dimmed: the link doesn't open a screen here. */
   quiet?: boolean
   icon: 'thread' | 'bot' | 'lock' | 'computer'
+  /** A bot this phone knows: the chip shows its face, in its colour, as the desktop's tag does. */
+  look?: BotLook
   /** The screen it opens, else why it can't. */
   open: { route: { name: 'thread'; nodeId: string; threadId: string } | { name: 'bot'; nodeId: string; botId: string } } | { notice: LinkNotice }
 }
@@ -121,10 +123,10 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
     if (!bot) continue
     const name = label ?? bot.name
     if (source.offline) {
-      return { label: name, status: 'Offline', tone: 'neutral', quiet: true, icon: 'bot', open: { notice: { title: bot.name, text: `${source.name} is offline, so ${bot.name}'s chat can't open now.` } } }
+      return { label: name, status: 'Offline', tone: 'neutral', quiet: true, icon: 'bot', look: bot.look, open: { notice: { title: bot.name, text: `${source.name} is offline, so ${bot.name}'s chat can't open now.` } } }
     }
     const busy = bot.chat ? { status: 'Working', tone: 'working' as const } : { tone: 'neutral' as const }
-    return { label: name, ...busy, icon: 'bot', open: { route: { name: 'bot', nodeId: source.nodeId, botId: bot.id } } }
+    return { label: name, ...busy, icon: 'bot', look: bot.look, open: { route: { name: 'bot', nodeId: source.nodeId, botId: bot.id } } }
   }
   const single = where.length === 1 ? where[0] : undefined
   if (single && !single.lists && single.offline) {
