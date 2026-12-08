@@ -5,6 +5,7 @@ import { errorMessage } from '../hooks/useAsync'
 import { Button, IconButton, Notice, SectionHeading, TopBar } from '../components/primitives'
 import { ChevronLeft, Copy, Trash2, Zap } from '../components/icons'
 import '../theme/pairing.css'
+import { readLastCrash } from '../lib/crashLog'
 
 export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'>
 
@@ -70,9 +71,11 @@ export interface ConnectionSpeedScreenProps {
   onBack?(): void
   copy?: (text: string) => Promise<void>
   refreshMs?: number
+  /** The phone's last crash, added to the diagnostics when there is one. */
+  lastCrash?: () => Promise<string | null>
 }
 
-export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy = copyText, refreshMs = 1000 }: ConnectionSpeedScreenProps) {
+export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy = copyText, refreshMs = 1000, lastCrash = readLastCrash }: ConnectionSpeedScreenProps) {
   const [info, setInfo] = useState<EngineConnectionInfo>()
   const [reaches, setReaches] = useState<EngineReach[]>([])
   const [report, setReport] = useState('')
@@ -134,7 +137,8 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
     const reachLines = reaches.map((r) => `reach ${r.kind} ${r.host}${r.last ? ' (last)' : ''}`)
     const status = `status ${info ? info.kind : 'unknown'}`
     try {
-      await copy([`${name ?? identity}`, status, ...lines, ...reachLines, report].filter(Boolean).join('\n'))
+      const crash = await lastCrash().catch(() => null)
+      await copy([`${name ?? identity}`, status, ...lines, ...reachLines, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n'))
       setCopied(true)
     } catch (cause) {
       setError(errorMessage(cause))

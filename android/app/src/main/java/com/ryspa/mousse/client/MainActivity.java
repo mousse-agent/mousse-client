@@ -19,7 +19,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // The last crash is kept on the phone for Copy diagnostics (CrashLog).
+        CrashLog.install(this);
         // Local plugins must be registered before the bridge starts.
+        registerPlugin(MousseCrashLogPlugin.class);
         registerPlugin(MousseLanPlugin.class);
         registerPlugin(MousseSpeechPlugin.class);
         registerPlugin(MousseNetPlugin.class);

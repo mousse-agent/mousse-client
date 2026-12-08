@@ -148,6 +148,18 @@ describe('ConnectionSpeedScreen', () => {
     expect(text).toContain('Relay · connected in 120 ms')
     expect(text).toContain('reach network 192.168.1.20:47100 (last)')
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+    expect(text).not.toContain('Last crash')
+  })
+
+  it('adds the phone’s last crash to the diagnostics when there is one', async () => {
+    const { conn } = setup()
+    const copy = vi.fn(async () => undefined)
+    const crash = 'Crash at 2026-12-08T20:48:33.512+0530 on thread "main" (app 0.1.0, preview)\njava.lang.NullPointerException'
+    render(<ConnectionSpeedScreen connection={conn} identity="id-studio" name="Studio" copy={copy} refreshMs={0} lastCrash={async () => crash} />)
+    await screen.findByText('Relay · connected in 120 ms')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }))
+    await waitFor(() => expect(copy).toHaveBeenCalled())
+    expect((copy.mock.calls[0] as unknown as [string])[0]).toContain(`Last crash on this phone:\n${crash}`)
   })
 })
 
