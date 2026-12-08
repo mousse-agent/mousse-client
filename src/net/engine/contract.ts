@@ -75,7 +75,8 @@ export interface EngineComputerStatus {
 }
 
 export type EngineConnectionPath = 'direct' | 'relay'
-export type EngineDirectKind = 'lan' | 'tailnet' | 'public' | 'tunnel'
+/** `quic`: a punched UDP path from the relay (direct QUIC). */
+export type EngineDirectKind = 'lan' | 'tailnet' | 'public' | 'tunnel' | 'quic'
 export type EnginePathChange = 'connected' | 'network_changed' | 'found_direct' | 'direct_lost'
 
 export interface EngineConnectionInfo {
@@ -159,6 +160,10 @@ export interface MousseNetPluginInterface {
   reaches(options: { identity: string }): Promise<{ reaches: EngineReach[] }>
   forgetComputer(options: { identity: string }): Promise<void>
   probeDirectNow(options: { identity: string }): Promise<void>
+  /** Whether direct QUIC (a punched UDP path from the relay) is on. Off by default. */
+  directQuic(): Promise<{ on: boolean }>
+  /** Turn direct QUIC on or off. Saved natively; applies from the next relayed connection. Resolves with whether it is on (always off when not built in). */
+  setDirectQuic(options: { on: boolean }): Promise<{ on: boolean }>
   parsePairingInput(options: { raw: string }): Promise<ParsedPairingInput>
   startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean }): Promise<{ attemptId: string }>
   pairWithIp(options: { host: string; port?: number; code: string; deviceName?: string }): Promise<{ attemptId: string }>
