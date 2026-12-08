@@ -42,7 +42,7 @@ class MousseNetPlugin : Plugin() {
 
     private fun background(method: String) {
         val engine = MousseNetEngine.backend(context) ?: return
-        MousseNetEngine.scope.launch { runCatching { engine.call(method, JSONObject()) } }
+        MousseNetEngine.lifecycle(engine, method)
     }
 
     /** Runs one engine call off the main thread and settles [call] exactly once. */
@@ -52,19 +52,34 @@ class MousseNetPlugin : Plugin() {
             call.unavailable("The mousse-net engine is not bundled in this build")
             return
         }
+        if (method == "onForeground" || method == "onBackground") {
+            // In order with the Activity's own lifecycle calls (MousseNetEngine.lifecycle).
+            MousseNetEngine.lifecycle(engine, method) { result ->
+                result.fold({ json -> settle(call, json) }, { error -> fail(call, method, error) })
+            }
+            return
+        }
         MousseNetEngine.scope.launch {
             try {
                 val json = if (method == "start") MousseNetEngine.start(context) else engine.call(method, call.data)
-                if (json == null) call.resolve() else call.resolve(JSObject(json))
+                settle(call, json)
             } catch (error: CancellationException) {
                 call.reject("cancelled", "cancelled")
                 throw error
             } catch (error: Throwable) {
-                android.util.Log.w("MousseNet", "$method failed", error)
-                val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
-                call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
+                fail(call, method, error)
             }
         }
+    }
+
+    private fun settle(call: PluginCall, json: String?) {
+        if (json == null) call.resolve() else call.resolve(JSObject(json))
+    }
+
+    private fun fail(call: PluginCall, method: String, error: Throwable) {
+        android.util.Log.w("MousseNet", "$method failed", error)
+        val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
+        call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
     }
 
     private fun needs(call: PluginCall, vararg keys: String): Boolean {

@@ -7,6 +7,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
@@ -84,6 +86,25 @@ internal object MousseNetEngine {
             val engine = backend(app) ?: return@async null
             engine.call("start", JSONObject())
         }
+    }
+
+    private class Step(val engine: MousseNetBackend, val method: String, val done: (Result<String?>) -> Unit)
+
+    /** Foreground and background calls, applied by one consumer in the order they were sent. */
+    private val lifecycle = Channel<Step>(Channel.UNLIMITED).also { steps ->
+        scope.launch {
+            for (step in steps) step.done(runCatching { step.engine.call(step.method, JSONObject()) })
+        }
+    }
+
+    /**
+     * Sends `onForeground` or `onBackground` to the engine. Calls reach it one at a time, in the order
+     * they were sent, so the last one sent is the state the engine keeps. Separate jobs on the IO pool
+     * could arrive out of order and leave a visible app marked as in the background, which closes its
+     * connections when the background grace ends.
+     */
+    fun lifecycle(engine: MousseNetBackend, method: String, done: (Result<String?>) -> Unit = {}) {
+        lifecycle.trySend(Step(engine, method, done))
     }
 
     /** start(): the pre-warmed result when there is one, otherwise a fresh start. */
