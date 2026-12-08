@@ -861,16 +861,16 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 .m-composer.m-composer--inline .m-composer__row { gap: 0; padding: 0; }
 /* Text 16/24; one line is 48, up to six lines (168), then it scrolls. */
 .m-composer--inline .m-composer__input { min-height: 48px; padding: 12px 0; font-size: 16px; line-height: 24px; }
-/* Emoji, attach, the send mode and the microphone: a 48x48 cell each, with a 24 icon. */
-.m-composer--inline .m-composer__icon { flex: none; width: 48px; height: 48px; border-radius: 24px; }
+/* Emoji, attach, the send mode and the microphone: a 44x48 cell each, with a 20 icon. */
+.m-composer--inline .m-composer__icon { flex: none; width: 44px; height: 48px; border-radius: 24px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
-.m-composer--inline .m-composer__icon > svg { width: 24px; height: 24px; }
+.m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
 .m-composer--inline .m-composer__mode { padding: 6px; }
 /* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
    accent gradient; Stop is the accent square on the raised circle. */
 .m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; }
 .m-composer--inline .m-composer__action::after { inset: 0; }
-.m-composer--inline .m-composer__action > svg { width: 22px; height: 22px; }
+.m-composer--inline .m-composer__action > svg { width: 20px; height: 20px; }
 .m-composer.m-composer--inline .m-composer__action:not([data-ready]):not(.m-composer__action--recording) {
   color: var(--text-secondary);
   background: var(--ui-raised);
