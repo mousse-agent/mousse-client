@@ -42,7 +42,8 @@ describe('the files screen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('list', { name: 'Files' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
 
     const files = (connection as FakeMousseConnection).sessions.get('node-studio')!.files

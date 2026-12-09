@@ -564,13 +564,16 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const subtitle = chat ? `Chat · ${name}` : projectName ? `${projectName} · ${name}` : name
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
 
-  // The page is a step of its own over the thread: Back (and Android's back) closes it, and a panel picked takes the
-  // place of the one shown; in Files each folder and file is a step of its own, so Back goes up one. A pull request a
-  // link in the thread names shows in Pull request (`linked`), in place of the thread's own.
+  // The page is a step of its own over the thread. A panel sits on the list of panels, however it was opened (a swipe,
+  // the title bar, the list, a link): Back (and Android's back) goes from a panel to the list, and from the list to the
+  // thread. A panel picked takes the place of the one shown; in Files each folder and file is a step of its own, so Back
+  // goes up one. A pull request a link in the thread names shows in Pull request (`linked`), in place of the thread's own.
   const pageOf = useCallback((route: Route) => route.name === 'thread' && route.nodeId === nodeId && route.threadId === threadId && Boolean(route.panel), [nodeId, threadId])
   const showPanel = useCallback((view: ThreadPanelView, linked?: LinkedPullRequest) => {
-    if (view !== 'choose') rememberPanel(nodeId, threadId, view)
-    router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: view, ...(linked ? { pullRequest: linked } : {}) })
+    router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: 'choose' })
+    if (view === 'choose') return
+    rememberPanel(nodeId, threadId, view)
+    router.push({ name: 'thread', nodeId, threadId, panel: view, ...(linked ? { pullRequest: linked } : {}) })
   }, [router, pageOf, nodeId, threadId])
   const closePage = useCallback(() => router.unwind(pageOf), [router, pageOf])
   const step = useCallback((view: ThreadPanelView, at: { path?: string; file?: string }) => {

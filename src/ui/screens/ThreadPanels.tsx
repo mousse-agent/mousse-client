@@ -2,7 +2,7 @@
 // holding one panel at a time, as the desktop's "Add a panel" offers them beside a thread: Browser, Terminal, Files,
 // Changes, Pull request, Side chats. With no panel picked yet it lists them to pick from. Only the panel shown is
 // mounted: switching unmounts the last one, which closes its terminals, streams and reads. Swiping again opens the
-// panel last used in this thread.
+// panel last used in this thread. A panel's Back goes to the list, and the list's Back to the thread.
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { LinkedPullRequest, ThreadPanelKind, ThreadPanelView } from '../state/router'
 import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Terminal, type IconComponent } from '../components/icons'
@@ -105,7 +105,7 @@ export interface ThreadPanelPageProps {
   panels?: ThreadPanelsApi
   /** Shows a panel (or the list), in place of the one shown. */
   onShow(view: ThreadPanelView): void
-  /** Back to the thread. */
+  /** Back to the thread, from the list of panels. */
   onClose(): void
   /** One step back within a panel (a folder up in Files, a diff back to the list in Changes). */
   onBack(): void
@@ -119,9 +119,11 @@ export interface ThreadPanelPageProps {
 
 export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
+  // A panel's Back goes to the list of panels, as Android's back does; the list's Back goes to the thread.
+  const toPanels = <IconButton label="Back to panels" onClick={() => onShow('choose')}><ChevronLeft size={22} /></IconButton>
   const choose = <IconButton label="Switch panel" onClick={() => onShow('choose')}><LayoutGrid size={20} /></IconButton>
-  // Deeper in a panel, Back goes up a step; at its start it goes back to the thread.
-  const stepBack = path || file ? <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton> : toThread
+  // Deeper in a panel, Back goes up a step; at its start it goes back to the list of panels.
+  const stepBack = path || file ? <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton> : toPanels
   const bar = { leading: stepBack, trailing: choose }
   let content: ReactNode
   if (view === 'choose') {
@@ -132,7 +134,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
       </div>
     )
   } else if (view === 'terminal') {
-    content = <TerminalPanel nodeId={nodeId} threadId={threadId} leading={toThread} trailing={choose} />
+    content = <TerminalPanel nodeId={nodeId} threadId={threadId} leading={toPanels} trailing={choose} />
   } else if (view === 'files') {
     content = <FilesPanel nodeId={nodeId} threadId={threadId} path={path} file={file} leading={stepBack} trailing={choose} onOpen={(folder, opened) => onStep({ path: folder, ...(opened ? { file: opened } : {}) })} />
   } else if (view === 'sideChats') {
@@ -146,7 +148,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
   } else {
     content = (
       <div className="m-screen m-panels">
-        <TopBar leading={toThread} title={panelLabel(view)} subtitle={threadTitle} trailing={choose} />
+        <TopBar leading={toPanels} title={panelLabel(view)} subtitle={threadTitle} trailing={choose} />
         <p className="m-panels__empty">{typeof offers[view] === 'string' ? offers[view] : 'This computer does not offer this panel to phones.'}</p>
       </div>
     )

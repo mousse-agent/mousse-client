@@ -100,7 +100,8 @@ describe('the terminal screen', () => {
     fireEvent.click(within(empty).getByRole('button', { name: 'New terminal' }))
     expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
   })
 })
