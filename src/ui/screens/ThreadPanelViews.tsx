@@ -292,9 +292,8 @@ function pictureNeed(scroller: HTMLElement | null): { width: number; fps: number
   return { width: Math.max(1, column) * Math.min(BROWSER_PIXEL_RATIO, window.devicePixelRatio || 1), fps: BROWSER_VIEW_FPS }
 }
 
-/** The thread's browser watched live while the panel shows and the app is in front; `restart` opens the watch again. */
-function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: RefObject<HTMLElement | null>) {
-  const shown = usePageShown()
+/** The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again. */
+function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: RefObject<HTMLElement | null>, shown: boolean) {
   const [live, setLive] = useState<LiveBrowser>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -417,16 +416,28 @@ function BrowserView({ state, live, picture, note, error }: { state: BrowserStat
 
 export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar }) {
   const scroller = useRef<HTMLDivElement>(null)
-  const { live, restart } = useLiveBrowser(panels, threadId, scroller)
-  // Without a live view (an older Mousse, a connection without one), the state is read every few seconds instead.
+  const shown = usePageShown()
+  const { live, restart } = useLiveBrowser(panels, threadId, scroller, shown)
+  // Without a live view (an older Mousse, a connection without one), the state is read every few seconds instead, while
+  // the app is in front as the live view is.
   const reading = live?.unsupported !== undefined
   const read = useMemo(() => (reading ? () => panels.browser(threadId) : undefined), [panels, threadId, reading])
   const { value, error, reload } = useRead<BrowserState>(read, 'Couldn’t read the thread’s browser.')
+  const missed = useRef(false)
   useEffect(() => {
     if (!reading) return undefined
+    if (!shown) {
+      missed.current = true
+      return undefined
+    }
+    // Back in front: the state is read now, then every few seconds.
+    if (missed.current) {
+      missed.current = false
+      reload()
+    }
     const timer = window.setInterval(reload, BROWSER_POLL_MS)
     return () => window.clearInterval(timer)
-  }, [reload, reading])
+  }, [reload, reading, shown])
 
   const closed = <Empty icon={<Globe size={28} aria-hidden="true" />}>The thread’s browser is closed. It opens when the agent browses.</Empty>
   let body: ReactNode

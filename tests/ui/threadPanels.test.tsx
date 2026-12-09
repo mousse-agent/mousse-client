@@ -5,7 +5,7 @@ import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
-import { PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
+import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -205,6 +205,36 @@ describe('a thread’s page', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    it('reads the state instead only while the app is in front, and again as it comes back', async () => {
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      // The panel's reads every few seconds, as intervals that are running now.
+      const polls = new Set<number>()
+      const every = window.setInterval.bind(window)
+      const stop = window.clearInterval.bind(window)
+      vi.spyOn(window, 'setInterval').mockImplementation(((handler: TimerHandler, ms?: number) => {
+        const id = every(handler, ms)
+        if (ms === BROWSER_POLL_MS) polls.add(id)
+        return id
+      }) as typeof window.setInterval)
+      vi.spyOn(window, 'clearInterval').mockImplementation(((id?: number) => {
+        if (id !== undefined) polls.delete(id)
+        stop(id)
+      }) as typeof window.clearInterval)
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      const reads = () => panelsOf(connection).calls.filter((call) => call.method === 'browser').length
+      expect(polls.size).toBe(1)
+      setShown(false)
+      expect(polls.size).toBe(0)
+      const before = reads()
+      setShown(true)
+      await waitFor(() => expect(reads()).toBe(before + 1))
+      expect(polls.size).toBe(1)
     })
 
     it('reads the state instead, and says to update, when the computer has no live views', async () => {
