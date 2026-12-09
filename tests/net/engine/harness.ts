@@ -15,6 +15,10 @@ export class ServerStream {
     const bytes = encodeMessage(header, parts)
     queueMicrotask(() => this.client.deliver(bytes))
   }
+  /** Sends bytes as they are, a piece of a message at a time when the test splits one. */
+  sendBytes(bytes: Uint8Array): void {
+    queueMicrotask(() => this.client.deliver(bytes))
+  }
   fin(): void {
     queueMicrotask(() => this.client.finish(undefined))
   }

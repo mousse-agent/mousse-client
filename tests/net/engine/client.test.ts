@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { EngineClient } from '../../../src/net/engine/client'
+import { EngineClient, ENGINE_LIMITS } from '../../../src/net/engine/client'
+import { encodeMessage } from '../../../src/net/engine/frame'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
 
@@ -214,6 +215,61 @@ describe('EngineClient', () => {
       const stalled = expect(client.getBlob('s', 'b')).rejects.toMatchObject({ code: 'deadline_exceeded' })
       await vi.advanceTimersByTimeAsync(61_000)
       await stalled
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts a slow message\'s pieces as progress, so a read stalls only with no bytes at all', async () => {
+    vi.useFakeTimers()
+    try {
+      let server: ServerStream | undefined
+      const { client } = make((stream) => {
+        server = stream
+        stream.send({ t: 'blob', bytes: 4 })
+      })
+      const read = client.getBlob('s', 'b')
+      // One message whose pieces arrive over 75 s: never a minute without bytes.
+      const message = encodeMessage({ t: 'bytes' }, [new Uint8Array([1, 2, 3, 4])])
+      const cuts = [0, 3, 7, 11, message.length]
+      for (let index = 0; index < cuts.length - 1; index++) {
+        await vi.advanceTimersByTimeAsync(index === 0 ? 20_000 : 19_000)
+        server!.sendBytes(message.subarray(cuts[index], cuts[index + 1]))
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      server!.send({ t: 'done' })
+      expect([...(await read)]).toEqual([1, 2, 3, 4])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a blob larger than the computer serves, or one that sends more than it said', async () => {
+    const big = make((stream) => stream.send({ t: 'blob', bytes: ENGINE_LIMITS.maxBlobBytes + 1 }))
+    await expect(big.client.getBlob('s', 'b')).rejects.toMatchObject({ code: 'bad_request' })
+    const over = make((stream) => {
+      stream.send({ t: 'blob', bytes: 2 })
+      stream.send({ t: 'bytes' }, [new Uint8Array([1, 2, 3])])
+      stream.send({ t: 'done' })
+    })
+    await expect(over.client.getBlob('s', 'b')).rejects.toMatchObject({ code: 'bad_request' })
+    expect(over.connection.opened[0]!.server.resetReason).toBe('bad_request')
+  })
+
+  it('ends a blob read after ten minutes in all, however slowly bytes keep coming', async () => {
+    vi.useFakeTimers()
+    try {
+      let server: ServerStream | undefined
+      const { client } = make((stream) => {
+        server = stream
+        stream.send({ t: 'blob', bytes: 1000 })
+      })
+      const read = expect(client.getBlob('s', 'b')).rejects.toMatchObject({ code: 'deadline_exceeded' })
+      for (let second = 0; second < 660; second += 50) {
+        await vi.advanceTimersByTimeAsync(50_000)
+        server?.send({ t: 'bytes' }, [new Uint8Array([1])])
+      }
+      await read
     } finally {
       vi.useRealTimers()
     }
