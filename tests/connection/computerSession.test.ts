@@ -434,7 +434,7 @@ describe('computer session', () => {
     session.close()
   })
 
-  it('keeps a newer question list the stream sent while the read after a lost path was on its way', async () => {
+  it('never lets an older pending-questions answer undo a newer list after a lost path', async () => {
     const { session, remote } = await setup()
     const states: Array<ThreadDisplayState | undefined> = []
     const opening = session.openThread('t1', (_items, state) => states.push(state))
@@ -449,10 +449,22 @@ describe('computer session', () => {
     const ask = await remote.next('rpc.request')
     expect(ask).toMatchObject({ method: 'orchestrator.pendingQuestions' })
     const question = (requestId: string) => ({ requestId, threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] })
-    await remote.delta('str_t1', { threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [question('q2')] } })
-    await until(() => states.at(-1)?.questions[0]?.requestId === 'q2')
-    // The older answer arrives last and does not undo the newer list.
+    // The stream sends an empty list, the same as shown: the older answer still does not undo it.
+    await remote.delta('str_t1', { threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [] } })
     await remote.send({ t: 'rpc.result', id: ask.id, result: { pending: [question('q1')] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions ?? []).toEqual([])
+
+    // Two reads overlap: the later one's answer wins, whichever comes first, and one read never blocks another.
+    for (let i = 0; i < 2; i++) {
+      await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+      await remote.next('subscribe')
+    }
+    const first = await remote.next('rpc.request')
+    const second = await remote.next('rpc.request')
+    await remote.send({ t: 'rpc.result', id: second.id, result: { pending: [question('q2')] } })
+    await until(() => states.at(-1)?.questions[0]?.requestId === 'q2')
+    await remote.send({ t: 'rpc.result', id: first.id, result: { pending: [question('q1')] } })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(states.at(-1)?.questions.map((entry) => entry.requestId)).toEqual(['q2'])
     session.close()

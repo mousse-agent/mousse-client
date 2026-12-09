@@ -340,6 +340,9 @@ class ThreadWatch {
   private losses = 0
   private lastLossAt = 0
   private refollowTimer?: ReturnType<typeof setTimeout>
+  /** Question lists the stream sent (a delta or a snapshot), and pending-question reads started. */
+  private questionRevision = 0
+  private questionReads = 0
 
   constructor(
     private readonly leaf: SessionLink,
@@ -446,6 +449,7 @@ class ThreadWatch {
     // A saved copy on screen is replaced in one step: the snapshot's end record swaps every message.
     markThreadOpen(this.threadId, 'firstRecord', 'computer')
     const changed = this.projection.apply(snapshot.records)
+    this.questionRevision += 1
     markThreadOpen(this.threadId, 'caughtUp')
     this.head = { epoch: snapshot.target.epoch, seq: snapshot.target.seq }
     this.changed()
@@ -462,6 +466,7 @@ class ThreadWatch {
     this.unsubscribe = this.leaf.subscribe(stream, after, {
       records: (records) => this.receive(records),
       delta: (data) => {
+        if (isObject(data) && data.type === 'questions.updated') this.questionRevision += 1
         if (this.projection.applyDelta(data)) this.emit()
         else if (this.onNote && isObject(data) && data.threadId === this.threadId && typeof data.type === 'string') this.onNote({ type: data.type, data: data.data })
       },
@@ -553,12 +558,14 @@ class ThreadWatch {
 
   /** A resumed thread missed the snapshot that carries pending questions; ask for them. */
   private async readQuestions(): Promise<void> {
-    // The answer must not undo a newer list: one the stream changed while the read was on its way wins.
-    const before = JSON.stringify(this.projection.state().questions)
+    // The answer must not undo a newer list: one the stream sent while the read was on its way wins, and so does a
+    // read started later.
+    const revision = this.questionRevision
+    const read = ++this.questionReads
     try {
       const value = await this.leaf.rpc('orchestrator.pendingQuestions', { threadId: this.threadId })
       const pending = isObject(value) ? pendingQuestionsOf(value.pending, this.threadId) : undefined
-      if (!pending || this.closed || JSON.stringify(this.projection.state().questions) !== before) return
+      if (!pending || this.closed || this.questionRevision !== revision || this.questionReads !== read) return
       this.projection.setQuestions(pending)
       this.emit()
     } catch {
