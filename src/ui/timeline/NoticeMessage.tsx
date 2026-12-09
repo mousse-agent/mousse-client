@@ -13,6 +13,8 @@ import { Markdown } from './Markdown'
 import { foldRepeats, noticeRows, type NoticeIcon, type NoticePart, type NoticeRow } from './mousseContent'
 import '../theme/notices.css'
 import { Collapse } from '../components/Collapse'
+import { ProviderIcon } from '../components/providerIcons'
+import { useListedSubagentProviderId } from '../lib/subagentProvider'
 
 /** Most rows a notice shows before "N more", as on the desktop. */
 const NOTICE_ROWS = 5
@@ -82,6 +84,20 @@ function NoticeBody({ row }: { row: NoticeRow }) {
   )
 }
 
+/**
+ * A row's icon: a subagent's provider logo where the thread's list of subagents names it, with a dot for a failure or a
+ * question (the colour the robot took), else the icon of the row's kind.
+ */
+function NoticeMark({ row }: { row: NoticeRow }) {
+  const logo = useListedSubagentProviderId(row.icon === 'subagent' ? row.threadId : undefined)
+  return (
+    <span className="m-notice__icon" data-tone={row.tone} data-logo={logo ? '' : undefined} aria-hidden>
+      {logo ? <ProviderIcon providerId={logo} size={16} /> : ICONS[row.icon]}
+      {logo && (row.tone === 'failed' || row.tone === 'asking') && <span className="m-notice__dot" data-tone={row.tone} />}
+    </span>
+  )
+}
+
 function NoticeRowView({ row }: { row: NoticeRow }) {
   const [open, setOpen] = useState(false)
   const opens = row.body.length > 0 || !!row.output || !!row.threadId
@@ -89,9 +105,7 @@ function NoticeRowView({ row }: { row: NoticeRow }) {
   return (
     <div className="m-notice__item" data-open={open || undefined}>
       <button type="button" className="m-notice__row" aria-expanded={opens ? open : undefined} aria-label={label} disabled={!opens} onClick={() => setOpen((value) => !value)}>
-        <span className="m-notice__icon" data-tone={row.tone} aria-hidden>
-          {ICONS[row.icon]}
-        </span>
+        <NoticeMark row={row} />
         <span className="m-notice__text">
           <span className="m-notice__name">{row.name}</span>
           {row.detail && <span className="m-notice__detail"> {row.detail}</span>}

@@ -19,6 +19,11 @@
 .m-tl-notice .m-notice__icon { flex: none; display: inline-flex; color: var(--text-secondary); }
 .m-tl-notice .m-notice__icon[data-tone='failed'] { color: var(--danger); }
 .m-tl-notice .m-notice__icon[data-tone='asking'] { color: var(--warning); }
+/* A subagent's provider logo: a failure or a question shows as a dot on its corner, as on the chat's subagent rows. */
+.m-tl-notice .m-notice__icon[data-logo] { position: relative; }
+.m-tl-notice .m-notice__dot { position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface-base); }
+.m-tl-notice .m-notice__dot[data-tone='failed'] { background: var(--danger); }
+.m-tl-notice .m-notice__dot[data-tone='asking'] { background: var(--warning); }
 /* The name, then what happened, in one run of text that wraps to a second line rather than cutting the outcome off. The
    chevron follows the words, as on a work row; the whole row width still opens it. */
 .m-tl-notice .m-notice__text {

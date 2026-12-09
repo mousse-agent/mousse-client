@@ -321,6 +321,18 @@ describe('the background work rail', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
   })
 
+  it('gives a notice about one of the thread’s subagents its logo, from the computer’s list, finished ones too', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-showcase' }] })
+    const row = async (name: RegExp) => (await screen.findByRole('button', { name })).querySelector('.m-notice__icon')!
+    // On Codex here; on Claude Code on another computer, failed; one the list doesn't name keeps the robot.
+    await waitFor(async () => expect((await row(/^Subagent, Resume test reviewer/)).querySelector('[data-mark]')).toHaveAttribute('data-mark', 'openai'))
+    expect((await row(/^Subagent, Close handler porter/)).querySelector('[data-mark]')).toHaveAttribute('data-mark', 'claude')
+    expect((await row(/^Subagent, Close handler porter/)).querySelector('.m-notice__dot')).toHaveAttribute('data-tone', 'failed')
+    expect((await row(/^Subagent, Docs checker/)).querySelector('[data-mark]')).toBeNull()
+    // All of them finished: the rail lists none.
+    expect(screen.queryByRole('region', { name: 'Background work' })).toBeNull()
+  })
+
   it('says why a Stop failed', async () => {
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(pills(await rail())[0]!)

@@ -2,9 +2,10 @@
 // composer without a desktop. It holds the desktop's own shapes (`subagents.list`, `threads.backgroundWork`) and reads
 // them as the real session does.
 import { NetError } from '../../net/errors'
-import { backgroundJobs, type BackgroundAccess, type BackgroundJob, type ThreadBackgroundApi } from '../../connection/backgroundWork'
+import { SHOWCASE_SUBAGENTS, SHOWCASE_THREAD_ID } from './timelineShowcase'
+import { backgroundJobs, subagentReader, type BackgroundAccess, type BackgroundJob, type SubagentIdentity, type ThreadBackgroundApi } from '../../connection/backgroundWork'
 
-interface Picture { subagents: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
+interface Picture { subagents: unknown[]; removed?: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
 
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 const ahead = (ms: number) => new Date(Date.now() + ms).toISOString()
@@ -24,6 +25,20 @@ function seed(): Picture {
   }
 }
 
+/** The showcase thread's subagents, all finished (so the rail shows none): one on Codex here, one on another computer. */
+function showcaseSeed(): Picture {
+  return {
+    subagents: [
+      { childThreadId: SHOWCASE_SUBAGENTS.reviewer, title: 'Resume test reviewer', state: 'completed', provider: 'codex', model: 'gpt-5.5', createdAt: ago(3_600_000), tasks: [] },
+      {
+        childThreadId: SHOWCASE_SUBAGENTS.porter, title: 'Close handler porter', state: 'failed', provider: 'claude', createdAt: ago(3_500_000), tasks: [],
+        computer: { node: 'nod_abcdefghjkmnpqrstvwxyz0123', name: 'Studio PC', online: true, ref: 'nod_abcdefghjkmnpqrstvwxyz0123:t-porter' },
+      },
+    ],
+    work: { providerWork: false, items: [] },
+  }
+}
+
 export class FakeBackground implements ThreadBackgroundApi {
   /** Every Stop and Cancel, for tests. */
   readonly stops: Array<{ threadId: string; key: string }> = []
@@ -36,6 +51,7 @@ export class FakeBackground implements ThreadBackgroundApi {
 
   constructor(private readonly latencyMs = 0) {
     this.pictures.set('t-redesign', seed())
+    this.pictures.set(SHOWCASE_THREAD_ID, showcaseSeed())
   }
 
   private wait(): Promise<void> {
@@ -61,11 +77,12 @@ export class FakeBackground implements ThreadBackgroundApi {
     return this.offered
   }
 
-  watch(threadId: string, onJobs: (jobs: BackgroundJob[]) => void): () => void {
+  watch(threadId: string, onJobs: (jobs: BackgroundJob[], subagents: SubagentIdentity[]) => void): () => void {
     let live = true
+    const readSubagents = subagentReader()
     const show = () => {
-      const { subagents, work } = this.picture(threadId)
-      void this.wait().then(() => { if (live) onJobs(backgroundJobs({ subagents }, work)) })
+      const picture = this.picture(threadId)
+      void this.wait().then(() => { if (live) onJobs(backgroundJobs({ subagents: picture.subagents }, picture.work), readSubagents(picture)) })
     }
     let set = this.listeners.get(threadId)
     if (!set) this.listeners.set(threadId, (set = new Set()))

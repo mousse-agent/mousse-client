@@ -61,11 +61,17 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
   const settings = useThreadSettings(session, threadId, computerName, wide && !!header, thread.active)
-  // The thread's provider, for the logo of a subagent that inherited it, and the computer's providers, to name an account's.
+  // The thread's provider, for the logo of a subagent that inherited it, the computer's providers, to name an account's,
+  // and the thread's subagents, for the logo of a notice about one.
   const providers = settings.options?.providers
+  const listed = background.subagents
   const subagentProviders = useMemo<SubagentProviders>(
-    () => ({ ...(settings.providerId ? { inherited: settings.providerId } : {}), ...(providers ? { providers } : {}) }),
-    [settings.providerId, providers],
+    () => ({
+      ...(settings.providerId ? { inherited: settings.providerId } : {}),
+      ...(providers ? { providers } : {}),
+      ...(listed.length ? { subagents: new Map(listed.map((subagent) => [subagent.childThreadId, subagent])) } : {}),
+    }),
+    [settings.providerId, providers, listed],
   )
   // The title bar's state: a running reply; else a question or approval waiting (here, or in the computer's lists); else
   // a failed last turn as the lists say it.

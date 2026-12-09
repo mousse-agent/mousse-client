@@ -5,7 +5,7 @@
 // where the computer lets this phone.
 import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
-import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind } from '../../connection/backgroundWork'
+import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
 import { Activity, Bell, ChevronRight, Clock, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
 import { IconButton, Notice } from './primitives'
 import { ProviderIcon } from './providerIcons'
@@ -26,13 +26,20 @@ function useNow(enabled: boolean): number {
   return now
 }
 
-/** The thread's background work as the computer tells it, and what this phone may do with it; none while it offers none. */
-export function useBackgroundJobs(session: ComputerSession, threadId: string): { jobs: BackgroundJob[]; access?: BackgroundAccess } {
+const NO_SUBAGENTS: SubagentIdentity[] = []
+
+/**
+ * The thread's background work as the computer tells it, and what this phone may do with it; none while it offers none.
+ * With it, every subagent of the thread (finished ones too).
+ */
+export function useBackgroundJobs(session: ComputerSession, threadId: string): { jobs: BackgroundJob[]; subagents: SubagentIdentity[]; access?: BackgroundAccess } {
   const api = session.background
   const [access, setAccess] = useState<BackgroundAccess>()
   const [jobs, setJobs] = useState<BackgroundJob[]>([])
+  const [subagents, setSubagents] = useState<SubagentIdentity[]>(NO_SUBAGENTS)
   useEffect(() => {
     setJobs([])
+    setSubagents(NO_SUBAGENTS)
     if (!api) return undefined
     let live = true
     let unwatch: (() => void) | undefined
@@ -40,7 +47,12 @@ export function useBackgroundJobs(session: ComputerSession, threadId: string): {
       (granted) => {
         if (!live || !granted) return
         setAccess(granted)
-        unwatch = api.watch(threadId, (next) => { if (live) setJobs(next) })
+        // The watch gives the same list of subagents again while none of them changes.
+        unwatch = api.watch(threadId, (next, all) => {
+          if (!live) return
+          setJobs(next)
+          setSubagents(all)
+        })
       },
       () => undefined,
     )
@@ -49,7 +61,7 @@ export function useBackgroundJobs(session: ComputerSession, threadId: string): {
       unwatch?.()
     }
   }, [api, threadId])
-  return { jobs, ...(access ? { access } : {}) }
+  return { jobs, subagents, ...(access ? { access } : {}) }
 }
 
 // ------------------------------------------------------------------------------------------------ Words and times
