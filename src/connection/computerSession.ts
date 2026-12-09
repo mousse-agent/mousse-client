@@ -576,6 +576,11 @@ export interface RealSessionOptions {
    * in the background as it changes; otherwise that is read again every few seconds.
    */
   privateThreadStreams?: boolean
+  /**
+   * The link carries routed calls (an engine link): a Stop's `ok` says whether anything was running or waiting, so
+   * `ok: false` needs no second look. An older computer's bridge also answers `ok: false` to a Stop it refused.
+   */
+  routedStop?: boolean
 }
 
 /** The desktop's default name for a new thread (mousse/src/shared/threadTitle.ts). */
@@ -597,6 +602,8 @@ export class RealComputerSession implements ComputerSession {
   private readonly watches = new Map<string, WatchEntry>()
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
   private readonly runs = new Map<string, string>()
+  /** {@link RealSessionOptions.routedStop}. */
+  private readonly routedStop: boolean
   /** The computer does not let a phone call `queue.edit` (Mousse before it was exposed to devices). */
   private queueEditRefused = false
   private ended?: SessionEndReason
@@ -616,6 +623,7 @@ export class RealComputerSession implements ComputerSession {
   constructor(options: RealSessionOptions) {
     this.nodeId = options.nodeId
     this.leaf = options.leaf
+    this.routedStop = options.routedStop === true
     this.cache = options.threadCache
     if (options.pathOf) this.pathOf = options.pathOf
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
@@ -876,14 +884,16 @@ export class RealComputerSession implements ComputerSession {
     try {
       value = await this.leaf.rpc('orchestrator.abort', { threadId, run: own ?? newId('rpc') }, { idem: crypto.randomUUID() })
     } catch (error) {
-      // An older computer refuses, with no reason given, a Stop of a reply another device's send started.
+      // An older computer's bridge refuses with no reason both a Stop of another device's send and a phone without
+      // the chat grant: say what to do in either case rather than show a bare refusal.
       if (!own && error instanceof NetError && error.code === 'forbidden' && !error.reason)
-        throw new Error('Another device started this reply, and this computer lets only that device stop it. Stop it there, or in Mousse on the computer.')
+        throw new Error('The computer didn’t let this phone stop this reply. Stop it on the device that sent it, or in Mousse on the computer.')
       throw error
     }
-    if (!isObject(value) || value.ok !== false) return
-    // `ok: false` means nothing was running, or an older computer kept a turn it does not let other devices end:
-    // ask whether the turn still runs (`running` covers one the computer is still starting) rather than show it stopped.
+    // A routed Stop's `ok: false` means nothing was running or waiting: the reply already ended.
+    if (this.routedStop || !isObject(value) || value.ok !== false) return
+    // From an older computer's bridge `ok: false` also means it kept a turn it does not let other devices end: ask
+    // whether the turn still runs (`running` covers one it is still setting up) rather than show it stopped.
     const status = await this.leaf.rpc('orchestrator.isTurnActive', { threadId }, { deadlineMs: STOP_CHECK_DEADLINE_MS }).catch(() => undefined)
     if (!isObject(status) || typeof status.active !== 'boolean')
       throw new Error('The computer didn’t confirm this reply stopped. Check it in Mousse on the computer.')

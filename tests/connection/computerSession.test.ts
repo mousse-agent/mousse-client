@@ -11,7 +11,7 @@ import { streamPair } from '../../src/net/stream'
 import { delegate, roster, testComputer, testUser } from '../net/fixtures'
 import { appletReply, channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
 
-async function setup(options: { privateThreadStreams?: boolean } = {}) {
+async function setup(options: { privateThreadStreams?: boolean; routedStop?: boolean } = {}) {
   const user = testUser()
   const computer = testComputer(user)
   const phone = newId('node')
@@ -403,9 +403,10 @@ describe('computer session', () => {
       await remote.send({ t: 'rpc.result', id: failing.id, error: { code: 'unavailable', message: 'unavailable', retryable: true } })
       await uncheckedCheck
 
-      // An older computer refuses a Stop of another device's send with a bare `forbidden`: the phone says where to stop it.
+      // An older computer refuses a Stop of another device's send (or from a phone without the chat grant) with a bare
+      // `forbidden`: the phone says where to stop it.
       const theirs = session.abort('t1')
-      const theirsCheck = expect(theirs).rejects.toThrow(/Another device started this reply/)
+      const theirsCheck = expect(theirs).rejects.toThrow(/didn’t let this phone stop this reply/)
       const refused = await remote.next('rpc.request')
       await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
       await theirsCheck
@@ -437,6 +438,18 @@ describe('computer session', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('takes a routed Stop’s ok: false as already ended, with no second look', async () => {
+    const { session, remote } = await setup({ routedStop: true })
+    const stopping = session.abort('t1')
+    await remote.answer('orchestrator.abort', { ok: false })
+    await stopping
+    // The next request is the one after the Stop, not a status check.
+    const active = session.isTurnActive('t1')
+    await remote.answer('orchestrator.isTurnActive', { active: false })
+    expect(await active).toBe(false)
+    session.close()
   })
 
   it('keeps the close error message as one short line', async () => {
