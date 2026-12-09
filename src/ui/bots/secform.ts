@@ -175,12 +175,6 @@ export function secretShareStatus(view: Pick<SecretShareView, 'state' | 'expires
   return view.singleUse ? `${time} · single use` : time
 }
 
-/** Its state now: a form past its end reads expired before the computer that keeps it has swept it. */
-export function secretShareStateAt(share: SecretShareView, now: number): SecretShareView['state'] {
-  if (share.state === 'saved' && share.expiresAt && Date.parse(share.expiresAt) <= now) return 'expired'
-  return share.state
-}
-
 /** "1 day", "3 hours", "40 minutes": rounded up, so it never reads as less time than is left. */
 export function timeLeft(ms: number): string {
   const minutes = Math.max(1, Math.ceil(ms / 60_000))

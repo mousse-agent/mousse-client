@@ -197,13 +197,30 @@ export class PathSession implements SessionLink {
       try {
         return await path.leaf.rpc(method, params, { ...options, id })
       } catch (error) {
-        if (!this.lostWith(path, error) || attempt >= MAX_ATTEMPTS || options.signal?.aborted) {
+        // A call that may not travel twice (`replay: false`) is not sent again: its result is asked for by id.
+        if (!this.lostWith(path, error) || attempt >= MAX_ATTEMPTS || options.signal?.aborted || options.replay === false) {
           // A retried mutation the computer could not confirm keeps the error the path ended with.
           if (lost && codeOf(error) === 'outcome_uncertain') throw lost
           throw error
         }
         lost ??= error as Error
         if (options.idem === undefined) id = newId('rpc')
+      } finally {
+        path.busy--
+        this.retireIfIdle(path)
+      }
+    }
+  }
+
+  /** An earlier call's result by its id, on the current path; asked again on the next path when that one is lost. */
+  async rpcResult(id: string, method: string): Promise<unknown> {
+    for (let attempt = 1; ; attempt++) {
+      const path = await this.current()
+      path.busy++
+      try {
+        return await path.leaf.rpcResult(id, method)
+      } catch (error) {
+        if (!this.lostWith(path, error) || attempt >= MAX_ATTEMPTS) throw error
       } finally {
         path.busy--
         this.retireIfIdle(path)

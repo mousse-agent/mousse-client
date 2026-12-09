@@ -30,6 +30,14 @@ export function holdPrivateScreen(): () => void {
   }
 }
 
+/**
+ * Whether a masked value may be shown (Show). Android keeps a secure window out of screenshots and recordings; iOS
+ * can't keep a screenshot out (it only says one was taken), so there a masked value is never drawn.
+ */
+export function revealAllowed(): boolean {
+  return Capacitor.getPlatform() !== 'ios'
+}
+
 /** For tests: where the secure state goes, and how many holds there are now. */
 export function privateScreenForTests(next?: (secure: boolean) => void): { holds(): number } {
   if (next) send = next

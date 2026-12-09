@@ -5,7 +5,8 @@
 // Values live only in this card's boxes while they are typed. Save securely empties the boxes and masks them again
 // before anything is sent: what a Send again needs is kept apart, never drawn, until the share is settled, cancelled or
 // the app is left. Leaving the app (the page hidden, the app switcher) empties everything, and while the card is open
-// the app hides itself from screenshots and the app switcher (`holdPrivateScreen`). Values never go into the composer
+// the app hides itself from screenshots and the app switcher (`holdPrivateScreen`). iOS can't keep screenshots out,
+// so there a masked value has no Show. Values never go into the composer
 // or its draft, the chat, its saved copy or an error the card shows.
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import {
@@ -14,6 +15,7 @@ import {
   SECFORM_MAX_FIELDS,
   SECRET_SHARE_TOO_LARGE,
   SecretShareUncertainError,
+  newSecretShareRequestId,
   secretShareFits,
   withoutValues,
   type BotSecretShare,
@@ -21,22 +23,19 @@ import {
 } from '../../connection/botSecrets'
 import { Eye, EyeOff, Loader2, Lock, Monitor, Plus, X } from '../components/icons'
 import { Segmented } from '../components/primitives'
-import { holdPrivateScreen, onAppHidden } from '../lib/privateScreen'
+import { holdPrivateScreen, onAppHidden, revealAllowed } from '../lib/privateScreen'
 import { PermissionSwitch } from './BotAboutSections'
 import { cleanSecretName, isKeyName, secformExpiryLabel, secretValueProblem, type SecformField } from './secform'
 
-/** One press of Save securely: every time it is sent it carries `requestId`, so the computer keeps it once. */
+/** One press of Save securely: every time it is sent it is request `requestId`, so the computer keeps it once. */
 export interface SecformSubmission {
   requestId: string
   share: BotSecretShare
-  /** When it was first sent, to find it in the bot's list once an answer was lost. */
-  startedAt: number
 }
 
-/** A submission without its values: enough to look for it in the bot's list. */
+/** A submission without its values: enough to ask the computer for its answer. */
 export interface SecformSent {
-  names: string[]
-  startedAt: number
+  requestId: string
 }
 
 export interface SecformCardProps {
@@ -52,8 +51,9 @@ export interface SecformCardProps {
    */
   onSave(submission: SecformSubmission): Promise<void>
   /**
-   * After a lost answer whose values are gone: looks for the share in the bot's list. True once found (the form then
-   * closes), false when the list says it was not kept; rejects when the list can't be read.
+   * After a lost answer whose values are gone: asks the computer for the submission's answer by its id. True once kept
+   * (the form then closes), false when it was refused; rejects with `SecretShareUncertainError` while the computer
+   * can't account for it.
    */
   onCheck(sent: SecformSent): Promise<boolean>
   onCancel(): void
@@ -74,6 +74,8 @@ const BLANK: SecformField = { label: '', name: '', masked: true }
 function valuePlaceholder(row: Pick<Row, 'masked' | 'label'>): string {
   return row.masked ? 'Paste or type the secret' : `Type the ${row.label ? row.label.toLowerCase() : 'value'}`
 }
+
+const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
 
 const errorText = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'That did not work. Try again.')
 
@@ -102,6 +104,8 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCanc
   const titleId = `${ids}-title`
   const where = storedOn ?? 'the computer'
   const busy = phase !== 'editing'
+  // Where the app can't keep screenshots out (iOS), a masked value is never shown.
+  const reveal = revealAllowed()
 
   // The first box to fill takes the focus when the form opens.
   useEffect(() => {
@@ -189,9 +193,9 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCanc
       singleUse,
     }
     if (!secretShareFits(share)) return setError(SECRET_SHARE_TOO_LARGE)
-    const submission: SecformSubmission = { requestId: crypto.randomUUID(), share, startedAt: Date.now() }
+    const submission: SecformSubmission = { requestId: newSecretShareRequestId(), share }
     hold(submission)
-    sent.current = { names, startedAt: submission.startedAt }
+    sent.current = { requestId: submission.requestId }
     // The boxes are emptied and masked before anything is sent: a stalled or refused send leaves nothing to read.
     setRows((current) => current.map((row, index) => ({ ...row, name: names[index]!, value: '', shown: false })))
     void send(submission)
@@ -214,7 +218,9 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCanc
       setError('It was not shared. Type the secrets again.')
     } catch (failure) {
       setPhase('uncertain')
-      setError(`${errorText(failure)} Check again in a moment.`)
+      setError(failure instanceof SecretShareUncertainError
+        ? `${capital(where)} can't tell yet whether it was shared. Check again in a moment.`
+        : `${errorText(failure)} Check again in a moment.`)
     } finally {
       sending.current = false
     }
@@ -283,7 +289,7 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCanc
                     data-private="true"
                     disabled={busy}
                   />
-                  {row.masked && (
+                  {row.masked && reveal && (
                     <button
                       type="button"
                       className="bot-secform__icon"

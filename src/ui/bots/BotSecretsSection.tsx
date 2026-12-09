@@ -9,7 +9,7 @@ import { Lock } from '../components/icons'
 import { Spinner } from '../components/primitives'
 import { PageSection } from './BotAboutSections'
 import { secretSharesChanged } from './SecretShareChip'
-import { secretShareStateAt, secretShareStatus } from './secform'
+import { secretShareStatus } from './secform'
 
 const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Something went wrong.')
 
@@ -33,7 +33,8 @@ export function BotSecretsSection({ bot, bots, onError }: { bot: ListBot; bots: 
   // A computer without secrets for phones has nothing to list.
   if (!bots.secretShares || read === 'unsupported') return null
   const now = Date.now()
-  const kept = shares?.filter((share) => secretShareStateAt(share, now) === 'saved')
+  // Kept as the computer says: the phone's clock may run ahead of the computer's, which ends a share.
+  const kept = shares?.filter((share) => share.state === 'saved')
 
   const revoke = async (share: SecretShareView) => {
     if (!bots.revokeSecretShare) return

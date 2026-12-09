@@ -2,6 +2,7 @@
 // Revoke, and that a typed value is never logged, saved, shown after sending or put into an error.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Capacitor } from '@capacitor/core'
 import { installMatchMedia } from './helpers'
 import {
   BotsNotSharedError,
@@ -18,7 +19,6 @@ import {
   SECRETS_NOT_SHARED,
   SecretShareUncertainError,
   secretShareFits,
-  sharedSince,
   withoutValues,
   type BotSecretShare,
   type SecretShareView,
@@ -181,7 +181,7 @@ describe('bots.secrets calls', () => {
     expect(request).toHaveBeenLastCalledWith(
       'bots.secrets.share',
       { botId: 'bot-1', fields: [{ name: 'EMAIL', label: 'Email' }, { name: 'PASSWORD' }], values: [EMAIL, VALUE], expiry: '7d', singleUse: true, window: 'person' },
-      { idem: expect.any(String) },
+      { id: expect.stringMatching(/^rpc_/), idem: expect.stringMatching(/^rpc_/), replay: false },
     )
     await api.shareSecrets('bot-1', { ...share, singleUse: false, expiry: 'never' })
     expect(request.mock.lastCall?.[1]).not.toHaveProperty('singleUse')
@@ -482,13 +482,13 @@ describe('/secform sends once, and leaves nothing to read', () => {
       if (ids.length === 1) throw new SecretShareUncertainError()
       return { ...SHARE, names: ['TOKEN'] }
     })
-    // The list has no such share yet, so it is not found there.
-    const secretShares = vi.fn(async () => [])
-    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares })} computerName="Studio Mac" />)
+    // The computer can't account for the first send yet.
+    const secretShareResult = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, secretShares: vi.fn(async () => []) })} computerName="Studio Mac" />)
     const form = await openTokenForm()
     fireEvent.click(within(form).getByRole('button', { name: 'Save securely' }))
     expect(await within(form).findByRole('alert')).toHaveTextContent('This may not have reached Studio Mac. Send again: it is shared only once.')
-    expect(secretShares).toHaveBeenCalledWith('bot-1')
+    expect(secretShareResult).toHaveBeenCalledWith(ids[0])
     expect(boxesOf(form)[0]!.value).toBe('')
     expect(document.body.innerHTML).not.toContain(VALUE)
 
@@ -496,35 +496,61 @@ describe('/secform sends once, and leaves nothing to read', () => {
     await waitFor(() => expect(screen.queryByTestId('secform-card')).toBeNull())
     expect(ids).toHaveLength(2)
     expect(ids[1]).toBe(ids[0])
+    expect(ids[0]).toMatch(/^rpc_/)
     expect(sent[1]).toEqual(sent[0])
     expect(sent[1]!.fields[0]!.value).toBe(VALUE)
   })
 
-  it('finds a share the computer kept in its list when the answer was lost, without sending it again', async () => {
-    const startedAround = Date.now()
-    const shareSecrets = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
-    const kept: SecretShareView = { ...SHARE, shareId: 'sh-9', names: ['TOKEN'], createdAt: new Date(startedAround + 500).toISOString() }
-    const older: SecretShareView = { ...SHARE, shareId: 'sh-old', names: ['TOKEN'], createdAt: new Date(startedAround - 3_600_000).toISOString() }
-    const secretShares = vi.fn(async () => [older, kept])
-    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares })} />)
+  it('asks for a lost answer by its request id, never by names, and sends nothing again', async () => {
+    let id: string | undefined
+    const shareSecrets = vi.fn(async (_botId: string, _share: BotSecretShare, requestId?: string): Promise<SecretShareView> => {
+      id = requestId
+      throw new SecretShareUncertainError()
+    })
+    const secretShareResult = vi.fn(async (requestId: string): Promise<SecretShareView> => {
+      if (requestId !== id) throw new SecretShareUncertainError()
+      return { ...SHARE, shareId: 'sh-9', names: ['TOKEN_2'] }
+    })
+    // An older TOKEN share in the list is never taken for this one.
+    const secretShares = vi.fn(async () => [{ ...SHARE, shareId: 'sh-old', names: ['TOKEN'], createdAt: new Date().toISOString() }])
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, secretShares })} />)
     const form = await openTokenForm()
     fireEvent.click(within(form).getByRole('button', { name: 'Save securely' }))
     await waitFor(() => expect(screen.queryByTestId('secform-card')).toBeNull())
     expect(shareSecrets).toHaveBeenCalledTimes(1)
-    expect(sharedSince([older, kept], ['TOKEN'], startedAround)?.shareId).toBe('sh-9')
-    expect(sharedSince([older], ['TOKEN'], startedAround)).toBeUndefined()
-    expect(sharedSince([kept], ['TOKEN', 'OTHER'], startedAround)).toBeUndefined()
+    expect(secretShareResult).toHaveBeenCalledWith(id)
+    expect(secretShares).not.toHaveBeenCalled()
   })
 
-  it('after a lost answer and leaving the app, checks the list before letting the secrets be typed again', async () => {
-    let shares: SecretShareView[] = []
+  it('keeps a lost answer uncertain while the computer cannot account for it, whatever the list holds', async () => {
     const shareSecrets = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
-    const secretShares = vi.fn(async () => shares)
-    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares })} />)
+    const secretShareResult = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
+    const secretShares = vi.fn(async () => [{ ...SHARE, shareId: 'sh-old', names: ['TOKEN'], createdAt: new Date().toISOString() }])
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, secretShares })} computerName="Studio Mac" />)
     const form = await openTokenForm()
     fireEvent.click(within(form).getByRole('button', { name: 'Save securely' }))
     await within(form).findByRole('button', { name: 'Send again' })
-    // Leaving the app drops what a Send again would send: only the list can say what happened now.
+    hidePage()
+    fireEvent.click(within(form).getByRole('button', { name: 'Check again' }))
+    expect(await within(form).findByText("Studio Mac can't tell yet whether it was shared. Check again in a moment.")).toBeInTheDocument()
+    expect(screen.getByTestId('secform-card')).toBeInTheDocument()
+    expect(within(form).getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+  })
+
+  it('after a lost answer and leaving the app, asks for its answer before letting the secrets be typed again', async () => {
+    let answer: 'refused' | 'kept' = 'refused'
+    const shareSecrets = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
+    const secretShareResult = vi.fn(async (): Promise<SecretShareView> => {
+      if (answer === 'kept') return { ...SHARE, shareId: 'sh-5', names: ['TOKEN'] }
+      throw new Error('The computer didn’t accept this request.')
+    })
+    // The first lookup, right after the lost answer, can't say yet.
+    secretShareResult.mockRejectedValueOnce(new SecretShareUncertainError())
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, secretShares: vi.fn(async () => []) })} />)
+    const form = await openTokenForm()
+    fireEvent.click(within(form).getByRole('button', { name: 'Save securely' }))
+    await within(form).findByRole('button', { name: 'Send again' })
+    // Leaving the app drops what a Send again would send: only its answer can say what happened now.
     hidePage()
     expect(within(form).queryByRole('button', { name: 'Send again' })).toBeNull()
     fireEvent.click(within(form).getByRole('button', { name: 'Check again' }))
@@ -532,48 +558,67 @@ describe('/secform sends once, and leaves nothing to read', () => {
     expect(boxesOf(form)[0]).toBeEnabled()
     expect(shareSecrets).toHaveBeenCalledTimes(1)
 
-    // Typed again and lost again; this time the list has it.
+    // Typed again (a new submission) and lost again; this time the computer kept it.
+    secretShareResult.mockRejectedValueOnce(new SecretShareUncertainError())
     fireEvent.change(within(form).getByLabelText('Token'), { target: { value: VALUE } })
     fireEvent.click(within(form).getByRole('button', { name: 'Save securely' }))
     await within(form).findByRole('button', { name: 'Send again' })
     hidePage()
-    shares = [{ ...SHARE, shareId: 'sh-5', names: ['TOKEN'], createdAt: new Date().toISOString() }]
+    answer = 'kept'
     fireEvent.click(within(form).getByRole('button', { name: 'Check again' }))
     await waitFor(() => expect(screen.queryByTestId('secform-card')).toBeNull())
     expect(shareSecrets).toHaveBeenCalledTimes(2)
+    // Each submission its own id; each lookup by the id of the submission it checks.
+    const [first, second] = shareSecrets.mock.calls.map((call) => (call as unknown as [string, BotSecretShare, string])[2])
+    expect(first).not.toBe(second)
+    expect(secretShareResult.mock.calls.map((call) => (call as unknown as [string])[0])).toEqual([first, first, second, second])
     expect(document.body.innerHTML).not.toContain(VALUE)
   })
 
-  it('keeps one request id for a submission, and says when an answer was lost', async () => {
-    const idems: Array<string | undefined> = []
+  it('sends a share as one request that never goes out again by itself, and asks for its answer by that id', async () => {
+    const options: Array<{ id?: string; idem?: string; replay?: boolean } | undefined> = []
     let fail: unknown
-    const request = vi.fn(async (_method: string, _params: Record<string, unknown>, options?: { idem?: string }): Promise<unknown> => {
-      idems.push(options?.idem)
+    const request = vi.fn(async (_method: string, _params: Record<string, unknown>, given?: { id?: string; idem?: string; replay?: boolean }): Promise<unknown> => {
+      options.push(given)
       if (fail) throw fail
       return { share: SHARE }
     })
-    const api = new SessionBots(request)
+    let answer: unknown = { share: SHARE }
+    const results = vi.fn(async (): Promise<unknown> => {
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+    const api = new SessionBots(request, undefined, undefined, results)
     const share: BotSecretShare = { fields: [{ name: 'TOKEN', value: VALUE }], expiry: '1d', singleUse: false }
-    await api.shareSecrets('bot-1', share, 'req-1')
-    await api.shareSecrets('bot-1', share, 'req-1')
-    expect(idems).toEqual(['req-1', 'req-1'])
+    await api.shareSecrets('bot-1', share, 'rpc_one')
+    await api.shareSecrets('bot-1', share, 'rpc_one')
+    expect(options).toEqual([{ id: 'rpc_one', idem: 'rpc_one', replay: false }, { id: 'rpc_one', idem: 'rpc_one', replay: false }])
     // Without one, each call gets its own.
     await api.shareSecrets('bot-1', share)
-    expect(idems[2]).toEqual(expect.any(String))
-    expect(idems[2]).not.toBe('req-1')
+    expect(options[2]!.id).toMatch(/^rpc_/)
+    expect(options[2]!.id).not.toBe('rpc_one')
 
     // A stalled link, a lost answer or a computer that can't say: it may have been kept.
     for (const error of [new NetError('deadline_exceeded'), new NetError('peer_offline'), new NetError('outcome_uncertain'), new Error('socket closed')]) {
       fail = error
-      await expect(api.shareSecrets('bot-1', share, 'req-2')).rejects.toBeInstanceOf(SecretShareUncertainError)
+      await expect(api.shareSecrets('bot-1', share, 'rpc_two')).rejects.toBeInstanceOf(SecretShareUncertainError)
     }
     // An answer that is not a share: it may have been kept too.
     fail = undefined
     request.mockResolvedValueOnce({ nothing: true })
-    await expect(api.shareSecrets('bot-1', share, 'req-3')).rejects.toBeInstanceOf(SecretShareUncertainError)
+    await expect(api.shareSecrets('bot-1', share, 'rpc_three')).rejects.toBeInstanceOf(SecretShareUncertainError)
     // A refusal says nothing was kept.
     fail = new NetError('bad_request')
-    await expect(api.shareSecrets('bot-1', share, 'req-4')).rejects.toThrow('The computer didn’t accept this request.')
+    await expect(api.shareSecrets('bot-1', share, 'rpc_four')).rejects.toThrow('The computer didn’t accept this request.')
+
+    // Its answer by id: the share, a refusal, or still uncertain; never its values.
+    expect(await api.secretShareResult('rpc_one')).toEqual(SHARE)
+    expect(results).toHaveBeenLastCalledWith('rpc_one', 'bots.secrets.share')
+    answer = new NetError('outcome_uncertain')
+    await expect(api.secretShareResult('rpc_two')).rejects.toBeInstanceOf(SecretShareUncertainError)
+    answer = new NetError('forbidden', 'nope', { reason: 'person_only' })
+    await expect(api.secretShareResult('rpc_two')).rejects.toThrow('This phone may not do this on the computer.')
+    await expect(new SessionBots(request).secretShareResult('rpc_two')).rejects.toBeInstanceOf(SecretShareUncertainError)
   })
 
   it('refuses a form too large for one request, before sending, without its values', async () => {
@@ -673,5 +718,43 @@ describe('/secform while a send is on its way', () => {
     expect(await within(form).findByRole('button', { name: 'Check again' })).toBeInTheDocument()
     expect(within(form).queryByRole('button', { name: 'Send again' })).toBeNull()
     expect(within(form).getByRole('alert')).toHaveTextContent('Check again before you type the secrets again.')
+  })
+})
+
+describe('/secform on iOS, a clock ahead, and late answers', () => {
+  it('never offers Show on iOS, which can’t keep a screenshot out', async () => {
+    vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('ios')
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets: vi.fn(), secretShares: vi.fn(async () => []) })} />)
+    const form = await openTokenForm()
+    expect(within(form).queryByRole('button', { name: 'Show the secret' })).toBeNull()
+    expect(boxesOf(form)[0]!.type).toBe('password')
+  })
+
+  it('offers Revoke for every share the computer still keeps, whatever the phone’s clock says', async () => {
+    // The phone's clock is ahead: by it, this share ended an hour ago, but the computer still keeps it.
+    const ahead: SecretShareView = { ...SHARE, expiresAt: new Date(Date.now() - 3_600_000).toISOString(), state: 'saved' }
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: [stubMessage(), shareLine()] })), shareSecrets: vi.fn(), secretShares: vi.fn(async () => [ahead]), revokeSecretShare: vi.fn(async () => ({ ...ahead, state: 'revoked' as const })) })
+    render(<><BotChat bot={stubBot()} bots={bots} /><BotSecretsSection bot={stubBot()} bots={bots} onError={vi.fn()} /></>)
+    const chip = await screen.findByTestId('secret-share-chip')
+    expect(chip).toHaveAttribute('data-state', 'saved')
+    expect(within(chip).getByRole('button', { name: 'Revoke' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Revoke EMAIL, PASSWORD' })).toBeInTheDocument()
+  })
+
+  it('a late answer never closes a form opened after the one that sent it, even after a cancel', async () => {
+    let answer!: (share: SecretShareView) => void
+    const shareSecrets = vi.fn(() => new Promise<SecretShareView>((resolve) => (answer = resolve)))
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares: vi.fn(async () => []) })} />)
+    const form = await openTokenForm()
+    fireEvent.click(within(form).getByRole('button', { name: 'Save securely' }))
+    // A second form replaces the first, is cancelled, and a third opens.
+    sendInComposer('/secform 2')
+    await waitFor(() => expect(boxesOf(screen.getByTestId('secform-card'))).toHaveLength(2))
+    fireEvent.click(within(screen.getByTestId('secform-card')).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByTestId('secform-card')).toBeNull()
+    sendInComposer('/secform 3')
+    await waitFor(() => expect(boxesOf(screen.getByTestId('secform-card'))).toHaveLength(3))
+    await act(async () => { answer({ ...SHARE, names: ['TOKEN'] }) })
+    expect(boxesOf(screen.getByTestId('secform-card'))).toHaveLength(3)
   })
 })

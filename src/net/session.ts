@@ -92,6 +92,11 @@ export interface RpcOptions {
   onProgress?: (data: unknown) => void
   /** Reuse an id, for example to collect a result after reconnecting. */
   id?: string
+  /**
+   * False: a path lost before the answer does not send the call again by itself (`PathSession`); its result is asked
+   * for by id instead (`rpcResult`). For a call whose params must travel once, such as secret values.
+   */
+  replay?: boolean
 }
 
 /** A complete stream snapshot: every retained record through `target`. */
@@ -151,6 +156,12 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * carry. Absent on a link that is not routed (v1), whose computer's versions the phone cannot read.
    */
   routedVersion?(method: string): Promise<number>
+  /**
+   * The settled result of an earlier call by its request id (`rpc.result.get`; an engine link's `result.get`), without
+   * sending its params again. `method` is the call's. The computer answers `outcome_uncertain` when it can't account
+   * for the call (never received, or still running).
+   */
+  rpcResult?(id: string, method: string): Promise<unknown>
 }
 
 export class LeafSession {
@@ -286,6 +297,26 @@ export class LeafSession {
         ...(options.idem === undefined ? {} : { idem: options.idem }),
         deadlineMs,
       }).catch((error) => {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(error)
+      })
+    })
+  }
+
+  /** The settled result of an earlier call by its id (`rpc.result.get`), without sending its params again. */
+  rpcResult(id: string, _method?: string, options: { deadlineMs?: number } = {}): Promise<unknown> {
+    if (this.stateValue !== 'open') return Promise.reject(this.closedError())
+    if (!this.negotiatedCaps.includes('rpc.v1')) return Promise.reject(new NetError('forbidden', 'RPC was not negotiated.'))
+    if (this.pending.has(id)) return Promise.reject(new NetError('conflict', 'Request id in use.'))
+    const deadlineMs = options.deadlineMs ?? 30_000
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new NetError('deadline_exceeded', 'The computer did not answer in time.'))
+      }, deadlineMs)
+      this.pending.set(id, { resolve, reject, timer })
+      void this.send({ t: 'rpc.result.get', id }).catch((error) => {
         clearTimeout(timer)
         this.pending.delete(id)
         reject(error)

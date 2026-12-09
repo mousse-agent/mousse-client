@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SecretShareView } from '../../connection/botSecrets'
 import type { ComputerBots } from '../../connection/bots'
 import { Lock } from '../components/icons'
-import { secretShareStateAt, secretShareStatus, secretShareTitle } from './secform'
+import { secretShareStatus, secretShareTitle } from './secform'
 
 const changes = new Set<(botId: string) => void>()
 
@@ -91,7 +91,8 @@ export function SecretShareChip({ share, onRevoke }: { share?: SecretShareView; 
   const now = useMinute()
   const [busy, setBusy] = useState(false)
   if (!share?.names.length) return null
-  const state = secretShareStateAt(share, now)
+  // Its state as the computer says: the phone's clock may run ahead of the computer's, which ends a share.
+  const state = share.state
   return (
     <p className={`bot-secret-share${state !== 'saved' ? ' is-ended' : ''}`} data-testid="secret-share-chip" data-state={state} role="note">
       <Lock size={13} aria-hidden />

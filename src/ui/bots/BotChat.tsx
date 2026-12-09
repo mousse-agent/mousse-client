@@ -27,7 +27,7 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
-import { SecretShareUncertainError, sharedSince, type SecretShareView } from '../../connection/botSecrets'
+import { SecretShareUncertainError, type SecretShareView } from '../../connection/botSecrets'
 import type { ComposerCommand } from '../../connection/types'
 import { isUnreachable } from '../../connection/types'
 import type { ComputerSpeech } from '../../connection/speech'
@@ -806,6 +806,7 @@ export function BotChat({
    * live in the form alone (SecformCard).
    */
   const [secform, setSecform] = useState<{ fields: SecformField[]; opened: number } | null>(null)
+  const forms = useRef(0)
   // Toasts sit just above the composer (and Go to latest and the checklist pill rise above them).
   const composerArea = useRef<HTMLDivElement>(null)
   useToastFloor(composerArea)
@@ -1255,7 +1256,8 @@ export function BotChat({
           else addNote('Open About to see saved memory.')
           return true
         case 'secform':
-          if (bots.shareSecrets) setSecform((open) => ({ fields: command.fields, opened: (open?.opened ?? 0) + 1 }))
+          // Each form its own id, never used again in this chat: a late answer closes only the form that sent it.
+          if (bots.shareSecrets) setSecform({ fields: command.fields, opened: ++forms.current })
           else addNote(SHARE_UPDATE, true)
           return true
         case 'stop': {
@@ -1307,14 +1309,14 @@ export function BotChat({
     void loadLatest()
   }, [secretShares, loadLatest])
 
-  /** The share a submission whose answer was lost made, from the bot's list; undefined when there is none or no list. */
-  const findShared = useCallback(async (sent: SecformSent): Promise<SecretShareView | null | undefined> => {
-    if (!bots.secretShares) return undefined
-    return sharedSince(await bots.secretShares(bot.id), sent.names, sent.startedAt) ?? null
-  }, [bot.id, bots])
+  /** A submission's answer by its request id, without its values: the share, its refusal, or still uncertain. */
+  const answerOf = useCallback((requestId: string): Promise<SecretShareView> => {
+    if (!bots.secretShareResult) return Promise.reject(new SecretShareUncertainError())
+    return bots.secretShareResult(requestId)
+  }, [bots])
 
-  // Save securely: the values go to the bot's computer, with the submission's own request id each time. Nothing here
-  // keeps them (not the submission, nor an error). An answer lost on the way is looked for in the list first.
+  // Save securely: the values go to the bot's computer as the submission's own request each time. Nothing here keeps
+  // them (not the submission, nor an error). An answer lost on the way is asked for by that request's id.
   const shareSecrets = useCallback(async (submission: SecformSubmission, opened: number) => {
     if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
     let share: SecretShareView
@@ -1322,21 +1324,24 @@ export function BotChat({
       share = await bots.shareSecrets(bot.id, submission.share, submission.requestId)
     } catch (failure) {
       if (!(failure instanceof SecretShareUncertainError)) throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
-      const found = await findShared({ names: submission.share.fields.map((field) => field.name), startedAt: submission.startedAt }).catch(() => undefined)
-      if (!found) throw failure
-      share = found
+      share = await answerOf(submission.requestId)
     }
     shared(share, opened)
-  }, [bot.id, bots, findShared, shared])
+  }, [bot.id, bots, answerOf, shared])
 
-  // Check again, once the values of a submission whose answer was lost are gone: the list says whether it was kept.
+  // Check again, once the values of a submission whose answer was lost are gone: its answer, by its id.
   const checkShared = useCallback(async (sent: SecformSent, opened: number): Promise<boolean> => {
-    const found = await findShared(sent)
-    if (found === undefined) throw new Error(SHARE_UPDATE)
-    if (!found) return false
-    shared(found, opened)
+    let share: SecretShareView
+    try {
+      share = await answerOf(sent.requestId)
+    } catch (failure) {
+      if (failure instanceof SecretShareUncertainError) throw failure
+      // Refused: nothing was kept.
+      return false
+    }
+    shared(share, opened)
     return true
-  }, [findShared, shared])
+  }, [answerOf, shared])
 
   const retryFailed = useCallback(() => {
     if (!retryOn) return

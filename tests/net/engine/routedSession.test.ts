@@ -43,6 +43,20 @@ describe('RoutedSessionLink', () => {
     expect(connection.opened.map((o) => o.label)).toEqual(['mousse.rpc', 'mousse.botrpc'])
   })
 
+  it("asks a bot call's result by its id on the bot label, without its params", async () => {
+    const asked: unknown[] = []
+    const { connection, link } = make((stream, message) => {
+      asked.push(message.header)
+      stream.send({ t: 'result', result: { share: { shareId: 'sh-1' } } })
+    })
+    expect(await link.rpcResult('rpc_1', 'bots.secrets.share')).toEqual({ share: { shareId: 'sh-1' } })
+    expect(asked).toEqual([expect.objectContaining({ t: 'result.get', id: 'rpc_1' })])
+    expect(asked[0]).not.toHaveProperty('params')
+    expect(connection.opened.map((o) => o.label)).toEqual(['mousse.botrpc'])
+    // A routed call's answer is kept under its routed twin: it can't be asked for so.
+    await expect(link.rpcResult('rpc_2', 'projects.list')).rejects.toMatchObject({ code: 'outcome_uncertain' })
+  })
+
   it('maps routed refusals to NetErrors with the word as reason', async () => {
     const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'not_found', message: 'That thread is gone.' } } }))
     await expect(link.rpc('threads.get', { threadId: 'x' })).rejects.toMatchObject({ code: 'not_found', reason: 'not_found', message: 'That thread is gone.' })
