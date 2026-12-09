@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { PermissionMode, RunState } from '../../connection/types'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
-import { ContextRing, ContextSheet, ModelSheet, SheetOption, effortsOf, isPlanless, modelLabel, modelWithEffort, reasoningLevelLabel, runSettingsOf, PERMISSION_META } from './ComposerSheets'
-import { ProviderIcon } from './providerIcons'
+import { ContextRing, ContextSheet, ModelSheet, SelectionMark, SheetOption, effortsOf, isPlanless, modelLabel, modelWithEffort, reasoningLevelLabel, runSettingsOf, PERMISSION_META } from './ComposerSheets'
 import { AlertTriangle, ChevronDown, CircleAlert, Pencil, ShieldCheck, ShieldOff, SignalFull, SignalLow, SignalMedium, SignalNone, Sparkles, Wand2 } from './icons'
 import { Sheet } from './Sheet'
 import { Spinner } from './primitives'
@@ -72,11 +71,11 @@ export const ACCESS_DETAIL: Record<PermissionMode, string> = {
 export function ThreadTitleBar({ header, settings, state, wide }: { header: ThreadHeader; settings: ThreadSettings; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
   const close = () => setOpen(undefined)
-  const { options, providerId, modelId } = settings
+  const { options, providerId, instanceId, modelId } = settings
   const providers = options?.providers ?? []
-  const label = options ? modelLabel(providers, providerId, modelId) : undefined
+  const label = options ? modelLabel(providers, providerId, modelId, instanceId) : undefined
   const modelName = label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Default'
-  const efforts = effortsOf(providers, providerId, modelId)
+  const efforts = effortsOf(providers, providerId, modelId, instanceId)
   const effortName = efforts.current ? reasoningLevelLabel(efforts.current) : 'Default'
   const access = settings.permission?.mode
   const accessName = access ? PERMISSION_META[access].label : 'Default'
@@ -102,7 +101,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
     }
   }, [])
 
-  const fast = runSettingsOf(providers, providerId, modelId).fast
+  const fast = runSettingsOf(providers, providerId, modelId, instanceId).fast
   const summary = [fast ? `${modelName} Fast` : modelName, efforts.current ? `${effortName} effort` : '', access ? accessName : ''].filter(Boolean).join(', ')
   return (
     <>
@@ -130,7 +129,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
               aria-haspopup="dialog"
               onClick={() => { setOpen('thread'); settings.refresh() }}
             >
-              {providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />}
+              {providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />}
               {full && <span className="m-thread-model__access" aria-hidden="true"><ShieldOff size={14} /></span>}
             </button>
           )}
@@ -143,7 +142,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
         <>
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
             <div className="m-thread-settings">
-              <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
+              <SettingRow label="Model" value={modelName} icon={providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
               <SettingRow label="Access" value={accessName} icon={<AccessIcon mode={access} />} warning={full} onClick={() => setOpen('access')} />
               {settings.error && <p className="m-settings__note m-settings__note--error" role="alert">{settings.error}</p>}
             </div>
@@ -153,6 +152,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
             onClose={close}
             providers={providers}
             providerId={providerId}
+            instanceId={instanceId}
             modelId={modelId}
             favorites={settings.favorites}
             onToggleFavorite={settings.toggleFavorite}

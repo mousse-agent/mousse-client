@@ -137,7 +137,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
   ]
 }
 
-/** The demo computer's models: two providers, efforts, a Fast variant and a long-context variant. */
+/** The demo computer's models: two model APIs and three agents (two accounts of Claude Code), efforts, a Fast variant and a long-context variant. */
 export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   providers: [
     {
@@ -159,6 +159,34 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       models: [
         { id: 'gpt-5.5', label: 'GPT 5.5', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
         { id: 'gpt-5.5-mini', label: 'GPT 5.5 mini', efforts: ['low', 'medium', 'high'] }
+      ]
+    },
+    // Two accounts of one agent, and an agent that serves another maker's models.
+    {
+      id: 'claude',
+      instanceId: 'claude',
+      label: 'Claude Code',
+      models: [
+        { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'] }
+      ]
+    },
+    {
+      id: 'claude',
+      instanceId: 'claude:work',
+      label: 'Claude Code 2',
+      models: [
+        { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'] }
+      ]
+    },
+    {
+      id: 'antigravity',
+      instanceId: 'antigravity',
+      label: 'Antigravity',
+      models: [
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro', efforts: ['low', 'high'] },
+        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)' }
       ]
     }
   ],

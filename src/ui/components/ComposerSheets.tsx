@@ -18,7 +18,8 @@ import {
   type ModelFamily
 } from '../lib/modelVariants'
 import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Copy, LayoutGrid, Pencil, ShieldCheck, ShieldOff, Sparkles, Star, Trash2, Wand2, Zap } from './icons'
-import { ProviderIcon } from './providerIcons'
+import { ProviderIcon, providerMakerId } from './providerIcons'
+import { favoriteToggles, instanceBadges, isFavorite, listingFor, listingKey, listingModels, sharedLogos } from '../lib/providerListings'
 import { SearchField } from './primitives'
 import { Sheet } from './Sheet'
 
@@ -49,11 +50,19 @@ export function SheetOption({ selected, onClick, leading, title, detail, trailin
 
 interface FlatEntry {
   providerId: string
+  /** The provider account (instance) serving the model; models are listed under a heading per account. */
+  instanceId?: string
+  /** The account's listing (`listingKey`): its instance, else its provider. */
+  listing: string
+  /** The account's name ("Claude Code 2"). */
   providerLabel: string
-  /** The provider account (instance) the model is served by; models are listed under a heading per account. */
-  account: string
+  /** Initials telling apart accounts that share a logo (`instanceBadges`). */
+  badge?: string
+  /** Another account shares the logo: the row names its account. */
+  sharedLogo: boolean
+  /** The model's maker ("Anthropic") where the provider lists several makers' models and it is not the provider's own. */
+  maker?: string
   family: ModelFamily
-  key: string
 }
 
 /** Same rule as the desktop: keep the current effort when the new family has it. */
@@ -65,15 +74,46 @@ function initialVariantOptions(family: ModelFamily, selectedModelId: string, pre
   return { context: selected?.context ?? family.contexts[0], effort, speed: selected?.speed ?? family.speeds[0] }
 }
 
-export function ModelSheet({ open, onClose, providers, providerId, modelId, favorites, onToggleFavorite, onSelect, permission, disabled = false }: {
+/**
+ * The maker to name under a model of a provider that lists several makers' models (the desktop's makerLabelOf): its
+ * display name, never a raw id, and not the provider itself.
+ */
+function makerLabelOf(providerId: string, providerLabel: string, family: Pick<ModelFamily, 'brandId' | 'brandLabel'>): string | undefined {
+  if (family.brandLabel === family.brandId || family.brandId === 'other') return undefined
+  const same = providerMakerId(family.brandId) === providerMakerId(providerId) || family.brandLabel.trim().toLowerCase() === providerLabel.trim().toLowerCase()
+  return same ? undefined : family.brandLabel
+}
+
+/** A provider's mark, with the badge that tells it apart from another account sharing its logo. */
+export function ListingMark({ providerId, badge, size }: { providerId: string; badge?: string; size: number }) {
+  return (
+    <span className="m-listing-mark">
+      <ProviderIcon providerId={providerId} size={size} />
+      {badge && <span className="m-listing-mark__badge" aria-hidden="true">{badge}</span>}
+    </span>
+  )
+}
+
+/** The mark of the account a selection runs on, with its badge, for the model buttons. */
+export function SelectionMark({ providers, providerId, instanceId, size }: { providers: LlmProviderOption[]; providerId: string; instanceId?: string; size: number }) {
+  const listed = providers.filter((provider) => provider.models.length)
+  const listing = listingFor(listed, providerId, instanceId)
+  const badge = listing ? instanceBadges(listed).get(listingKey(listing)) : undefined
+  return <ListingMark providerId={providerId} badge={badge} size={size} />
+}
+
+export function ModelSheet({ open, onClose, providers, providerId, instanceId, modelId, favorites, onToggleFavorite, onSelect, permission, disabled = false }: {
   open: boolean
   onClose(): void
   providers: LlmProviderOption[]
   providerId?: string
+  /** The account the selected model runs on; without one, the first account of its provider. */
+  instanceId?: string
   modelId?: string
   favorites: Set<string>
   onToggleFavorite(key: string): void
-  onSelect(providerId: string, modelId: string): void
+  /** `instanceId` is the account of the picked row, for a selection that names it. */
+  onSelect(providerId: string, modelId: string, instanceId?: string): void
   permission?: PermissionView
   /** While the thread's settings are read again: everything shows, nothing can be picked. */
   disabled?: boolean
@@ -82,53 +122,80 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [rail, setRail] = useState<string>('all')
 
-  const grouped = useMemo(() => {
+  const listings = useMemo(() => {
     // An empty catalog is not a provider here; duplicate rows merge, as on the desktop.
     const unique = new Map<string, LlmProviderOption>()
     for (const provider of providers) {
       if (!provider.models.length) continue
       // One section per account: two accounts of a provider are two instances.
-      const account = provider.instanceId ?? provider.id
-      const existing = unique.get(account)
-      if (!existing) { unique.set(account, provider); continue }
+      const key = listingKey(provider)
+      const existing = unique.get(key)
+      if (!existing) { unique.set(key, provider); continue }
       const models = new Map(existing.models.map((model) => [model.id, model]))
       for (const model of provider.models) models.set(model.id, model)
-      unique.set(account, { ...existing, models: [...models.values()] })
+      unique.set(key, { ...existing, models: [...models.values()] })
     }
-    return [...unique.values()].map((provider) => ({ ...groupProviderModels(provider.id, provider.label, provider.models), account: provider.instanceId ?? provider.id }))
+    return [...unique.values()]
   }, [providers])
-  // How many accounts each provider has: with one, a model's subtitle need not name it.
-  const accounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const provider of grouped) counts.set(provider.providerId, (counts.get(provider.providerId) ?? 0) + 1)
-    return counts
-  }, [grouped])
 
-  const entries = useMemo((): FlatEntry[] => grouped.flatMap((provider) =>
-    provider.families.map((family) => ({ providerId: provider.providerId, providerLabel: provider.label, account: provider.account, family, key: `${provider.providerId}:${family.familyId}` }))), [grouped])
+  const grouped = useMemo(() => {
+    const badges = instanceBadges(listings)
+    const shared = sharedLogos(listings)
+    return listings.map((provider) => {
+      const listing = listingKey(provider)
+      const group = groupProviderModels(provider.id, provider.label, provider.models)
+      return { ...group, instanceId: provider.instanceId, listing, badge: badges.get(listing), sharedLogo: shared.has(listing), multiBrand: new Set(group.families.map((family) => family.brandId)).size > 1 }
+    })
+  }, [listings])
+
+  const entries = useMemo((): FlatEntry[] => grouped.flatMap((provider) => provider.families.map((family) => ({
+    providerId: provider.providerId,
+    ...(provider.instanceId ? { instanceId: provider.instanceId } : {}),
+    listing: provider.listing,
+    providerLabel: provider.label,
+    ...(provider.badge ? { badge: provider.badge } : {}),
+    sharedLogo: provider.sharedLogo,
+    ...(() => {
+      const maker = provider.multiBrand ? makerLabelOf(provider.providerId, provider.label, family) : undefined
+      return maker ? { maker } : {}
+    })(),
+    family,
+  }))), [grouped])
+
+  const sameNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const provider of listings) counts.set(provider.label, (counts.get(provider.label) ?? 0) + 1)
+    return new Set([...counts].filter(([, count]) => count > 1).map(([label]) => label))
+  }, [listings])
+
+  const favorite = (entry: FlatEntry) => isFavorite(favorites, { id: entry.providerId, instanceId: entry.instanceId }, entry.family.familyId)
+  const toggleFavorite = (entry: FlatEntry) => {
+    for (const key of favoriteToggles(favorites, { id: entry.providerId, instanceId: entry.instanceId }, entry.family.familyId, listings)) onToggleFavorite(key)
+  }
 
   const preferredEffort = modelId ? parseThinkingSuffixFromModelId(modelId).effort : undefined
   const needle = query.trim().toLowerCase()
   const visible = entries.filter((entry) => {
-    if (rail !== 'all' && entry.providerId !== rail) return false
-    if (favoritesOnly && !favorites.has(entry.key)) return false
+    if (rail !== 'all' && entry.listing !== rail) return false
+    if (favoritesOnly && !favorite(entry)) return false
     if (!needle) return true
     return [entry.family.familyLabel, entry.family.brandLabel, entry.providerLabel, ...entry.family.variants.flatMap((variant) => [variant.id, variant.label])]
       .some((text) => text.toLowerCase().includes(needle))
   })
-  const selectedFamily = providerId && modelId ? findModelFamily(providerId, providers.find((provider) => provider.id === providerId)?.models ?? [], modelId) : undefined
+  // The one account the selection runs on: only its row shows selected.
+  const selectedListing = modelId ? listingFor(listings, providerId, instanceId) : undefined
+  const selectedFamily = selectedListing && modelId ? findModelFamily(selectedListing.id, selectedListing.models, modelId) : undefined
   const selectedContext = (() => {
-    if (!providerId || !modelId) return undefined
-    const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+    if (!selectedListing || !modelId) return undefined
     const base = parseThinkingSuffixFromModelId(modelId).baseId
-    const model = models.find((entry) => entry.id === modelId || entry.id === base)
+    const model = selectedListing.models.find((entry) => entry.id === modelId || entry.id === base)
     return model ? parseModelVariant(model).context : undefined
   })()
 
   const choose = (entry: FlatEntry, context?: string) => {
     const options = initialVariantOptions(entry.family, modelId ?? '', preferredEffort)
     const resolved = resolveModelVariant(entry.family, context ? { ...options, context } : options)
-    if (resolved) onSelect(entry.providerId, resolved.id)
+    if (resolved) onSelect(entry.providerId, resolved.id, entry.instanceId)
     onClose()
   }
 
@@ -137,7 +204,7 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
       open={open}
       title="Model"
       onClose={onClose}
-      footer={<fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><RunSettings providers={providers} providerId={providerId} modelId={modelId} permission={permission} onSelect={onSelect} onClose={onClose} /></fieldset>}
+      footer={<fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><RunSettings providers={providers} providerId={providerId} instanceId={instanceId} modelId={modelId} permission={permission} onSelect={onSelect} onClose={onClose} /></fieldset>}
     >
       {grouped.length === 0 ? (
         <p className="m-sheet__lead">No providers connected. Connect one in Mousse on the computer.</p>
@@ -161,8 +228,8 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
                 <LayoutGrid size={15} /> All
               </button>
               {grouped.map((provider) => (
-                <button key={provider.providerId} type="button" role="tab" className="m-chip m-chip--icon" aria-pressed={rail === provider.providerId} aria-selected={rail === provider.providerId} onClick={() => setRail(provider.providerId)}>
-                  <ProviderIcon providerId={provider.providerId} size={15} /> {provider.label}
+                <button key={provider.listing} type="button" role="tab" className="m-chip m-chip--icon" aria-pressed={rail === provider.listing} aria-selected={rail === provider.listing} onClick={() => setRail(provider.listing)}>
+                  <ListingMark providerId={provider.providerId} badge={provider.badge} size={15} /> {provider.label}
                 </button>
               ))}
             </div>
@@ -171,25 +238,26 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
             {visible.length === 0 && <p className="m-sheet__lead">{favoritesOnly ? 'No favorite models yet. Tap a star to add one.' : 'No models match.'}</p>}
             {visible.map((entry, index) => {
               // A heading with the provider's mark starts each account's models.
-              const heading = grouped.length > 1 && visible[index - 1]?.account !== entry.account
-              const several = (accounts.get(entry.providerId) ?? 0) > 1
-              const brand = entry.family.brandLabel !== entry.providerLabel ? entry.family.brandLabel : undefined
-              const detail = several ? [brand, entry.providerLabel].filter(Boolean).join(' · ') : brand
-              const selected = entry.providerId === providerId && selectedFamily?.familyId === entry.family.familyId
-              const favorite = favorites.has(entry.key)
+              const heading = grouped.length > 1 && visible[index - 1]?.listing !== entry.listing
+              // The account where another shares its logo, then the model's maker where the provider lists several.
+              const detail = [entry.sharedLogo ? entry.providerLabel : undefined, entry.maker].filter(Boolean).join(' · ')
+              const selected = !!selectedListing && entry.listing === listingKey(selectedListing) && selectedFamily?.familyId === entry.family.familyId
+              const starred = favorite(entry)
+              // Two accounts of one name are told apart by the badge alone: a screen reader reads it too.
+              const account = entry.badge && sameNames.has(entry.providerLabel) ? `${entry.providerLabel} (${entry.badge})` : entry.providerLabel
               return (
-                <Fragment key={`${entry.account}:${entry.key}`}>
+                <Fragment key={`${entry.listing}:${entry.family.familyId}`}>
                 {heading && (
                   <h3 className="m-model-heading">
-                    <span className="m-model-heading__mark" aria-hidden="true"><ProviderIcon providerId={entry.providerId} size={18} /></span>
+                    <span className="m-model-heading__mark" aria-hidden="true"><ListingMark providerId={entry.providerId} badge={entry.badge} size={18} /></span>
                     {entry.providerLabel}
                   </h3>
                 )}
                 <div className="m-model-row">
                   <SheetOption
                     selected={selected}
-                    label={`${entry.family.familyLabel}, ${entry.providerLabel}`}
-                    leading={<ProviderIcon providerId={entry.family.brandId === 'anthropic' ? 'claude' : entry.family.brandId} size={20} />}
+                    label={`${entry.family.familyLabel}, ${account}`}
+                    leading={<ListingMark providerId={entry.providerId} badge={entry.badge} size={20} />}
                     title={entry.family.familyLabel}
                     detail={detail || undefined}
                     onClick={() => choose(entry)}
@@ -197,9 +265,9 @@ export function ModelSheet({ open, onClose, providers, providerId, modelId, favo
                   <button
                     type="button"
                     className="m-model-row__star"
-                    aria-pressed={favorite}
-                    aria-label={favorite ? `Remove ${entry.family.familyLabel} from favorites` : `Add ${entry.family.familyLabel} to favorites`}
-                    onClick={() => onToggleFavorite(entry.key)}
+                    aria-pressed={starred}
+                    aria-label={starred ? `Remove ${entry.family.familyLabel} from favorites` : `Add ${entry.family.familyLabel} to favorites`}
+                    onClick={() => toggleFavorite(entry)}
                   >
                     <Star size={17} />
                   </button>
@@ -268,9 +336,9 @@ export function shownPermission(
 }
 
 /** The model button's name and variant ("Opus 4.8", "1M"), as the desktop's grouped button parts. */
-export function modelLabel(providers: LlmProviderOption[], providerId?: string, modelId?: string): { title: string; context?: string } | undefined {
+export function modelLabel(providers: LlmProviderOption[], providerId?: string, modelId?: string, instanceId?: string): { title: string; context?: string } | undefined {
   if (!providerId || !modelId) return undefined
-  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  const models = listingModels(providers, providerId, instanceId)
   const base = parseThinkingSuffixFromModelId(modelId).baseId
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === base)
   if (!model) return { title: base }
@@ -278,16 +346,16 @@ export function modelLabel(providers: LlmProviderOption[], providerId?: string, 
 }
 
 /** The model button's words: "Opus 4.8 · 1M Fast High", or "Select model" when none is known. */
-export function modelSummary(providers: LlmProviderOption[], providerId?: string, modelId?: string): string {
-  const label = modelLabel(providers, providerId, modelId)
-  const run = runSettingsOf(providers, providerId, modelId)
+export function modelSummary(providers: LlmProviderOption[], providerId?: string, modelId?: string, instanceId?: string): string {
+  const label = modelLabel(providers, providerId, modelId, instanceId)
+  const run = runSettingsOf(providers, providerId, modelId, instanceId)
   return [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run.fast ? 'Fast' : '', run.level].filter(Boolean).join(' ')
 }
 
 /** The model button's run settings: the reasoning level, and whether a faster speed is on (desktop runLevelText, runFasterSpeed). */
-export function runSettingsOf(providers: LlmProviderOption[], providerId?: string, modelId?: string): { level?: string; fast: boolean } {
+export function runSettingsOf(providers: LlmProviderOption[], providerId?: string, modelId?: string, instanceId?: string): { level?: string; fast: boolean } {
   if (!providerId || !modelId) return { fast: false }
-  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  const models = listingModels(providers, providerId, instanceId)
   const efforts = getEffortsForModel(providerId, modelId, models)
   const fast = getModelFastToggle(providerId, modelId, models)
   const effort = efforts.length || fast ? getCurrentEffort(modelId, models, providerId) : undefined
@@ -295,17 +363,17 @@ export function runSettingsOf(providers: LlmProviderOption[], providerId?: strin
 }
 
 /** The selected model's reasoning levels, with Off first, and the one it runs at (the Effort row and the model sheet). */
-export function effortsOf(providers: LlmProviderOption[], providerId?: string, modelId?: string): { levels: string[]; current?: string } {
+export function effortsOf(providers: LlmProviderOption[], providerId?: string, modelId?: string, instanceId?: string): { levels: string[]; current?: string } {
   if (!providerId || !modelId) return { levels: [] }
-  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  const models = listingModels(providers, providerId, instanceId)
   const efforts = getEffortsForModel(providerId, modelId, models)
   if (!efforts.length) return { levels: [] }
   return { levels: ['off', ...efforts.filter((value) => value !== 'off')], current: getCurrentEffort(modelId, models, providerId) }
 }
 
 /** The model id that runs the same model at another reasoning level, keeping its context and speed. */
-export function modelWithEffort(providers: LlmProviderOption[], providerId: string, modelId: string, value: string): string {
-  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+export function modelWithEffort(providers: LlmProviderOption[], providerId: string, modelId: string, value: string, instanceId?: string): string {
+  const models = listingModels(providers, providerId, instanceId)
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === parseThinkingSuffixFromModelId(modelId).baseId)
   const family = findModelFamily(providerId, models, modelId)
   const variant = model ? parseModelVariant(model) : undefined
@@ -320,25 +388,28 @@ export function modelWithEffort(providers: LlmProviderOption[], providerId: stri
  * reasoning levels, then its speed toggle on the left and the thread's permission mode on the right.
  * Picking a level or a speed picks that model and closes the sheet, as on the desktop.
  */
-function RunSettings({ providers, providerId, modelId, permission, onSelect, onClose }: {
+function RunSettings({ providers, providerId, instanceId, modelId, permission, onSelect, onClose }: {
   providers: LlmProviderOption[]
   providerId?: string
+  instanceId?: string
   modelId?: string
   permission?: PermissionView
-  onSelect(providerId: string, modelId: string): void
+  onSelect(providerId: string, modelId: string, instanceId?: string): void
   onClose(): void
 }) {
-  const models = providers.find((provider) => provider.id === providerId)?.models ?? []
+  // The account the selection runs on: a level or speed picked here stays on it.
+  const listing = listingFor(providers, providerId, instanceId)
+  const models = listing?.models ?? []
   const efforts = providerId && modelId ? getEffortsForModel(providerId, modelId, models) : []
   const effort = providerId && modelId ? getCurrentEffort(modelId, models, providerId) : undefined
   const fast = providerId && modelId ? getModelFastToggle(providerId, modelId, models) : undefined
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === parseThinkingSuffixFromModelId(modelId ?? '').baseId)
   const name = model ? shortModelName(extractFamilyLabel(model.label)) : undefined
   if (!efforts.length && !fast && !permission) return null
-  const select = (id: string) => { onClose(); if (providerId) onSelect(providerId, id) }
+  const select = (id: string) => { onClose(); if (providerId) onSelect(providerId, id, listing?.instanceId ?? instanceId) }
   const selectEffort = (value: string) => {
     if (!providerId || !modelId || value === effort) { onClose(); return }
-    select(modelWithEffort(providers, providerId, modelId, value))
+    select(modelWithEffort(providers, providerId, modelId, value, instanceId))
   }
   const permissionMeta = permission ? PERMISSION_META[permission.mode] : undefined
   return (

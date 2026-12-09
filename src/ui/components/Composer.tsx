@@ -34,8 +34,11 @@ export interface ComposerModelControls {
   providers: LlmProviderOption[]
   /** The thread's model, or the computer's default. */
   providerId?: string
+  /** The account the model runs on, where the selection names one. */
+  instanceId?: string
   modelId?: string
-  onSelectModel(providerId: string, modelId: string): void
+  /** `instanceId` is the account of the row the model was picked from. */
+  onSelectModel(providerId: string, modelId: string, instanceId?: string): void
   /** The thread's permission mode, shown in the model sheet; it is changed on the computer. */
   permission?: PermissionView
   /** The model sheet opened: read the computer's models and the thread's settings again. */
@@ -648,8 +651,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   const model = controls?.model
-  const label = model ? modelLabel(model.providers, model.providerId, model.modelId) : undefined
-  const run = model ? runSettingsOf(model.providers, model.providerId, model.modelId) : undefined
+  const label = model ? modelLabel(model.providers, model.providerId, model.modelId, model.instanceId) : undefined
+  const run = model ? runSettingsOf(model.providers, model.providerId, model.modelId, model.instanceId) : undefined
   const modelText = [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run?.fast ? 'Fast' : '', run?.level].filter(Boolean).join(' ')
   const steersText = steers && !images.length && !files.length && !skill
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
@@ -915,6 +918,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             onClose={() => setSheet(undefined)}
             providers={model.providers}
             providerId={model.providerId}
+            instanceId={model.instanceId}
             modelId={model.modelId}
             favorites={model.favorites}
             onToggleFavorite={model.onToggleFavorite}

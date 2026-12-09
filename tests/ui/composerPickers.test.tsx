@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia } from './helpers'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
@@ -48,11 +48,95 @@ describe('modelSections', () => {
     it('heads each provider account with its mark, and names the account only where a provider has several', () => {
       render(<ModelSheet open onClose={() => undefined} providers={providers} favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
       const menu = screen.getByRole('menu', { name: 'Models' })
-      expect(within(menu).getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['Claude', 'OpenAI', 'OpenAI (work)'])
+      expect(within(menu).getAllByRole('heading').map((heading) => heading.lastChild?.textContent)).toEqual(['Claude', 'OpenAI', 'OpenAI (work)'])
       const claude = within(menu).getByRole('menuitemradio', { name: /Opus 4.8, Claude/ })
       expect(claude.textContent).not.toContain('Claude ·')
       const work = within(menu).getAllByRole('menuitemradio', { name: /GPT 5.5/ })[1]!
       expect(work.textContent).toContain('OpenAI (work)')
+    })
+  })
+})
+
+describe('modelAccounts', () => {
+  // Two accounts of Claude Code, the Anthropic API (a logo of its own), and Antigravity serving Claude and Gemini.
+  const providers = [
+    { id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
+    { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
+    { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
+    { id: 'antigravity', instanceId: 'antigravity', label: 'Antigravity', models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }, { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' }] },
+  ]
+  const sheet = (props: Partial<Parameters<typeof ModelSheet>[0]> = {}) => (
+    <ModelSheet open onClose={() => undefined} providers={providers} favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} {...props} />
+  )
+  const rows = () => within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio')
+  const checked = () => rows().filter((row) => row.getAttribute('aria-checked') === 'true').map((row) => row.getAttribute('aria-label'))
+  const mark = (element: HTMLElement) => element.querySelector('[data-mark]')?.getAttribute('data-mark')
+
+  describe('Model picker accounts', () => {
+    it('marks the pick only under the account it runs on', () => {
+      const { rerender } = render(sheet({ providerId: 'claude', instanceId: 'claude:work', modelId: 'claude-opus-4-8' }))
+      expect(checked()).toEqual(['Claude Opus 4.8, Claude Code 2'])
+      // A selection that names no account runs on the provider's first.
+      rerender(sheet({ providerId: 'claude', modelId: 'claude-opus-4-8' }))
+      expect(checked()).toEqual(['Claude Opus 4.8, Claude Code'])
+    })
+
+    it('picks a model on the account of its row', () => {
+      const onSelect = vi.fn()
+      render(sheet({ onSelect }))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }))
+      expect(onSelect).toHaveBeenCalledWith('claude', 'claude-opus-4-8', 'claude:work')
+    })
+
+    it('names the account under each model where another account shares its logo, and badges the later one', () => {
+      render(sheet())
+      const own = screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code' })
+      const work = screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })
+      expect(own.querySelector('.m-option__detail')?.textContent).toBe('Claude Code')
+      expect(work.querySelector('.m-option__detail')?.textContent).toBe('Claude Code 2')
+      expect(own.querySelector('.m-listing-mark__badge')).toBeNull()
+      expect(work.querySelector('.m-listing-mark__badge')?.textContent).toBe('2')
+      // A provider with a logo of its own needs no name under its models.
+      expect(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Anthropic' }).querySelector('.m-option__detail')).toBeNull()
+      // The rail has one tab per account, each filtering to that account alone.
+      fireEvent.click(screen.getByRole('tab', { name: 'Claude Code 2' }))
+      expect(rows().map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    })
+
+    it('tells apart two accounts of the same name by the badge', () => {
+      const twins = [providers[1]!, { ...providers[2]!, label: 'Claude Code' }]
+      render(<ModelSheet open onClose={() => undefined} providers={twins} favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
+      const later = screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code (CC)' })
+      expect(later.querySelector('.m-listing-mark__badge')?.textContent).toBe('CC')
+      expect(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code' })).toBeInTheDocument()
+    })
+
+    it('shows the provider’s own icon on every row, heading and tab, whoever made the model', () => {
+      render(sheet())
+      const claude = screen.getByRole('menuitemradio', { name: 'Claude Sonnet 4.6, Antigravity' })
+      expect(mark(claude)).toBe('antigravity')
+      // The maker is named instead, since the icon no longer shows it.
+      expect(claude.querySelector('.m-option__detail')?.textContent).toBe('Anthropic')
+      expect(mark(screen.getByRole('menuitemradio', { name: 'Gemini 3 Pro, Antigravity' }))).toBe('antigravity')
+      expect(mark(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Anthropic' }))).toBe('anthropic')
+      expect(mark(screen.getByRole('heading', { name: 'Antigravity' }))).toBe('antigravity')
+      expect(mark(screen.getByRole('tab', { name: 'Antigravity' }))).toBe('antigravity')
+    })
+
+    it('stars a model on one account, and splits a star kept from before favorites were per account', () => {
+      const onToggleFavorite = vi.fn()
+      const { rerender } = render(sheet({ onToggleFavorite }))
+      const star = () => within(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }).parentElement!).getByRole('button', { name: /favorites/ })
+      fireEvent.click(star())
+      expect(onToggleFavorite.mock.calls).toEqual([['account:claude:work:claude:Claude Opus 4.8']])
+
+      // An older star names the provider: every account shows it, and unstarring one keeps it on the others.
+      onToggleFavorite.mockClear()
+      rerender(sheet({ onToggleFavorite, favorites: new Set(['claude:claude:Claude Opus 4.8']) }))
+      const starred = screen.getAllByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' })
+      expect(starred).toHaveLength(2)
+      fireEvent.click(star())
+      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:claude:claude:Claude Opus 4.8'])
     })
   })
 })

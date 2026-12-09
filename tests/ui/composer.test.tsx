@@ -71,6 +71,21 @@ describe('composer controls', () => {
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toBe('gpt-5.5:xhigh'))
   })
 
+  it('saves a model picked under the second account of a provider on that account, and marks it there alone', async () => {
+    const { session } = await open()
+    openModelSheet()
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' }))
+
+    openModelSheet()
+    const models = await screen.findByRole('menu', { name: 'Models' })
+    await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })).toBeEnabled())
+    expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    // Another reasoning level keeps the account.
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })).getByRole('radio', { name: 'Low' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:low' }))
+  })
+
   it('reads the models and the thread again when the model sheet opens, and takes no pick until they are in', async () => {
     const { session } = await open()
     const options = vi.spyOn(session(), 'composerOptions')
@@ -160,7 +175,7 @@ describe('composer controls', () => {
     expect(await screen.findByRole('button', { name: /^Thread settings: Sonnet 4\.6 · 1M/ })).toBeInTheDocument()
 
     openModelSheet()
-    fireEvent.change(await screen.findByLabelText('Search models'), { target: { value: 'mini' } })
+    fireEvent.change(await screen.findByLabelText('Search models'), { target: { value: '5.5 mini' } })
     expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio').map((row) => row.getAttribute('aria-label'))).toEqual(['GPT 5.5 mini, OpenAI'])
     fireEvent.change(screen.getByLabelText('Search models'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add Claude Haiku 4.5 to favorites' }))

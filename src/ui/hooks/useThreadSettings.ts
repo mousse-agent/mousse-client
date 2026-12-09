@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComposerOptions, ComputerSession, ContextUsage, ModelSelection, PermissionMode } from '../../connection/types'
+import type { ComposerOptions, ComputerSession, ContextUsage, LlmProviderOption, ModelSelection, PermissionMode } from '../../connection/types'
 import { errorMessage } from './useAsync'
 import { loadFavorites, loadThreadSettings, saveFavorites, saveThreadSettings } from '../lib/composerPrefs'
 import { shownPermission, type PermissionView } from '../components/ComposerSheets'
+import { listingFor } from '../lib/providerListings'
 
 const USAGE_POLL_MS = 5_000
 export const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
@@ -20,6 +21,15 @@ function composerOptions(session: ComputerSession, threadId: string, fresh = fal
   return pending
 }
 
+/**
+ * The selection a pick makes: the account of the row it was picked from, else (a caller that names none) the first
+ * account of its provider.
+ */
+export function modelSelection(providers: readonly LlmProviderOption[], providerId: string, modelId: string, instanceId?: string): ModelSelection {
+  const instance = instanceId ?? listingFor(providers, providerId)?.instanceId
+  return { ...(instance ? { instanceId: instance } : {}), llmProvider: providerId, model: modelId }
+}
+
 /** A thread's model, effort and permission mode, as the title bar's model button and the composer read them. */
 export interface ThreadSettings {
   /** The computer's composer options (models, skills, commands); absent until read, or on an older Mousse. */
@@ -27,6 +37,8 @@ export interface ThreadSettings {
   projectId?: string
   /** The thread's model, or the computer's default: the provider the menus group by, and the model id. */
   providerId?: string
+  /** The account (provider instance) the model runs on, where the selection names one. */
+  instanceId?: string
   modelId?: string
   permission?: PermissionView
   /** Whether the latest settings read has finished; picks wait for it. */
@@ -35,7 +47,8 @@ export interface ThreadSettings {
   usage?: ContextUsage
   favorites: Set<string>
   toggleFavorite(key: string): void
-  selectModel(providerId: string, modelId: string): void
+  /** Saves a picked model on the thread, on the account (`instanceId`) of the row it was picked from. */
+  selectModel(providerId: string, modelId: string, instanceId?: string): void
   /** The access modes this phone may pick, up to the computer's limit; empty where it cannot change access. */
   accessChoices: PermissionMode[]
   selectAccess(mode: PermissionMode): void
@@ -155,11 +168,10 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     return options.providers.find((provider) => selection.instanceId && provider.instanceId === selection.instanceId)?.id ?? selection.llmProvider
   }, [selection, options])
 
-  const selectModel = useCallback((nextProvider: string, modelId: string) => {
+  const selectModel = useCallback((nextProvider: string, modelId: string, instanceId?: string) => {
     // Checked again at the tap: the sheet may still be reading this thread's settings.
     if (!readyRef.current) return
-    const provider = options?.providers.find((entry) => entry.id === nextProvider)
-    const next: ModelSelection = { ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId }
+    const next = modelSelection(options?.providers ?? [], nextProvider, modelId, instanceId)
     const previous = model
     const at = scope.current
     const write = ++writes.current
@@ -210,6 +222,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     ...(options ? { options } : {}),
     ...(projectId ? { projectId } : {}),
     ...(providerId ? { providerId } : {}),
+    ...(selection?.instanceId ? { instanceId: selection.instanceId } : {}),
     ...(selection?.model ? { modelId: selection.model } : {}),
     ...(options ? { permission: shownPermission(options.permission, permissionMode, computerName) } : {}),
     ready,
