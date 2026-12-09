@@ -23,6 +23,7 @@ import {
   isLiveThought,
   isRunningCall,
   isSteered,
+  isWorkNotice,
   liveRunOf,
   liveThoughtText,
   recoveredFailures,
@@ -651,7 +652,9 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   const item = segment.item
   if (isSteered(item)) return { kind: 'steer' }
   if (isActivity(item)) return { kind: 'message', toolsOnly: true, keep: unrecovered(item) }
-  // Errors, questions, plans, quick actions, notices, Mousse's own markers and applets stay in view.
+  // What the thread's monitors, background commands and holds reported folds with the work (message-list.tsx foldRowOf).
+  if (isWorkNotice(item)) return { kind: 'message', work: true }
+  // Errors, questions, plans, quick actions, other notices, Mousse's own markers and applets stay in view.
   if (item.role !== 'assistant' || item.kind !== 'message' || item.error || item.parts) return { kind: 'message', keep: true }
   return { kind: 'message', text: !!item.text.trim() }
 }
