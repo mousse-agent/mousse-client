@@ -4,12 +4,17 @@ import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { readAloud } from './readAloud'
-import { DeviceDictationError, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
+import { DeviceDictationError, SILENCE_LIMIT_MS, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
 
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 /** Recordings stop on their own after this long, well inside the computer's size limit. */
 export const MAX_RECORDING_SECONDS = 5 * 60
+/**
+ * The phone's recognizer listens through pauses until Done or Cancel; after this long with no new words it stops on
+ * its own, as Done would, so a forgotten microphone does not listen on.
+ */
+export const MAX_SILENCE_SECONDS = SILENCE_LIMIT_MS / 1000
 /** Opus at this rate keeps five minutes near 1.2 MB. */
 export const AUDIO_BITS_PER_SECOND = 32_000
 /** MediaRecorder hands over audio this often, so the upload runs while recording. */
@@ -272,8 +277,19 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     dismissToastByKey('dictation')
     setPartial('')
     let session: DeviceDictation
+    /** When words were last added, for the silence limit, and the most words heard so far. */
+    let wordsAt = Date.now()
+    let most = 0
+    const onPartial = (text: string) => {
+      if (!current()) return
+      // Only added words count: a recognizer repeats or takes back the words it has while it listens to silence.
+      const count = text.split(/\s+/).filter(Boolean).length
+      if (count > most) wordsAt = Date.now()
+      most = Math.max(most, count)
+      setPartial(text)
+    }
     try {
-      session = await device.start({ onDevice: !online, onPartial: (text) => { if (current()) setPartial(text) } })
+      session = await device.start({ onDevice: !online, onPartial })
     } catch (cause) {
       if (!current()) return
       setRecordingPending(false)
@@ -287,6 +303,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const startTimer = () => {
       if (ended || !current()) return
       const startedAt = Date.now()
+      wordsAt = startedAt
       setRecordingDuration(0)
       setRecordingPending(false)
       setIsRecording(true)
@@ -294,7 +311,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       timer.current = setInterval(() => {
         const seconds = Math.floor((Date.now() - startedAt) / 1000)
         setRecordingDuration(seconds)
-        if (seconds >= MAX_RECORDING_SECONDS) session.stop()
+        // Pauses never end dictation, and it has no length limit (nothing is uploaded); minutes with no new words stop
+        // it as Done would.
+        if (Date.now() - wordsAt >= MAX_SILENCE_SECONDS * 1000) stopRef.current()
       }, 200)
     }
     if (session.listening) void session.listening.then(startTimer)
@@ -456,6 +475,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const current = capture.current
     if (current?.recorder.state === 'recording') current.recorder.stop()
   }
+  const stopRef = useRef(stop)
+  stopRef.current = stop
 
   /** Throws the recording away, or stops waiting for its text. */
   const cancel = () => {

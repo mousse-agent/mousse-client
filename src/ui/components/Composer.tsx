@@ -221,6 +221,11 @@ const MENTION_SKILLS = 5
 
 const MAX_HEIGHT = 168
 
+/** Lets the soft keyboard show for the box again, after focus came back without it. */
+function allowKeyboard(element: HTMLTextAreaElement): void {
+  if (element.getAttribute('inputmode') === 'none') element.removeAttribute('inputmode')
+}
+
 /** Grows the text box to its text, up to MAX_HEIGHT. */
 /** Where dictated words go in the text, with the text it was taken from. */
 interface DictationRange { start: number; end: number; value: string }
@@ -357,31 +362,58 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
   // with the text it was taken from. The text shows the words there while dictating (DictationText).
   const [dictationRange, setDictationRange] = useState<DictationRange | null>(null)
+  // The caret after the words that just landed, for the box's focus when dictation ends.
+  const landedCaret = useRef<number | null>(null)
+  // The soft keyboard was up when dictation started: it comes back with the focus. Otherwise the focus comes back
+  // without raising it, which would cover the conversation unasked.
+  const keyboardAtStart = useRef(false)
   // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile (before the
   // microphone opened) it goes at the end, where the text showed it.
   const insertDictation = (transcript: string) => {
-    const element = field.current
-    const focused = !!element && document.activeElement === element
     const range = dictationRange
     setDictationRange(null)
-    let caret = 0
     setText((current) => {
       const spot = dictationSpot(range, current)
       const next = insertTranscript(current, spot.start, spot.end, transcript)
-      caret = next.caret
+      landedCaret.current = next.caret
       return next.value
     })
-    if (focused) requestAnimationFrame(() => element.setSelectionRange(caret, caret))
   }
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
   const startDictation = () => {
     const element = field.current
     const value = element?.value ?? text
     setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value } : { start: value.length, end: value.length, value })
+    landedCaret.current = null
+    keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
     dictation.start()
   }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
   const dictating = dictation.isRecording || dictation.transcribing
+  // When dictation ends (Done, Cancel, an error or nothing heard), the box has the focus again, as on the desktop: the
+  // caret after the words that landed, or back where it was, so typing carries on there.
+  const dictationBusy = dictating || dictation.recordingPending
+  const wasDictating = useRef(false)
+  useEffect(() => {
+    const was = wasDictating.current
+    wasDictating.current = dictationBusy
+    // A question in between (the model chooser, online recognition) keeps the focus it takes.
+    if (!was || dictationBusy || dictation.chooser.open || dictation.onlineConsent.open) return
+    const element = field.current
+    if (!element || element.disabled) return
+    const landed = landedCaret.current
+    landedCaret.current = null
+    // A sheet or dialog open meanwhile, or another field or control outside the composer, keeps the focus it has.
+    const focused = document.activeElement
+    const elsewhere = !!focused && focused !== document.body && !element.closest('form')?.contains(focused)
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+    // A sheet on its way out is inert and no longer holds the focus.
+    if (elsewhere || [...dialogs].some((dialog) => !dialog.closest('[inert]'))) return
+    const spot = landed !== null ? { start: landed, end: landed } : dictationSpot(dictationRange, element.value)
+    if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
+    element.focus({ preventScroll: true })
+    element.setSelectionRange(spot.start, spot.end)
+  }, [dictationBusy, dictation.chooser.open, dictation.onlineConsent.open])
   const voice = dictation.available
     ? {
         recording: dictation.isRecording,
@@ -945,6 +977,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   function showKeyboard() {
     const element = field.current
     if (!element) return
+    allowKeyboard(element)
     setEmoji('leaving')
     element.focus()
     const range = emojiRange.current
@@ -1093,6 +1126,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         onPaste={onPaste}
         // A tap on the box while the emoji panel is open brings the keyboard back in its place.
         onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
+        // Focus given back after dictation keeps the keyboard down (inputmode none) until the box is tapped.
+        onPointerDown={(event) => allowKeyboard(event.currentTarget)}
+        onBlur={(event) => allowKeyboard(event.currentTarget)}
       />
       {dictating && <DictationText text={text} start={spot.start} end={spot.end} heard={dictation.partial} pending={dictation.transcribing} />}
     </div>

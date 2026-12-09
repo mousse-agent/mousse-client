@@ -6,7 +6,7 @@ import { FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
 import { SpeechError } from '../../src/connection/speech'
-import { NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
+import { MAX_SILENCE_SECONDS, NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -395,6 +395,96 @@ describe('dictation on the phone', () => {
     expect(box).not.toHaveAttribute('readonly')
   })
 
+  it('gives the box its focus back after dictation, with the caret after the words and the keyboard down until a tap', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Fix the bug' } })
+    box.focus()
+    box.setSelectionRange(8, 8)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    // A tap on the phone can take the focus while recording.
+    box.blur()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    const caret = `Fix the ${FAKE_TRANSCRIPT}`.length
+    expect([box.selectionStart, box.selectionEnd]).toEqual([caret, caret])
+    // The keyboard was down when dictation started, so it stays down until the box is tapped.
+    expect(box).toHaveAttribute('inputmode', 'none')
+    fireEvent.pointerDown(box)
+    expect(box).not.toHaveAttribute('inputmode')
+
+    // Cancel gives it back too, with the caret where it was.
+    box.setSelectionRange(3, 3)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    box.blur()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([3, 3])
+    expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`)
+  })
+
+  it('leaves the focus in a sheet or dialog that opened while the words were on their way', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    let finish!: (text: string) => void
+    const transcribe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await screen.findByText('Transcribing…')
+    await waitFor(() => expect(transcribe).toHaveBeenCalled())
+    // A sheet opens meanwhile and takes the focus, as the model or attach sheet does.
+    const sheet = document.createElement('div')
+    sheet.setAttribute('role', 'dialog')
+    sheet.setAttribute('aria-modal', 'true')
+    const option = document.createElement('button')
+    option.textContent = 'An option'
+    sheet.append(option)
+    document.body.append(sheet)
+    try {
+      option.focus()
+      await act(async () => finish('the words'))
+      await waitFor(() => expect(box).toHaveValue('the words'))
+      expect(document.activeElement).toBe(option)
+    } finally {
+      sheet.remove()
+    }
+  })
+
+  it('gives the focus back past a sheet that is still on its way out', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    let finish!: (text: string) => void
+    const transcribe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await screen.findByText('Transcribing…')
+    await waitFor(() => expect(transcribe).toHaveBeenCalled())
+    // A closing sheet stays a moment for its animation, inert, as Sheet leaves it.
+    const closing = document.createElement('div')
+    closing.setAttribute('inert', '')
+    const panel = document.createElement('div')
+    panel.setAttribute('role', 'dialog')
+    closing.append(panel)
+    document.body.append(closing)
+    try {
+      await act(async () => finish('the words'))
+      await waitFor(() => expect(box).toHaveValue('the words'))
+      await waitFor(() => expect(document.activeElement).toBe(box))
+    } finally {
+      closing.remove()
+    }
+  })
+
   it('explains a denied microphone and offers a retry', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -510,6 +600,130 @@ describe('dictation with the phone recognizer', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('listens on when the browser ends its recognition at a pause, until Done', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    const start = vi.spyOn(recognition, 'start')
+    act(() => recognition.audioStart())
+    await screen.findByRole('group', { name: 'Recording' })
+    act(() => recognition.hear('write a note', true))
+    // The browser ends even a continuous recognition after a pause: the same recognizer starts again.
+    act(() => recognition.onend?.())
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    act(() => recognition.hear('about the garden', true))
+    expect(within(screen.getByTestId('dictation-text')).getByText('write a note about the garden')).toHaveClass('m-dictation-text__heard')
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('write a note about the garden'))
+  })
+
+  it('keeps listening through long pauses, and stops as Done would only after minutes with no new words', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      act(() => recognition.audioStart())
+      await screen.findByRole('group', { name: 'Recording' })
+      // Words now and then, longer than the computer's recording limit in all: still listening.
+      for (let minute = 1; minute <= 6; minute += 1) {
+        act(() => { vi.advanceTimersByTime(60_000) })
+        act(() => recognition.hear(`part ${minute} `, true))
+      }
+      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime((MAX_SILENCE_SECONDS - 1) * 1000) })
+      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime(1500) })
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('part 1 part 2 part 3 part 4 part 5 part 6'))
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts only new words against the silence limit, not results that repeat them', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      act(() => recognition.audioStart())
+      await screen.findByRole('group', { name: 'Recording' })
+      act(() => recognition.hear('a short note', true))
+      // The recognizer goes on answering while the person says nothing: an empty result adds no words.
+      for (let step = 1; step <= MAX_SILENCE_SECONDS / 20; step += 1) {
+        act(() => { vi.advanceTimersByTime(20_000) })
+        act(() => recognition.hear('', false))
+      }
+      act(() => { vi.advanceTimersByTime(1500) })
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('a short note'))
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not count words the recognizer takes back against the silence limit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      act(() => recognition.audioStart())
+      await screen.findByRole('group', { name: 'Recording' })
+      act(() => recognition.hear('a short note', true))
+      // A guess at one more word, then the recognizer takes it back 10 seconds later.
+      act(() => { vi.advanceTimersByTime(10_000) })
+      act(() => recognition.hear(' and', false))
+      act(() => { vi.advanceTimersByTime(10_000) })
+      act(() => recognition.hear('', false))
+      // The limit runs from the last added word, not from the take-back.
+      act(() => { vi.advanceTimersByTime((MAX_SILENCE_SECONDS - 11) * 1000) })
+      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime(2000) })
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('a short note'))
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends with the words heard when the browser aborts the recognition, without starting it again', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    const start = vi.spyOn(recognition, 'start')
+    act(() => recognition.audioStart())
+    await screen.findByRole('group', { name: 'Recording' })
+    act(() => recognition.hear('write a note', true))
+    // Something outside the app aborts it: an aborted error, then the end.
+    act(() => recognition.abort())
+    expect(start).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('write a note'))
+  })
+
+  it('ends on a recognizer error other than a pause, keeping the final words and starting nothing more', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    const start = vi.spyOn(recognition, 'start')
+    act(() => recognition.audioStart())
+    await screen.findByRole('group', { name: 'Recording' })
+    act(() => recognition.hear('Book a table', true))
+    act(() => recognition.hear('for two', false))
+    act(() => { recognition.onerror?.({ error: 'network' }); recognition.onend?.() })
+    expect(start).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Book a table'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('shows no timer when the microphone is denied at the prompt', async () => {
