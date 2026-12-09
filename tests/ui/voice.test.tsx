@@ -243,6 +243,31 @@ describe('dictation on the phone', () => {
     await waitFor(() => expect(box).toHaveValue(`Fix the login bug now ${FAKE_TRANSCRIPT}`))
   })
 
+  it('takes no edits from commands or emoji while dictating', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: '/' } })
+    expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    // The command list goes, so no pick can change the text or send.
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
+    expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
+
+    // An emoji panel already open closes when dictation starts.
+    fireEvent.change(box, { target: { value: 'Ship it' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
+    expect(await screen.findByRole('region', { name: 'Emoji' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Emoji' })).toBeDisabled()
+    expect(box).toHaveValue('Ship it')
+  })
+
   it('stops waiting for the text from the recorder, with the draft unchanged', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }

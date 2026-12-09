@@ -312,7 +312,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const dismissed = text === dismissedFor
 
   const suggestions = useMemo((): Suggestion[] => {
-    if (dismissed) return []
+    // The text takes no edits while dictating: no commands, skills or tags to pick.
+    if (dismissed || dictating) return []
     if (commandQuery !== undefined) {
       const matching = commands.filter((command) => [command.name, ...(command.aliases ?? [])].some((name) => name.toLowerCase().includes(commandQuery)))
       // A bare `/` shows the commands run lately first, as the desktop's recent section.
@@ -332,7 +333,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       ...taggableBots(botsToTag ?? [], atQuery.query).map((bot): Suggestion => ({ kind: 'bot', key: `bot:${bot.id}`, section: 'Bots', bot })),
       ...matchSkills(atQuery.query).slice(0, MENTION_SKILLS).map((skill): Suggestion => ({ kind: 'skill', key: `skill:${skill.id}`, section: 'Skills', skill })),
     ]
-  }, [dismissed, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag])
+  }, [dismissed, dictating, commandQuery, commands, midSkillQuery, atQuery?.query, atQuery?.start, skills, botsToTag])
   const queryRange = midSkillQuery ?? atQuery
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
@@ -452,7 +453,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   function pickSuggestion(item: Suggestion) {
-    if (composing.current) return
+    if (composing.current || dictating) return
     if (item.kind === 'command') { applySuggestion(item.command); return }
     // A pick replaces the typed `@word` or `/word` only, so the brackets and punctuation around it stay.
     if (!queryRange) return
@@ -627,6 +628,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   /** An emoji goes where the caret (or selection) was when the panel opened; the next one follows it. */
   function insertEmoji(emoji: string) {
+    // A pick from a panel still open as dictation starts: the words' place stays as shown.
+    if (dictating) return
     const range = emojiRange.current
     const start = range ? Math.min(range.start, text.length) : text.length
     const end = range ? Math.min(Math.max(range.end, start), text.length) : text.length
