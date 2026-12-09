@@ -896,7 +896,16 @@ export class RealComputerSession implements ComputerSession {
     if (this.routedStop || !isObject(value) || value.ok !== false) return
     // From an older computer's bridge `ok: false` also means it kept a turn it does not let other devices end: ask
     // whether the turn still runs (`running` covers one it is still setting up) rather than show it stopped.
-    const status = await this.leaf.rpc('orchestrator.isTurnActive', { threadId }, { deadlineMs: STOP_CHECK_DEADLINE_MS }).catch(() => undefined)
+    // One timer bounds the whole check: a lost path's retry and its wait for the path to come back have no limit of their own.
+    const giveUp = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const status = await Promise.race([
+      this.leaf.rpc('orchestrator.isTurnActive', { threadId }, { deadlineMs: STOP_CHECK_DEADLINE_MS, signal: giveUp.signal }).catch(() => undefined),
+      new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), STOP_CHECK_DEADLINE_MS))),
+    ]).finally(() => {
+      clearTimeout(timer)
+      giveUp.abort()
+    })
     if (!isObject(status) || typeof status.active !== 'boolean')
       throw new Error('The computer didn’t confirm this reply stopped. Check it in Mousse on the computer.')
     if (status.active || status.running === true) throw new Error('The computer didn’t stop this reply. Stop it in Mousse on the computer.')

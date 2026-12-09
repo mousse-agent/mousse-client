@@ -403,6 +403,16 @@ describe('computer session', () => {
       await remote.send({ t: 'rpc.result', id: failing.id, error: { code: 'unavailable', message: 'unavailable', retryable: true } })
       await uncheckedCheck
 
+      // A check with no answer gives up at the limit and is cancelled, not left to retry.
+      const silent = session.abort('t1')
+      const silentCheck = expect(silent).rejects.toThrow(/didn’t confirm this reply stopped/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      const unanswered = await remote.next('rpc.request')
+      expect(unanswered.method).toBe('orchestrator.isTurnActive')
+      await vi.advanceTimersByTimeAsync(STOP_CHECK_DEADLINE_MS)
+      await silentCheck
+      expect(await remote.next('rpc.cancel')).toMatchObject({ id: unanswered.id })
+
       // An older computer refuses a Stop of another device's send (or from a phone without the chat grant) with a bare
       // `forbidden`: the phone says where to stop it.
       const theirs = session.abort('t1')
