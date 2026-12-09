@@ -292,22 +292,37 @@ function pictureNeed(scroller: HTMLElement | null): { width: number; fps: number
   return { width: Math.max(1, column) * Math.min(BROWSER_PIXEL_RATIO, window.devicePixelRatio || 1), fps: BROWSER_VIEW_FPS }
 }
 
+/** What a watch showed, once it ended: its picture stays, as what the page was, but nothing about it is live now. */
+function suspended(live: LiveBrowser): LiveBrowser {
+  return { ...live, live: false, ...(live.picture ? { stale: true } : {}) }
+}
+
+/** What a new watch says, with the picture of the one before it kept (stale) until the new one sends its own. */
+function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrowser {
+  return next.picture || !previous?.picture ? next : { ...next, picture: previous.picture, stale: true }
+}
+
 /** The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again. */
 function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: RefObject<HTMLElement | null>, shown: boolean) {
-  const [live, setLive] = useState<LiveBrowser>()
+  // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
+  const [held, setHeld] = useState<{ panels: ThreadPanelsApi; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!shown) return undefined
     const element = scroller.current
-    const watch = panels.watchBrowser(threadId, pictureNeed(element), setLive)
+    const watch = panels.watchBrowser(threadId, pictureNeed(element), (next) =>
+      setHeld((previous) => ({ panels, threadId, live: carried(previous?.panels === panels && previous.threadId === threadId ? previous.live : undefined, next) })))
     const observer = element && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => watch.resize(pictureNeed(element))) : undefined
     if (element) observer?.observe(element)
     return () => {
       observer?.disconnect()
       watch.stop()
+      // The app went to the background, or Refresh opens a new watch: what this one showed is not live any more.
+      setHeld((previous) => previous && { ...previous, live: suspended(previous.live) })
     }
   }, [panels, threadId, scroller, shown, attempt])
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
+  const live = held && held.panels === panels && held.threadId === threadId ? held.live : undefined
   return { live, restart }
 }
 

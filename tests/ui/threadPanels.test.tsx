@@ -215,6 +215,35 @@ describe('a thread’s page', () => {
       expect(picture.closest('.m-browser__frame')).not.toHaveAttribute('data-live')
     })
 
+    it('keeps the picture but not its Live while the app comes back and a new watch opens, until that one reports', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture, live: true }))
+      expect(await screen.findByText('Live')).toBeInTheDocument()
+      setShown(false)
+      setShown(true)
+      await waitFor(() => expect(listeners).toHaveLength(2))
+      // The new watch has said nothing yet: the old picture shows, not live.
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(screen.getByText('Not updating')).toBeInTheDocument()
+      const frame = () => screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')
+      expect(frame()).not.toHaveAttribute('data-live')
+      // Its answer says pictures can come: the old picture is still not current until the new watch sends one.
+      act(() => listeners[1]!({ state, live: true }))
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(frame()).not.toHaveAttribute('data-live')
+      act(() => listeners[1]!({ state, picture: { ...picture, bytes: new Uint8Array([2]) }, live: true }))
+      expect(screen.getByText('Live')).toBeInTheDocument()
+      expect(frame()).toHaveAttribute('data-live')
+    })
+
     it('reads the state instead only while the app is in front, and again as it comes back', async () => {
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
         queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
