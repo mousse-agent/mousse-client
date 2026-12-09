@@ -506,6 +506,54 @@ describe('computer session', () => {
     }
   })
 
+  it('queues an action’s message only once a send still uploading its image has reached the computer, on the older link', async () => {
+    const { session, remote } = await setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const composer = session.send('t1', 'Look', { images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] })
+      const upload = await remote.next('rpc.request')
+      expect(upload).toMatchObject({ method: 'attachments.stage' })
+      // The action is tapped while the image is still on its way.
+      const action = session.sendOrQueue('t1', 'Commit and push')
+      await remote.send({ t: 'rpc.result', id: upload.id, result: { ok: true, received: 1, total: 1 } })
+      // The composer's message reaches the computer first.
+      const first = await remote.next('rpc.request')
+      expect(first).toMatchObject({ method: 'orchestrator.send', params: { content: 'Look' } })
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await composer
+      const queued = await remote.next('rpc.request')
+      expect(queued).toMatchObject({ method: 'queue.enqueue', params: { threadId: 't1', content: 'Commit and push' } })
+      await remote.send({ t: 'rpc.result', id: queued.id, result: { ok: true, item: { id: 'q1' } } })
+      await action
+      await remote.send({ t: 'rpc.result', id: first.id, result: { text: 'done', silent: false } })
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('sends an action’s message once when the send it waited behind fails, on the older link', async () => {
+    const { session, remote } = await setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const composer = session.send('t1', 'Look', { images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] }).catch((error: unknown) => error)
+      const upload = await remote.next('rpc.request')
+      const action = session.sendOrQueue('t1', 'Commit and push')
+      await remote.send({ t: 'rpc.result', id: upload.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
+      expect(await composer).toMatchObject({ code: 'forbidden' })
+      // No turn holds the thread: the action's message is sent, once.
+      await remote.answer('orchestrator.isTurnActive', { active: false })
+      const sent = await remote.next('rpc.request')
+      expect(sent).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Commit and push' } })
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await action
+      await remote.send({ t: 'rpc.result', id: sent.id, result: { text: 'done', silent: false } })
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
   it('throws a send that fails at once', async () => {
     const { session, remote } = await setup()
     const sending = session.send('t1', 'Hi')

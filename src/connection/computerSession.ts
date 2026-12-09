@@ -597,6 +597,8 @@ export class RealComputerSession implements ComputerSession {
   private readonly runs = new Map<string, string>()
   /** Settles when the send holding a thread's `runs` entry is answered or fails (never rejects). */
   private readonly runEnds = new Map<string, Promise<void>>()
+  /** Settles when a thread's `send` call does (never rejects): on the older link, well before its run ends. */
+  private readonly sending = new Map<string, Promise<void>>()
   /** The computer does not let a phone call `queue.edit` (Mousse before it was exposed to devices). */
   private queueEditRefused = false
   private ended?: SessionEndReason
@@ -838,6 +840,20 @@ export class RealComputerSession implements ComputerSession {
       }
       ended()
     }
+    // Until this send settles (its images uploaded, then sent), an action's message for the thread waits behind it.
+    let sent!: () => void
+    const sending = new Promise<void>((resolve) => (sent = resolve))
+    this.sending.set(threadId, sending)
+    try {
+      await this.sendRun(threadId, id, content, options, end)
+    } finally {
+      if (this.sending.get(threadId) === sending) this.sending.delete(threadId)
+      sent()
+    }
+  }
+
+  /** `send` from its images on: `end` lets go of the thread's run once the computer answers, or the send fails. */
+  private async sendRun(threadId: string, id: string, content: string, options: SendOptions, end: () => void): Promise<void> {
     const idem = crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
@@ -903,12 +919,19 @@ export class RealComputerSession implements ComputerSession {
       while (this.runs.has(threadId)) await this.runEnds.get(threadId)
       return this.send(threadId, text, options)
     }
-    // On the older link a send waits for the thread, so a message for a running turn is queued: also one for a send of
-    // this phone's still on its way, which holds the thread until its turn ends. The phone API's queue starts a queued
-    // message at once when the thread is idle (`enqueueAndDrain`), so one queued just as the turn ended still runs.
-    const active = this.runs.has(threadId) || (await this.isTurnActive(threadId).catch(() => false))
-    if (active || this.runs.has(threadId)) return this.enqueue(threadId, text, options)
-    return this.send(threadId, text, options)
+    // On the older link a send waits for the thread, so a message for a running turn is queued: also one behind a send
+    // of this phone's, which holds the thread until its turn ends. That send is waited for first (its images uploaded,
+    // then sent), so its message always reaches the computer before this one; if it fails, this one still goes. The
+    // phone API's queue starts a queued message at once when the thread is idle (`enqueueAndDrain`), so one queued just
+    // as the turn ended still runs.
+    for (;;) {
+      while (this.sending.has(threadId)) await this.sending.get(threadId)
+      const active = this.runs.has(threadId) || (await this.isTurnActive(threadId).catch(() => false))
+      // Another send started meanwhile: behind that one too.
+      if (this.sending.has(threadId)) continue
+      if (active || this.runs.has(threadId)) return this.enqueue(threadId, text, options)
+      return this.send(threadId, text, options)
+    }
   }
 
   async abort(threadId: string): Promise<void> {
