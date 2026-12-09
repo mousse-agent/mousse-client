@@ -432,6 +432,16 @@ export interface ImageAttachment {
 export interface SendOptions {
   mode?: ChatMode
   images?: ImageAttachment[]
+  /**
+   * Voice chat's message: the computer asks the agent for a reply that reads well aloud. It goes only to a computer
+   * that takes it for that call (SPOKEN_SINCE); elsewhere the message goes as typed. Typed messages never set it.
+   */
+  spoken?: boolean
+}
+
+/** How a steer is sent: `spoken` as in {@link SendOptions}. */
+export interface SteerOptions {
+  spoken?: boolean
 }
 
 /** A message waiting in the thread's queue on the computer. */
@@ -556,7 +566,7 @@ export interface ComputerSession {
   /** Stores the thread's permission mode on the computer; absent where this phone cannot change it. */
   setThreadPermissionMode?(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
-  steer(threadId: string, text: string): Promise<void>
+  steer(threadId: string, text: string, options?: SteerOptions): Promise<void>
   /** Queues a message to run after the current turn. */
   enqueue(threadId: string, text: string, options?: SendOptions): Promise<void>
   listQueue(threadId: string): Promise<QueuedMessage[]>

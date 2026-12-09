@@ -43,6 +43,7 @@ import type {
   QueueEditResult,
   SendOptions,
   SessionEndReason,
+  SteerOptions,
   SessionState,
   ThreadDetails,
   ThreadDisplayState,
@@ -63,6 +64,17 @@ const SEARCH_LIMIT = 50
 export const IMAGE_CHUNK_CHARS = 48 * 1024
 /** Largest image the computer accepts, in base64 characters. */
 export const IMAGE_MAX_CHARS = 3 * 1024 * 1024
+
+/**
+ * The routed version from which each call takes `spoken` (mousse/src/shared/bridge/routed.ts): `orchestrator.send`
+ * since 13 (`ROUTED_SEND_STEER_SINCE`), `queue.enqueue` since 6 (`ROUTED_QUEUE_SPOKEN_SINCE`), `orchestrator.steer`
+ * since 4. A computer below it refuses keys it does not know, so it is sent the message as typed.
+ */
+export const SPOKEN_SINCE: Readonly<Record<'orchestrator.send' | 'queue.enqueue' | 'orchestrator.steer', number>> = {
+  'orchestrator.send': 13,
+  'queue.enqueue': 6,
+  'orchestrator.steer': 4,
+}
 
 /** The longest close message shown to the user. */
 const END_MESSAGE_MAX = 160
@@ -978,16 +990,17 @@ export class RealComputerSession implements ComputerSession {
     refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
   }
 
-  async steer(threadId: string, text: string): Promise<void> {
+  async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void> {
     const content = text.trim()
     if (!content) throw new Error('Write the guidance first.')
     const run = this.runs.get(threadId)
     if (run) {
-      const value = await this.leaf.rpc('orchestrator.steer', { threadId, run, text: content }, { idem: crypto.randomUUID() })
+      const spoken = options.spoken && (await this.takesSpoken('orchestrator.steer')) ? { spoken: true } : {}
+      const value = await this.leaf.rpc('orchestrator.steer', { threadId, run, text: content, ...spoken }, { idem: crypto.randomUUID() })
       if (isObject(value) && value.ok === true) return
     }
-    // A turn this phone did not start: queue the text, then move it into that turn.
-    const item = await this.enqueueItem(threadId, content, {})
+    // A turn this phone did not start: queue the text, then move it into that turn. A spoken steer stays spoken.
+    const item = await this.enqueueItem(threadId, content, options.spoken ? { spoken: true } : {})
     if (item) await this.steerQueued(threadId, item)
   }
 
@@ -1060,7 +1073,22 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async steerQueued(threadId: string, itemId: string): Promise<void> {
-    refusal(await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId }, { idem: crypto.randomUUID() }))
+    let answer: unknown
+    try {
+      answer = await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId }, { idem: crypto.randomUUID() })
+      refusal(answer)
+    } catch (error) {
+      // The computer may have started the message on its own before the promote reached it (or it left the queue
+      // otherwise): it was delivered, and sending it again would send it twice. Only a message still waiting there
+      // was refused; when the queue cannot be read, the refusal stands.
+      if (await this.stillQueued(threadId, itemId, answer).catch(() => true)) throw error
+    }
+  }
+
+  /** Whether `itemId` still waits in the thread's queue: from a promote's answer when it lists the queue, else read again. */
+  private async stillQueued(threadId: string, itemId: string, answer: unknown): Promise<boolean> {
+    const items = isObject(answer) && Array.isArray(answer.items) ? queueOf(answer, 'queue.promoteToSteer') : await this.listQueue(threadId)
+    return items.some((item) => item.id === itemId && item.state === 'pending')
   }
 
   async contextUsage(threadId: string): Promise<ContextUsage | undefined> {
@@ -1198,9 +1226,10 @@ export class RealComputerSession implements ComputerSession {
    * The mode and images a send or queued message carries. An engine link sends the images ahead as one staged value
    * (`images`, named in `stagedValues`); the older link stages each with `attachments.stage` and names its ids.
    */
-  private async chatExtras(options: SendOptions, method: string, idem: string): Promise<Record<string, unknown>> {
+  private async chatExtras(options: SendOptions, method: 'orchestrator.send' | 'queue.enqueue', idem: string): Promise<Record<string, unknown>> {
     const extras: Record<string, unknown> = {}
     if (options.mode !== undefined) extras.mode = options.mode
+    if (options.spoken && (await this.takesSpoken(method))) extras.spoken = true
     if (options.images?.length && this.leaf.stageValues) {
       for (const image of options.images) if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
       const images = options.images.map((image) => ({ name: image.name.slice(0, 512) || 'image', mimeType: image.mimeType, data: image.data }))
@@ -1211,6 +1240,16 @@ export class RealComputerSession implements ComputerSession {
       extras.attachments = ids
     }
     return extras
+  }
+
+  /**
+   * Whether the computer takes `spoken` on `method`: a routed link whose computer offers the call at SPOKEN_SINCE or
+   * later. Never on a v1 link, whose computer's version the phone cannot read, nor when net.info cannot be read.
+   */
+  private async takesSpoken(method: keyof typeof SPOKEN_SINCE): Promise<boolean> {
+    if (!this.leaf.routedVersion) return false
+    const version = await this.leaf.routedVersion(method).catch(() => 0)
+    return version >= SPOKEN_SINCE[method]
   }
 
   /** Uploads one image in chunks the computer reassembles; returns the id a send names. */

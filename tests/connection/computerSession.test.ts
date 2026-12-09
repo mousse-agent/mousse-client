@@ -581,6 +581,36 @@ describe('composer controls', () => {
     session.close()
   })
 
+  it('counts a steer as delivered when the computer started the queued message before the promote reached it', async () => {
+    const { session, remote } = await setup()
+    // The answer lists the queue: the message is gone from it, so it already started.
+    const started = session.steer('t1', 'Use the other API', { spoken: true })
+    await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })
+    await remote.answer('queue.promoteToSteer', { ok: false, items: [] })
+    await expect(started).resolves.toBeUndefined()
+
+    // A refusal with no list: the queue is read again by the message's id.
+    const gone = session.steer('t1', 'Use the other API')
+    await remote.answer('queue.enqueue', { ok: true, item: { id: 'q10' } })
+    await remote.answer('queue.promoteToSteer', { ok: false, error: 'This message already started or is no longer queued.' })
+    await remote.answer('queue.list', { items: [{ id: 'q1', content: 'Other', state: 'pending' }, { id: 'q10', content: 'Use the other API', state: 'running' }] })
+    await expect(gone).resolves.toBeUndefined()
+
+    // Still waiting in the queue: the computer truly refused the steer, and the phone says so.
+    const refused = session.steer('t1', 'Use the other API')
+    await remote.answer('queue.enqueue', { ok: true, item: { id: 'q11' } })
+    await remote.answer('queue.promoteToSteer', { ok: false, error: 'This turn takes no steer.', items: [{ id: 'q11', content: 'Use the other API', state: 'pending' }] })
+    await expect(refused).rejects.toThrow('This turn takes no steer.')
+
+    // The queue cannot be read: the refusal stands rather than guessing it went through.
+    const unknown = session.steer('t1', 'Use the other API')
+    await remote.answer('queue.enqueue', { ok: true, item: { id: 'q12' } })
+    await remote.answer('queue.promoteToSteer', { ok: false, error: 'Busy.' })
+    await remote.answer('queue.list', { nope: true })
+    await expect(unknown).rejects.toThrow('Busy.')
+    session.close()
+  })
+
   it('edits a queued message in place and keeps newer text', async () => {
     const { session, remote } = await setup()
     const pending = (id: string, content: string) => ({ id, content, enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending' })
@@ -619,6 +649,29 @@ describe('composer controls', () => {
     expect((await remote.answer('queue.remove', { outcome: 'removed' })).params).toEqual({ threadId: 't1', itemId: 'q4' })
     await expect(again).rejects.toThrow(/already started/)
     session.close()
+  })
+
+  it('never sends spoken over a v1 link, whose computer may refuse keys it does not know', async () => {
+    const { session, remote } = await setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const sending = session.send('t1', 'Said aloud', { spoken: true })
+      const send = await remote.next('rpc.request')
+      expect(send.params).toEqual({ threadId: 't1', content: 'Said aloud' })
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await sending
+
+      const steering = session.steer('t1', 'Faster', { spoken: true })
+      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', run: send.id, text: 'Faster' })
+      await steering
+
+      const queueing = session.enqueue('t1', 'Next', { spoken: true })
+      expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toEqual({ threadId: 't1', content: 'Next' })
+      await queueing
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('steers its own run directly', async () => {

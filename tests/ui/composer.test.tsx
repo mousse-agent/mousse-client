@@ -300,6 +300,8 @@ describe('composer controls', () => {
     // The first reply streams out (a tick per word) and the queued message runs after it.
     for (let step = 0; step < 100 && session().sent.length < 3; step++) await act(() => vi.advanceTimersByTimeAsync(40))
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', 'First'], ['queue', 'Second'], ['send', 'Second']]), { timeout: 8000 })
+    // Typed messages are never marked spoken: only voice chat's are.
+    expect(session().sent.filter((entry) => entry.options && 'spoken' in entry.options)).toEqual([])
   })
 
   it('shows queued messages at the end of the conversation, edits one in place and moves it', async () => {
@@ -358,6 +360,8 @@ describe('composer controls', () => {
     type('Use the cached icons')
     fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Use the cached icons']))
+    // A typed steer is never marked spoken.
+    expect(session().sent.find((entry) => entry.kind === 'steer')).not.toHaveProperty('options.spoken')
 
     fireEvent.click(within(queue).getByRole('button', { name: 'Send now' }))
     // It leaves the list at the tap.

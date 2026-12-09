@@ -206,7 +206,7 @@ export class RoutedSessionLink implements SessionLink {
   /** Each opened stream's epoch, from its open reply: a snapshot read starts there. */
   private readonly epochs = new Map<string, number>()
   private readonly warmLeaseMs: number
-  /** The computer's `net.info`, read once for the routed versions a staged send needs. */
+  /** The computer's `net.info`, read once for the routed versions a call's keys need. */
   private info?: Promise<Record<string, unknown>>
 
   constructor(
@@ -311,19 +311,25 @@ export class RoutedSessionLink implements SessionLink {
     return new ThreadViewStream(this.client, threadId, watchId, handlers)
   }
 
-  /** Refuses, in plain words, a computer that does not take values sent ahead of `method`. */
-  private async requireStaging(method: string): Promise<void> {
+  async routedVersion(method: string): Promise<number> {
+    const routed = obj((await this.readInfo()).routed)
+    return typeof routed[method] === 'number' && Number.isFinite(routed[method]) ? (routed[method] as number) : 0
+  }
+
+  /** The computer's `net.info`, read once; a failed read is tried again next time. */
+  private async readInfo(): Promise<Record<string, unknown>> {
     const reading = (this.info ??= this.client.rpc('net.info', {}).then(obj))
-    let info: Record<string, unknown>
     try {
-      info = await reading
+      return await reading
     } catch (error) {
       if (this.info === reading) this.info = undefined
       throw error
     }
-    const routed = obj(info.routed)
-    const version = (name: string): number => (typeof routed[name] === 'number' ? (routed[name] as number) : 0)
-    if (version('send.open') < 1 || version(method) < STAGED_SINCE)
+  }
+
+  /** Refuses, in plain words, a computer that does not take values sent ahead of `method`. */
+  private async requireStaging(method: string): Promise<void> {
+    if ((await this.routedVersion('send.open')) < 1 || (await this.routedVersion(method)) < STAGED_SINCE)
       throw new NetError('profile_unsupported', 'Update Mousse on this computer to send images from the phone.', { reason: 'not_supported' })
   }
 

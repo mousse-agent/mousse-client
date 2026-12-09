@@ -674,6 +674,8 @@ describe('voice chat on the phone', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
     micLevel = 0
     await waitFor(() => expect(session.sent.map((entry) => entry.text)).toEqual([FAKE_TRANSCRIPT]), { timeout: 4000 })
+    // Marked spoken, so the computer asks for a reply that reads well aloud.
+    expect(session.sent[0]).toMatchObject({ kind: 'send', options: { spoken: true } })
 
     // The reply is read aloud with the computer's voice once written, then voice chat listens again.
     await waitFor(() => expect(session.speech.spoken).toEqual([expect.stringContaining(`Here is the plan for "${FAKE_TRANSCRIPT}"`)]), { timeout: 8000 })
