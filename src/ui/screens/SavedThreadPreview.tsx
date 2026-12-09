@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatItem, MousseConnection, ThreadDisplayState } from '../../connection/types'
 import { markThreadOpen } from '../../perf/threadOpen'
+import { useFollowEnd } from '../hooks/useFollowEnd'
 import { Timeline } from '../timeline/Timeline'
 import { Spinner } from '../components/primitives'
 
@@ -24,19 +25,23 @@ export function useSavedThread(connection: MousseConnection, nodeId: string, thr
   return read.key === key ? read.items : undefined
 }
 
-/** A thread's saved copy, read-only, while its computer connects; the live thread replaces it in place. */
+/**
+ * A thread's saved copy, read-only, while its computer connects; the live thread replaces it in place. It opens on the
+ * end and stays there while the turns near it are drawn at their real heights, until the reader moves.
+ */
 export function SavedThreadPreview({ threadId, items, computerName }: { threadId: string; items: ChatItem[]; computerName: string }) {
   const scroller = useRef<HTMLDivElement>(null)
+  const transcript = useRef<HTMLDivElement>(null)
+  const { land } = useFollowEnd(scroller, transcript)
   useLayoutEffect(() => {
     markThreadOpen(threadId, 'saved', 'saved')
-    const element = scroller.current
-    if (element) element.scrollTop = element.scrollHeight
+    land()
     requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
-  }, [threadId])
+  }, [threadId, items, land])
   return (
     <div className="m-thread m-thread--timeline" data-saved-copy="">
       <div ref={scroller} className="m-thread__scroll" data-overscroll="">
-        <div className="m-transcript" role="log">
+        <div ref={transcript} className="m-transcript" role="log">
           <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} />
         </div>
       </div>

@@ -20,18 +20,33 @@ export function atEnd(element: HTMLElement): boolean {
 }
 
 /**
+ * Whether a box inside `element`, under `target`, takes a move toward its start itself: a box that scrolls on its own
+ * (an open group of work rows) and can still go that way, or keeps every scroll to itself.
+ */
+function innerTakes(target: EventTarget | null, element: HTMLElement): boolean {
+  for (let node = target instanceof Element ? target : null; node && node !== element; node = node.parentElement) {
+    if (!(node instanceof HTMLElement) || node.scrollHeight <= node.clientHeight + 1) continue
+    const style = getComputedStyle(node)
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue
+    if (node.scrollTop > 0 || style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') return true
+  }
+  return false
+}
+
+/**
  * Watches `element` for the reader moving it toward its start and calls `onLeave` then. `pulling()` says whether a
  * finger on it is moving that way now, so a scroll it makes is not taken for arriving at the end.
  */
 export function watchLeaving(element: HTMLElement, onLeave: () => void): { pulling(): boolean; stop(): void } {
-  // The finger: where it started across, and the highest it went (the conversation follows it down from there).
-  let finger: { x: number; top: number; y: number } | undefined
+  // The finger: where it started across, and the highest it went (the conversation follows it down from there), and
+  // what it touched.
+  let finger: { x: number; top: number; y: number; target: EventTarget | null } | undefined
   let pulling = false
   // Content that fits has nothing to leave.
   const overflowing = () => element.scrollHeight > element.clientHeight
   const onTouchStart = (event: TouchEvent) => {
     const touch = event.touches[0]
-    finger = event.touches.length === 1 && touch ? { x: touch.clientX, top: touch.clientY, y: touch.clientY } : undefined
+    finger = event.touches.length === 1 && touch ? { x: touch.clientX, top: touch.clientY, y: touch.clientY, target: event.target } : undefined
     pulling = false
   }
   const onTouchMove = (event: TouchEvent) => {
@@ -42,7 +57,7 @@ export function watchLeaving(element: HTMLElement, onLeave: () => void): { pulli
     finger.top = Math.min(finger.top, touch.clientY)
     // A finger moving down brings earlier messages into view; one moving sideways swipes a message or a row.
     const down = touch.clientY - finger.top
-    if (down > SLOP && down > Math.abs(touch.clientX - finger.x) && overflowing()) onLeave()
+    if (down > SLOP && down > Math.abs(touch.clientX - finger.x) && overflowing() && !innerTakes(finger.target, element)) onLeave()
   }
   const onTouchEnd = (event: TouchEvent) => {
     if (event.touches.length > 0) return
@@ -50,7 +65,7 @@ export function watchLeaving(element: HTMLElement, onLeave: () => void): { pulli
     pulling = false
   }
   const onWheel = (event: WheelEvent) => {
-    if (event.deltaY < 0 && !event.ctrlKey && !event.metaKey && overflowing()) onLeave()
+    if (event.deltaY < 0 && !event.ctrlKey && !event.metaKey && overflowing() && !innerTakes(event.target, element)) onLeave()
   }
   // A press on the scrollbar, not on what it scrolls.
   const onPointerDown = (event: PointerEvent) => {

@@ -43,10 +43,11 @@ export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; j
 /**
  * A finger dragging a conversation's `scroller` by `dy` px (down, positive: toward earlier messages) and `dx` across,
  * in steps of 10 px, then lifted. jsdom has no Touch and does not scroll: the scroller moves with each step, as a
- * browser scrolls with the finger, when the drag is more up and down than across.
+ * browser scrolls with the finger, when the drag is more up and down than across. A finger on a box inside that
+ * scrolls on its own (`on`) moves that box instead.
  */
-export function dragConversation(scroller: HTMLElement, dy: number, dx = 0): void {
-  act(() => drag(scroller, dy, dx))
+export function dragConversation(scroller: HTMLElement, dy: number, dx = 0, on: HTMLElement = scroller): void {
+  act(() => drag(on, dy, dx))
 }
 
 function drag(scroller: HTMLElement, dy: number, dx: number): void {
