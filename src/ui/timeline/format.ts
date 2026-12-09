@@ -59,7 +59,7 @@ function titleOf(line: string): string | undefined {
  * A code fence at any indent, after any quote marks and a list marker (`- ```sh`, `1. ~~~`): a thought nests them in
  * list items and quotes, and is no full markdown document.
  */
-const FENCE_LINE = /^\s*(?:>\s?)*\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$/
+const FENCE_LINE = /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$/
 
 /** Which of `lines` belong to a fenced code block, its fence lines included. A fence still open at the end runs to the last line. */
 function fencedLines(lines: readonly string[]): boolean[] {
@@ -79,6 +79,24 @@ function fencedLines(lines: readonly string[]): boolean[] {
 function cutCodePoints(text: string, max: number): string {
   const points = Array.from(text)
   return points.length <= max ? text : `${points.slice(0, max - 1).join('').trimEnd()}…`
+}
+
+const WORD_CHAR = /^[\p{L}\p{N}.]$/u
+
+/**
+ * The letters, digits and dots right before `index`, read backward a code point at a time: an unanchored search of the
+ * text before it would retry from every point of a long run of them.
+ */
+function wordBefore(text: string, index: number): string {
+  let start = index
+  while (start > 0) {
+    const low = text.charCodeAt(start - 1)
+    const pair = low >= 0xdc00 && low <= 0xdfff && start > 1 && text.charCodeAt(start - 2) >= 0xd800 && text.charCodeAt(start - 2) <= 0xdbff
+    const width = pair ? 2 : 1
+    if (!WORD_CHAR.test(text.slice(start - width, start))) break
+    start -= width
+  }
+  return text.slice(start, index)
 }
 
 /**
@@ -103,7 +121,7 @@ function firstSentenceEnd(text: string): number {
       // A dot of an ellipsis does not end the sentence.
       if (text[index - 1] === '.' || text[index + 1] === '.') continue
       // The word the dot closes: an abbreviation or an initial does not end the sentence.
-      const word = /([\p{L}\p{N}.]*)$/u.exec(text.slice(0, index))?.[1] ?? ''
+      const word = wordBefore(text, index)
       if (ABBREVIATIONS.has(word.toLowerCase()) || /^\p{L}$/u.test(word)) continue
     }
     return end

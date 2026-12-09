@@ -260,6 +260,48 @@ describe('timeline', () => {
     expect(row.querySelector('.m-tl-thought')).toHaveTextContent('It retries once.')
   })
 
+  it('keeps an open thought being written at its newest words as its Markdown draws them, unless the reader scrolled up', () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) {
+        observers.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
+      const { container } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      const box = container.querySelector<HTMLElement>('.m-tl-thought')!
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 500 })
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 175 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      expect(observers.length).toBeGreaterThan(0)
+      // The words drawn after the text came in move the box to its end.
+      observers.forEach((callback) => callback())
+      expect(top).toBe(500)
+      // Scrolled up, the reader stays where they are.
+      top = 100
+      fireEvent.scroll(box)
+      observers.forEach((callback) => callback())
+      expect(top).toBe(100)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("caps a row's label at 70% of the whole row, so a short detail does not cut it", () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8')
+    expect(css).not.toMatch(/m-tl-row__content/)
+    const row = items.find((item) => item.id === 'b1')!
+    render(<Timeline items={[items[0], row, items.find((item) => item.id === 'a1')!]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    const label = screen.getByTestId('tool-bash').querySelector('.m-tl-row__label')!
+    expect(label.parentElement).toHaveClass('m-tl-row__header')
+  })
+
   it('draws work rows at the desktop sizes: 14px rows with no fade or rule, and a 13px Worked line', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const rule = (selector: string) => {

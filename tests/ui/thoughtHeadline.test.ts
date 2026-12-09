@@ -100,3 +100,24 @@ describe('thoughtHeadline', () => {
     ])
   })
 })
+
+describe('thoughtHeadline on long runs', () => {
+  // A long word before a dot, or a long run of spaces on a line, is read once, not once per character.
+  it('reads a long word before a dot in linear time', () => {
+    const text = `Inspect ${'a'.repeat(40_000)}-token. Next.`
+    const started = performance.now()
+    expect(thoughtHeadline(text).endsWith('…')).toBe(true)
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
+  it('reads a long line of spaces in linear time', () => {
+    const text = `Check it.\n\n${' '.repeat(40_000)}x`
+    const started = performance.now()
+    expect(thoughtHeadline(text)).toBe('x')
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
+  it('still knows an abbreviation of letters outside the basic plane', () => {
+    expect(thoughtHeadline('Ask 𝒜. Smith first. Then go.')).toBe('Ask 𝒜. Smith first.')
+  })
+})

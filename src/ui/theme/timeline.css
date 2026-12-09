@@ -124,11 +124,12 @@ html[data-theme='light'] {
 .m-tl-row { min-width: 0; }
 /* tool-row-base.tsx: 14px on a 22px line in the muted colour; the icon and words 8px apart, the chevron 4px after them.
    3px above and below the line make each row a 28px touch target, which is the desktop's row with the 6px between
-   stacked rows (an-row-stack). */
+   stacked rows (an-row-stack). The label, detail and badge are the header's own items, so the label's 70% cap is of
+   the whole row. */
 .m-tl-row__header {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
   padding: 3px 0;
@@ -143,7 +144,6 @@ html[data-theme='light'] {
   text-align: left;
 }
 button.m-tl-row__header:active { background: var(--ui-pressed); }
-.m-tl-row__content { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .m-tl-row__label { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .m-tl-row__label--alone { flex: 0 1 auto; max-width: none; min-width: 0; }
 .m-tl-row__label--error { color: var(--danger); }
@@ -163,7 +163,7 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
 .m-tl-row__exit { color: var(--danger); font-size: 12.5px; }
 /* tool-icon.css .an-row-chevron: a light 13px glyph at 70% of the secondary text colour, centred in an 18px box right
    after the row's words. */
-.m-tl-row__chevron-box { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; }
+.m-tl-row__chevron-box { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: -4px; }
 .m-tl-row__chevron { flex: none; width: 13px; height: 13px; color: color-mix(in srgb, var(--text-secondary) 70%, transparent); transition: transform 150ms ease-out; }
 [data-open] > .m-tl-row__header .m-tl-row__chevron,
 [data-open] > .m-tl-card__header .m-tl-row__chevron,

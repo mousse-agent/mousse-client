@@ -202,22 +202,20 @@ export function ToolRow({
   const quiet = failed && !animating && recovered
   const header = (
     <>
-      <span className="m-tl-row__content">
-        {icon &&
-          (plainIcon ? (
-            <span className="m-tl-icon">{icon}</span>
-          ) : (
-            <ToolStateIcon state={failed && !animating ? 'failed' : animating ? 'running' : 'done'} recovered={recovered}>
-              {icon}
-            </ToolStateIcon>
-          ))}
-        <Shimmer active={animating && shimmer} className={`m-tl-row__label${detail ? '' : ' m-tl-row__label--alone'}${loud ? ' m-tl-row__label--error' : ''}`}>
-          <span title={labelTitle}>{label}</span>
-        </Shimmer>
-        {detail && <span className={`m-tl-row__detail${detailMono ? ' m-tl-mono' : ''}${detailFile ? ' m-tl-row__file' : ''}`} title={detail}>{detail}</span>}
-        {quiet && <span className="m-tl-failed-mark" aria-label="failed">×</span>}
-        {badge && <span className="m-tl-row__badge">{badge}</span>}
-      </span>
+      {icon &&
+        (plainIcon ? (
+          <span className="m-tl-icon">{icon}</span>
+        ) : (
+          <ToolStateIcon state={failed && !animating ? 'failed' : animating ? 'running' : 'done'} recovered={recovered}>
+            {icon}
+          </ToolStateIcon>
+        ))}
+      <Shimmer active={animating && shimmer} className={`m-tl-row__label${detail ? '' : ' m-tl-row__label--alone'}${loud ? ' m-tl-row__label--error' : ''}`}>
+        <span title={labelTitle}>{label}</span>
+      </Shimmer>
+      {detail && <span className={`m-tl-row__detail${detailMono ? ' m-tl-mono' : ''}${detailFile ? ' m-tl-row__file' : ''}`} title={detail}>{detail}</span>}
+      {quiet && <span className="m-tl-failed-mark" aria-label="failed">×</span>}
+      {badge && <span className="m-tl-row__badge">{badge}</span>}
       {/* tool-icon.css .an-row-chevron-box: the chevron in an 18px box right after the row's words. */}
       {expandable && (
         <span className="m-tl-row__chevron-box" aria-hidden>
@@ -299,6 +297,18 @@ export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
     const box = boxRef.current
     if (box && running && atEndRef.current) box.scrollTop = box.scrollHeight
   }, [running, item.text])
+  // The Markdown may draw new words after the text changed (it parses off the main thread), so the box also follows
+  // its content's size while the thought is written and open.
+  useEffect(() => {
+    const box = boxRef.current
+    const content = box?.firstElementChild
+    if (!open || !running || !box || !content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (atEndRef.current) box.scrollTop = box.scrollHeight
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [open, running])
   return (
     <ToolRow
       icon={<ThinkingIcon size={18} active={running} />}
