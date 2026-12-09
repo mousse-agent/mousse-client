@@ -111,13 +111,15 @@ describe('moving bot faces (the desktop’s performance mode)', () => {
     const element = () => Object.assign(document.createElement('span'), { animate: vi.fn() })
     const stage = element()
     const needsGeometry = movingFaceGeometry({ colour: 'teal', accessory: 'none' }, 'needs_you', 'head', 60)
-    const stop = direct('needs_you', () => needsGeometry, { current: stage }, { current: [element(), element()] }, { current: [element(), element()] }, { current: [element(), element()] })
+    // A steady draw picks no sniff, perk or wink between glances: those move the face too, and would be counted here.
+    const steady = () => 0.9
+    const stop = direct('needs_you', () => needsGeometry, { current: stage }, { current: [element(), element()] }, { current: [element(), element()] }, { current: [element(), element()] }, steady)
     vi.advanceTimersByTime(10_000)
     expect(stage.animate).toHaveBeenCalledTimes(1)
     stop()
     const sleeper = element()
     const pauseGeometry = movingFaceGeometry({ colour: 'teal', accessory: 'none' }, 'paused', 'head', 60)
-    const stopSleep = direct('paused', () => pauseGeometry, { current: sleeper }, { current: [element(), element()] }, { current: [element(), element()] }, { current: [element(), element()] })
+    const stopSleep = direct('paused', () => pauseGeometry, { current: sleeper }, { current: [element(), element()] }, { current: [element(), element()] }, { current: [element(), element()] }, steady)
     vi.advanceTimersByTime(4000)
     expect(sleeper.animate).toHaveBeenCalledTimes(1)
     stopSleep()
