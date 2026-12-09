@@ -29,7 +29,7 @@ describe('the background work rail', () => {
     expect(buttons[0]).toHaveAccessibleName(/^Subagent: Review the tablet layout, running, 2m 1\ds$/)
     expect(buttons[1]).toHaveAccessibleName(/^Command: npm test, running, 1m 1\ds$/)
     expect(buttons[2]).toHaveAccessibleName(/^Monitor: Deploy log, running, 10m 0\ds$/)
-    expect(buttons[3]).toHaveAccessibleName('Wake-up: Check CI, waiting to wake, when checks settle')
+    expect(buttons[3]).toHaveAccessibleName('Wake-up: Check CI, waiting to wake, when acme/mobile-app#128 merges')
     expect(region.textContent).not.toMatch(/running|waiting/i)
     // Each kind has its colour; a wake-up that only waits does not turn.
     const rings = buttons.map((pill) => pill.querySelector('.m-bg-ring')!)
@@ -131,6 +131,55 @@ describe('the background work rail', () => {
       expect(icon.closest('.m-bg-ring__svg')).toBeNull()
       expect(turns(icon.firstElementChild!)).toBe(false)
     }
+  })
+
+  it('keeps every pill’s text inside it: the title gives way first, a long wait ends in “…”, and larger text makes it taller', () => {
+    // jsdom lays nothing out, so this reads the rules as app.css writes them (the browser and emulator checks are in the PR).
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
+    const rule = (selector: string) => {
+      const found = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((match) => match[1]!.replace(/\/\*[\s\S]*?\*\//g, '').trim() === selector)
+      expect(found, selector).toBeDefined()
+      return Object.fromEntries(found![2]!.replace(/\/\*[\s\S]*?\*\//g, '').split(';').map((part) => part.split(':')).filter((pair) => pair.length > 1).map(([name, ...value]) => [name!.trim(), value.join(':').trim()]))
+    }
+    const shrink = (declarations: Record<string, string>) => Number(declarations.flex?.split(/\s+/)[1])
+    const face = rule('.m-bg-pill__face')
+    const title = rule('.m-bg-pill__title')
+    const meta = rule('.m-bg-pill__meta')
+    // Nothing shows outside the pill; it grows taller with larger text instead of cutting it, and wider with it too.
+    expect(face.overflow).toBe('hidden')
+    expect(face.height).toBeUndefined()
+    expect(face['min-height']).toBe('32px')
+    expect(face['max-width']).toMatch(/\d+em/)
+    // The 48-tall tap stays.
+    expect(rule('.m-bg-pill')['min-height']).toBe('48px')
+    // The title shrinks first and ends in "…"; the time or wait beside it may shrink too, up to a cap, and ends in "…".
+    expect(title['text-overflow']).toBe('ellipsis')
+    expect(shrink(title)).toBeGreaterThan(shrink(meta))
+    expect(shrink(meta)).toBeGreaterThan(0)
+    expect(meta).toMatchObject({ 'min-width': '0', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' })
+    expect(meta['max-width']).toBeDefined()
+    // The sheet's rows too: a long wait never pushes the title or the buttons out.
+    expect(rule('.m-bg-row__meta')).toMatchObject({ 'min-width': '0', overflow: 'hidden', 'text-overflow': 'ellipsis' })
+    expect(rule('.m-bg-row__meta')['max-width']).toBeDefined()
+  })
+
+  it('says what a wake-up waits for once in the sheet, under its title', async () => {
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(pills(await rail())[3]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    const row = within(list).getAllByRole('listitem')[3]!
+    expect(within(row).getAllByText('when acme/mobile-app#128 merges')).toHaveLength(1)
+    expect(row.querySelector('.m-bg-row__detail')).toHaveTextContent('when acme/mobile-app#128 merges')
+    expect(row.querySelector('.m-bg-row__meta')).toBeNull()
+  })
+
+  it('keeps a paused job’s mark out of the shrinking text', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: OTHER })
+    await screen.findByLabelText('Message')
+    backgroundOf(connection).set('t-voices', { work: { providerWork: false, items: [], jobs: [{ id: 'j', name: 'Daily digest', schedule: { kind: 'daily' }, nextRunAt: null, paused: true }] } })
+    const pill = pills(await rail())[0]!
+    expect(pill.querySelector('svg.m-bg-pill__paused')).not.toBeNull()
+    expect(pill.querySelector('.m-bg-pill__meta')).toBeNull()
   })
 
   it('shows a subagent’s provider logo in its ring, on the rail and in the sheet: its own provider, else its thread’s', async () => {

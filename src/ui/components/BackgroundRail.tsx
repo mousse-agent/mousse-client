@@ -234,7 +234,7 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }:
                     <span className="m-bg-pill__face" data-tone={toneOf(job)} data-logo={logo || undefined}>
                       <Ring job={job} now={now} size={logo ? PILL_LOGO_RING : PILL_RING} icon={logo} />
                       <span className="m-bg-pill__title">{job.title}</span>
-                      {job.kind === 'schedule' && job.paused && <Pause size={12} aria-hidden="true" className="m-bg-pill__meta" />}
+                      {job.kind === 'schedule' && job.paused && <Pause size={12} aria-hidden="true" className="m-bg-pill__paused" />}
                       {meta && <span className="m-bg-pill__meta">{meta}</span>}
                     </span>
                   </button>
@@ -283,9 +283,11 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
       {error && <Notice>{error}</Notice>}
       <ul className="m-bg-list" aria-label="What runs in the background">
         {jobs.map((job) => {
-          const meta = jobMeta(job, now)
-          const gone = waited(job, now)
           const detail = job.detail ?? job.latest
+          const time = jobMeta(job, now)
+          // A wake-up on an event says what it waits for under its title already: not twice.
+          const meta = time === detail ? '' : time
+          const gone = waited(job, now)
           const canStop = act && (job.childThreadId ? job.kind === 'subagent' : job.stopId !== undefined)
           const verb = job.kind === 'wake' ? 'Cancel' : 'Stop'
           const far = job.computer
