@@ -14,7 +14,7 @@ use mousse_net_core::ConnectionId;
 use mousse_net_core::{identity::PublicKey, ErrorCode};
 use mousse_net_io::{
     caller::Caller,
-    pipe::{AddrPolicy, LocalRoute, Route},
+    pipe::{AddrPolicy, LocalRoute, Route, RouteKind},
     relay::ObserveToken,
     store::PeerRecord,
     upgrade::{self, direct_wins, round_trip},
@@ -1065,7 +1065,11 @@ async fn online(
 ) -> Ended {
     let Ahead { probes, punches } = ahead;
     let relay = peer.identity.relay().clone();
-    // A kick from before this connection is served by the first probe.
+    // A kick from before this connection is served by the first probe, and starts
+    // the punches over, as a kick does while the connection is up.
+    if kick.has_changed().unwrap_or(false) {
+        punches.rearm(0);
+    }
     kick.borrow_and_update();
     let mut punch_kick = kick.clone();
     loop {
@@ -1272,7 +1276,12 @@ async fn probe(
     if lan_only {
         search
             .candidates
-            .retain(|route| mousse_net_io::is_lan_route(policy, route));
+            // A name is kept: the search resolves it, and the check below still
+            // turns down a result that is not on the same network.
+            .retain(|route| {
+                mousse_net_io::is_lan_route(policy, route)
+                    || (route.kind() == RouteKind::Tcp && route.ip().is_none())
+            });
     }
     let saved = !search.candidates.is_empty();
     let searched = time::timeout(direct::PROBE_WITHIN, caller.search(search, pin)).await;
@@ -1357,6 +1366,9 @@ async fn punch(
                     continue;
                 }
                 timer.mark("moving");
+                // Once it falls back, the next attempt may go at once, within this
+                // network's attempts (as on the desktop).
+                schedule.moved();
                 return found;
             }
             Err(PunchMiss::Busy(secs)) => {

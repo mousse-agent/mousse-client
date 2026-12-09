@@ -66,9 +66,10 @@ pub(crate) fn punch_schedule() -> PunchSchedule {
     PunchSchedule::new(PUNCH_LIMITS, 0)
 }
 
-/// Each computer's QUIC flaps, with the session's direct-path limits.
+/// Each computer's QUIC flaps, with the session's direct-path limits. A network
+/// change clears them all, as it clears the TCP direct holds.
 #[derive(Default)]
-pub(crate) struct QuicFlaps(PathFlaps);
+pub(crate) struct QuicFlaps(std::sync::Mutex<PathFlaps>);
 
 impl QuicFlaps {
     fn limits() -> FlapLimits {
@@ -85,7 +86,7 @@ impl QuicFlaps {
         pin: mousse_net_core::identity::PublicKey,
         lasted: Duration,
     ) -> Option<Duration> {
-        self.0
+        self.lock()
             .down(pin, PathKind::Quic, lasted, Self::limits(), Instant::now)
     }
 
@@ -95,7 +96,16 @@ impl QuicFlaps {
         pin: &mousse_net_core::identity::PublicKey,
         now: Instant,
     ) -> Option<Instant> {
-        self.0.held_off(pin, PathKind::Quic, now)
+        self.lock().held_off(pin, PathKind::Quic, now)
+    }
+
+    /// The network changed: a hold earned on the old one does not carry over.
+    pub fn clear(&self) {
+        *self.lock() = PathFlaps::default();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PathFlaps> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -133,7 +143,7 @@ mod enabled {
         net::{IpAddr, SocketAddr},
         sync::{
             atomic::{AtomicBool, Ordering},
-            Arc, Mutex,
+            Arc, Mutex, Weak,
         },
     };
 
@@ -151,7 +161,13 @@ mod enabled {
         /// Whether this phone is on a local network now; `false` once a browse
         /// said it is not (mobile data only).
         lan: Arc<AtomicBool>,
+        /// Serializes the switch and the foreground: the puncher is enabled exactly
+        /// while both are on, so no queued resume reopens the socket in the
+        /// background.
         puncher: Mutex<Option<Arc<Puncher>>>,
+        /// Observe tokens of relayed connections that came up in the background,
+        /// handed to the puncher on return (observing sends over UDP).
+        pending: Mutex<Vec<(Weak<Connection>, ObserveToken)>>,
         pub(crate) flaps: QuicFlaps,
         /// Tests: the punch view to use instead of this device's interfaces.
         #[cfg(test)]
@@ -212,15 +228,20 @@ mod enabled {
                 made.attach_observe(inbound.observe);
                 *puncher = Some(made);
             }
-            let Some(puncher) = puncher.as_ref() else {
-                return;
-            };
-            puncher.set_enabled(on);
-            if on && !self.foreground.load(Ordering::SeqCst) {
-                // The switch's own resume reopens the socket; in the background
-                // it stays closed until the app comes back.
-                puncher.suspend();
+            if !on {
+                self.pending.lock().unwrap().clear();
             }
+            if let Some(puncher) = puncher.as_ref() {
+                self.apply(puncher);
+            }
+        }
+
+        /// Enable the puncher exactly while the switch is on and the app is in the
+        /// foreground. Called with `self.puncher` locked. Enabling queues the
+        /// puncher's own resume (gated on enabled); disabling cancels attempts,
+        /// closes QUIC paths and the socket.
+        fn apply(&self, puncher: &Puncher) {
+            puncher.set_enabled(self.on() && self.foreground.load(Ordering::SeqCst));
         }
 
         /// This phone's punch view.
@@ -251,16 +272,25 @@ mod enabled {
         /// The relayed connection `conn` came with `token`: the puncher observes
         /// this phone's public address through it, and forgets it when `conn`
         /// closes.
+        /// In the background it is kept, and handed over on return.
         pub fn set_token(&self, conn: &Arc<Connection>, token: Option<ObserveToken>) {
             let (Some(puncher), Some(token)) = (self.puncher(), token) else {
                 return;
             };
             if !self.foreground.load(Ordering::SeqCst) {
+                let mut pending = self.pending.lock().unwrap();
+                pending.retain(|(conn, _)| conn.strong_count() > 0);
+                pending.push((Arc::downgrade(conn), token));
                 return;
             }
+            Self::register(&puncher, conn, token);
+        }
+
+        /// Give `token` of the relayed `conn` to the puncher, until `conn` closes.
+        fn register(puncher: &Arc<Puncher>, conn: &Arc<Connection>, token: ObserveToken) {
             let id: ConnectionId = conn.id();
             puncher.set_token(Leg::Caller, id, token);
-            let (conn, puncher) = (conn.clone(), Arc::downgrade(&puncher));
+            let (conn, puncher) = (conn.clone(), Arc::downgrade(puncher));
             tokio::spawn(async move {
                 conn.closed().await;
                 if let Some(puncher) = puncher.upgrade() {
@@ -273,6 +303,7 @@ mod enabled {
         /// phone is on a local network is learned again from the next browse.
         pub fn network_changed(&self) {
             self.lan.store(true, Ordering::SeqCst);
+            self.flaps.clear();
             if let Some(puncher) = self.puncher() {
                 if self.foreground.load(Ordering::SeqCst) {
                     puncher.network_changed();
@@ -289,28 +320,22 @@ mod enabled {
         /// background attempts stop, QUIC paths close and the socket is dropped;
         /// back, it binds again on first use. Never blocks.
         pub fn set_foreground(&self, foreground: bool) {
-            // Stored before a suspend, and read by the resume under the socket's
-            // own lock: an older resume never reopens it in the background.
+            let puncher = self.puncher.lock().unwrap();
             self.foreground.store(foreground, Ordering::SeqCst);
-            // Whatever the switch says: off already suspended it, and the resume
-            // keeps it closed while off.
-            let Some(puncher) = self.puncher.lock().unwrap().clone() else {
+            let Some(puncher) = puncher.as_ref() else {
                 return;
             };
-            if !foreground {
-                puncher.suspend();
-                return;
-            }
-            let Ok(runtime) = crate::pairing::runtime() else {
-                return;
-            };
-            let flag = self.foreground.clone();
-            runtime.spawn(async move {
-                let allowed = || puncher.enabled() && flag.load(Ordering::SeqCst);
-                if let Err(error) = puncher.socket().resume_if(allowed).await {
-                    crate::perf::log(&format!("direct QUIC on return: {error}"));
+            // Off or in the background: disabled (suspended). On and back: enabled,
+            // and the puncher's own resume reopens the socket.
+            self.apply(puncher);
+            if foreground && self.on() {
+                let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+                for (conn, token) in pending {
+                    if let Some(conn) = conn.upgrade() {
+                        Self::register(puncher, &conn, token);
+                    }
                 }
-            });
+            }
         }
 
         /// Whether punching may run now: on, and in the foreground.
@@ -332,6 +357,11 @@ mod enabled {
             };
             if !self.foreground.load(Ordering::SeqCst) {
                 return Err(PunchMiss::Later("in the background".into()));
+            }
+            // Just back: the socket may not be open again yet. This reopens it now
+            // (gated like the puncher's own resume, so never in the background).
+            if let Err(error) = puncher.resume().await {
+                return Err(PunchMiss::Failed(format!("socket: {error}")));
             }
             match puncher.punch(caller, relayed, pin).await {
                 Ok((conn, reached)) => Ok((conn, reached.addr)),
@@ -415,7 +445,9 @@ mod disabled {
             false
         }
         pub fn set_token(&self, _conn: &Arc<Connection>, _token: Option<ObserveToken>) {}
-        pub fn network_changed(&self) {}
+        pub fn network_changed(&self) {
+            self.flaps.clear();
+        }
         pub fn set_on_lan(&self, _lan: bool) {}
         pub fn set_foreground(&self, _foreground: bool) {}
         pub fn may_punch(&self) -> bool {
@@ -494,7 +526,7 @@ mod tests {
             Some(now + crate::direct::FLAP_HOLD_FIRST)
         );
         assert_eq!(
-            flaps.0.held_off(&pin, PathKind::Lan, now),
+            flaps.lock().held_off(&pin, PathKind::Lan, now),
             None,
             "a QUIC flap held the LAN off"
         );
@@ -504,6 +536,17 @@ mod tests {
         );
         assert_eq!(flaps.down(pin, crate::direct::DIRECT_STABLE), None);
         assert_eq!(flaps.held_off(&pin, now), None);
+    }
+
+    /// A network change clears QUIC holds, as it clears the TCP direct holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_network_change_clears_quic_holds() {
+        let quic = DirectQuic::default();
+        let pin = pin();
+        assert!(quic.flaps.down(pin, Duration::from_secs(5)).is_some());
+        assert!(quic.flaps.held_off(&pin, Instant::now()).is_some());
+        quic.network_changed();
+        assert_eq!(quic.flaps.held_off(&pin, Instant::now()), None);
     }
 
     #[test]
@@ -786,6 +829,32 @@ mod loopback_tests {
         assert!(c.caller.is_reopening(&conn), "not a candidate path");
         c.caller.reopened(&conn).unwrap();
         echo(&conn).await;
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// Turning the switch on, or off and on again, in the background never binds
+    /// the socket: the puncher stays disabled until the app is back, so no queued
+    /// resume can reopen it. Back, it binds on the next punch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_switch_in_the_background_keeps_the_socket_closed() {
+        let c = computer().await;
+        let quic = DirectQuic::with_view(loopback_view());
+        quic.set_foreground(false);
+        for on in [true, false, true] {
+            quic.set_on(on);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!quic.socket_state().1, "bound in the background");
+        }
+        assert!(!quic.may_punch());
+        quic.set_foreground(true);
+        within(
+            "punch on return",
+            quic.punch(&c.caller, &c.relayed, c.pin()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(quic.socket_state(), (true, true));
+        quic.set_on(false);
         c.host.close_all(ErrorCode::NoError);
     }
 

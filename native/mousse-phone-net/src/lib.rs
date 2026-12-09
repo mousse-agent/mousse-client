@@ -245,7 +245,8 @@ pub struct PhoneNetEngine {
     /// Direct QUIC: the switch, kept across `stop` and `start`.
     quic: Arc<quic::DirectQuic>,
     /// Where the switch is saved, so the next launch has it before its first dial.
-    quic_file: std::path::PathBuf,
+    /// Its lock serializes the saved and the running switch.
+    quic_file: Mutex<std::path::PathBuf>,
     running: Mutex<Option<Running>>,
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
 }
@@ -461,7 +462,7 @@ impl PhoneNetEngine {
             events: Arc::from(events),
             browser: Mutex::new(None),
             quic,
-            quic_file,
+            quic_file: Mutex::new(quic_file),
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
         }))
@@ -731,15 +732,20 @@ impl PhoneNetEngine {
     /// built in.
     pub fn set_direct_quic(&self, on: bool) -> Result<bool, EngineError> {
         let on = on && quic::DirectQuic::built();
-        mousse_net_io::store::write_atomic(&self.quic_file, if on { b"1" } else { b"0" })
-            .map_err(|error| EngineError::Io {
+        // One change at a time: the saved switch and the running one stay the same.
+        let file = self.quic_file.lock().unwrap_or_else(|e| e.into_inner());
+        mousse_net_io::store::write_atomic(&file, if on { b"1" } else { b"0" }).map_err(
+            |error| EngineError::Io {
                 detail: error.to_string(),
-            })?;
+            },
+        )?;
         self.quic.set_on(on);
+        let now = self.quic.on();
+        drop(file);
         if let Ok(sessions) = self.sessions() {
             sessions.direct_quic_changed();
         }
-        Ok(self.quic.on())
+        Ok(now)
     }
 
     /// Whether direct QUIC is on.
