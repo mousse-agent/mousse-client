@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
-import { newId } from '../../src/net/canonical'
+import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
 import { generateNodeKeys } from '../../src/net/keys'
@@ -361,12 +361,31 @@ describe('computer session', () => {
     session.close()
   })
 
-  it('sends, stops its own run and refuses runs from elsewhere', async () => {
+  it('sends, stops its own run and stops turns started elsewhere', async () => {
     const { session, remote, closed } = await setup()
     // The send waits out its early-failure window: jump past it instead of sleeping.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      await expect(session.abort('t1')).rejects.toThrow(/another device/)
+      // A turn this phone did not start is stopped too, under a fresh id an older computer's bridge accepts.
+      const elsewhere = session.abort('t1')
+      const other = await remote.answer('orchestrator.abort', { ok: true })
+      const sent = other.params as { threadId: string; run: unknown }
+      expect(sent.threadId).toBe('t1')
+      expect(isId('rpc', sent.run)).toBe(true)
+      await elsewhere
+
+      // Nothing was running: no error.
+      const idle = session.abort('t1')
+      await remote.answer('orchestrator.abort', { ok: false })
+      await remote.answer('orchestrator.isTurnActive', { active: false })
+      await idle
+
+      // An older computer kept the turn: the phone says so instead of looking stopped.
+      const kept = session.abort('t1')
+      const keptCheck = expect(kept).rejects.toThrow(/didn’t stop this reply/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      await remote.answer('orchestrator.isTurnActive', { active: true })
+      await keptCheck
 
       const sending = session.send('t1', 'Do it')
       const request = await remote.next('rpc.request')

@@ -593,7 +593,7 @@ export class RealComputerSession implements ComputerSession {
   /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
   private readonly noteListeners = new Map<string, Set<(note: ThreadNote) => void>>()
   private readonly watches = new Map<string, WatchEntry>()
-  /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
+  /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
   private readonly runs = new Map<string, string>()
   /** The computer does not let a phone call `queue.edit` (Mousse before it was exposed to devices). */
   private queueEditRefused = false
@@ -867,9 +867,13 @@ export class RealComputerSession implements ComputerSession {
   async abort(threadId: string): Promise<void> {
     const chat = this.chatOf(threadId)
     if (chat) return this.stopChat(chat)
-    const run = this.runs.get(threadId)
-    if (!run) throw new Error('This reply was started on another device. Stop it there.')
-    await this.leaf.rpc('orchestrator.abort', { threadId, run }, { idem: crypto.randomUUID() })
+    // The computer stops whatever runs in the thread, whoever started it. `run` names this phone's send when there is
+    // one; the routed Stop drops it, and an older computer's bridge wants an id there, so a turn from elsewhere gets a fresh one.
+    const run = this.runs.get(threadId) ?? newId('rpc')
+    const value = await this.leaf.rpc('orchestrator.abort', { threadId, run }, { idem: crypto.randomUUID() })
+    // `ok: false` means nothing was running, or an older computer kept a turn it does not let other devices end.
+    if (isObject(value) && value.ok === false && (await this.isTurnActive(threadId).catch(() => false)))
+      throw new Error('The computer didn’t stop this reply. Stop it in Mousse on the computer.')
   }
 
   async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean> {
