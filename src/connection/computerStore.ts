@@ -245,6 +245,8 @@ export class ComputerStore {
   private disposed = false
   /** While set, an open link dropped and reconnect attempts that cannot reach the computer stay quiet until then. */
   private quietUntil?: number
+  /** Whether a return to the app already renewed the current quiet window. */
+  private quietRenewed = false
   private readonly offNetwork?: () => void
 
   constructor(private readonly options: ComputerStoreOptions) {
@@ -322,6 +324,7 @@ export class ComputerStore {
   retry(): void {
     if (this.disposed) return
     this.quietUntil = undefined
+    this.quietRenewed = false
     this.notBefore = 0
     this.inFlight = false
     this.detach()
@@ -339,7 +342,11 @@ export class ComputerStore {
     if (this.current.link === 'closed' || this.current.link === 'error' || waiting) {
       // A link lost while the app was away (often for longer than the window) gets a fresh quiet
       // window on return, so coming back reconnects without a banner.
-      if (this.quietUntil !== undefined) this.quietUntil = Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
+      // Renewed once per drop: frequent network notifications must not keep an unreachable computer quiet forever.
+      if (this.quietUntil !== undefined && !this.quietRenewed) {
+        this.quietRenewed = true
+        this.quietUntil = Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
+      }
       this.attempts = 0
       this.connect()
     }
@@ -426,6 +433,7 @@ export class ComputerStore {
       this.stableTimer = undefined
       this.attempts = 0
       this.quietUntil = undefined
+      this.quietRenewed = false
       this.notBefore = 0
     }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
     this.set({ link: 'open', session, error: undefined })

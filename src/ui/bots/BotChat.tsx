@@ -104,6 +104,8 @@ import { useToastFloor } from '../toast/ToastHost'
  * A bot chat's passing failure (a reaction, an answer, a Stop that didn't go through) is a toast. A message that did not
  * send stays above the composer: it needs the person to send it again.
  */
+/** Waits before each quiet re-read of a bot chat the computer could not answer; after the last, the failure shows. */
+const QUIET_READ_RETRIES_MS = [2_000, 5_000, 10_000]
 const botFailure = (message: string) => { showToast({ key: 'bot-chat-error', tone: 'error', message }) }
 
 export { nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSections'
@@ -742,6 +744,11 @@ export function BotChat({
   const otherBots = useMemo(() => allBots.filter((entry) => entry.id !== bot.id).map(({ id, name }) => ({ id, name })), [allBots, bot.id])
   const scroller = useRef<HTMLDivElement>(null)
   const reads = useRef(0)
+  // Quiet re-reads after a latest-chat read that failed only because the computer was out of reach.
+  const quietReads = useRef(0)
+  const quietReadTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const loadLatestRef = useRef<() => Promise<void>>(undefined)
+  useEffect(() => () => clearTimeout(quietReadTimer.current), [])
   const chatRef = useRef(chat)
   chatRef.current = chat
   /** The computer and bot this view shows now: an answer asked for another is dropped. */
@@ -783,6 +790,7 @@ export function BotChat({
     const readAt = reactionJournal.stamp()
     try {
       const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
+      quietReads.current = 0
       // Asked before a refusal (or an empty answer) that came back since: it holds withdrawn messages.
       if (request !== undefined && bots.saved?.outdated(request, bot.id)) return
       // No messages: the chat was cleared on the computer, so the phone's copy goes too, at once and open or not.
@@ -818,10 +826,22 @@ export function BotChat({
       }
       // A read that failed only because the computer is out of reach (the link reconnecting after
       // the app was away) keeps the saved chat without a toast; the next read after the link is back fills it.
-      if (chatRef.current) { if (!isUnreachable(failure)) botFailure(errorText(failure)) }
+      // It is read again a few times; a computer still out of reach after that shows the failure.
+      if (chatRef.current) {
+        const quietTry = quietReads.current
+        if (isUnreachable(failure) && quietTry < QUIET_READ_RETRIES_MS.length) {
+          quietReads.current = quietTry + 1
+          clearTimeout(quietReadTimer.current)
+          quietReadTimer.current = setTimeout(() => { if (run === reads.current) void loadLatestRef.current?.() }, QUIET_READ_RETRIES_MS[quietTry])
+        } else {
+          quietReads.current = 0
+          botFailure(errorText(failure))
+        }
+      }
       else setLoad('failed')
     }
   }, [bot.id, bots, put])
+  loadLatestRef.current = loadLatest
   useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
   // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])

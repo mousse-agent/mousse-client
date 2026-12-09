@@ -154,6 +154,27 @@ describe('engine session drops', () => {
     }
   })
 
+  it('renews the quiet window only once, however often resume runs', async () => {
+    vi.useFakeTimers()
+    try {
+      let first: ReturnType<typeof closeableLink> | undefined
+      const { store } = await setup(async () => {
+        if (!first) { first = closeableLink(); return first.link }
+        throw new NetError('peer_offline', 'The other computer stopped answering.')
+      })
+      first!.drop(new NetError('peer_offline', 'The other computer stopped answering.'))
+      // Network notifications every few seconds for a minute.
+      for (let i = 0; i < 20; i++) {
+        store.resume()
+        await vi.advanceTimersByTimeAsync(3_000)
+      }
+      expect(store.view().link).toBe('error')
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows the failure once the quiet window is over and the computer stays unreachable', async () => {
     vi.useFakeTimers()
     try {
