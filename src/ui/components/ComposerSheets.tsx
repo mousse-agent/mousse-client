@@ -402,7 +402,7 @@ function RunSettings({ providers, providerId, instanceId, modelId, permission, o
   onSelect(providerId: string, modelId: string, instanceId?: string): void
   onClose(): void
 }) {
-  // The account the selection runs on: a level or speed picked here stays on it.
+  // The account the selection runs on: its models give the levels and speeds.
   const listing = listingFor(providers, providerId, instanceId)
   const models = listing?.models ?? []
   const efforts = providerId && modelId ? getEffortsForModel(providerId, modelId, models) : []
@@ -411,7 +411,8 @@ function RunSettings({ providers, providerId, instanceId, modelId, permission, o
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === parseThinkingSuffixFromModelId(modelId ?? '').baseId)
   const name = model ? shortModelName(extractFamilyLabel(model.label)) : undefined
   if (!efforts.length && !fast && !permission) return null
-  const select = (id: string) => { onClose(); if (providerId) onSelect(providerId, id, listing?.instanceId ?? instanceId) }
+  // The selection keeps its own account (or none): a level or speed change never picks one in its place.
+  const select = (id: string) => { onClose(); if (providerId) onSelect(providerId, id, instanceId) }
   const selectEffort = (value: string) => {
     if (!providerId || !modelId || value === effort) { onClose(); return }
     select(modelWithEffort(providers, providerId, modelId, value, instanceId))

@@ -101,9 +101,15 @@ describe('composer controls', () => {
     const models = await screen.findByRole('menu', { name: 'Models' })
     await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })).toBeEnabled())
     expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    // Meanwhile another device gives the thread Full access: the skipped read is made again once the save is in.
+    await session().setThreadPermissionMode!('t-voices', 'full')
+    const reads = vi.spyOn(session(), 'getThread')
     release()
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.instanceId).toBe('claude:work'))
     expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    await waitFor(() => expect(reads).toHaveBeenCalled())
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, High effort, Full access/ })).toBeInTheDocument()
   })
 
   it('reads the thread again when a picked model cannot be saved', async () => {

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { installMatchMedia } from './helpers'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
-import { useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
+import { modelSelection, useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
 import { ModelSheet, modelLabel } from '../../src/ui/components/ComposerSheets'
 import { listingFor } from '../../src/ui/lib/providerListings'
 import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
@@ -150,6 +150,8 @@ describe('modelAccounts', () => {
 
     it('takes no other account in place of a saved one that is no longer listed', () => {
       expect(listingFor(providers, 'claude', 'claude:gone')).toBeUndefined()
+      // Ids are compared exactly as the computer sent them.
+      expect(listingFor(providers, 'claude', ' claude:work ')).toBeUndefined()
       expect(modelLabel(providers, 'claude', 'claude-opus-4-8:high', 'claude:gone')).toEqual({ title: 'Opus 4.8' })
       render(sheet({ providerId: 'claude', instanceId: 'claude:gone', modelId: 'claude-opus-4-8:high' }))
       expect(checked()).toEqual([])
@@ -163,6 +165,16 @@ describe('modelAccounts', () => {
       render(<ModelSheet open onClose={() => undefined} providers={[unnamed, resting]} providerId="claude" instanceId="claude:work" modelId="claude-opus-4-8" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
       expect(rows().map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code'])
       expect(checked()).toEqual([])
+    })
+
+    it('keeps a pick from a row that names no account without an account, even where a named one is listed first', () => {
+      const onSelect = vi.fn()
+      const mixed = [providers[2]!, { id: 'claude', label: 'Claude Code (local)', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] }]
+      render(<ModelSheet open onClose={() => undefined} providers={mixed} favorites={new Set()} onToggleFavorite={() => undefined} onSelect={onSelect} />)
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Haiku 4.5, Claude Code (local)' }))
+      expect(onSelect).toHaveBeenCalledWith('claude', 'claude-haiku-4-5', undefined)
+      expect(modelSelection('claude', 'claude-haiku-4-5')).toEqual({ llmProvider: 'claude', model: 'claude-haiku-4-5' })
+      expect(modelSelection('claude', 'claude-opus-4-8', 'claude:work')).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })
     })
 
     it('finds the named account before a listing of its provider that names none', () => {

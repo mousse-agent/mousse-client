@@ -414,7 +414,7 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
     ...(picked ? { picked } : {}),
     ...(userPick ? { userPick } : {}),
     ...(selection?.instanceId ? { instanceId: selection.instanceId } : {}),
-    selectModel: (nextProvider, modelId, instanceId) => setPicked(modelSelection(options?.providers ?? [], nextProvider, modelId, instanceId)),
+    selectModel: (nextProvider, modelId, instanceId) => setPicked(modelSelection(nextProvider, modelId, instanceId)),
     ...(options ? { permission: shownPermission(options.permission, accessPick, computerName) } : {}),
     accessChoices,
     ...(accessPick ? { accessPick } : {}),

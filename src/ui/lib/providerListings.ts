@@ -15,9 +15,9 @@ export const listingKey = (listing: Listing): string => listing.instanceId ?? li
  * still serves it under its provider). A selection that names no account runs on its provider's first listing.
  */
 export function listingFor<T extends Listing>(providers: readonly T[], providerId?: string, instanceId?: string): T | undefined {
-  const instance = instanceId?.trim()
-  if (instance) {
-    const exact = providers.find((provider) => provider.instanceId === instance)
+  // Account ids are compared exactly as the computer sent them.
+  if (instanceId) {
+    const exact = providers.find((provider) => provider.instanceId === instanceId)
     if (exact || providers.some((provider) => provider.instanceId)) return exact
   }
   return providerId ? providers.find((provider) => provider.id === providerId) : undefined

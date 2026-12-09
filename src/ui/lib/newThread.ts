@@ -39,7 +39,7 @@ export function sortedProjects(projects: readonly ListProject[]): ListProject[] 
  * rows (the picker merges them); a computer that lists no accounts cannot confirm it.
  */
 export function offersModel(providers: readonly LlmProviderOption[], model: ModelSelection): boolean {
-  const instance = model.instanceId?.trim()
+  const instance = model.instanceId
   const first = instance ? undefined : listingFor(providers, model.llmProvider)
   const rows = instance
     ? providers.filter((provider) => provider.instanceId === instance)
