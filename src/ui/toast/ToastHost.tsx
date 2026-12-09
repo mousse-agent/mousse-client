@@ -448,6 +448,8 @@ export function ToastHost() {
       data-floored={floored || undefined}
       style={{ height: Math.max(stackHeight, 0), ...position }}
       onPointerDown={() => setPressed(true)}
+      onPointerUp={() => setPressed(false)}
+      onPointerCancel={() => setPressed(false)}
       onClick={(event) => {
         // The edges of the toasts behind the front one take no taps of their own: a tap there opens the stack.
         if (event.target === event.currentTarget || (event.target as Element).classList?.contains('m-toaster__list')) {
