@@ -312,13 +312,21 @@ function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: Ref
   return { live, restart }
 }
 
-/** A picture's bytes as an address the page can show, given up once it is replaced. */
+/**
+ * A picture's bytes as an address the page can show, given up once it is replaced. The address is made and given up
+ * in one effect, so an effect that runs twice (React's StrictMode) never leaves the page an address already given up.
+ */
 function usePictureUrl(picture: BrowserPicture | undefined): string | undefined {
-  const url = useMemo(() => {
-    if (!picture || typeof URL.createObjectURL !== 'function') return undefined
-    return URL.createObjectURL(new Blob([picture.bytes as BlobPart], { type: picture.type }))
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    if (!picture || typeof URL.createObjectURL !== 'function') {
+      setUrl(undefined)
+      return undefined
+    }
+    const made = URL.createObjectURL(new Blob([picture.bytes as BlobPart], { type: picture.type }))
+    setUrl(made)
+    return () => URL.revokeObjectURL(made)
   }, [picture])
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
   return url
 }
 

@@ -149,6 +149,12 @@ describe('a thread’s page', () => {
       expect(panels.calls.filter((call) => call.method === 'browser')).toEqual([])
     })
 
+    it('keeps the picture it shows, in StrictMode as the app runs', async () => {
+      renderApp({ signedIn: true, routes: pageAt('browser'), strict: true })
+      const picture = await screen.findByRole('img', { name: 'The page “Mousse” in the thread’s browser' })
+      expect(revoked).not.toContain(picture.getAttribute('src'))
+    })
+
     it('stops watching when the app goes to the background or the panel closes', async () => {
       const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
       await screen.findByRole('img', { name: /The page/ })
