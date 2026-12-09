@@ -17,6 +17,7 @@ mod identity;
 mod pairing;
 mod perf;
 pub mod pipe;
+mod quic;
 mod routes;
 mod session;
 mod status;
@@ -40,7 +41,7 @@ pub use status::*;
 use mousse_net_core::{pairing::DirectAddress, PROTOCOL_MINOR_VERSION, PROTOCOL_VERSION};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
 };
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -154,7 +155,7 @@ pub struct EngineConnectionInfo {
     pub path: Option<String>,
     pub connect_ms: Option<u32>,
     pub direct_failed: bool,
-    /// `lan`, `tailnet`, `public` or `tunnel`.
+    /// `lan`, `tailnet`, `public`, `tunnel` or `quic` (a punched UDP path).
     pub direct_kind: Option<String>,
     pub changed_at_ms: Option<u64>,
     /// `connected`, `network_changed`, `found_direct` or `direct_lost`.
@@ -238,6 +239,12 @@ pub struct PhoneNetEngine {
     origin: String,
     events: Arc<dyn PhoneNetEvents>,
     browser: Mutex<Option<Arc<dyn LocalNetworkBrowser>>>,
+    /// Direct QUIC, kept across `stop` and `start`: on whenever the `quic` feature
+    /// is built in (no user setting; leaving the feature out is the kill switch).
+    quic: Arc<quic::DirectQuic>,
+    /// The app's last lifecycle call (foreground until told otherwise), kept while
+    /// the engine is stopped so a start honours a pause that came first.
+    app_foreground: std::sync::atomic::AtomicBool,
     running: Mutex<Option<Running>>,
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
 }
@@ -290,6 +297,7 @@ fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
                 MobileDirectKind::Tailnet => "tailnet",
                 MobileDirectKind::Internet => "public",
                 MobileDirectKind::Tunnel => "tunnel",
+                MobileDirectKind::Quic => "quic",
             }
             .into()
         }),
@@ -439,6 +447,10 @@ impl PhoneNetEngine {
     ) -> Result<Arc<Self>, EngineError> {
         let identity = MobileIdentity::new(signer, sandbox)?;
         let pairing = MobilePairing::new(identity.clone())?;
+        let quic = Arc::new(quic::DirectQuic::default());
+        if quic::DirectQuic::built() {
+            quic.set_on(true);
+        }
         Ok(Arc::new(Self {
             identity,
             pairing,
@@ -446,6 +458,8 @@ impl PhoneNetEngine {
             origin: webview_origin,
             events: Arc::from(events),
             browser: Mutex::new(None),
+            quic,
+            app_foreground: std::sync::atomic::AtomicBool::new(true),
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
         }))
@@ -457,17 +471,29 @@ impl PhoneNetEngine {
         let mut running = self.running.lock().unwrap();
         if running.is_none() {
             let runtime = pairing::runtime()?;
-            let sessions = MobileSessions::new(self.identity.clone(), self.device_name.clone())?;
+            let sessions = MobileSessions::new(
+                self.identity.clone(),
+                self.device_name.clone(),
+                self.quic.clone(),
+            )?;
             sessions.set_local_network_browser(self.browser.lock().unwrap().clone());
-            sessions.set_foreground(true)?;
-            let pipe = pipe::start(
+            let foreground = self.app_foreground.load(Ordering::SeqCst);
+            sessions.set_foreground(foreground)?;
+            let pipe = match pipe::start(
                 runtime.handle(),
                 Arc::downgrade(&sessions),
                 self.origin.clone(),
-            )
-            .map_err(|error| EngineError::Io {
-                detail: error.to_string(),
-            })?;
+            ) {
+                Ok(pipe) => pipe,
+                Err(error) => {
+                    // Nothing runs: direct QUIC gives up the foreground it was given.
+                    self.quic.set_foreground(false);
+                    self.quic.sleep();
+                    return Err(EngineError::Io {
+                        detail: error.to_string(),
+                    });
+                }
+            };
             let mut statuses = sessions.status_receiver();
             let events = self.events.clone();
             let watcher = runtime.spawn(async move {
@@ -499,7 +525,13 @@ impl PhoneNetEngine {
         for attempt in attempts {
             attempt.cancel();
         }
-        let running = self.running.lock().unwrap().take();
+        let mut slot = self.running.lock().unwrap();
+        let running = slot.take();
+        // No sessions: no punching and no UDP socket until the next start. Done
+        // before the slot is free, so it never reaches a start that follows.
+        self.quic.set_foreground(false);
+        self.quic.sleep();
+        drop(slot);
         drop(running);
     }
 
@@ -689,11 +721,13 @@ impl PhoneNetEngine {
     }
 
     pub fn on_foreground(&self) -> Result<(), EngineError> {
+        self.app_foreground.store(true, Ordering::SeqCst);
         Ok(self.sessions()?.set_foreground(true)?)
     }
 
     /// Connections stay up for a grace period, so a quick return needs no handshake.
     pub fn on_background(&self) -> Result<(), EngineError> {
+        self.app_foreground.store(false, Ordering::SeqCst);
         Ok(self.sessions()?.set_foreground(false)?)
     }
 
@@ -752,6 +786,58 @@ impl Drop for PhoneNetEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pause that comes before the engine starts holds: the engine starts in the
+    /// background, so direct QUIC may not punch (or open a socket) until the app is
+    /// back. Stopping takes the foreground away from it again.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_pause_before_start_keeps_direct_quic_in_the_background() {
+        use mousse_net_core::identity::SoftwareKey;
+        use mousse_net_io::rng::{os_rng, random_bytes};
+
+        struct Signer(SoftwareKey);
+        impl PlatformIdentitySigner for Signer {
+            fn public_key_sec1(&self) -> Result<Vec<u8>, IdentityError> {
+                Ok(self.0.public_key().as_bytes().to_vec())
+            }
+            fn sign_der(&self, record: Vec<u8>) -> Result<Vec<u8>, IdentityError> {
+                Ok(self.0.sign_raw(&record).to_der())
+            }
+        }
+        struct NoEvents;
+        impl PhoneNetEvents for NoEvents {
+            fn computers_changed(&self, _event: EngineComputersChanged) {}
+            fn pairing_update(&self, _event: PairingUpdate) {}
+        }
+
+        let sandbox = std::env::temp_dir().join(mousse_net_io::store::hex(&random_bytes::<16>()));
+        std::fs::create_dir(&sandbox).unwrap();
+        let engine = PhoneNetEngine::new(
+            Box::new(Signer(SoftwareKey::generate(&mut os_rng()))),
+            sandbox.to_str().unwrap().into(),
+            "phone".into(),
+            "http://localhost".into(),
+            Box::new(NoEvents),
+        )
+        .unwrap();
+        assert!(engine.quic.on(), "built in, so on");
+        assert!(engine.on_background().is_err(), "not running yet");
+        engine.start().unwrap();
+        assert!(
+            !engine.quic.may_punch(),
+            "started in the foreground after a pause"
+        );
+        assert!(!engine.quic.socket_state().1);
+        engine.on_foreground().unwrap();
+        assert!(engine.quic.may_punch());
+        engine.stop();
+        assert!(
+            !engine.quic.may_punch(),
+            "stopped but still in the foreground"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
 
     #[test]
     fn names_read_as_snake_case() {

@@ -379,11 +379,13 @@ export class LoopbackPipeClient {
     const event: ConnStateEvent = { peer: frame.peer, connId: frame.connId, state: frame.state, path: frame.path }
     const existing = this.connections.get(frame.peer)
     if (frame.state === PIPE_CONN_STATE.CONNECTED) {
-      if (!existing || existing.id !== frame.connId) {
-        if (existing) {
-          this.connections.delete(frame.peer)
-          existing.closeWith('path_switch')
-        }
+      if (existing?.isOpen()) {
+        // A path switch (relay to direct, or a new direct path) keeps the app's connection: streams
+        // already open finish on the old path, which the engine keeps until they are done, and new
+        // streams go to the new one. Sessions and the screens on them carry on.
+        if (existing.id !== frame.connId) existing.switchedTo(frame.connId)
+      } else {
+        if (existing) this.connections.delete(frame.peer)
         this.connections.set(frame.peer, new PipeConnection(this, frame.peer, frame.connId))
       }
     } else if (existing) {
@@ -418,11 +420,24 @@ export class PipeConnection implements EngineConnection {
   private readonly streams = new Set<PipeStream>()
   private readonly closeListeners = new Set<(reason: string) => void>()
   private closedReason?: string
+  private currentId: string
   constructor(
     private readonly pipe: LoopbackPipeClient,
     readonly peer: string,
-    readonly id: string,
-  ) {}
+    id: string,
+  ) {
+    this.currentId = id
+  }
+
+  /** The engine's id for the computer's current path; it changes on a path switch. */
+  get id(): string {
+    return this.currentId
+  }
+
+  /** @internal The engine moved the computer to another path (`CONN_STATE` connected with a new `connId`). */
+  switchedTo(id: string): void {
+    this.currentId = id
+  }
 
   open(label: EngineLabel, options: { priority?: PipePriority } = {}): EngineStream {
     if (!this.isOpen()) throw new NetError('peer_offline')

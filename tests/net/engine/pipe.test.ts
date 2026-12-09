@@ -137,7 +137,7 @@ describe('LoopbackPipeClient', () => {
     expect(ends).toEqual(['refused_stream'])
   })
 
-  it('emits CONN_STATE and replaces the connection on a path switch', async () => {
+  it('keeps the connection and its open streams through a path switch', async () => {
     const { pipe, socket } = await setup()
     const events: unknown[] = []
     pipe.onConnState((event) => events.push(event))
@@ -148,16 +148,28 @@ describe('LoopbackPipeClient', () => {
     const stream = first.open('mousse.sub')
     const ends: Array<string | undefined> = []
     stream.onEnd((reason) => ends.push(reason))
+    socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 1, ok: true, error: '' })
     socket.push(connected('c2', PIPE_PATH_KIND.DIRECT))
-    const second = pipe.connection('peer-a')!
-    expect(second).not.toBe(first)
-    expect(second.id).toBe('c2')
-    expect(first.isOpen()).toBe(false)
-    expect(closed).toEqual(['path_switch'])
-    expect(ends).toEqual(['path_switch'])
+    // The same connection, now on the new path: nothing closed, the open stream carries on.
+    expect(pipe.connection('peer-a')).toBe(first)
+    expect(first.id).toBe('c2')
+    expect(first.isOpen()).toBe(true)
+    expect(closed).toEqual([])
+    expect(ends).toEqual([])
+    stream.write(new Uint8Array([7]))
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.STREAM_DATA, streamId: 1 })
+    // New streams go out as before (the engine opens them on its current path).
+    first.open('mousse.rpc')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM, peer: 'peer-a', label: 'mousse.rpc' })
+    // The old path ending later resets only its own streams.
+    socket.push({ op: PIPE_OP.STREAM_RESET, streamId: 1, reason: 'path_replaced' })
+    expect(ends).toEqual(['path_replaced'])
+    expect(first.isOpen()).toBe(true)
+    // Going offline still closes it.
     socket.push({ op: PIPE_OP.CONN_STATE, state: PIPE_CONN_STATE.OFFLINE, path: 0, peer: 'peer-a', connId: '' })
     expect(pipe.connection('peer-a')).toBeUndefined()
-    expect(second.isOpen()).toBe(false)
+    expect(first.isOpen()).toBe(false)
+    expect(closed).toEqual(['offline'])
     expect(events).toHaveLength(3)
     expect(pipe.connState('peer-a')?.state).toBe(PIPE_CONN_STATE.OFFLINE)
   })

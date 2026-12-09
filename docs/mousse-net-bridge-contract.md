@@ -28,7 +28,8 @@ Every WebSocket binary message begins with `[u8 version = 1][u8 op]`:
 | `PONG` | `0x08` | Both | `[u64 seq]` |
 
 ## Engine Pin
-- `mousse-net-core` and `mousse-net-io` are pinned to tag `v1.4.0` (`50936f5271182a3c23ee916eb4416f2902082df3`, wire protocol `1.4`, the desktop's `native/net-helper/ENGINE_COMMIT`, enabling Pair with IP). The phone and the desktop move to a new engine together.
+- `mousse-net-core` and `mousse-net-io` are pinned to tag `v1.4.2` (`4c64e64383592695aa45b372845a2322b23b070f`, wire protocol `1.4`: Pair with IP, and direct QUIC with its `mousse-punch` engine stream). The phone and the desktop move to a new engine together.
 - Pair with IP needs desktop `v0.2.0` or newer; older desktops answer it with `UNSUPPORTED_VERSION`.
+- Direct QUIC is built in (cargo feature `quic`, on by default) and always on when built in; it is not a user setting. Building with `--no-default-features` leaves it out, and that is the kill switch: the phone then makes no UDP socket and its relay dials offer relay version 1 only. A punched path shows as `path: direct` in `CONN_STATE` and `directKind: 'quic'` in `connectionInfo`.
 - Android ships the engine. The iOS Xcode project does not link `MoussePhoneNet.xcframework` yet, so iOS builds answer every call with "unavailable" and use Mousse ID.
 - Minimum platforms: Android `minSdk 24` (`arm64-v8a`, `x86_64`), iOS `15.0`.
