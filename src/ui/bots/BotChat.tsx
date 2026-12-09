@@ -11,6 +11,7 @@ import {
   BotReactionUncertainError,
   isBotsUnsupported,
   MAX_BOT_FILES,
+  openedServerUrl,
   type BotActionRefusal,
   type BotAskAnswer,
   type BotChatMessage,
@@ -232,7 +233,7 @@ function ErrorLine({ error, settled, onResume, onRetry }: { error: BotError; set
   )
 }
 
-function CopyTextButton({ text }: { text: string }) {
+function CopyTextButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -241,7 +242,7 @@ function CopyTextButton({ text }: { text: string }) {
     }).catch(() => undefined)
   }
   return (
-    <button type="button" className="bot-reply-button" aria-label={copied ? 'Copied' : 'Copy'} onClick={copy}>
+    <button type="button" className="bot-reply-button" aria-label={copied ? 'Copied' : label} onClick={copy}>
       {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
     </button>
   )
@@ -320,6 +321,8 @@ interface MessageProps {
   onExportMemory?(askId: string, dir: string): Promise<string | undefined>
   /** Reads the chat again: a folder or server ask answered on the bot's computer settles there. */
   onRefresh?(): void
+  /** A server opened for the browser: its address on the bot's computer, kept in the transcript past the card. */
+  onServerAddress?(url: string): void
   /** The bot's computer, by name. */
   computerName?: string
   onAnswerAction(actionId: string, digest: string, answer: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null>
@@ -355,7 +358,7 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
   a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
-  a.onRefresh === b.onRefresh && a.computerName === b.computerName &&
+  a.onRefresh === b.onRefresh && a.onServerAddress === b.onServerAddress && a.computerName === b.computerName &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
   a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
@@ -382,6 +385,7 @@ const Message = memo(function Message({
   onAnswer,
   onExportMemory,
   onRefresh,
+  onServerAddress,
   computerName,
   onAnswerAction,
   onAnswerQuestion,
@@ -615,7 +619,11 @@ const Message = memo(function Message({
             ask={{ ...openAsk, server: openAsk.server }}
             onOpen={bots.answerServerAsk ? async (to) => {
               const result = await bots.answerServerAsk!(bot.id, openAsk.askId, openAsk.server!.port, to)
-              if (!result.refused) onRefresh?.()
+              if (!result.refused) {
+                // The computer may settle the card before it answers: the address goes to the transcript, which outlives it.
+                if (result.opened && to === 'browser') onServerAddress?.(openedServerUrl(result.opened))
+                onRefresh?.()
+              }
               return result
             } : undefined}
             onDecline={() => onAnswer(openAsk.askId, 'not_now')}
@@ -663,6 +671,7 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
       {...(row.of ? { 'data-message-id': row.of } : {})}
     >
       <span>{row.text}</span>
+      {row.copy && <CopyTextButton text={row.copy} label="Copy address" />}
     </p>
   )
 }
@@ -804,8 +813,8 @@ export function BotChat({
   const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
-  const addNote = useCallback((text: string, isError?: true) => {
-    setNotes((current) => [...current, { id: `note:${crypto.randomUUID()}`, at: new Date().toISOString(), text, ...(isError ? { error: true as const } : {}) }])
+  const addNote = useCallback((text: string, isError?: true, copy?: string) => {
+    setNotes((current) => [...current, { id: `note:${crypto.randomUUID()}`, at: new Date().toISOString(), text, ...(isError ? { error: true as const } : {}), ...(copy ? { copy } : {}) }])
   }, [])
 
   const put = useCallback((incoming: BotChatMessage[], page?: { hasMore?: boolean; replace?: boolean }) => {
@@ -1261,20 +1270,25 @@ export function BotChat({
     }
   }, [bot.id, bots, put])
 
-  // A memory export ask's Allow, as the desktop answers it for a bot of another computer: the memory is saved in the
-  // folder picked there, then the ask is allowed. Why either step was refused stays in the folder sheet.
+  // A memory export ask's Allow: the memory is saved in the folder picked on the bot's computer. A computer that takes
+  // the ask with the export answers it itself, so a Not now there can't land while the files are written; the card
+  // settles through the chat. An older one is answered with a second call once the files are there. Why it was
+  // refused stays in the folder sheet.
   const exportMemory = useCallback(async (askId: string, dir: string): Promise<string | undefined> => {
     if (!bots.exportMemory) return 'Answer this on the computer: it needs a folder there.'
     try {
-      await bots.exportMemory(bot.id, dir)
-      put([await bots.answer(bot.id, askId, 'allow')])
+      if (await bots.exportMemory(bot.id, dir, askId)) void loadLatest()
+      else put([await bots.answer(bot.id, askId, 'allow')])
       return undefined
     } catch (failure) {
       return errorText(failure)
     }
-  }, [bot.id, bots, put])
+  }, [bot.id, bots, put, loadLatest])
 
   const refresh = useCallback(() => { void loadLatest() }, [loadLatest])
+
+  // Its address is on the bot's computer: a browser there reaches it, not this phone's.
+  const serverAddress = useCallback((url: string) => { addNote(`Open ${url} on its computer.`, undefined, url) }, [addNote])
 
   const answerChainHold = useCallback(async (holdId: string, value: 'continue' | 'stop') => {
     await bots.answerChainHold!(bot.id, holdId, value)
@@ -1453,6 +1467,7 @@ export function BotChat({
                               onAnswer={answer}
                               onExportMemory={exportMemory}
                               onRefresh={refresh}
+                              onServerAddress={serverAddress}
                               computerName={computerName}
                               onAnswerAction={answerAction}
                               onAnswerQuestion={answerQuestion}
@@ -1495,6 +1510,7 @@ export function BotChat({
                       onAnswer={answer}
                       onExportMemory={exportMemory}
                       onRefresh={refresh}
+                      onServerAddress={serverAddress}
                       computerName={computerName}
                       onAnswerAction={answerAction}
                       onAnswerQuestion={answerQuestion}

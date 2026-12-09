@@ -2,9 +2,10 @@
 // the bot's reason, then Open in browser (a free port on the bot's computer), Open on port N (the port it asked for,
 // else the same as inside) or Don't allow. Both opens answer the card on the bot's computer (`bots.sandbox.forward`
 // with the ask's id); Don't allow is the ask's Not now. The bot runs on another computer than this phone, so an
-// address opened for the browser is one to open there.
+// address opened for the browser is one to open there: the chat keeps it in its transcript (BotChat), as the bot's
+// computer may settle this card, and so take these replies away, before it answers with the address.
 import { useState } from 'react'
-import { openedServerUrl, type BotAskCard, type BotOpenedServer } from '../../connection/bots'
+import type { BotAskCard, BotOpenedServer } from '../../connection/bots'
 import { BOT_SERVER_OPEN_BROWSER, botServerOpenOnPort, serverAskHostPort } from './botAsks'
 
 export function BotServerAskReplies({ ask, onOpen, onDecline }: {
@@ -15,18 +16,15 @@ export function BotServerAskReplies({ ask, onOpen, onDecline }: {
   onDecline(): Promise<unknown> | void
 }) {
   const [busy, setBusy] = useState(false)
-  const [said, setSaid] = useState<{ text: string; bad: boolean } | undefined>()
+  const [refused, setRefused] = useState<string | undefined>()
   const { reason } = ask.server
   const hostPort = serverAskHostPort(ask.server)
   const open = async (to: 'browser' | number) => {
     if (!onOpen) return
     setBusy(true)
-    setSaid(undefined)
+    setRefused(undefined)
     try {
-      const result = await onOpen(to)
-      if (result.refused) setSaid({ text: result.refused, bad: true })
-      // Its address is on the bot's computer: a browser there reaches it, not this phone's.
-      else if (result.opened && to === 'browser') setSaid({ text: `Open ${openedServerUrl(result.opened)} on its computer.`, bad: false })
+      setRefused((await onOpen(to)).refused)
     } finally {
       setBusy(false)
     }
@@ -45,7 +43,7 @@ export function BotServerAskReplies({ ask, onOpen, onDecline }: {
         <button type="button" disabled={busy} onClick={() => void decline()}>Don't allow</button>
       </div>
       {off && <p className="bot-ask-refusal" role="note">{off}</p>}
-      {said && <p className={said.bad ? 'bot-file-ask__refused' : 'bot-file-ask__note'} role={said.bad ? 'alert' : 'status'}>{said.text}</p>}
+      {refused && <p className="bot-file-ask__refused" role="alert">{refused}</p>}
     </div>
   )
 }

@@ -20,6 +20,7 @@ import { BotChainHoldNotice } from '../../src/ui/bots/BotChainHoldNotice'
 import { BotFileAskReplies } from '../../src/ui/bots/BotFileAskReplies'
 import { BotServerAskReplies } from '../../src/ui/bots/BotServerAskReplies'
 import { chainHoldWhat, fileAskScopes, fileAskTitle, serverAskHostPort } from '../../src/ui/bots/botAsks'
+import { askAnsweredLine, chatRows } from '../../src/ui/bots/botChatShape'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -111,6 +112,32 @@ describe('a person’s answers from the phone', () => {
 
       const answered = computer({ 'bots.fileAccess.get': { setting: { revision: 1 } }, 'bots.fileAccess.set': () => { throw conflict('ask_answered') } })
       expect(await answered.bots.answerFileAsk('b1', 'ask_1', '/data', 'folder', 'read')).toBeUndefined()
+    })
+
+    it('a memory export takes its ask with it where the computer does (version 2), and is answered apart elsewhere', async () => {
+      const exports = (bots: unknown) => computer({ 'net.info': bots === undefined ? {} : { bots }, 'bots.memory.export': { files: ['memory/notes.md'] } })
+      const current = exports({ 'bots.memory.export': 2, 'bots.chat.react': 1 })
+      expect(await current.bots.exportMemory('b1', '/Users/sam/Documents', 'esc_1')).toBe(true)
+      // One version probe serves every method.
+      expect(await current.bots.canReact()).toBe(true)
+      expect(current.calls.map(({ method, params }) => [method, params])).toEqual([
+        ['net.info', {}],
+        ['bots.memory.export', { botId: 'b1', dir: '/Users/sam/Documents', askId: 'esc_1' }],
+      ])
+      for (const older of [{ 'bots.memory.export': 1 }, { 'bots.chat.react': 1 }, undefined]) {
+        const computerOf = exports(older)
+        expect(await computerOf.bots.exportMemory('b1', '/Users/sam/Documents', 'esc_1')).toBe(false)
+        expect(computerOf.calls.at(-1)).toMatchObject({ method: 'bots.memory.export', params: { botId: 'b1', dir: '/Users/sam/Documents' } })
+        expect(computerOf.calls.at(-1)!.params).not.toHaveProperty('askId')
+      }
+      // A probe that fails sends the export as to an older computer, and is asked again next time.
+      let probes = 0
+      const flaky = computer({ 'net.info': () => { probes += 1; if (probes === 1) throw new NetError('deadline_exceeded'); return { bots: { 'bots.memory.export': 2 } } }, 'bots.memory.export': { files: [] } })
+      expect(await flaky.bots.exportMemory('b1', '/d', 'esc_1')).toBe(false)
+      expect(await flaky.bots.exportMemory('b1', '/d', 'esc_1')).toBe(true)
+      // Answered on the computer meanwhile (a Not now there first): nothing is written, and the phone says so.
+      const answered = computer({ 'net.info': { bots: { 'bots.memory.export': 2 } }, 'bots.memory.export': () => { throw conflict('ask_answered') } })
+      await expect(answered.bots.exportMemory('b1', '/d', 'esc_1')).rejects.toThrow('This was already answered.')
     })
 
     it('says each refusal of a folder, server, kept command, held chain and memory export in words', async () => {
@@ -221,14 +248,16 @@ describe('a person’s answers from the phone', () => {
       expect(onDecline).toHaveBeenCalled()
     })
 
-    it('a server ask opens in the browser or on its port, and says where to open it on the bot’s computer', async () => {
+    it('a server ask opens in the browser or on its port, and says why one was refused', async () => {
       const onOpen = vi.fn(async (to: 'browser' | number) => (to === 'browser' ? { opened: { id: '3f9a2c1b-0000', hostPort: 49231, browser: true } } : { refused: 'Port 8080 is in use on its computer. Choose another.' }))
       const onDecline = vi.fn()
       render(<BotServerAskReplies ask={{ ...ask({ title: 'open port 80' }), server: { port: 80, reason: 'So you can see the report.' } }} onOpen={onOpen} onDecline={onDecline} />)
       const answers = screen.getByRole('group', { name: 'Answer: open port 80' })
       expect(within(answers).getAllByRole('button').map((button) => button.textContent)).toEqual(['Open in browser', 'Open on port 8080', "Don't allow"])
       fireEvent.click(within(answers).getByRole('button', { name: 'Open in browser' }))
-      expect(await screen.findByRole('status')).toHaveTextContent('Open http://f3f9a2c1b.localhost:49231/ on its computer.')
+      await waitFor(() => expect(onOpen).toHaveBeenCalledWith('browser'))
+      // The address is the chat's to keep (it outlives these replies), never this card's.
+      expect(screen.queryByText(/localhost/)).not.toBeInTheDocument()
       fireEvent.click(within(answers).getByRole('button', { name: 'Open on port 8080' }))
       expect(onOpen).toHaveBeenLastCalledWith(8080)
       expect(await screen.findByRole('alert')).toHaveTextContent('Port 8080 is in use on its computer. Choose another.')
@@ -321,6 +350,16 @@ describe('a person’s answers from the phone', () => {
   })
 
   describe('in a bot’s chat', () => {
+    /** Allow on Juno's memory export ask, then Save here in Documents on Studio Mac. */
+    async function saveMemory() {
+      fireEvent.click(within(screen.getByRole('group', { name: 'Juno wants to save its memory to a folder' })).getByRole('button', { name: 'Allow' }))
+      const sheet = await screen.findByRole('dialog', { name: 'Save Juno’s memory on Studio Mac' })
+      fireEvent.click(await within(sheet).findByRole('button', { name: /Home/ }))
+      fireEvent.click(await within(sheet).findByRole('button', { name: /Documents/ }))
+      await within(sheet).findByText('In /Users/sam/Documents')
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Save here' }))
+    }
+
     it('answers a folder ask, a server ask, a memory export, a kept command and a held chain on the bot’s computer', async () => {
       const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
       await screen.findByPlaceholderText('Message Juno')
@@ -336,14 +375,12 @@ describe('a person’s answers from the phone', () => {
       fireEvent.click(within(server).getByRole('button', { name: 'Open on port 4173' }))
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Answer: open port 4173' })).not.toBeInTheDocument())
 
-      fireEvent.click(within(screen.getByRole('group', { name: 'Juno wants to save its memory to a folder' })).getByRole('button', { name: 'Allow' }))
-      const sheet = await screen.findByRole('dialog', { name: 'Save Juno’s memory on Studio Mac' })
-      fireEvent.click(await within(sheet).findByRole('button', { name: /Home/ }))
-      fireEvent.click(await within(sheet).findByRole('button', { name: /Documents/ }))
-      await within(sheet).findByText('In /Users/sam/Documents')
-      fireEvent.click(within(sheet).getByRole('button', { name: 'Save here' }))
-      await waitFor(() => expect(fake().exports).toEqual([{ botId: 'bot-release', dir: '/Users/sam/Documents' }]))
+      // A computer that takes the ask with the export answers it itself: no second call answers it from here.
+      const answer = vi.spyOn(fake(), 'answer')
+      await saveMemory()
+      await waitFor(() => expect(fake().exports).toEqual([{ botId: 'bot-release', dir: '/Users/sam/Documents', askId: 'ask-export' }]))
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Juno wants to save its memory to a folder' })).not.toBeInTheDocument())
+      expect(answer).not.toHaveBeenCalled()
 
       fireEvent.click(within(await screen.findByRole('group', { name: 'Kept command' })).getByRole('button', { name: 'Keep allowing' }))
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Kept command' })).not.toBeInTheDocument())
@@ -352,6 +389,53 @@ describe('a person’s answers from the phone', () => {
       expect(hold).toHaveTextContent('Bots paused · 3 waiting')
       fireEvent.click(within(hold).getByRole('button', { name: 'Continue' }))
       await waitFor(() => expect(screen.queryByRole('status', { name: 'Bot messages held' })).not.toBeInTheDocument())
+    })
+
+    it('an older computer is sent the export, then the ask’s Allow', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+      await screen.findByPlaceholderText('Message Juno')
+      const fake = (connection as FakeMousseConnection).lastSession!.bots
+      fake.exportVersion = 1
+      const answer = vi.spyOn(fake, 'answer')
+      await saveMemory()
+      await waitFor(() => expect(answer).toHaveBeenCalledWith('bot-release', 'ask-export', 'allow'))
+      expect(fake.exports).toEqual([{ botId: 'bot-release', dir: '/Users/sam/Documents' }])
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Juno wants to save its memory to a folder' })).not.toBeInTheDocument())
+    })
+
+    it('keeps the address of a server opened in the browser after its card settled first', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+      await screen.findByPlaceholderText('Message Juno')
+      const fake = (connection as FakeMousseConnection).lastSession!.bots
+      const opens = fake.answerServerAsk.bind(fake)
+      let settledFirst = false
+      // As the desktop does: the answered card reaches the chat before the call answers with the address.
+      fake.answerServerAsk = async (...args) => {
+        const result = await opens(...args)
+        // The chat reads the answered card before the call answers: here because the bot's work ended meanwhile.
+        await fake.stopWork('bot-release', 'act-9')
+        // Polled by hand, inside the app's own call.
+        for (let tries = 0; screen.queryByRole('group', { name: 'Answer: open port 4173' }); tries += 1) {
+          if (tries > 100) throw new Error('The card never settled.')
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+        settledFirst = true
+        return result
+      }
+      Object.assign(navigator, { clipboard: { writeText: vi.fn(async () => undefined) } })
+      fireEvent.click(within(await screen.findByRole('group', { name: 'Answer: open port 4173' })).getByRole('button', { name: 'Open in browser' }))
+      const line = await screen.findByText('Open http://ffwd3f9a2.localhost:49231/ on its computer.')
+      expect(settledFirst).toBe(true)
+      expect(screen.getByText('You let Juno open port 4173')).toBeInTheDocument()
+      fireEvent.click(within(line.closest('p')!).getByRole('button', { name: 'Copy address' }))
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('http://ffwd3f9a2.localhost:49231/')
+    })
+
+    it('says an ask allowed once as Allowed once, not as an Allow', () => {
+      const answered = (allowedOnce?: true) => ({ seq: 1, id: 'm1', at: '2026-12-10T10:00:00.000Z', author: 'bot' as const, kind: 'text' as const, text: 'May I clean the build?', chips: [], ask: ask({ title: 'run rm -rf build', status: 'allowed', once: true, ...(allowedOnce ? { allowedOnce } : {}) }) })
+      expect(askAnsweredLine('Juno', answered(true).ask)).toBe('Allowed once: run rm -rf build')
+      expect(askAnsweredLine('Juno', answered().ask)).toBe('You let Juno run rm -rf build')
+      expect(chatRows([answered(true)], 'Juno').rows.map((row) => (row.kind === 'system' ? row.text : row.message.id))).toEqual(['m1', 'Allowed once: run rm -rf build'])
     })
   })
 })

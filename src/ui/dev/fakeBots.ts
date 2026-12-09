@@ -164,7 +164,7 @@ export class FakeBots implements ComputerBots {
   private readonly bots = initialBots()
   /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
   private kept = new Set(['launch-1'])
-  readonly exports: Array<{ botId: string; dir: string }> = []
+  readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
   private seq = 100
   /** Every message sent, for tests. */
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
@@ -282,9 +282,16 @@ export class FakeBots implements ComputerBots {
     return { path: path ?? null, parent: path ? parentOf(path) : null, folders }
   }
 
-  async exportMemory(botId: string, dir: string): Promise<void> {
+  /** The `bots.memory.export` version this demo computer takes: from 2 the export answers its ask itself. */
+  exportVersion = 2
+
+  async exportMemory(botId: string, dir: string, askId?: string): Promise<boolean> {
     this.find(botId)
-    this.exports.push({ botId, dir })
+    // As the call goes out: the ask's id only to a computer that takes it.
+    const claims = askId !== undefined && this.exportVersion >= 2
+    this.exports.push({ botId, dir, ...(claims ? { askId } : {}) })
+    if (claims) this.settleAsk(botId, askId)
+    return claims
   }
 
   async answerFileAsk(botId: string, askId: string, _folder: string, _scope: BotFileAskScope, _access: BotFileAccessLevel): Promise<string | undefined> {

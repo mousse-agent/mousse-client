@@ -110,13 +110,15 @@ export function backgroundOnly(message: BotChatMessage): boolean {
 
 export type BotChatRow =
   | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; expiredReviews?: BotChatMessage[] }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[] }
 
+/** A line this view adds to the transcript (a command's result, an address opened); `copy`: words it offers to copy. */
 export interface BotWindowLine {
   id: string
   at: string
   text: string
   error?: true
+  copy?: string
 }
 
 export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindowLine[]): BotChatRow[] {
@@ -124,7 +126,7 @@ export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindow
   const merged: BotChatRow[] = []
   let next = 0
   const at = (row: BotChatRow) => Date.parse(row.kind === 'message' ? row.message.at : row.at)
-  const toRow = (note: BotWindowLine): BotChatRow => ({ kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+  const toRow = (note: BotWindowLine): BotChatRow => ({ kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info', ...(note.copy ? { copy: note.copy } : {}) })
   for (const row of rows) {
     while (next < notes.length && Date.parse(notes[next]!.at) < at(row)) merged.push(toRow(notes[next++]!))
     merged.push(row)
@@ -149,7 +151,9 @@ export function askOnlyNotice(message: BotChatMessage, botName: string): boolean
     !message.error && !message.question && !message.action && !message.attachments?.length && !message.cards?.length
 }
 
-export function askAnsweredLine(botName: string, ask: Pick<BotAskCard, 'title' | 'status'> & Partial<Pick<BotAskCard, 'note'>>): string | undefined {
+export function askAnsweredLine(botName: string, ask: Pick<BotAskCard, 'title' | 'status'> & Partial<Pick<BotAskCard, 'note' | 'allowedOnce'>>): string | undefined {
+  // Allow once let one command run now: nothing more was given (desktop AskCard's `askAnswerLine`).
+  if (ask.status === 'allowed' && ask.allowedOnce) return `Allowed once: ${ask.title}`
   if (ask.status === 'allowed') return ask.title.startsWith('let ‘') ? `You let ${botName}’s automation ${ask.title.slice(4)}` : `You let ${botName} ${ask.title}`
   if (ask.status === 'not_now') return `You said not now to ${botName}: ${ask.title}`
   if (ask.status === 'withdrawn') return ask.title.startsWith('let ‘') && ask.note?.includes('Nothing was allowed.') ? ask.note : `${botName} no longer needs to ${ask.title}`

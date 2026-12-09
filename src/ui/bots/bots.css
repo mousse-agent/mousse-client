@@ -249,6 +249,8 @@
   padding: 6px 12px;
   text-align: left;
 }
+.bot-system-line > .bot-reply-button { align-self: center; margin-left: 4px; }
+.bot-system-line.is-note > span { overflow-wrap: anywhere; }
 .bot-system-line.is-error > span {
   color: var(--danger-text);
   background: color-mix(in srgb, var(--danger, #e79090) 12%, transparent);

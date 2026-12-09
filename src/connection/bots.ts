@@ -594,8 +594,11 @@ export interface ComputerBots {
   // What only a person answers for a bot (issue #81): each call to a person-only row carries `window: 'person'`.
   /** The folders of the bot's computer (`routed.folders.browse`): its starting places without `path`, else those in it. */
   folders?(path?: string): Promise<BotFolderList>
-  /** A memory export ask's Allow: the bot's memory saved in `dir`, a folder read from its computer (`bots.memory.export`). */
-  exportMemory?(botId: string, dir: string): Promise<void>
+  /**
+   * A memory export ask's Allow: the bot's memory saved in `dir`, a folder read from its computer (`bots.memory.export`).
+   * With `askId`, a computer that takes it answers that ask itself; resolves to whether it did, so no answer call follows.
+   */
+  exportMemory?(botId: string, dir: string, askId?: string): Promise<boolean>
   /**
    * A folder ask's Read only or Read and write: `folder` widened by `scope`, sent with the ask's id at the revision the
    * bot's computer has now (`bots.fileAccess.get`, then `bots.fileAccess.set`). Resolves to why it was refused, or
@@ -1590,8 +1593,8 @@ export function plainBotError(method: string, error: unknown): unknown {
     return new Error('This phone may not do this on the computer.')
   }
   if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
-  // A folder or server ask's refusal names its reason; a held chain or kept command already answered names none.
-  if (code === 'conflict' && (method === 'bots.fileAccess.set' || method === 'bots.sandbox.forward') && typeof reason === 'string' && BOT_FILE_ACCESS_REFUSALS[reason])
+  // A folder, server or memory export ask's refusal names its reason; a held chain or kept command already answered names none.
+  if (code === 'conflict' && (method === 'bots.fileAccess.set' || method === 'bots.sandbox.forward' || method === 'bots.memory.export') && typeof reason === 'string' && BOT_FILE_ACCESS_REFUSALS[reason])
     return new Error(method === 'bots.sandbox.forward' && reason === 'stale' ? 'This changed meanwhile. Look again, then answer.' : BOT_FILE_ACCESS_REFUSALS[reason])
   if (code === 'conflict' && ANSWER_CONFLICTS[method]) return new Error(ANSWER_CONFLICTS[method])
   // A memory export's folder the bot's computer won't save in: why, where its reason crosses.
@@ -1607,24 +1610,31 @@ export function plainBotError(method: string, error: unknown): unknown {
 
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
-  private reacts?: Promise<boolean>
+  private versions?: Promise<Record<string, unknown>>
 
   constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope, private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>) {}
 
   /**
-   * `net.info.bots` names the version of each bot method a device may call (`bots.chat.react` from version 1). A computer
-   * without it is older. A failed probe is not cached, so the next chat asks again.
+   * `net.info.bots` names the version of each bot method a device may call; a computer without it is older and names
+   * none. A failed probe is not cached, so the next call asks again.
    */
-  canReact(): Promise<boolean> {
-    if (this.reacts) return this.reacts
-    const probe = this.rpc('net.info', {}).then((value) => {
-      const versions = isObject(value) && isObject(value.bots) ? value.bots : undefined
-      const version = versions?.['bots.chat.react']
-      return typeof version === 'number' && version >= 1
-    })
-    this.reacts = probe
-    probe.catch(() => { if (this.reacts === probe) this.reacts = undefined })
-    return probe.catch(() => false)
+  private botVersions(): Promise<Record<string, unknown>> {
+    if (this.versions) return this.versions
+    const probe = this.rpc('net.info', {}).then((value) => (isObject(value) && isObject(value.bots) ? value.bots : {}))
+    this.versions = probe
+    probe.catch(() => { if (this.versions === probe) this.versions = undefined })
+    return probe
+  }
+
+  /** The version of `method` this computer takes from a device: 0 when it names none, or can't be asked. */
+  private async botVersion(method: string): Promise<number> {
+    const version = await this.botVersions().then((versions) => versions[method], () => undefined)
+    return typeof version === 'number' && Number.isFinite(version) ? version : 0
+  }
+
+  /** The computer takes reactions from version 1 of `bots.chat.react`. */
+  async canReact(): Promise<boolean> {
+    return (await this.botVersion('bots.chat.react')) >= 1
   }
 
   async react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage> {
@@ -1767,8 +1777,13 @@ export class SessionBots implements ComputerBots {
     return list
   }
 
-  async exportMemory(botId: string, dir: string): Promise<void> {
-    await this.call('bots.memory.export', { botId, dir }, true)
+  async exportMemory(botId: string, dir: string, askId?: string): Promise<boolean> {
+    // From version 2 the computer takes the ask with the export: it claims the open ask before it writes (a Not now
+    // meanwhile is refused), allows it once the files are there, and gives a retry the same files without writing them
+    // again. An older one only writes: its ask is answered with a second call.
+    const claims = askId !== undefined && (await this.botVersion('bots.memory.export')) >= 2
+    await this.call('bots.memory.export', { botId, dir, ...(claims ? { askId } : {}) }, true)
+    return claims
   }
 
   async answerFileAsk(botId: string, askId: string, folder: string, scope: BotFileAskScope, access: BotFileAccessLevel): Promise<string | undefined> {
