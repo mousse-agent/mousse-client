@@ -560,7 +560,10 @@ const Message = memo(function Message({
         {react && (picking || endSelection) && (
           <BotReactionPicker current={reaction} onReact={react} takeFocus={picking}
             onClose={() => {
-              if (picking) closePicker()
+              // A keyboard's focus in the closing strip goes back to Add reaction, not to the page; a finger's stays put.
+              const active = document.activeElement
+              const keyboard = active instanceof HTMLElement && !!active.closest('.bot-react-picker') && active.matches(':focus-visible')
+              if (picking || keyboard) closePicker()
               endSelection?.()
             }} />
         )}

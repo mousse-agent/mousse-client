@@ -184,6 +184,8 @@ export function useMessageRow(id: string): MessageRowProps {
         reset()
         return
       }
+      // A long press the browser sent no click after (Android often does not) must not swallow this touch's click.
+      swallowClick = false
       // Words are being picked (this message's, or a selection the handles hold), or the touch is on a part that keeps
       // its own presses: not a press that selects the message or a swipe that replies to it.
       if (latest.current.picking || picksText(event.target) || ownsTaps(event.target)) {
@@ -192,7 +194,6 @@ export function useMessageRow(id: string): MessageRowProps {
       }
       const touch = event.touches[0]!
       start = { x: touch.clientX, y: touch.clientY, touch: touch.identifier }
-      swallowClick = false
       swiping = false
       pulled = 0
       stopTimer()
