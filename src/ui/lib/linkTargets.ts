@@ -95,18 +95,18 @@ const ELSEWHERE_THREAD: LinkNotice = {
 
 /**
  * Where a thread on a computer the caller names opens, when its lists can't say: a subagent's thread on another
- * computer, which computers keep out of the lists they send phones. It opens on that computer when this phone pairs
- * with it and reaches it, and the thread screen reads it by its id; else a note says why it can't open here. That
- * computer is the one this phone knows by its node id (or has learned the id stands for, from a link), else the one
- * that lists the thread, else the only one by its name.
+ * computer, which computers keep out of the lists they send phones. It opens on that computer, and the thread screen
+ * reads it by its id, only when this phone can tell which of its computers that is: the one it knows by that node id
+ * (or has learned the id stands for, from a link), else the one whose lists hold the thread. A name is not enough, as
+ * two computers may share one. Otherwise, or when that computer is offline, a note says why it can't open here.
  */
 export function threadOnComputer(computer: { node: string; name: string }, threadId: string, sources: readonly LinkSource[]): LinkTarget['open'] {
   const node = nodeAliases.get(computer.node) ?? computer.node
-  const holder = sources.find((entry) => entry.nodeId === node) ? undefined : sources.find(holdsThread(threadId))
+  const known = sources.find((entry) => entry.nodeId === node)
+  const holder = known ? undefined : sources.find(holdsThread(threadId))
   if (holder) nodeAliases.set(computer.node, holder.nodeId)
-  const named = sources.filter((source) => source.name === computer.name)
-  const source = sources.find((entry) => entry.nodeId === node) ?? holder ?? (named.length === 1 ? named[0] : undefined)
-  if (!source) return { notice: ELSEWHERE_THREAD }
+  const source = known ?? holder
+  if (!source) return { notice: { title: "Can't open this thread here", text: `This phone can't tell which of your computers is ${computer.name}. Open the thread in Mousse on ${computer.name}.` } }
   if (source.offline) return { notice: { title: "Can't open this thread now", text: `${source.name} is offline. Its thread opens here once it's back, or open it in Mousse on that computer.` } }
   return { route: { name: 'thread', nodeId: source.nodeId, threadId } }
 }

@@ -218,9 +218,9 @@ describe('the background work rail', () => {
     // Until that computer has made its thread: Open is off, and the row says why.
     expect(starting).toHaveTextContent('Starting on Studio PC')
     expect(within(starting!).getByRole('button', { name: 'Open Not yet there: not started on Studio PC yet' })).toBeDisabled()
-    // A thread there this phone can't reach: the note a link to it gives.
+    // A thread there on a computer this phone can't tell: a note says so.
     fireEvent.click(within(list).getByRole('button', { name: 'Open Unpaired on Studio PC' }))
-    expect(await screen.findByText(/on one of your computers this phone isn.t paired with/)).toBeInTheDocument()
+    expect(await screen.findByText("This phone can't tell which of your computers is Studio PC. Open the thread in Mousse on Studio PC.")).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     // One it can: that thread, not the stand-in (Relay reconnect backoff).
     fireEvent.click(pills(region)[0]!)
@@ -229,33 +229,41 @@ describe('the background work rail', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
   })
 
-  it('opens a subagent on a computer this phone pairs with though that computer keeps its subagents out of its lists', async () => {
+  it('opens a subagent on a computer this phone knows by its node id, though its lists leave the thread out, and never by name', async () => {
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     const region = await rail()
-    // Net node ids this phone doesn't pair by, and subagent threads no list holds.
-    const studio = { node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Studio Mac', online: true }
-    const laptop = { node: 'nod_zyxwvtsrqpnmkjhgfedcba9876', name: 'Travel laptop', online: false }
+    // Computers this phone pairs with by the node ids the subagents name, and subagent threads no list holds.
+    const studio = { node: 'node-studio', name: 'Studio Mac', online: true }
+    const laptop = { node: 'node-laptop', name: 'Travel laptop', online: false }
+    // Another computer by Studio Mac's name, which this phone can't tell from it.
+    const namesake = { node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Studio Mac', online: true }
     const now = new Date().toISOString()
     backgroundOf(connection).set('t-redesign', {
       subagents: [
         { childThreadId: 't-relay', title: 'Hidden there', state: 'working', computer: { ...studio, ref: `${studio.node}:t-sub-hidden` }, createdAt: now, tasks: [] },
         { childThreadId: 't-landing', title: 'Away', state: 'working', computer: { ...laptop, ref: `${laptop.node}:t-sub-away` }, createdAt: now, tasks: [] },
+        { childThreadId: 't-icons', title: 'Same name', state: 'working', computer: { ...namesake, ref: `${namesake.node}:t-sub-namesake` }, createdAt: now, tasks: [] },
       ],
       work: { providerWork: false, items: [] },
     })
-    await waitFor(() => expect(pills(region)).toHaveLength(2))
-    fireEvent.click(pills(region)[0]!)
-    // A computer this phone pairs with but can't reach now: why it can't open, not that it isn't paired.
-    fireEvent.click(within(await screen.findByRole('list', { name: 'What runs in the background' })).getByRole('button', { name: 'Open Away on Travel laptop' }))
+    await waitFor(() => expect(pills(region)).toHaveLength(3))
+    const open = vi.spyOn((connection as FakeMousseConnection).sessions.get('node-studio')!, 'openThread')
+    const sheet = async () => {
+      fireEvent.click(pills(region)[0]!)
+      return screen.findByRole('list', { name: 'What runs in the background' })
+    }
+    // A computer this phone pairs with but can't reach now: why it can't open.
+    fireEvent.click(within(await sheet()).getByRole('button', { name: 'Open Away on Travel laptop' }))
     expect(await screen.findByText(/Travel laptop is offline/)).toBeInTheDocument()
-    expect(screen.queryByText(/isn.t paired with/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // Only the name matches a computer here: it says it can't tell, and reads nothing from Studio Mac.
+    fireEvent.click(within(await sheet()).getByRole('button', { name: 'Open Same name on Studio Mac' }))
+    expect(await screen.findByText("This phone can't tell which of your computers is Studio Mac. Open the thread in Mousse on Studio Mac.")).toBeInTheDocument()
+    expect(open).not.toHaveBeenCalledWith('t-sub-namesake', expect.anything())
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     // One it reaches: its thread there, read by its id, not its stand-in here (Relay reconnect backoff).
-    const open = vi.spyOn((connection as FakeMousseConnection).sessions.get('node-studio')!, 'openThread')
-    fireEvent.click(pills(region)[0]!)
-    fireEvent.click(within(await screen.findByRole('list', { name: 'What runs in the background' })).getByRole('button', { name: 'Open Hidden there on Studio Mac' }))
+    fireEvent.click(within(await sheet()).getByRole('button', { name: 'Open Hidden there on Studio Mac' }))
     await waitFor(() => expect(open).toHaveBeenCalledWith('t-sub-hidden', expect.any(Function)))
-    expect(screen.queryByText(/isn.t paired with/)).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
   })
 
