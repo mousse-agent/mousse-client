@@ -160,7 +160,7 @@ interface RowProps {
   recovered?: boolean
   /** The icon draws its own state (the thinking brain); otherwise it pulses, dims or reddens with the row. */
   plainIcon?: boolean
-  /** Whether a running row's label shimmers; a thought turns its icon instead. */
+  /** Whether a running row's label shimmers (true by default). */
   shimmer?: boolean
   /** Short status after the detail (a failure count, an exit code); never cut. */
   badge?: ReactNode
@@ -277,7 +277,6 @@ export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
       detail={line || undefined}
       liveDetail
       animating={running}
-      shimmer={false}
       testId="tool-thinking"
     >
       {item.text.trim() ? (
