@@ -52,7 +52,7 @@
 .m-notice__open .m-link-chip { min-height: 32px; padding: 4px 12px 4px 8px; font-size: 14px; }
 
 /* A message another thread's agent sent: a quieter bubble than yours, its sender on top. */
-.m-tl-user__bubble.m-tl-user__bubble--agent { background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-soft, transparent)); }
+.m-tl-user__bubble.m-tl-user__bubble--agent { background: color-mix(in srgb, var(--ui-ink) 6%, var(--surface-soft, transparent)); }
 .m-agent-sender { display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 4px; color: var(--text-secondary); font-size: 13px; line-height: 18px; white-space: normal; }
 .m-agent-sender__mark { flex: none; display: inline-flex; }
 .m-agent-sender__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

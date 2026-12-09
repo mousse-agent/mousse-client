@@ -48,7 +48,7 @@
 
 .usage-skeleton { display: flex; flex-direction: column; }
 .usage-skeleton__row { display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; }
-.usage-skeleton__bar { display: block; height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 8%, transparent); animation: usage-pulse 0.9s ease-in-out infinite alternate; }
+.usage-skeleton__bar { display: block; height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--ui-ink) 8%, transparent); animation: usage-pulse 0.9s ease-in-out infinite alternate; }
 .usage-skeleton__bar--wide { height: 13px; }
 @keyframes usage-pulse { from { opacity: 0.55; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .usage-skeleton__bar { animation: none; } }

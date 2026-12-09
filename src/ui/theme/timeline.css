@@ -44,10 +44,10 @@ html[data-theme='light'] {
      band sweeping it, so the "Working for" line and running rows stay readable. */
   --an-shimmer-base: color-mix(in srgb, var(--text-primary) 48%, var(--surface-base));
   --an-shimmer-peak: var(--text-primary);
-  --an-border-color: rgba(0, 0, 0, 0.08);
-  --an-tool-border-color: rgba(0, 0, 0, 0.1);
-  --an-tool-color: #1a1a1a;
-  --an-tool-color-muted: #6b6b6b;
+  --an-border-color: var(--ui-line);
+  --an-tool-border-color: color-mix(in srgb, var(--ui-ink) 10%, transparent);
+  --an-tool-color: var(--text-primary);
+  --an-tool-color-muted: var(--text-secondary);
   --an-diff-added-text: #16a34a;
   --an-diff-removed-text: #dc2626;
   --an-diff-added-bg: rgba(22, 163, 74, 0.09);
@@ -326,7 +326,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-sub { min-width: 0; }
 .m-tl-sub__row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 44px; padding: 4px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; text-align: left; -webkit-tap-highlight-color: transparent; }
 .m-tl-sub__row:not(:disabled):active { background: var(--ui-pressed); }
-.m-tl-sub__avatar { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 8%, var(--surface-strong, var(--surface-soft))); color: var(--text-primary); }
+.m-tl-sub__avatar { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--ui-ink) 8%, var(--surface-strong, var(--surface-soft))); color: var(--text-primary); }
 .m-tl-sub__dot { position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-faint); box-shadow: 0 0 0 2px var(--surface-base); }
 .m-tl-sub__dot[data-tone='running'] { background: var(--accent); }
 .m-tl-sub__dot[data-tone='done'] { background: var(--success); }
@@ -351,7 +351,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-subs__stack { flex: none; display: flex; align-items: center; }
 .m-tl-subs__stack > * + * { margin-left: -8px; }
 .m-tl-subs__stack > .m-tl-sub__avatar, .m-tl-subs__more { box-shadow: 0 0 0 2px var(--surface-base); }
-.m-tl-subs__more { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 8%, var(--surface-base)); color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.m-tl-subs__more { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--ui-ink) 8%, var(--surface-base)); color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .m-tl-subs__rows { display: flex; flex-direction: column; padding-left: 12px; }
 
 .m-tl-qa { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
@@ -420,7 +420,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-md-li--task { list-style: none; margin-left: -1.3em; }
 .m-md-check { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--accent); }
 /* Inline code: the code font at 0.85em on a light tint, no border and no token colours. */
-.m-md-code { padding: 0.1em 0.35em; border-radius: 5px; background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.85em; }
+.m-md-code { padding: 0.1em 0.35em; border-radius: 5px; background: color-mix(in srgb, var(--ui-ink) 8%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.85em; }
 .m-md-file { color: var(--accent-text); }
 /* Links are not underlined at rest; on a light surface the accent is darkened toward the text. */
 .m-md-link { color: var(--m-md-link, var(--accent-text)); text-decoration: none; text-underline-offset: 2px; }
@@ -473,7 +473,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 
 /* Code blocks (agent-ui.css): no frame, a light tint, the language in 11px mono at the top left and Wrap and Copy
    at the top right, code at 13px. Long lines wrap unless the block's Wrap is off; a tall block scrolls inside. */
-.m-code { --m-code-fill: color-mix(in srgb, var(--text-primary) 4%, transparent); overflow: hidden; border-radius: 8px; background: var(--m-code-fill); }
+.m-code { --m-code-fill: color-mix(in srgb, var(--ui-ink) 4%, transparent); overflow: hidden; border-radius: 8px; background: var(--m-code-fill); }
 .m-code__header { display: flex; align-items: center; gap: 2px; height: 30px; padding: 4px 4px 0 14px; }
 .m-code__lang { flex: 1; color: color-mix(in srgb, var(--text-primary) 72%, transparent); font-family: var(--font-mono); font-size: 11px; }
 .m-code__copy {
@@ -524,7 +524,6 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-user__text--folded { max-height: 176px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); }
 .m-tl-user__fold { display: block; min-height: 32px; margin: 2px 0 -4px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13.5px; line-height: 1.3; -webkit-tap-highlight-color: transparent; }
 .m-tl-user__fold:active { color: var(--text-primary); }
-html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 /* Over a message sent into a running reply: the native app's SteerLabel, a 12px mark and "Steer" in muted footnote. */
 .m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
 .m-tl-steer .mousse-icon { flex: none; }
@@ -700,7 +699,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 .m-tl-question__count { margin-left: 4px; color: var(--an-foreground-muted); font-variant-numeric: tabular-nums; }
 .m-tl-question__close { margin-left: auto; width: 36px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--an-foreground-muted); display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-question__prompt { margin: 0; color: var(--text-primary); font-size: 15.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.m-tl-question__detail { margin: 0; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; user-select: text; }
+.m-tl-question__detail { margin: 0; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--ui-ink) 6%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; user-select: text; }
 .m-tl-question__options { display: flex; flex-direction: column; gap: 6px; }
 .m-tl-question__option {
   display: flex;
@@ -719,7 +718,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 .m-tl-question__option--on { background: var(--accent-tint); }
 .m-tl-question__badge { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: var(--ui-hover); color: var(--text-secondary); font-size: 12px; font-weight: 600; }
 .m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--accent-ink); }
-.m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--surface-muted); color: var(--text-primary); font: inherit; font-size: 15px; }
+.m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--ui-inset); color: var(--text-primary); font: inherit; font-size: 15px; }
 .m-tl-question__custom:focus { outline: none; border-color: var(--accent); box-shadow: var(--ui-focus-ring); }
 .m-tl-question__nav, .m-tl-question__approval { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .m-tl-question__back, .m-tl-question__decide {
@@ -768,7 +767,8 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   padding: 0 13px 0 10px;
   border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary) 9%, var(--surface-base));
+  background: var(--ui-float-fill);
+  box-shadow: var(--ui-float-shadow);
   color: var(--text-secondary);
   font: inherit;
   font-size: 13px;
@@ -779,7 +779,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   transition: opacity 160ms ease, transform 160ms ease, background-color 160ms ease, color 160ms ease;
   -webkit-tap-highlight-color: transparent;
 }
-.m-tl-jump:active { background: color-mix(in srgb, var(--text-primary) 15%, var(--surface-base)); color: var(--text-primary); }
+.m-tl-jump:active { background: var(--ui-float-fill-pressed); color: var(--text-primary); }
 .m-tl-jump:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; color: var(--text-primary); }
 .m-tl-jump[data-hidden] { opacity: 0; transform: translate(-50%, 4px); pointer-events: none; }
 .m-tl-jump__icon { flex: none; transform: rotate(90deg); }
@@ -789,7 +789,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   button.m-tl-row__header:hover, button.m-tl-card__header:hover, .m-tl-edits__header:hover { background: var(--ui-hover); }
   .m-tl-chrome:hover { opacity: 1; }
   .m-tl-action:hover { opacity: 1; background: var(--ui-hover); }
-  .m-tl-jump:hover { background: color-mix(in srgb, var(--text-primary) 15%, var(--surface-base)); color: var(--text-primary); }
+  .m-tl-jump:hover { background: var(--ui-float-fill-pressed); color: var(--text-primary); }
 }
 
 @media (prefers-reduced-motion: reduce) {

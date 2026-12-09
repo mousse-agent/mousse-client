@@ -15,8 +15,8 @@
 /* Recording and transcribing pills (composer-attachment-pill-recording / -transcribing). */
 .m-attachment--recording {
   padding-left: 10px;
-  color: #f87171;
-  border-color: rgba(239, 68, 68, 0.3);
+  color: var(--danger-text);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
   animation: m-recording-pulse 1.5s ease-in-out infinite;
 }
 .m-attachment__heard { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -31,7 +31,7 @@
    the composer so it wins over the send button's accent tint, and without an outer ring the footer would clip. */
 .m-composer .m-composer__action--recording {
   color: var(--danger);
-  background: rgba(239, 68, 68, 0.2);
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
   background-image: none;
   box-shadow: none;
 }
@@ -160,7 +160,7 @@
   margin-bottom: 6px;
   padding: 4px 4px 4px 12px;
   border-radius: 14px;
-  background: color-mix(in srgb, var(--text-primary) 7%, var(--surface-base));
+  background: color-mix(in srgb, var(--ui-ink) 7%, var(--surface-base));
   color: var(--text-primary);
 }
 .m-read-aloud-bar__icon { flex: none; display: inline-flex; color: var(--accent-text); }
