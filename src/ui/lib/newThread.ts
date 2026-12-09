@@ -21,6 +21,25 @@ export function defaultComputer(computers: readonly Computer[], lastUsed?: strin
   )
 }
 
+/** Why Quick chat runs on the computer it chose: picked on the screen, last used, the authority, or the first online. */
+export type QuickChatReason = 'picked' | 'last' | 'main' | 'online'
+
+/**
+ * Where a Quick chat runs: only a computer that is online now. The one picked for it on the screen, else the last
+ * used, else the one that adds devices (the authority), else the first online. None while no computer is online.
+ */
+export function quickChatComputer(computers: readonly Computer[], options: { picked?: string; lastUsed?: string }): { computer: Computer; reason: QuickChatReason } | undefined {
+  const online = threadComputers(computers).filter((computer) => computer.online)
+  const named = (nodeId: string | undefined) => (nodeId ? online.find((computer) => computer.nodeId === nodeId) : undefined)
+  const picked = named(options.picked)
+  if (picked) return { computer: picked, reason: 'picked' }
+  const last = named(options.lastUsed)
+  if (last) return { computer: last, reason: 'last' }
+  const main = online.find((computer) => computer.authority)
+  if (main) return { computer: main, reason: 'main' }
+  return online[0] ? { computer: online[0], reason: 'online' } : undefined
+}
+
 /** The project a new thread goes to: the one asked for, else the last used, else the computer's first. '' is no project. */
 export function defaultProject(projects: readonly ListProject[], wanted?: string, lastUsed?: string): string {
   if (wanted !== undefined && (wanted === '' || projects.some((project) => project.id === wanted))) return wanted

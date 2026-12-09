@@ -235,7 +235,8 @@ h1, h2, h3, p { margin: 0; }
 .m-setting-row:active:not(:disabled) { background: var(--ui-pressed); }
 .m-setting-row:disabled { opacity: 0.38; }
 .m-setting-row__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--text-secondary); }
-.m-setting-row__label { flex: none; font-size: 15px; font-weight: 500; line-height: 21px; }
+.m-setting-row__label { flex: none; display: flex; flex-direction: column; font-size: 15px; font-weight: 500; line-height: 21px; }
+.m-setting-row__detail { font-size: 12px; font-weight: 400; line-height: 16px; color: var(--text-secondary); }
 .m-setting-row__value { flex: 1; min-width: 0; text-align: right; font-size: 15px; line-height: 21px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-setting-row__chevron { flex: none; color: var(--text-secondary); }
 .m-settings__warning { display: inline-flex; color: var(--warning); }
@@ -1493,6 +1494,8 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
 /* Quick choices over the settings card: No project in one tap (the desktop's New thread picker footer action). */
 .m-new-thread__quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 20px; }
 .m-new-thread__quick + .m-new-thread__settings { margin-top: 12px; }
+/* Under the card while Quick chat is on: what it leaves out, and why it did not use the last computer. */
+.m-new-thread__hint { margin: 10px 8px 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); text-align: center; }
 /* "No project" is the desktop's empty mark: a dashed square. */
 .m-no-project-mark { flex: none; width: 12px; height: 12px; border: 1.5px dashed currentColor; border-radius: 3px; opacity: 0.75; }
 .m-setting-row--toggle[aria-pressed='true'] .m-setting-row__icon,

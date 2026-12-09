@@ -51,6 +51,15 @@ export function saveLastComputer(nodeId: string): void {
   write('mousse.newThread.computer', nodeId)
 }
 
+/** Whether the last new thread was a Quick chat: the screen opens the same way next time. */
+export function loadQuickChat(): boolean {
+  return read('mousse.newThread.quickChat') === '1'
+}
+
+export function saveQuickChat(on: boolean): void {
+  write('mousse.newThread.quickChat', on ? '1' : null)
+}
+
 /** The project a new thread on this computer last went to; an empty string is no project. */
 export function loadLastProject(nodeId: string): string | undefined {
   return read(`mousse.newThread.project.${nodeId}`) ?? undefined
