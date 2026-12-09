@@ -1,54 +1,57 @@
-/* Mousse's notices in a thread (timeline/NoticeMessage.tsx): quiet rows at the left, not a bubble of yours. Each row is
-   a 48 tall tap target that opens in place on what the notice quoted. */
-.m-notice { display: flex; flex-direction: column; align-items: stretch; gap: 0; margin: 0 -8px; }
-.m-notice__item { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
-.m-notice__row {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 4px 8px;
+/* Mousse's notices in a thread (timeline/NoticeMessage.tsx): quiet rows at the left, not a bubble of yours, one under
+   another with nothing between them, as the desktop's subagent-notice rows are. Each row is a 32px tap target that
+   opens in place on what the notice quoted. The block is `.m-tl-notice`, and its parts are read only inside it: the
+   app's own `.m-notice` alert box (app.css) shares their names, and neither may style the other. */
+.m-tl-notice { display: flex; flex-direction: column; align-items: stretch; gap: 0; margin: 0 -8px; }
+.m-tl-notice .m-notice__item { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
+.m-tl-notice .m-notice__row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 6px 8px;
   border: 0; border-radius: 12px; background: none; color: var(--text-secondary);
   font: inherit; font-size: 14px; line-height: 20px; text-align: left; -webkit-tap-highlight-color: transparent;
 }
-.m-notice__row:active:not(:disabled) { background: var(--ui-pressed); }
-.m-notice__row:focus-visible { outline: none; background: var(--ui-hover); }
-.m-notice__row:disabled { cursor: default; color: var(--text-secondary); opacity: 1; }
-.m-notice__icon { flex: none; display: inline-flex; color: var(--text-secondary); }
-.m-notice__icon[data-tone='failed'] { color: var(--danger); }
-.m-notice__icon[data-tone='asking'] { color: var(--warning); }
-/* The name, then what happened, in one run of text that wraps to a second line rather than cutting the outcome off. */
-.m-notice__text {
-  flex: 1 1 auto; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+.m-tl-notice .m-notice__row:active:not(:disabled) { background: var(--ui-pressed); }
+.m-tl-notice .m-notice__row:focus-visible { outline: none; background: var(--ui-hover); }
+.m-tl-notice .m-notice__row:disabled { cursor: default; color: var(--text-secondary); opacity: 1; }
+.m-tl-notice .m-notice__icon { flex: none; display: inline-flex; color: var(--text-secondary); }
+.m-tl-notice .m-notice__icon[data-tone='failed'] { color: var(--danger); }
+.m-tl-notice .m-notice__icon[data-tone='asking'] { color: var(--warning); }
+/* The name, then what happened, in one run of text that wraps to a second line rather than cutting the outcome off. The
+   chevron follows the words, as on a work row; the whole row width still opens it. */
+.m-tl-notice .m-notice__text {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
 }
-.m-notice__name { color: var(--text-primary); font-weight: 500; }
-.m-notice__detail { font-size: 13px; }
-.m-notice__chevron { flex: none; margin-left: auto; color: var(--text-secondary); transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1); }
-.m-notice__item[data-open] .m-notice__chevron { transform: rotate(180deg); }
+.m-tl-notice .m-notice__name { color: var(--text-primary); font-weight: 500; }
+.m-tl-notice .m-notice__detail { font-size: 13px; }
+.m-tl-notice .m-notice__chevron { flex: none; color: var(--text-secondary); transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1); }
+.m-tl-notice .m-notice__item[data-open] .m-notice__chevron { transform: rotate(180deg); }
 
 /* The open row: the quoted words under a rule, set apart from the agent's reply. */
 /* Never wider than the row: a long line or a code span wraps or scrolls inside it. */
-.m-notice__body { display: flex; flex-direction: column; gap: 8px; max-width: calc(100% - 40px); margin: 0 8px 8px 32px; min-width: 0; }
-.m-notice__content { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.m-notice__content--folded {
+.m-tl-notice .m-notice__body { display: flex; flex-direction: column; gap: 8px; max-width: calc(100% - 40px); margin: 0 8px 8px 32px; min-width: 0; }
+.m-tl-notice .m-notice__content { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.m-tl-notice .m-notice__content--folded {
   max-height: 320px; overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5rem), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5rem), transparent);
 }
-.m-notice__quote { margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--ui-line-strong); min-width: 0; }
-.m-notice__quote[data-relayed] { border-left-color: var(--accent); }
-.m-notice__from { margin-bottom: 4px; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 16px; }
-.m-notice__words { min-width: 0; color: var(--text-primary); font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
-.m-notice__words > :first-child { margin-top: 0; }
-.m-notice__words > :last-child { margin-bottom: 0; }
-.m-notice__output {
+.m-tl-notice .m-notice__quote { margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--ui-line-strong); min-width: 0; }
+.m-tl-notice .m-notice__quote[data-relayed] { border-left-color: var(--accent); }
+.m-tl-notice .m-notice__from { margin-bottom: 4px; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 16px; }
+.m-tl-notice .m-notice__words { min-width: 0; color: var(--text-primary); font-size: 15px; line-height: 22px; overflow-wrap: anywhere; }
+.m-tl-notice .m-notice__words > :first-child { margin-top: 0; }
+.m-tl-notice .m-notice__words > :last-child { margin-bottom: 0; }
+.m-tl-notice .m-notice__output {
   margin: 0; padding: 8px 12px; max-width: 100%; overflow-x: auto; border-radius: 8px; background: var(--ui-hover);
   color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; line-height: 18px; white-space: pre;
 }
-.m-notice__more {
-  align-self: flex-start; min-height: 48px; padding: 0 8px; border: 0; background: none;
+.m-tl-notice .m-notice__more {
+  align-self: flex-start; min-height: 32px; padding: 0 8px; border: 0; background: none;
   color: var(--text-secondary); font: inherit; font-size: 13px; -webkit-tap-highlight-color: transparent;
 }
-.m-notice__more:active { color: var(--text-primary); }
-.m-notice__open { display: flex; min-width: 0; }
-.m-notice__open .m-link-chip { min-height: 32px; padding: 4px 12px 4px 8px; font-size: 14px; }
+.m-tl-notice .m-notice__more:active { color: var(--text-primary); }
+.m-tl-notice .m-notice__open { display: flex; min-width: 0; }
+.m-tl-notice .m-notice__open .m-link-chip { min-height: 32px; padding: 4px 12px 4px 8px; font-size: 14px; }
 
 /* A message another thread's agent sent: a quieter bubble than yours, its sender on top. */
 .m-tl-user__bubble.m-tl-user__bubble--agent { background: color-mix(in srgb, var(--ui-ink) 6%, var(--surface-soft, transparent)); }
@@ -58,5 +61,5 @@
 .m-agent-sender .m-link-chip { min-width: 0; font-size: 13px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .m-notice__chevron { transition: none; }
+  .m-tl-notice .m-notice__chevron { transition: none; }
 }

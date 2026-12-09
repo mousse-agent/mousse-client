@@ -112,7 +112,7 @@ export const NoticeMessage = memo(function NoticeMessage({ item }: { item: ChatI
   if (!rows.length) return null
   const shown = all ? rows : rows.slice(0, NOTICE_ROWS)
   return (
-    <div className="m-notice" role="note" aria-label="Notice from Mousse" data-testid="chat-item" data-role="notice" data-item-id={item.id}>
+    <div className="m-tl-notice" role="note" aria-label="Notice from Mousse" data-testid="chat-item" data-role="notice" data-item-id={item.id}>
       {shown.map((entry) => <NoticeRowView key={entry.key} row={entry} />)}
       {rows.length > shown.length && (
         <button type="button" className="m-notice__more" onClick={() => setAll(true)}>

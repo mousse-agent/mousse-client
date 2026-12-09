@@ -572,6 +572,33 @@ describe('timeline', () => {
     expect(screen.getByText('Pushed. Waiting for the checks.')).toBeInTheDocument()
   })
 
+  it('shows a run of subagent results as rows in one turn, with the replies after them in place once the work opens', async () => {
+    const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
+    const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+    // One turn: the results are no prompts. As on the desktop, they stay in view and the replies between them fold
+    // with the work, counted on the Worked line; the last reply is the answer.
+    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveTextContent('3 replies inside')
+    const rows = () => [...container.querySelectorAll('[data-role="notice"] .m-notice__name')].map((row) => row.textContent)
+    expect(rows()).toEqual(['Actions reviewer', 'Speech model fixer', 'Scroll fixer', 'Actions panel builder', 'Subagent logo builder'])
+    expect(screen.queryByText(/The Actions review is back/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Scrolling is fixed/)).toBeInTheDocument()
+    // Opened, each reply follows the result it answers.
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    const order = [...container.querySelectorAll('[data-role="notice"] .m-notice__name, .m-tl-assistant__text')].map((node) => node.textContent!.slice(0, 24))
+    expect(order).toEqual([
+      'Three helpers are on it:',
+      'Actions reviewer',
+      'The Actions review is ba',
+      'Speech model fixer',
+      'Speech uses your compute',
+      'Scroll fixer',
+      'Actions panel builder',
+      'Subagent logo builder',
+      'Scrolling is fixed (PR #',
+    ])
+  })
+
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
     const tool = (id: string, name: string, input: Record<string, unknown>, createdAt: number): ChatItem => ({
       id,
