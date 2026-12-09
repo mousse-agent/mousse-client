@@ -2012,7 +2012,14 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 /* Blocked by another run, or a command with no terminals: dimmed, still focusable; taps are ignored. */
 .m-actions__row[data-blocked] { opacity: .6; }
 .m-actions__row[data-blocked]:active { background: transparent; }
+.m-actions__item { display: flex; align-items: center; gap: 2px; }
+.m-actions__item > .m-actions__row { flex: 1; min-width: 0; }
+.m-actions__item > .m-icon-button { flex: none; color: var(--text-secondary); }
+/* A message or command of several lines, read whole before it runs. */
+.m-actions__payload { margin: 0 14px 8px 58px; padding: 8px 10px; border-radius: 8px; background: var(--surface-soft, rgba(127, 127, 127, 0.08)); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
 .m-actions__error { margin: 0 14px 6px 58px; color: var(--danger); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.m-actions__error > p { margin: 0; }
+.m-actions__open { margin-top: 4px; padding: 6px 0; min-height: 32px; border: 0; background: transparent; color: var(--accent); font-size: 13px; font-weight: 600; }
 .m-actions__orphan { margin: 8px auto 0; padding: 0 16px; max-width: 760px; }
 .m-actions__hint { margin: 0 auto; max-width: 760px; padding: 8px 22px calc(16px + var(--safe-bottom)); font-size: 13px; color: var(--text-secondary); }
 

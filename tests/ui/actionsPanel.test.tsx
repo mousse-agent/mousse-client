@@ -7,6 +7,7 @@ import { forgetQuickActionRuns } from '../../src/ui/lib/quickActionRuns'
 import { FakeQuickActions } from '../../src/ui/dev/fakeQuickActions'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { installMatchMedia, renderApp } from './helpers'
+import { NetError } from '../../src/net/errors'
 
 beforeEach(() => {
   forgetPanels()
@@ -122,6 +123,61 @@ describe('the Actions panel', () => {
     expect(within(screen.getByRole('list', { name: 'Actions' })).queryByRole('button', { name: /^Review the branch/ })).toBeNull()
     expect(create).not.toHaveBeenCalled()
     expect(session.sent).toEqual([])
+  })
+
+  it('shows a command of several lines as its first line, readable whole before it runs, and types it whole', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    session.quickActions.changed.set('qa-status', 'git status\ngit log -1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh actions' }))
+    await waitFor(() => expect(row('Git status')).toHaveTextContent('Run command · git status (+1 more line)'))
+    expect(screen.queryByLabelText('The whole command of Git status')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the whole command of Git status' }))
+    expect(screen.getByLabelText('The whole command of Git status')).toHaveTextContent('git status git log -1')
+    expect(screen.getByRole('button', { name: 'Hide the whole command of Git status' })).toHaveAttribute('aria-expanded', 'true')
+    await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Git status'))
+    await waitFor(() => expect(session.terminals.typed).toEqual([{ id: 'pty-2', text: 'git status\ngit log -1\r' }]))
+  })
+
+  it('offers the terminal a command may not have reached, instead of opening another one', async () => {
+    vi.spyOn(FakeTerminals.prototype, 'type').mockRejectedValue(new NetError('outcome_uncertain', 'Some of what you typed may not have reached the terminal. Check it before typing again.'))
+    const create = vi.spyOn(FakeTerminals.prototype, 'create')
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Git status'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check the new terminal before running this again.')
+    expect(heading()).toBe('Actions')
+    fireEvent.click(screen.getByRole('button', { name: 'Open the terminal' }))
+    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers a started thread whose message was not sent', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    const send = session.send.bind(session)
+    vi.spyOn(session, 'send').mockImplementation(async (threadId, text, options) => {
+      if (threadId.startsWith('t-new-')) throw new Error('The computer is busy.')
+      return send(threadId, text, options)
+    })
+    fireEvent.click(row('Review the branch'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Started “Review the branch”, but its message wasn’t sent. The computer is busy.')
+    fireEvent.click(screen.getByRole('button', { name: 'Open the thread' }))
+    await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+    expect(session.created).toHaveLength(1)
+  })
+
+  it('keeps an older computer’s own word for a thread it made without the first message', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const upgrade = 'The computer created the thread, but your first message was not sent. Update Mousse on the computer before starting another thread from your phone.'
+    vi.spyOn(studio(connection), 'createThread').mockRejectedValue(new NetError('upgrade_required', upgrade))
+    fireEvent.click(row('Review the branch'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(upgrade)
   })
 
   it('does not open the terminal of a command that ends after Back', async () => {

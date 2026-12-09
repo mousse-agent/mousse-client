@@ -12,9 +12,9 @@ import { panelMessage } from '../../connection/threadPanels'
 import { NetError } from '../../net/errors'
 import { useComputer } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
-import { Check, MessageSquare, MessageSquarePlus, RefreshCw, Terminal, Zap } from '../components/icons'
+import { Check, ChevronDown, ChevronUp, MessageSquare, MessageSquarePlus, RefreshCw, Terminal, Zap } from '../components/icons'
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
-import { runQuickAction, useRunFeedback } from '../lib/quickActionRuns'
+import { QuickActionError, runQuickAction, useRunFeedback, type RunLeftOpen } from '../lib/quickActionRuns'
 import { showTerminalNext } from './TerminalPanel'
 import type { PanelBar } from './ThreadPanelViews'
 
@@ -26,7 +26,12 @@ function KindIcon({ kind }: { kind: QuickActionKind }) {
 
 /** Names an action among all of a computer's: its project (none for one for every project), then its id. */
 const runKey = (action: QuickAction) => JSON.stringify([action.projectId ?? null, action.id])
-const firstLine = (text: string) => text.trim().split('\n')[0]!.trim()
+const linesOf = (text: string) => text.trim().split('\n')
+/** The first line of a message or command, and how many more it has. */
+const summary = (text: string) => {
+  const lines = linesOf(text)
+  return lines.length > 1 ? `${lines[0]!.trim()} (+${lines.length - 1} more ${lines.length === 2 ? 'line' : 'lines'})` : lines[0]!.trim()
+}
 /** What to say when a run failed: the computer's reason where it gave one. */
 const failure = (error: unknown, fallback: string) => (error instanceof NetError ? panelMessage(error, fallback) : errorMessage(error))
 
@@ -90,6 +95,21 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
     return () => { shown.current = false }
   }, [closing])
 
+  // Actions whose whole message or command is shown, by `runKey`: one of several lines shows its first until opened.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const toggle = (key: string) => setExpanded((current) => {
+    const next = new Set(current)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
+
+  /** Opens what a run that failed partway left open. */
+  const openLeft = (left: RunLeftOpen) => {
+    if ('thread' in left) return onOpenThread(left.thread)
+    showTerminalNext(nodeId, threadId, left.terminal)
+    onOpenTerminal()
+  }
+
   const run = (tapped: QuickAction) => {
     if (running || closing || !session || !api || (tapped.kind === 'bash' && !canType)) return
     void runQuickAction(nodeId, runKey(tapped), async () => {
@@ -110,15 +130,21 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
       if (action.kind === 'bash') {
         const terminals = session.terminals
         if (!terminals) throw new Error(NO_TERMINALS)
+        let ptyId: string
         try {
-          const ptyId = await terminals.create(threadId)
-          await terminals.type(threadId, ptyId, `${payload}\r`)
-          if (!shown.current) return
-          showTerminalNext(nodeId, threadId, ptyId)
-          onOpenTerminal()
+          ptyId = await terminals.create(threadId)
         } catch (failed) {
           throw new Error(terminalMessage(failed))
         }
+        try {
+          await terminals.type(threadId, ptyId, `${payload}\r`)
+        } catch (failed) {
+          // The terminal is open, and the command may have reached it: it is offered, not opened again by a retry.
+          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { terminal: ptyId })
+        }
+        if (!shown.current) return
+        showTerminalNext(nodeId, threadId, ptyId)
+        onOpenTerminal()
         return
       }
       if (action.kind === 'send-new-chat') {
@@ -127,9 +153,15 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           // As the desktop: a project's action starts the thread in the thread's project; one for every project starts
           // it in none.
           created = await session.createThread({ projectId: action.projectId && projectId ? projectId : '', title: action.label.slice(0, 60) })
+        } catch (failed) {
+          // A computer that made the thread but could not take its first message says so in its own words.
+          throw new Error(failed instanceof NetError && failed.code === 'upgrade_required' ? failed.message : failure(failed, 'Couldn’t start the thread.'))
+        }
+        try {
           await session.send(created.id, payload)
         } catch (failed) {
-          throw new Error(failure(failed, 'Couldn’t start the thread.'))
+          // The thread is there: it is offered, to send from, not started again by a retry.
+          throw new QuickActionError(`Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`, { thread: created.id })
         }
         if (shown.current) onOpenThread(created.id)
         return
@@ -176,26 +208,48 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
             const noTerminal = action.kind === 'bash' && !canType
             // A row blocked by another run stays focusable: aria-disabled, with taps ignored.
             const blocked = noTerminal || (running && own?.phase !== 'running')
-            const detail = noTerminal ? NO_TERMINALS : `${quickActionKindLabel(action.kind)} · ${firstLine(action.payload)}`
+            const key = runKey(action)
+            const detail = noTerminal ? NO_TERMINALS : `${quickActionKindLabel(action.kind)} · ${summary(action.payload)}`
+            // A message or command of several lines can be read whole before it runs.
+            const long = linesOf(action.payload).length > 1
+            const open = expanded.has(key)
+            const what = action.kind === 'bash' ? 'command' : 'message'
             return (
-              <li key={runKey(action)}>
-                <button
-                  type="button"
-                  className="m-files__row m-actions__row"
-                  aria-disabled={blocked || running || undefined}
-                  data-blocked={blocked || undefined}
-                  {...(running && !own ? { 'aria-description': 'An action is running' } : {})}
-                  onClick={() => run(action)}
-                >
-                  <span className="m-files__icon" aria-hidden="true"><KindIcon kind={action.kind} /></span>
-                  <span className="m-files__name">
-                    {action.label}
-                    <small className="m-diff__folder">{detail}</small>
-                  </span>
-                  {own?.phase === 'running' && <Spinner size={18} label="Running" />}
-                  {own?.phase === 'done' && <Check size={18} className="m-actions__done" role="img" aria-label="Done" />}
-                </button>
-                {own?.phase === 'error' && <p className="m-actions__error" role="alert">{own.message}</p>}
+              <li key={key}>
+                <div className="m-actions__item">
+                  <button
+                    type="button"
+                    className="m-files__row m-actions__row"
+                    aria-disabled={blocked || running || undefined}
+                    data-blocked={blocked || undefined}
+                    {...(running && !own ? { 'aria-description': 'An action is running' } : {})}
+                    onClick={() => run(action)}
+                  >
+                    <span className="m-files__icon" aria-hidden="true"><KindIcon kind={action.kind} /></span>
+                    <span className="m-files__name">
+                      {action.label}
+                      <small className="m-diff__folder">{detail}</small>
+                    </span>
+                    {own?.phase === 'running' && <Spinner size={18} label="Running" />}
+                    {own?.phase === 'done' && <Check size={18} className="m-actions__done" role="img" aria-label="Done" />}
+                  </button>
+                  {long && (
+                    <IconButton label={`${open ? 'Hide' : 'Show'} the whole ${what} of ${action.label}`} aria-expanded={open} onClick={() => toggle(key)}>
+                      {open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                    </IconButton>
+                  )}
+                </div>
+                {long && open && <pre className="m-actions__payload" aria-label={`The whole ${what} of ${action.label}`}>{action.payload.trim()}</pre>}
+                {own?.phase === 'error' && (
+                  <div className="m-actions__error" role="alert">
+                    <p>{own.message}</p>
+                    {own.open && (
+                      <button type="button" className="m-actions__open" onClick={() => openLeft(own.open!)}>
+                        {'thread' in own.open ? 'Open the thread' : 'Open the terminal'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </li>
             )
           })}

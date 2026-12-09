@@ -3,12 +3,26 @@
 // not in the panel, so it outlasts the panel: an action that opens a new thread or a terminal leaves the panel.
 import { useSyncExternalStore } from 'react'
 
-/** How long the done check stays, and how long an error stays, after a run. */
+/** How long the done check stays, how long an error stays, and an error that leaves something to open, after a run. */
 export const DONE_FEEDBACK_MS = 1600
 export const ERROR_FEEDBACK_MS = 8000
+export const RECOVERY_FEEDBACK_MS = 30_000
+
+/** What a run that failed partway left open: the thread it started, or the terminal it opened. */
+export type RunLeftOpen = { thread: string } | { terminal: string }
 
 /** The action last run on a computer (`key` names it), and where its run is. */
-export type RunFeedback = { key: string; phase: 'running' | 'done' } | { key: string; phase: 'error'; message: string }
+export type RunFeedback =
+  | { key: string; phase: 'running' | 'done' }
+  | { key: string; phase: 'error'; message: string; open?: RunLeftOpen }
+
+/** A run that failed after it started something: the error names it, so it can be opened rather than started again. */
+export class QuickActionError extends Error {
+  constructor(message: string, readonly open: RunLeftOpen) {
+    super(message)
+    this.name = 'QuickActionError'
+  }
+}
 
 interface ComputerRuns {
   inFlight: boolean
@@ -47,12 +61,13 @@ export async function runQuickAction(nodeId: string, key: string, execute: () =>
     await execute()
     next = { key, phase: 'done' }
   } catch (error) {
-    next = { key, phase: 'error', message: errorText(error) }
+    next = { key, phase: 'error', message: errorText(error), ...(error instanceof QuickActionError ? { open: error.open } : {}) }
   } finally {
     runs.inFlight = false
   }
   show(nodeId, next)
-  runs.timer = setTimeout(() => show(nodeId, null), next.phase === 'error' ? ERROR_FEEDBACK_MS : DONE_FEEDBACK_MS)
+  const shownFor = next.phase !== 'error' ? DONE_FEEDBACK_MS : next.open ? RECOVERY_FEEDBACK_MS : ERROR_FEEDBACK_MS
+  runs.timer = setTimeout(() => show(nodeId, null), shownFor)
 }
 
 function subscribe(listener: () => void): () => void {
