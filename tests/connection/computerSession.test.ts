@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { RealComputerSession } from '../../src/connection/computerSession'
+import { RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
-import { newId } from '../../src/net/canonical'
+import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
 import { generateNodeKeys } from '../../src/net/keys'
@@ -11,7 +11,7 @@ import { streamPair } from '../../src/net/stream'
 import { delegate, roster, testComputer, testUser } from '../net/fixtures'
 import { appletReply, channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
 
-async function setup(options: { privateThreadStreams?: boolean } = {}) {
+async function setup(options: { privateThreadStreams?: boolean; routedStop?: boolean } = {}) {
   const user = testUser()
   const computer = testComputer(user)
   const phone = newId('node')
@@ -361,12 +361,65 @@ describe('computer session', () => {
     session.close()
   })
 
-  it('sends, stops its own run and refuses runs from elsewhere', async () => {
+  it('sends, stops its own run and stops turns started elsewhere', async () => {
     const { session, remote, closed } = await setup()
     // The send waits out its early-failure window: jump past it instead of sleeping.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      await expect(session.abort('t1')).rejects.toThrow(/another device/)
+      // A turn this phone did not start is stopped too, under a fresh id an older computer's bridge accepts.
+      const elsewhere = session.abort('t1')
+      const other = await remote.answer('orchestrator.abort', { ok: true })
+      const sent = other.params as { threadId: string; run: unknown }
+      expect(sent.threadId).toBe('t1')
+      expect(isId('rpc', sent.run)).toBe(true)
+      await elsewhere
+
+      // Nothing was running: no error.
+      const idle = session.abort('t1')
+      await remote.answer('orchestrator.abort', { ok: false })
+      await remote.answer('orchestrator.isTurnActive', { active: false })
+      await idle
+
+      // An older computer kept the turn: the phone says so instead of looking stopped.
+      const kept = session.abort('t1')
+      const keptCheck = expect(kept).rejects.toThrow(/still running in this thread/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      const status = await remote.answer('orchestrator.isTurnActive', { active: true })
+      expect(status.deadlineMs).toBe(STOP_CHECK_DEADLINE_MS)
+      await keptCheck
+
+      // A turn the computer is still starting counts as running.
+      const starting = session.abort('t1')
+      const startingCheck = expect(starting).rejects.toThrow(/still running in this thread/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      await remote.answer('orchestrator.isTurnActive', { active: false, running: true })
+      await startingCheck
+
+      // A check that fails is not taken as stopped.
+      const unchecked = session.abort('t1')
+      const uncheckedCheck = expect(unchecked).rejects.toThrow(/didn’t confirm this reply stopped/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      const failing = await remote.next('rpc.request')
+      await remote.send({ t: 'rpc.result', id: failing.id, error: { code: 'unavailable', message: 'unavailable', retryable: true } })
+      await uncheckedCheck
+
+      // A check with no answer gives up at the limit and is cancelled, not left to retry.
+      const silent = session.abort('t1')
+      const silentCheck = expect(silent).rejects.toThrow(/didn’t confirm this reply stopped/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      const unanswered = await remote.next('rpc.request')
+      expect(unanswered.method).toBe('orchestrator.isTurnActive')
+      await vi.advanceTimersByTimeAsync(STOP_CHECK_DEADLINE_MS)
+      await silentCheck
+      expect(await remote.next('rpc.cancel')).toMatchObject({ id: unanswered.id })
+
+      // An older computer refuses a Stop of another device's send (or from a phone without the chat grant) with a bare
+      // `forbidden`: the phone says where to stop it.
+      const theirs = session.abort('t1')
+      const theirsCheck = expect(theirs).rejects.toThrow(/didn’t let this phone stop this reply/)
+      const refused = await remote.next('rpc.request')
+      await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
+      await theirsCheck
 
       const sending = session.send('t1', 'Do it')
       const request = await remote.next('rpc.request')
@@ -395,6 +448,18 @@ describe('computer session', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('takes a routed Stop’s ok: false as already ended, with no second look', async () => {
+    const { session, remote } = await setup({ routedStop: true })
+    const stopping = session.abort('t1')
+    await remote.answer('orchestrator.abort', { ok: false })
+    await stopping
+    // The next request is the one after the Stop, not a status check.
+    const active = session.isTurnActive('t1')
+    await remote.answer('orchestrator.isTurnActive', { active: false })
+    expect(await active).toBe(false)
+    session.close()
   })
 
   it('keeps the close error message as one short line', async () => {
