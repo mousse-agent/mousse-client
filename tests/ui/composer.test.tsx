@@ -226,6 +226,10 @@ describe('composer controls', () => {
     const png = new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], 'shot.png', { type: 'image/png' })
     fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [png] } })
     expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
+    // A picture shows as a large thumbnail with no name: the name is only its alt text.
+    const tile = document.querySelector('.m-attachment--picture')!
+    expect(tile.querySelector('img')).toHaveAttribute('alt', 'shot.png')
+    expect(tile).not.toHaveTextContent('shot.png')
     type('What is wrong here?')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
