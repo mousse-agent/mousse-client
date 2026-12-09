@@ -548,6 +548,8 @@ class ThreadWatch {
       }
     }
     if (ready.length) {
+      // A snapshot the stream sends carries the question list too.
+      if (ready.some((record) => record.envelope.type === 'thread.snapshot.end')) this.questionRevision += 1
       const changed = this.projection.apply(ready)
       this.head = head
       this.changed()

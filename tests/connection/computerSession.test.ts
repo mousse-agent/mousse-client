@@ -455,6 +455,15 @@ describe('computer session', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(states.at(-1)?.questions ?? []).toEqual([])
 
+    // A snapshot the stream sends with no questions also wins over a read that began before it.
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    const beforeSnapshot = await remote.next('rpc.request')
+    await remote.events('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')], pendingQuestions: [] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await remote.send({ t: 'rpc.result', id: beforeSnapshot.id, result: { pending: [question('q1')] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions ?? []).toEqual([])
+
     // Two reads overlap: the later one's answer wins, whichever comes first, and one read never blocks another.
     for (let i = 0; i < 2; i++) {
       await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
