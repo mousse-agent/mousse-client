@@ -2,10 +2,11 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react'
 import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
+import { keepInPlace } from '../lib/keepInPlace'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
 import {
   describeTurnProgress,
@@ -827,6 +828,21 @@ export interface TimelineProps {
   onDismiss?: (requestId: string) => Promise<void>
   /** Which conversation this is: message selection starts over when it changes. */
   selectionKey?: string
+  /** Lets the thread draw older turns as the reader scrolls up, and drop them again at the latest. */
+  windowRef?: Ref<TurnWindow>
+}
+
+/** The turns a long transcript draws: its newest ones, and older ones as the reader scrolls up to them. */
+export interface TurnWindow {
+  /**
+   * Draws older turns the phone holds, keeping what the reader sees in place: the first turn drawn, or the row `keep`
+   * at its top on screen. False when every one is drawn.
+   */
+  showEarlier(keep?: { row: Element; at: number }): boolean
+  /** Draws the newest turns only again: the reader went to the latest, and older turns drawn on the way up go. */
+  showLatest(): void
+  /** Stops keeping the turn the reader saw in place: the view is sent elsewhere (a quote shown). */
+  letGo(): void
 }
 
 /**
@@ -870,6 +886,14 @@ function useStable<T>(value: T, same: (a: T, b: T) => boolean): T {
   return ref.current
 }
 
+/** The same item, field for field: a copy made again with nothing changed (two thoughts merged anew on every update). */
+function sameItem(a: ChatItem | undefined, b: ChatItem | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keys = Object.keys(a) as Array<keyof ChatItem>
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key])
+}
+
 /**
  * Turns whose items did not change keep their object, so a streaming token re-renders only the
  * turn it lands in (TurnView is memoized on `turn`).
@@ -880,7 +904,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
     const next = new Map<string, Turn>()
     const turns = groupTurns(items).map((turn) => {
       const old = previous.current.get(turn.key)
-      const same = old && old.user === turn.user && old.replies.length === turn.replies.length && old.replies.every((item, index) => item === turn.replies[index])
+      const same = old && sameItem(old.user, turn.user) && old.replies.length === turn.replies.length && old.replies.every((item, index) => sameItem(item, turn.replies[index]))
       const kept = same ? old : turn
       next.set(turn.key, kept)
       return kept
@@ -890,10 +914,24 @@ function useStableTurns(items: ChatItem[]): Turn[] {
   }, [items])
 }
 
-/** A transcript longer than this many turns draws its newest ones first, with a button for earlier ones. */
-export const TURN_WINDOW = 60
+/**
+ * A transcript longer than this many turns draws its newest ones first; older ones come TURN_STEP at a time as the
+ * reader scrolls up (or taps Show earlier messages). Every turn drawn costs time to draw and memory to keep, so only
+ * as many as the reader reaches are, as the native app's list does.
+ */
+export const TURN_WINDOW = 20
+export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey }: TimelineProps) {
+/** The box that scrolls `element`. */
+function scrollerOf(element: HTMLElement | null): HTMLElement | null {
+  for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY
+    if (overflow === 'auto' || overflow === 'scroll') return node
+  }
+  return null
+}
+
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey, windowRef }: TimelineProps) {
   const turns = useStableTurns(items)
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -926,10 +964,12 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
     [items, selection, eligible],
   )
-  // Long transcripts: the newest TURN_WINDOW turns, plus any older turn holding a selected message.
-  const [shownTurns, setShownTurns] = useState(TURN_WINDOW)
-  useEffect(() => setShownTurns(TURN_WINDOW), [selectionKey])
-  const firstShown = Math.max(0, turns.length - shownTurns)
+  // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
+  // were drawn then, for a key that went away), plus any older turn holding a selected message.
+  const [from, setFrom] = useState<{ key: string; count: number }>()
+  useEffect(() => setFrom(undefined), [selectionKey])
+  const fromIndex = from ? turns.findIndex((turn) => turn.key === from.key) : -1
+  const firstShown = from ? (fromIndex >= 0 ? fromIndex : Math.max(0, turns.length - from.count)) : Math.max(0, turns.length - TURN_WINDOW)
   const keepMounted = useMemo(() => {
     const keep = new Set<number>()
     if (!firstShown) return keep
@@ -941,6 +981,39 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     })
     return keep
   }, [turns, firstShown, selection.ids, selection.textOf])
+  // The turn the reader saw at the top before older ones were drawn above it, and where it was: it stays there.
+  const revealing = useRef<{ element: Element; top: number }>()
+  const windowState = useRef({ turns, firstShown, kept: keepMounted.size })
+  windowState.current = { turns, firstShown, kept: keepMounted.size }
+  const showEarlier = useCallback((keep?: { row: Element; at: number }): boolean => {
+    const { turns: all, firstShown: first, kept } = windowState.current
+    if (first === 0) return false
+    if (revealing.current) return true
+    const element = timelineRef.current?.querySelectorAll('.m-tl-turn')[kept]
+    if (keep) revealing.current = { element: keep.row, top: keep.at }
+    else if (element) revealing.current = { element, top: element.getBoundingClientRect().top }
+    const next = Math.max(0, first - TURN_STEP)
+    setFrom({ key: all[next]!.key, count: all.length - next })
+    return true
+  }, [])
+  // The turn the reader saw at the top stays where it was while the older turns are drawn above it (keepInPlace): the
+  // browser does that itself, except at the very top, and except when it holds on to one of the new turns instead.
+  const holding = useRef<() => void>()
+  useEffect(() => () => holding.current?.(), [])
+  const letGo = useCallback(() => holding.current?.(), [])
+  const showLatest = useCallback(() => {
+    letGo()
+    setFrom(undefined)
+  }, [letGo])
+  useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo }), [showEarlier, showLatest, letGo])
+  useLayoutEffect(() => {
+    const held = revealing.current
+    revealing.current = undefined
+    const scroller = scrollerOf(timelineRef.current)
+    if (!held?.element.isConnected || !scroller) return
+    holding.current?.()
+    holding.current = keepInPlace(scroller, held.element, held.top, timelineRef.current)
+  }, [from, firstShown])
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
   const stoppedAfterLast = display.phase === 'stopped' && !active
@@ -953,7 +1026,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <ImageGalleryContext.Provider value={images}>
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
         {firstShown > 0 && (
-          <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => setShownTurns((count) => count + TURN_WINDOW)}>
+          <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => showEarlier()}>
             Show earlier messages ({firstShown})
           </button>
         )}
