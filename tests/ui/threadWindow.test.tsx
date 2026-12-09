@@ -150,6 +150,23 @@ describe('a long thread drawn as the reader scrolls up', () => {
     expect(scroller().scrollTop).toBe(TURN_WINDOW * 200 - VIEW)
   })
 
+  it('draws older turns again after Go to latest was tapped while some were about to be drawn', async () => {
+    const { scroller, turns, scrollTo } = await open()
+    // The reader nears the top and taps Go to latest before the older turns are drawn.
+    await act(async () => {
+      fireEvent.wheel(scroller(), { deltaY: -120 })
+      scroller().scrollTop = 600
+      fireEvent.scroll(scroller())
+      fireEvent.click(host!.querySelector('.m-tl-jump')!)
+    })
+    expect(turns()).toBe(TURN_WINDOW)
+    // Scrolling up later, and Show earlier messages, draw them.
+    await scrollTo(600)
+    expect(turns()).toBe(TURN_WINDOW + TURN_STEP)
+    await act(async () => fireEvent.click(host!.querySelector('[data-testid="show-earlier-turns"]')!))
+    expect(turns()).toBe(TURN_WINDOW + 2 * TURN_STEP)
+  })
+
   it('reads older turns from the computer once every turn the phone holds is drawn, and draws them as they come', async () => {
     const { scroller, turns, rowTop, browser, scrollTo, deliver } = await open()
     browser.holds = false

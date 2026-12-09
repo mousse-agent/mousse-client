@@ -967,7 +967,10 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
   // were drawn then, for a key that went away), plus any older turn holding a selected message.
   const [from, setFrom] = useState<{ key: string; count: number }>()
-  useEffect(() => setFrom(undefined), [selectionKey])
+  useEffect(() => {
+    revealing.current = undefined
+    setFrom(undefined)
+  }, [selectionKey])
   const fromIndex = from ? turns.findIndex((turn) => turn.key === from.key) : -1
   const firstShown = from ? (fromIndex >= 0 ? fromIndex : Math.max(0, turns.length - from.count)) : Math.max(0, turns.length - TURN_WINDOW)
   const keepMounted = useMemo(() => {
@@ -1003,6 +1006,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   const letGo = useCallback(() => holding.current?.(), [])
   const showLatest = useCallback(() => {
     letGo()
+    // Older turns about to be drawn are not: nothing is waiting on them any more.
+    revealing.current = undefined
     setFrom(undefined)
   }, [letGo])
   useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo }), [showEarlier, showLatest, letGo])
