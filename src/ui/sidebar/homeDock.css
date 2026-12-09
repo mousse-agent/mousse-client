@@ -3,7 +3,7 @@
  * surface, thin line, top-edge glint, raised shadow), 56 tall, just above the gesture bar. It holds three icon-only tabs
  * that share the width, each at least 48×48 with a 24 icon (no tab name is shown; the open one is a tinted pill behind
  * an accent icon) and, at its right end, the create button: a 48 accent circle with --accent-ink (set by
- * applyAppearance) for its icon. Usage has no create button.
+ * applyAppearance) for its icon. On Usage it starts a thread, so it is on every tab and the tabs never move.
  */
 
 .m-home {

@@ -262,13 +262,14 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   }), [enrolled, views])
 
   const settings = <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
-  // The dock's round button makes what the open tab lists.
-  // Usage has none: tapping its tab again reads it again.
-  const actions: Record<typeof tab, DockAction | undefined> = {
+  // The dock's round button makes what the open tab lists. Usage lists nothing to make, so there it starts a thread:
+  // the button stays where it is on every tab, and the tabs never shift under a thumb. Tapping Usage again reads it again.
+  const newThread: DockAction = { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) }
+  const actions: Record<typeof tab, DockAction> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => setNewProjectOpen(true) },
-    threads: { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
+    threads: newThread,
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
-    usage: undefined,
+    usage: newThread,
   }
 
   const banner = (

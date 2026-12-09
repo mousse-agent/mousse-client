@@ -1,6 +1,7 @@
 // The home screen's dock, floating over the bottom of the list: one raised full-width bar holding three icon-only tabs,
 // Threads, Bots and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
-// end a round accent button that makes what the open tab lists (a thread, a project or a bot). Usage has none.
+// end a round accent button that makes what the open tab lists (a thread, a project or a bot). Usage lists nothing to
+// make, so there it starts a thread: the button never comes and goes, so the tabs keep their places.
 import { useRef, type KeyboardEvent } from 'react'
 import { Bot, CircleGauge, FolderKanban, MessageSquare, type IconComponent } from '../components/icons'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'

@@ -35,12 +35,18 @@ describe('home dock', () => {
     expect(within(tabs).getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('heading', { level: 1, name: 'Bots' })).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'New bot' })).toHaveLength(1)
-    // Usage has no create button; back on Threads, the projects view it showed last comes back.
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Usage' }))
-    expect(screen.queryByRole('button', { name: /^New / })).not.toBeInTheDocument()
-    expect(within(nav).queryAllByRole('button')).toHaveLength(0)
-    fireEvent.click(within(tabs).getByRole('tab', { name: 'Threads' }))
+    // Usage lists nothing to make: its button starts a thread, so the button and the tabs stay where they are.
+    const tabBox = (name: string) => within(tabs).getByRole('tab', { name })
+    fireEvent.click(tabBox('Usage'))
+    expect(within(nav).getAllByRole('button')).toHaveLength(1)
+    expect(within(nav).getByRole('button', { name: 'New thread' })).toHaveClass('m-dock__create')
+    // Back on Threads, the projects view it showed last comes back.
+    fireEvent.click(tabBox('Threads'))
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
+    // On Usage the button opens a new thread.
+    fireEvent.click(tabBox('Usage'))
+    fireEvent.click(within(nav).getByRole('button', { name: 'New thread' }))
+    expect(await screen.findByRole('heading', { name: 'New thread' })).toBeInTheDocument()
   })
 
   it('names the app beside its mark on every tab, while screen readers get each tab’s heading', async () => {
