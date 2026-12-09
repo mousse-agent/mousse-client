@@ -10,7 +10,7 @@
   overflow: hidden;
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--ui-card-radius);
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  background: color-mix(in srgb, var(--ui-ink) 3%, transparent);
 }
 .m-tl-file.is-blocked { align-items: center; gap: 12px; padding: 8px 16px 8px 12px; }
 .m-tl-file__main {
