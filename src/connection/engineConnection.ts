@@ -25,6 +25,7 @@ import type {
   JoinPlan,
   MousseConnection,
 } from './types'
+import { isUnreachable } from './types'
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
@@ -300,6 +301,9 @@ export class EngineMousseConnection implements MousseConnection {
         leaf,
         privateThreadStreams: true,
         routedStop: true,
+        // A drop that only lost the path (the app sent to the background, the network, the computer
+        // asleep) reconnects quietly; a refusal or a closed session ends it.
+        endReason: (error) => (isUnreachable(error) ? 'lost' : 'ended'),
         onClose: () => this.sessions.delete(nodeId),
         pathOf: async () => (await this.plugin.connectionInfo({ identity: nodeId })).path,
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
