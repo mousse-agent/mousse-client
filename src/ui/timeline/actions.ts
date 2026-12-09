@@ -46,11 +46,15 @@ export function opensLinksLater(): boolean {
   return Capacitor.isNativePlatform()
 }
 
-export function openLink(href: string): void {
+/** Opens a link outside the app; false when the app's own browser refused it (a web page can't tell). */
+export async function openLink(href: string): Promise<boolean> {
   if (href.startsWith('mailto:')) {
     window.location.href = href
-    return
+    return true
   }
-  if (Capacitor.isNativePlatform()) void Browser.open({ url: href }).catch(() => undefined)
-  else window.open(href, '_blank', 'noopener,noreferrer')
+  if (!Capacitor.isNativePlatform()) {
+    window.open(href, '_blank', 'noopener,noreferrer')
+    return true
+  }
+  return Browser.open({ url: href }).then(() => true, () => false)
 }

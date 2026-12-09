@@ -519,7 +519,7 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
   return offered
 }
 
-/** The panels asked about once a thread's page shows (Changes, Pull request, Browser), as the computer answers. */
+/** The panels asked about while `active` (Changes, Pull request, Browser), as the computer answers. */
 function usePanelOffers(session: ComputerSession | undefined, threadId: string, active: boolean): PanelOffers {
   const [offers, setOffers] = useState<PanelOffers>({})
   const api = session?.panels
@@ -586,12 +586,12 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     return true
   }, [chat, session, showPanel])
   // A linked pull request the computer can't show (an older Mousse, a refusal, no answer) opens in the browser, unless
-  // its panel was left meanwhile.
+  // its panel was left meanwhile. The panel closes once the browser took it; if it didn't, the panel stays with why
+  // and its Open in browser.
   const linkedUrl = pullRequest?.url
   const openInBrowser = useCallback((url: string) => {
     if (url !== linkedUrl) return
-    closePage()
-    openLink(url)
+    void openLink(url).then((opened) => { if (opened) closePage() })
   }, [linkedUrl, closePage])
 
   // The panels this computer offers this phone, as the desktop's panels beside a thread.
@@ -601,8 +601,12 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const pageReady = Boolean(session) && link !== 'removed'
   const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
   const swipePage = useSwipePage(screen, open, pageReady, () => showPanel(lastPanel(nodeId, threadId) ?? 'choose'))
-  // The rest are asked about once the page shows, not on every thread opened: a pull request's lookup asks GitHub.
-  const asked = usePanelOffers(session, threadId, swipePage.present)
+  // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
+  // panel last used here, or on the list of panels.
+  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
+  // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
+  // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
+  const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
   const offers = useMemo((): PanelOffers => ({
     ...asked,
     ...(terminalsOffered ? { terminal: true } : {}),
@@ -619,9 +623,6 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     : undefined
   const actions = filesButton || terminalButton ? <>{filesButton}{terminalButton}</> : undefined
 
-  // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
-  // panel last used here, or on the list of panels.
-  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
   const page = swipePage.present && pageReady ? (
     <div className="m-page-layer thread-page-layer" {...swipePage.layerProps}>
       <ErrorBoundary what="this panel" resetKey={shownView}>

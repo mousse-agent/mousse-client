@@ -157,6 +157,32 @@ describe('a thread’s page', () => {
     expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
   })
 
+  it('on the phone, keeps a linked pull request’s panel with why when its browser does not open', async () => {
+    vi.spyOn(window, 'open').mockImplementation(() => { throw new Error('No browser') })
+    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    renderApp({ signedIn: true, routes: THREAD })
+    const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    fireEvent.click(link)
+    await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
+    // The handover failed: the panel stays, with why and a way to try the browser again.
+    expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
+    expect(heading()).toBe('Pull request')
+    expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
+  })
+
+  it('asks about the other panels only once their list shows, not when a link opens a pull request', async () => {
+    const offer = vi.spyOn(FakeThreadPanels.prototype, 'offer')
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
+    expect(await screen.findByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(offer).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Switch panel' }))
+    await screen.findByRole('list', { name: 'Panels' })
+    await waitFor(() => expect(offer).toHaveBeenCalledTimes(3))
+  })
+
   it('on the web, says why a linked pull request can’t show and opens it in the browser on a tap', async () => {
     const browser = vi.spyOn(window, 'open').mockReturnValue(null)
     vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
