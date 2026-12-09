@@ -421,7 +421,15 @@ function EditRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolSt
   const writing = tool.name === 'Write'
   const running = state === 'running'
   const failed = state === 'error'
-  const verb = running ? (writing ? 'Creating' : 'Editing') : failed ? (writing ? 'Failed to create' : 'Failed to edit') : writing ? 'Created' : 'Edited'
+  // A change stopped part way says so, as the desktop's edit row does ("Edit interrupted:").
+  const interrupted = state === 'interrupted'
+  const verb = running
+    ? (writing ? 'Creating' : 'Editing')
+    : failed
+      ? (writing ? 'Failed to create' : 'Failed to edit')
+      : interrupted
+        ? (writing ? 'Create interrupted:' : 'Edit interrupted:')
+        : writing ? 'Created' : 'Edited'
   const Icon = RowEdit
   return (
     <ToolRow
@@ -864,7 +872,7 @@ export const ToolItem = memo(function ToolItem({ item, live, nested = [] }: Tool
  * tapped (tool-calls-group.tsx). Open, the rows sit in a box capped at about 18rem that scrolls on its own, with soft
  * edges where more rows are; while the turn runs it keeps its newest row in view.
  */
-export function ToolGroup({ title, summary, icon, count, failed = 0, live, children }: {
+export function ToolGroup({ title, summary, icon, count, failed = 0, live, initialOpen = false, onOpenChange, children }: {
   title: string
   /** What the calls did, after a thought title: a short dim tag that is never cut (workGroupHeading). */
   summary?: string
@@ -872,9 +880,13 @@ export function ToolGroup({ title, summary, icon, count, failed = 0, live, child
   count: number
   failed?: number
   live: boolean
+  /** Opens as it mounts: the live row's steps were open when its run became this group. */
+  initialOpen?: boolean
+  /** Tells the turn when it opens or closes, so the live row its work may become opens the same way. */
+  onOpenChange?: (open: boolean) => void
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(initialOpen)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
   useEffect(() => {
@@ -897,7 +909,10 @@ export function ToolGroup({ title, summary, icon, count, failed = 0, live, child
         ) : undefined
       }
       open={open}
-      onToggle={() => setOpen((value) => !value)}
+      onToggle={() => {
+        setOpen(!open)
+        onOpenChange?.(!open)
+      }}
     >
       <div
         ref={scrollRef}

@@ -134,11 +134,16 @@ describe('timeline', () => {
       { id: 'x1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'streaming', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'make' } } },
     ]
     const { rerender } = render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
-    // A running call folds into its group; the live line under the work says what runs now.
-    expect(screen.getByRole('button', { name: /Ran 1 command/ })).toBeInTheDocument()
+    // The running call is the turn's current run: the live row stands for it, with no group line, and says what runs.
+    expect(screen.queryByRole('button', { name: /Ran 1 command/ })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tool-bash')).not.toBeInTheDocument()
     const progress = screen.getByTestId('turn-progress')
     expect(progress).toHaveTextContent('Running Bash…make')
     expect(progress.querySelector('.m-tl-icon')).toHaveAttribute('data-state', 'running')
+    // Its chevron opens the run's rows.
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    expect(screen.getByTestId('tool-bash')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('work-status')).toHaveTextContent(/^Working · \d+s$/)
     rerender(<Timeline items={live} display={{ questions: [], phase: 'stopped' }} active={false} />)
     expect(screen.getByTestId('run-interrupted')).toHaveTextContent('Run interrupted')
@@ -191,22 +196,137 @@ describe('timeline', () => {
   it('pulses the thinking brain and shimmers its label only while the model thinks', () => {
     const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
     const { container, rerender } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
-    const icon = () => container.querySelector('.m-thinking-icon')!
-    expect(icon()).toHaveAttribute('data-thinking', 'active')
-    // The desktop's brain (Hugeicons Brain 03), pulsing while the model thinks.
-    expect(icon()).toHaveClass('is-thinking')
-    expect(icon().querySelector('circle')).toBeNull()
-    // Written so far, the thought follows the label; nothing else says Thinking.
+    // The live row: the thought's headline, then Thinking with the desktop's brain (Hugeicons Brain 03), pulsing.
+    expect(screen.getByTestId('turn-live')).toHaveTextContent('Weighing options')
+    // The headline shimmers, as the desktop's live headline does.
+    expect(screen.getByTestId('turn-live').querySelector('.m-tl-live__headline')).toHaveClass('m-tl-shimmer--active')
+    const progress = screen.getByTestId('turn-progress')
+    expect(progress).toHaveTextContent('Thinking…')
+    const pulsing = progress.querySelector('.m-thinking-icon')!
+    expect(pulsing).toHaveAttribute('data-thinking', 'active')
+    expect(pulsing).toHaveClass('is-thinking')
+    expect(pulsing.querySelector('circle')).toBeNull()
+    // The thought itself is one of the run's rows, under the live row's chevron.
+    expect(screen.queryByTestId('tool-thinking')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
     expect(screen.getByTestId('tool-thinking')).toHaveTextContent('ThinkingWeighing options')
-    expect(screen.queryByTestId('turn-progress')).not.toBeInTheDocument()
     // The label shimmers as the desktop's live thinking headline does.
     const label = () => screen.getByTestId('tool-thinking').querySelector('.m-tl-row__label')!
     expect(label()).toHaveClass('m-tl-shimmer--active')
     rerender(<Timeline items={[items[0], { ...thought, status: 'done' }]} display={idle} active={false} />)
+    const icon = () => container.querySelector('.m-thinking-icon')!
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(icon()).toHaveAttribute('data-thinking', 'done')
     expect(icon()).not.toHaveClass('is-thinking')
     expect(label()).not.toHaveClass('m-tl-shimmer--active')
+  })
+
+  it('draws a run text closed as a group line, and the current run as the live row only', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done', output: unknown = 'ok'): ChatItem => ({
+      id,
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt,
+      status,
+      tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output },
+    })
+    const live: ChatItem[] = [
+      items[0],
+      { id: 't1', role: 'assistant', kind: 'thinking', text: 'Checking the build', createdAt: at + 1000, status: 'done' },
+      call('c1', 'npm run build', at + 1100),
+      call('c2', 'npm test', at + 1200),
+      { id: 'm1', role: 'assistant', kind: 'message', text: 'The build passes.', createdAt: at + 1300, status: 'done' },
+      { id: 't2', role: 'assistant', kind: 'thinking', text: 'Looking at the failing check', createdAt: at + 1400, status: 'done' },
+      call('c3', 'git status', at + 1500, 'done', 'Exit code 1\nfatal'),
+      call('c4', 'git log', at + 1600, 'streaming'),
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    // The run the reply's text closed is one line, titled by its thought.
+    expect(screen.getByRole('button', { name: /Checking the build.*Ran 2 commands/ })).toBeInTheDocument()
+    // The current run has no line of its own: the live row says its thought, what runs now and what failed.
+    expect(screen.queryByRole('button', { name: /Looking at the failing check.*Ran/ })).not.toBeInTheDocument()
+    const row = screen.getByTestId('turn-live')
+    expect(row).toHaveTextContent('Looking at the failing check')
+    expect(screen.getByTestId('turn-progress')).toHaveTextContent('Running Bash…git log· 1 failed')
+    expect(screen.queryByText('git status')).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: "Show this run's steps" }))
+    expect(within(row).getAllByTestId('tool-bash')).toHaveLength(2)
+  })
+
+  it('keeps the work before an approval as a group line while the turn waits on the person', () => {
+    const live: ChatItem[] = [
+      items[0],
+      { id: 'w1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm ci' }, output: 'ok' } },
+      { id: 'w2', role: 'tool', kind: 'tool', text: '', createdAt: at + 1100, status: 'done', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm test' }, output: 'ok' } },
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'awaiting_input' }} active />)
+    expect(screen.queryByTestId('turn-live')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Ran 2 commands/ }))
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+  })
+
+  it('keeps steps opened while the turn waits on the person open in the live row when it goes on', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const work = [items[0], call('a1', 'npm ci', at + 1000), call('a2', 'npm test', at + 1100)]
+    const { rerender } = render(<Timeline items={work} display={{ questions: [], phase: 'awaiting_input' }} active />)
+    fireEvent.click(screen.getByRole('button', { name: /Ran 2 commands/ }))
+    rerender(<Timeline items={[...work, call('a3', 'npm run build', at + 1200, 'streaming')]} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(3)
+  })
+
+  it('keeps the live row open when an earlier group is opened or closed', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const live: ChatItem[] = [
+      items[0],
+      call('g1', 'npm ci', at + 1000),
+      call('g2', 'npm test', at + 1100),
+      { id: 'gm', role: 'assistant', kind: 'message', text: 'Tests pass.', createdAt: at + 1200, status: 'done' },
+      call('g3', 'npm run build', at + 1300, 'streaming'),
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    const group = screen.getByRole('button', { name: /Ran 2 commands/ })
+    fireEvent.click(group)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(group)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('says an edit stopped part way was interrupted, as the desktop does', () => {
+    const edit: ChatItem = { id: 'e1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Edit', title: '', summary: '', details: [], input: { file_path: '/r/src/relay.ts' }, interrupted: true } }
+    render(<Timeline items={[items[0], edit]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    expect(screen.getByTestId('tool-edit')).toHaveTextContent('Edit interrupted:relay.ts')
+  })
+
+  it('keeps the live row\'s open steps with their run: its group opens, and the next run starts closed', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const display: ThreadDisplayState = { questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }
+    const first = [items[0], call('r1', 'npm ci', at + 1000), call('r2', 'npm test', at + 1100, 'streaming')]
+    const { rerender } = render(<Timeline items={first} display={display} active />)
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+    // Text closes the run; another command starts the next one.
+    const next = [
+      items[0],
+      call('r1', 'npm ci', at + 1000),
+      call('r2', 'npm test', at + 1100),
+      { id: 'n1', role: 'assistant', kind: 'message', text: 'Tests pass. Building now.', createdAt: at + 1200, status: 'done' } as ChatItem,
+      call('r3', 'npm run build', at + 1300, 'streaming'),
+    ]
+    rerender(<Timeline items={next} display={display} active />)
+    expect(screen.getByRole('button', { name: "Show this run's steps" })).toHaveAttribute('aria-expanded', 'false')
+    // The first run's group line kept its steps open: both its commands show, and the build's does not.
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+    expect(screen.queryByText('npm run build', { selector: '.m-tl-group *' })).not.toBeInTheDocument()
   })
 
   it('shows a command as one quiet row that opens to its output and exit line', () => {
