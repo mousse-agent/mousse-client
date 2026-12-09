@@ -572,6 +572,93 @@ describe('timeline', () => {
     expect(screen.getByText('Pushed. Waiting for the checks.')).toBeInTheDocument()
   })
 
+  it('shows a run of subagent results as rows in one turn, with the replies after them in place once the work opens', async () => {
+    const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
+    const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+    // One turn: the results are no prompts. As on the desktop, they stay in view and the replies between them fold
+    // with the work, counted on the Worked line; the last reply is the answer.
+    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveTextContent('3 replies inside')
+    const rows = () => [...container.querySelectorAll('[data-role="notice"] .m-notice__name')].map((row) => row.textContent)
+    expect(rows()).toEqual(['Actions reviewer', 'Speech model fixer', 'Scroll fixer', 'Actions panel builder', 'Subagent logo builder'])
+    expect(screen.queryByText(/The Actions review is back/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Scrolling is fixed/)).toBeInTheDocument()
+    // Opened, each reply follows the result it answers.
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    const order = [...container.querySelectorAll('[data-role="notice"] .m-notice__name, .m-tl-assistant__text')].map((node) => node.textContent!.slice(0, 24))
+    expect(order).toEqual([
+      'Three helpers are on it:',
+      'Actions reviewer',
+      'The Actions review is ba',
+      'Speech model fixer',
+      'Speech uses your compute',
+      'Scroll fixer',
+      'Actions panel builder',
+      'Subagent logo builder',
+      'Scrolling is fixed (PR #',
+    ])
+  })
+
+  it('sets results from separate messages 1px apart, like rows of one notice, and leaves other rows their gap', async () => {
+    const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
+    const style = document.createElement('style')
+    style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
+    document.head.appendChild(style)
+    try {
+      const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+      const blocks = () => [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')]
+      const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
+      // Folded, the four result messages follow one another: each block after the first starts 1px under the last,
+      // and the rows of one block are 1px apart.
+      expect(blocks()).toHaveLength(4)
+      expect(blocks().map((block) => getComputedStyle(block).marginTop)).toEqual(['0px', tight, tight, tight])
+      expect(getComputedStyle(blocks()[3]!).gap).toBe('1px')
+      // Opened, a reply sits between most of them: a result after a reply keeps the column's gap.
+      fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+      const margins = blocks().map((block) => [block.textContent!.split(' ')[0], getComputedStyle(block).marginTop])
+      expect(margins).toEqual([['Actions', '0px'], ['Speech', '0px'], ['Scroll', '0px'], ['Actions', tight]])
+    } finally {
+      style.remove()
+    }
+  })
+
+  it('keeps the column gap around other notices: only subagent results that follow one another sit 1px apart', () => {
+    const style = document.createElement('style')
+    style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
+    document.head.appendChild(style)
+    try {
+      const notice = (id: string, minutes: number, notice: NonNullable<ChatItem['notice']>): ChatItem => ({
+        id,
+        role: 'user',
+        kind: 'message',
+        text: `<mousse_notice kind="notice">${id}</mousse_notice>`,
+        createdAt: at + minutes * 60_000,
+        status: 'done',
+        notice,
+      })
+      const result = (id: string, minutes: number, title: string) =>
+        notice(id, minutes, { subagent: [{ delegationId: `d-${id}`, childThreadId: `t-${id}`, title, runStatus: 'completed', fullyShown: true }] })
+      const thread: ChatItem[] = [
+        items[0],
+        result('r1', 1, 'Scroll fixer'),
+        notice('w1', 2, { subagent: [{ delegationId: 'wake-1', childThreadId: 't', title: 'Following up · acme/app#12 · checks', runStatus: 'wake', fullyShown: true, event: 'wake', wake: { brief: 'Check CI' } }] }),
+        result('r2', 3, 'Speech model fixer'),
+        result('r3', 4, 'Actions reviewer'),
+        notice('n1', 5, { subagent: [{ delegationId: '', childThreadId: 'p', title: 'Port app', runStatus: 'note', fullyShown: true, event: 'note', note: { from: 'parent', text: 'Also check X' } }] }),
+        notice('s1', 6, { settle: [{ watchId: 'w', threadId: 't9', title: 'Release', event: 'ended', status: 'completed' }] }),
+        { id: 'a', role: 'assistant', kind: 'message', text: 'All done.', createdAt: at + 7 * 60_000, status: 'done' },
+      ]
+      const { container } = render(<Timeline items={thread} display={idle} active={false} />)
+      const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
+      const margins = [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')].map((block) => [block.dataset.itemId, getComputedStyle(block).marginTop])
+      // The wake-up, the note and the watched thread keep the column's gap on both sides; the result after the wake-up
+      // does too. Only the result that follows a result is pulled up.
+      expect(margins).toEqual([['r1', '0px'], ['w1', '0px'], ['r2', '0px'], ['r3', tight], ['n1', '0px'], ['s1', '0px']])
+    } finally {
+      style.remove()
+    }
+  })
+
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
     const tool = (id: string, name: string, input: Record<string, unknown>, createdAt: number): ChatItem => ({
       id,
