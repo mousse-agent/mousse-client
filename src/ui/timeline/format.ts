@@ -1225,6 +1225,10 @@ export function plainResultText(markdown: string): string {
 }
 
 /** "3:04 PM" today, otherwise "Oct 3". */
+// Made once: a formatter costs far more to make than to use, and every message row shows a time.
+let timeOfDay: Intl.DateTimeFormat | undefined
+let dayOfYear: Intl.DateTimeFormat | undefined
+
 export function formatTimestamp(at: number, now = Date.now()): string {
   if (!at) return ''
   const date = new Date(at)
@@ -1232,8 +1236,8 @@ export function formatTimestamp(at: number, now = Date.now()): string {
   const sameDay =
     date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
   return sameDay
-    ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date)
-    : new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date)
+    ? (timeOfDay ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })).format(date)
+    : (dayOfYear ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(date)
 }
 
 export function formatResponseTime(ms?: number): string {

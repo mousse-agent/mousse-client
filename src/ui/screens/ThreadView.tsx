@@ -5,7 +5,7 @@ import { useThread } from '../hooks/useThread'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace } from '../lib/keepInPlace'
-import { JumpToLatest, Timeline } from '../timeline/Timeline'
+import { JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
@@ -47,6 +47,9 @@ function topRow(scroller: HTMLElement): { id: string; at: number } | undefined {
 /** A message's row in `scroller` now: a page can move it into another turn, drawn anew. */
 const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
 
+/** How far from the top (in screens) older turns the phone holds start to be drawn. */
+const EARLIER_AHEAD = 1.5
+
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
 export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread }: ThreadViewProps) {
@@ -73,6 +76,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const transcript = useRef<HTMLDivElement>(null)
   // Follow the stream while the reader is at the end; leave them alone once they move up, even a little.
   const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript)
+  // A long thread draws its newest turns, and older ones as the reader scrolls up to them.
+  const turnWindow = useRef<TurnWindow>(null)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
   // another thread, and must not add them there.
   const [addition, setAddition] = useState<{ text: string; key: number; threadId: string }>()
@@ -86,9 +91,10 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   /** Lets go of the row held in place after older messages came in. */
   const letGo = useRef<() => void>()
   useEffect(() => () => letGo.current?.(), [])
-  // Going to the end (Go to latest, a message sent) lets go of it first.
+  // Going to the end (Go to latest, a message sent) lets go of it first, and drops the older turns drawn on the way up.
   const toEnd = useCallback(() => {
     letGo.current?.()
+    turnWindow.current?.showLatest()
     followToEnd()
   }, [followToEnd])
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
@@ -114,7 +120,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       if (!following.current) {
         letGo.current?.()
         const row = held.id ? rowOf(element, held.id) : null
-        if (row && held.at !== undefined) letGo.current = keepInPlace(element, row, held.at, transcript.current)
+        const keep = row && held.at !== undefined ? { row, at: held.at } : undefined
+        // The page is in, out of sight above what was drawn: a reader still at the top sees it come in, with their row
+        // kept in place as it is drawn; otherwise the row is kept in place here.
+        const drawn = element.scrollTop < element.clientHeight * EARLIER_AHEAD && !!turnWindow.current?.showEarlier(keep)
+        if (keep && !drawn) letGo.current = keepInPlace(element, keep.row, keep.at, transcript.current)
         return
       }
     } else if (held) Object.assign(held, topRow(element))
@@ -134,12 +144,15 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     return () => observer.disconnect()
   }, [])
 
-  // Near the top of a long thread, the page before the oldest message shown comes from the computer.
+  // Scrolling up a long thread: the older turns the phone holds are drawn well before the reader reaches the top, then
+  // near the top the page before the oldest message comes from the computer.
   const loadEarlier = thread.loadEarlier
   const earlierLoadable = thread.display.earlier?.loadable === true
   const readEarlier = useCallback(() => {
     const element = scroller.current
-    if (!element || !loadEarlier || !earlierLoadable || thread.loadingEarlier) return
+    if (!element) return
+    if (element.scrollTop < element.clientHeight * EARLIER_AHEAD && turnWindow.current?.showEarlier()) return
+    if (!loadEarlier || !earlierLoadable || thread.loadingEarlier) return
     if (element.scrollTop > 200) return
     prepended.current = { first: oldest, ...topRow(element) }
     void loadEarlier()
@@ -158,7 +171,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   latest.current = thread
   const showQuoted = useCallback(async (id: string) => {
     const find = () => scroller.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`) ?? null
-    let element = find()
+    // Older turns the phone holds are drawn, a step at a time, until the message is.
+    const draw = async () => {
+      for (let step = 0; step < 1000 && !find() && turnWindow.current?.showEarlier(); step += 1) await nextFrame()
+      return find()
+    }
+    let element = await draw()
     for (let pages = 0; !element && pages < 40; pages += 1) {
       const before = latest.current
       if (!before.loadEarlier || before.display.earlier?.loadable !== true || before.items.some((item) => item.id === id)) break
@@ -171,11 +189,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       await before.loadEarlier()
       for (let frame = 0; frame < 10 && progress(latest.current) === at; frame += 1) await nextFrame()
       if (progress(latest.current) === at) break
-      element = find()
+      element = await draw()
     }
     for (let frame = 0; frame < 10 && !(element = find()); frame += 1) await nextFrame()
     if (!element) return
     letGo.current?.()
+    turnWindow.current?.letGo()
     setFollowing(false)
     element.scrollIntoView({ block: 'center', behavior: 'smooth' })
     element.classList.remove('is-shown')
@@ -228,6 +247,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               onAnswer={thread.answer}
               onDismiss={thread.dismiss}
               selectionKey={threadId}
+              windowRef={turnWindow}
             />
             </ThreadPicturesProvider>
           )}

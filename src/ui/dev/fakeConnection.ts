@@ -32,9 +32,11 @@ import type {
   ThreadDisplayState,
   ThreadSummary
 } from '../../connection/types'
+import { LONG_THREAD_ID, LONG_THREAD_PAGE_TURNS, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
+import { foldItems } from '../../connection/timelineItems'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
@@ -120,6 +122,7 @@ function initialChats(): ListChat[] {
 
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
+  if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
   if (threadId === 't-redesign') {
     return [
@@ -547,7 +550,22 @@ export class FakeSession implements ComputerSession {
     return rest.length !== pending.length
   }
 
+  /** The long demo thread's turns still on the computer, older than the first one the phone has. */
+  private longThreadOlder = LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS
+
+  /** Reads the page before the first message the phone has; only the long demo thread has one. */
+  async loadEarlier(threadId: string): Promise<void> {
+    if (threadId !== LONG_THREAD_ID || this.longThreadOlder <= 0) return
+    await sleep(Math.max(this.opts.latencyMs, 400))
+    const from = Math.max(0, this.longThreadOlder - LONG_THREAD_PAGE_TURNS)
+    this.itemsFor(threadId).unshift(...longThreadItems(BASE_TIME, from, this.longThreadOlder))
+    this.longThreadOlder = from
+    this.emit(threadId)
+  }
+
   private displayFor(threadId: string): ThreadDisplayState {
+    const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
+    if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true } }
     return { questions: this.questions.get(threadId) ?? [] }
   }
 
@@ -592,9 +610,28 @@ export class FakeSession implements ComputerSession {
     if (thread) thread.updatedAt = Date.now()
   }
 
+  /** The long demo thread's items as last sent, to send unchanged ones as the same objects. */
+  private longThreadSent = new Map<string, ChatItem>()
+
   private emit(threadId: string): void {
     const list = this.itemsFor(threadId)
-    for (const watcher of this.watchers.get(threadId) ?? []) watcher(list.map((item) => ({ ...item })), this.displayFor(threadId))
+    const items = threadId === LONG_THREAD_ID ? this.asSessionSends(list) : list.map((item) => ({ ...item }))
+    for (const watcher of this.watchers.get(threadId) ?? []) watcher(items, this.displayFor(threadId))
+  }
+
+  /**
+   * The long thread as a computer's session sends it, for measuring: an item that did not change is the same object as
+   * last time, and thoughts in a row are merged anew each time (threadProjection's items()).
+   */
+  private asSessionSends(list: ChatItem[]): ChatItem[] {
+    const sent = list.map((item) => {
+      const last = this.longThreadSent.get(item.id)
+      if (last && last.text === item.text && last.status === item.status) return last
+      const copy = { ...item }
+      this.longThreadSent.set(item.id, copy)
+      return copy
+    })
+    return foldItems(sent)
   }
 
   private stream(threadId: string, itemId: string, fullText: string): void {
