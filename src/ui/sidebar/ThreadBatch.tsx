@@ -2,7 +2,7 @@
 // threads at once, each on the computer that runs it. Archiving a working thread stops it, so it happens only after the
 // person confirms it: for threads the list shows working, and for any thread the computer refuses as still running
 // something (`thread_busy`). Only a confirmed thread is sent with `force`.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import { OLDER_ARCHIVE, ThreadBusyError, type ThreadActions } from '../../connection/threadActions'
 import type { ComputerLists, ListThread } from '../../connection/types'
@@ -22,23 +22,54 @@ export const BATCH_PER_COMPUTER = 8
 
 /** How long a held bar button's name stays up. */
 export const BAR_TIP_MS = 1500
+/** The least room a button's name keeps from the screen's edges. */
+const TIP_MARGIN_PX = 8
 
 /**
  * One icon button of the selection bar. `name` is its short name: its tooltip, and what a held finger shows above it,
  * as Android's toolbars do, without acting. `label` is the full accessible name, with the count it acts on.
+ *
+ * `action` says what it does to which threads. Another device can change the picked threads while a finger is down
+ * (archive the one under Archive, which then turns into Unarchive), so a lift acts only when `action` is still what it
+ * was when the press began; otherwise the lift does nothing and the button waits for a new tap.
  */
-function BarButton({ name, label, className = 'm-select-bar__action', onClick, children }: { name: string; label: string; className?: string; onClick(): void; children: ReactNode }) {
+function BarButton({ name, label, action, className = 'm-select-bar__action', onClick, children }: { name: string; label: string; action: string; className?: string; onClick(): void; children: ReactNode }) {
   const [tip, setTip] = useState(false)
-  const hold = useLongPress(() => setTip(true))
+  // The hold leaves the bar as it was, so only this button drops its lift's click: a tap on another one right after works.
+  const hold = useLongPress(() => setTip(true), { ownLift: true })
+  const pressedFor = useRef<string>(undefined)
+  const tipRef = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     if (!tip) return
     const timer = setTimeout(() => setTip(false), BAR_TIP_MS)
     return () => clearTimeout(timer)
   }, [tip])
+  // Centred over its button, the name would cross the screen's edge at either end of the bar: it moves in, before it shows.
+  useLayoutEffect(() => {
+    const element = tipRef.current
+    if (!tip || !element) return
+    const box = element.getBoundingClientRect()
+    const width = document.documentElement.clientWidth || window.innerWidth
+    const shift = box.left < TIP_MARGIN_PX ? TIP_MARGIN_PX - box.left : box.right > width - TIP_MARGIN_PX ? width - TIP_MARGIN_PX - box.right : 0
+    if (shift) element.style.setProperty('--tip-shift', `${Math.round(shift)}px`)
+  }, [tip])
   return (
-    <button type="button" className={className} aria-label={label} title={name} onClick={onClick} {...hold}>
+    <button
+      type="button"
+      className={className}
+      aria-label={label}
+      title={name}
+      {...hold}
+      onPointerDown={(event) => { pressedFor.current = action; hold.onPointerDown(event) }}
+      onPointerCancel={() => { pressedFor.current = undefined; hold.onPointerCancel() }}
+      onClick={() => {
+        const pressed = pressedFor.current
+        pressedFor.current = undefined
+        if (pressed === undefined || pressed === action) onClick()
+      }}
+    >
       {children}
-      {tip && <span className="m-select-bar__tip" aria-hidden="true">{name}</span>}
+      {tip && <span ref={tipRef} className="m-select-bar__tip" aria-hidden="true">{name}</span>}
     </button>
   )
 }
@@ -225,41 +256,45 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
   // threads have no Pin on the desktop; there Archive turns into Unarchive.
   const pinTargets = pinPlan(targets)
   const pinLabel = pinTargets.pinned ? 'Pin' : 'Unpin'
-  const unread = unreadTargets(targets, (nodeId) => markSeen.has(nodeId)).length
+  const unread = unreadTargets(targets, (nodeId) => markSeen.has(nodeId))
   const toArchive = archivePlan(targets)
-  const archiveCount = toArchive.idle.length + toArchive.working.length
-  const toUnarchive = unarchiveTargets(targets).length
+  const archiving = [...toArchive.idle, ...toArchive.working]
+  const unarchiving = unarchiveTargets(targets)
   const single = targets.length === 1 ? targets[0] : undefined
+  const keysOf = (list: readonly BatchTarget[]) => list.map((target) => target.key).join('\n')
 
   const bar = selection ? (
     <div className="m-dock m-select-bar" role="toolbar" aria-label={`${threadCount(targets.length)} selected`}>
       <div className="m-select-bar__panel">
-        <BarButton name="Done selecting" label="Done selecting" className="m-select-bar__done" onClick={stop}><X size={18} /></BarButton>
+        <BarButton name="Done selecting" label="Done selecting" action="done" className="m-select-bar__done" onClick={stop}><X size={18} /></BarButton>
         {/* Icons first: the count alone, read as "N threads selected". */}
         <span className="m-select-bar__count" aria-live="polite" aria-label={`${threadCount(targets.length)} selected`}>{targets.length}</span>
-        {pinTargets.targets.length > 0 && (
-          <BarButton name={pinLabel} label={`${pinLabel} ${threadCount(pinTargets.targets.length)}`} onClick={() => void pin()}>
-            {pinLabel === 'Pin' ? <Pin size={18} /> : <PinOff size={18} />}
-          </BarButton>
-        )}
-        {/* Clears the Done of finished threads, as opening them does; the desktop's Mark as read and its icon. */}
-        {unread > 0 && (
-          <BarButton name="Mark read" label={`Mark ${threadCount(unread)} read`} onClick={() => void markRead()}>
+        {/* Mark read clears the Done of finished threads, as opening them does (the desktop's Mark as read and its icon).
+            The actions sit at the bar's right end, and Done clears on any device, so it is the leftmost one: when it
+            goes, no other button moves under a finger. */}
+        {unread.length > 0 && (
+          <BarButton name="Mark read" label={`Mark ${threadCount(unread.length)} read`} action={`read:${keysOf(unread)}`} onClick={() => void markRead()}>
             <MailOpen size={18} />
           </BarButton>
         )}
-        {toUnarchive > 0 ? (
-          <BarButton name="Unarchive" label={`Unarchive ${threadCount(toUnarchive)}`} onClick={unarchiveSelected}>
+        {pinTargets.targets.length > 0 && (
+          <BarButton name={pinLabel} label={`${pinLabel} ${threadCount(pinTargets.targets.length)}`} action={`${pinLabel}:${keysOf(pinTargets.targets)}`} onClick={() => void pin()}>
+            {pinLabel === 'Pin' ? <Pin size={18} /> : <PinOff size={18} />}
+          </BarButton>
+        )}
+        {/* One button, so a change under the finger keeps the press: Archive and Unarchive differ in `action`. */}
+        {unarchiving.length > 0 ? (
+          <BarButton name="Unarchive" label={`Unarchive ${threadCount(unarchiving.length)}`} action={`unarchive:${keysOf(unarchiving)}`} onClick={unarchiveSelected}>
             <ArchiveRestore size={18} />
           </BarButton>
-        ) : archiveCount > 0 && (
-          <BarButton name="Archive" label={`Archive ${threadCount(archiveCount)}`} onClick={archiveSelected}>
+        ) : archiving.length > 0 && (
+          <BarButton name="Archive" label={`Archive ${threadCount(archiving.length)}`} action={`archive:${keysOf(archiving)}`} onClick={archiveSelected}>
             <Archive size={18} />
           </BarButton>
         )}
         {/* A held card starts selection rather than opening its options, so the one picked thread's options are here. */}
         {onOptions && single && (
-          <BarButton name="Options" label={`Options for ${single.thread.title}`} className="m-select-bar__action m-select-bar__more" onClick={() => { stop(); onOptions(single.thread) }}>
+          <BarButton name="Options" label={`Options for ${single.thread.title}`} action={`options:${single.key}`} className="m-select-bar__action m-select-bar__more" onClick={() => { stop(); onOptions(single.thread) }}>
             <MoreHorizontal size={20} />
           </BarButton>
         )}

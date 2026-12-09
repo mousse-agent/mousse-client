@@ -539,12 +539,13 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-select-bar__done:active { background-color: var(--ui-pressed); }
 .m-select-bar__done,
 .m-select-bar__action { position: relative; }
-/* A held button's name, in a small raised label just above the bar. */
+/* A held button's name, in a small raised label just above the bar. Centred over its button, or moved in by
+   --tip-shift (ThreadBatch.tsx) where that would cross the screen's edge. */
 .m-select-bar__tip {
   position: absolute;
   bottom: calc(100% + 12px);
   left: 50%;
-  transform: translateX(-50%);
+  transform: translateX(calc(-50% + var(--tip-shift, 0px)));
   padding: 5px 10px;
   border: 1px solid var(--ui-line-strong);
   border-radius: 8px;
@@ -557,8 +558,6 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   pointer-events: none;
   animation: m-select-bar-tip 120ms ease-out;
 }
-/* The last button's label ends at its right edge, clear of the screen's. */
-.m-select-bar__panel > :last-child .m-select-bar__tip { left: auto; right: 0; transform: none; }
 @keyframes m-select-bar-tip { from { opacity: 0; translate: 0 4px; } }
 @media (prefers-reduced-motion: reduce) { .m-select-bar__tip { animation: none; } }
 /* The count alone, on an accent-tinted pill; the actions sit at the bar's right end. */

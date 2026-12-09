@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { LONG_PRESS_MS, SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
@@ -326,6 +326,92 @@ describe('the selection bar', () => {
     expect(within(archive).queryByText('Archive')).toBeNull()
     expect(session.threadMenu.calls).toEqual([])
     expect(screen.getByRole('toolbar')).toBeInTheDocument()
+  })
+})
+
+describe('the selection bar under changes and fingers', () => {
+  it('does nothing on a lift when another device changed what the pressed button does', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await holdCard('Landing page copy')
+    const button = within(screen.getByRole('toolbar')).getByRole('button', { name: 'Archive 1 thread' })
+    fireEvent.pointerDown(button, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 800 })
+    // The desktop archives the thread while the finger is down: the same button now says Unarchive.
+    await act(() => session.threadMenu.archive('t-landing', true))
+    await waitFor(() => expect(button).toHaveAccessibleName('Unarchive 1 thread'))
+    const before = session.threadMenu.calls.length
+    fireEvent.pointerUp(button, { pointerType: 'touch', isPrimary: true })
+    fireEvent.click(button)
+    await wait(50)
+    expect(session.threadMenu.calls).toHaveLength(before)
+    expect(screen.getByRole('toolbar')).toBeInTheDocument()
+
+    // A new tap does what the button says now.
+    fireEvent.pointerDown(button, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 800 })
+    fireEvent.pointerUp(button, { pointerType: 'touch', isPrimary: true })
+    fireEvent.click(button)
+    await waitFor(() => expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.archive', threadId: 't-landing', value: false }))
+  })
+
+  it('keeps a held button’s name on screen at either edge', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    await studio(connection)
+    await holdCard('Landing page copy')
+    const width = window.innerWidth
+    // Where each name would land centred over its button: the first one starts left of the screen, the last ends right of it.
+    const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const at = this.textContent === 'Done selecting' ? -18 : this.textContent === 'Options' ? width - 40 : 100
+      return { left: at, right: at + 100, top: 0, bottom: 30, width: 100, height: 30, x: at, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    onTestFinished(() => measured.mockRestore())
+    const bar = screen.getByRole('toolbar')
+    const holdButton = async (name: string) => {
+      const button = within(bar).getByRole('button', { name })
+      fireEvent.pointerDown(button, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 800 })
+      await wait(LONG_PRESS_MS + 60)
+      fireEvent.pointerUp(button, { pointerType: 'touch', isPrimary: true })
+      return button.querySelector('.m-select-bar__tip') as HTMLElement
+    }
+    expect((await holdButton('Done selecting')).style.getPropertyValue('--tip-shift')).toBe('26px')
+    expect((await holdButton('Options for Landing page copy')).style.getPropertyValue('--tip-shift')).toBe('-68px')
+    expect((await holdButton('Archive 1 thread')).style.getPropertyValue('--tip-shift')).toBe('')
+  })
+
+  it('lets a tap on another button through right after a held one let go', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await holdCard('Landing page copy')
+    const bar = screen.getByRole('toolbar')
+    const archive = within(bar).getByRole('button', { name: 'Archive 1 thread' })
+    fireEvent.pointerDown(archive, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 800 })
+    await wait(LONG_PRESS_MS + 60)
+    expect(within(archive).getByText('Archive')).toBeInTheDocument()
+    fireEvent.pointerCancel(archive, { pointerType: 'touch', isPrimary: true })
+    fireEvent.click(within(bar).getByRole('button', { name: 'Done selecting' }))
+    expect(screen.queryByRole('toolbar')).toBeNull()
+    expect(session.threadMenu.calls).toEqual([])
+  })
+
+  it('keeps the other buttons in place when Mark read goes because Done cleared elsewhere', async () => {
+    const connection = renderGranted()
+    await screen.findByText('Relay reconnect backoff')
+    const session = await studio(connection)
+    await holdCard('Landing page copy')
+    fireEvent.click(card('Relay reconnect backoff'))
+    const bar = screen.getByRole('toolbar')
+    await within(bar).findByRole('button', { name: 'Mark 1 thread read' })
+    // The actions sit at the bar's right end: a button keeps its place while the ones to its right stay the same.
+    const rightOfPin = () => {
+      const names = within(bar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))
+      return names.slice(names.indexOf('Pin 1 thread') + 1)
+    }
+    const before = rightOfPin()
+    await act(() => session.threadMenu.markSeen('t-relay'))
+    await waitFor(() => expect(within(bar).queryByRole('button', { name: /^Mark / })).toBeNull())
+    expect(rightOfPin()).toEqual(before)
   })
 })
 
