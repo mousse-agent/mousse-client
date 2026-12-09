@@ -112,11 +112,14 @@ interface Paged {
 }
 
 function refusal(error: unknown): NetError {
-  const { code, message, reason } = obj(error)
+  const { code, message, reason, details } = obj(error)
   const word = typeof code === 'string' && /^[a-z_]{1,64}$/.test(code) ? code : 'bad_request'
   // Why a refusal happened when the computer says (a `forbidden` one's `capability`, `work_off`), else its code.
   const why = typeof reason === 'string' && /^[a-z_]{1,64}$/.test(reason) ? reason : word
-  return new NetError(word, typeof message === 'string' && message.trim() ? message : word, { reason: why })
+  // The file a refused message names (`file_unsupported`, `file_too_large`), so the phone can point at it.
+  const file = obj(details).file
+  const named = typeof file === 'string' && file.length <= 1024 ? { details: { file } } : {}
+  return new NetError(word, typeof message === 'string' && message.trim() ? message : word, { reason: why, ...named })
 }
 
 function pagedOf(value: Record<string, unknown>): Paged | undefined {
@@ -265,8 +268,10 @@ export class RoutedSessionLink implements SessionLink {
     if (!keys.length || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
     await this.requireStaging(method)
     const staged = keys.map((key) => stagedValueOf(values[key]))
+    // Pictures alone keep their own words; a message with files says attachments.
+    const what = keys.includes('files') ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
     if (staged.some((value) => value.size > ROUTED_STAGE_ITEM_BYTES))
-      throw new NetError('too_large', 'These images are larger together than one message may carry.')
+      throw new NetError('too_large', `These ${what.all} are larger together than one message may carry.`)
     const items = staged.map(({ size, blob }) => ({ size, blob }))
     const send = sendIdOf(method, idem)
     for (let round = 1; ; round++) {
@@ -295,7 +300,7 @@ export class RoutedSessionLink implements SessionLink {
             const from = answered[index]!.received as number
             if (from >= value.size) continue
             const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from))
-            if (held !== value.size) throw new NetError('bad_request', 'The computer did not keep the whole image.')
+            if (held !== value.size) throw new NetError('bad_request', `The computer did not keep the whole ${what.one}.`)
           }
       } catch (error) {
         if (round < SEND_ROUNDS && bytesLost(error)) continue
@@ -312,12 +317,12 @@ export class RoutedSessionLink implements SessionLink {
   }
 
   async routedVersion(method: string): Promise<number> {
-    const routed = obj((await this.readInfo()).routed)
+    const routed = obj((await this.netInfo()).routed)
     return typeof routed[method] === 'number' && Number.isFinite(routed[method]) ? (routed[method] as number) : 0
   }
 
   /** The computer's `net.info`, read once; a failed read is tried again next time. */
-  private async readInfo(): Promise<Record<string, unknown>> {
+  async netInfo(): Promise<Record<string, unknown>> {
     const reading = (this.info ??= this.client.rpc('net.info', {}).then(obj))
     try {
       return await reading

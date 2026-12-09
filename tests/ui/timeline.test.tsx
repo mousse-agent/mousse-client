@@ -15,7 +15,7 @@ beforeAll(() => import('../../src/ui/timeline/highlight'))
 
 const at = Date.parse('2026-10-21T10:00:00Z')
 const items: ChatItem[] = [
-  { id: 'u1', role: 'user', kind: 'message', text: 'Fix the relay', createdAt: at, status: 'done', files: ['log.txt'], references: [{ kind: 'file', title: 'relay.ts' }] },
+  { id: 'u1', role: 'user', kind: 'message', text: 'Fix the relay', createdAt: at, status: 'done', files: [{ name: 'log.txt' }], references: [{ kind: 'file', title: 'relay.ts' }] },
   { id: 't1', role: 'assistant', kind: 'thinking', text: '**Reading** the relay code', createdAt: at + 1000, status: 'done' },
   {
     id: 'b1',

@@ -1,27 +1,32 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
+import { AlertTriangle, ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { loadBotTokens, loadDraft, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
+import { loadBotTokens, loadDraft, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
 import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
-import { pendingFile, releaseFile, type PendingFile } from '../lib/pendingFiles'
+import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib/pendingFiles'
+import { readVideoPreview } from '../lib/videoPreview'
+import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
+import { AttachmentTile } from './AttachmentTile'
+import { HugeiconsIcon } from '@hugeicons/react'
+import Video01Icon from '@hugeicons/core-free-icons/Video01Icon'
 import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
 import { nativePhotoSources, photoCancelled, pickPhotos, takePhoto } from '../lib/nativePhotos'
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
-import { expandQuotes, quotesOfMessage, registerQuote } from '../lib/composerQuotes'
+import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 
 /** How long a closing emoji panel waits for the soft keyboard to take its place before it goes anyway. */
 const KEYBOARD_WAIT_MS = 600
@@ -61,9 +66,93 @@ export interface ComposerControls {
 export interface SendExtras {
   mode?: ChatMode
   images?: ImageAttachment[]
-  /** Files sent as they are, in the composer's `files` mode. */
+  /** Files sent as they are: a bot chat's files, or a thread's videos and documents. */
   files?: File[]
+  /** A thread's message with attachments, written in Steer mode while a reply runs: it goes into that reply. */
+  steer?: boolean
+  /** What the composer read of each of `files` (a video's poster and length), in the same order, for the chat's tiles. */
+  fileDetails?: Array<{ poster?: string; durationMs?: number }>
 }
+
+/** What a send answers: sent, not sent (the draft comes back), or not sent because the computer refused one file. */
+export type SendResult = boolean | { refused: FileRefusal } | { uncertain: true }
+
+/**
+ * A thread's attachments beside its pictures: videos and any other file, which go to the computer as they are. The
+ * type decides only how each shows; what the computer takes (`support`) decides what may be added.
+ */
+export interface ComposerThreadFiles {
+  /** What the computer takes; undefined while it is being read (picking works, and sending checks again). */
+  support?: ThreadFilesSupport
+  /** The computer's name, for "Update Mousse on <name>". */
+  computerName?: string
+}
+
+/** A note inside the composer's field: a limit reached, or a file not added or not sent, until × or the next pick. */
+interface ComposerNote {
+  tone: 'danger' | 'info'
+  parts: Array<{ text: string; strong?: boolean }>
+}
+
+const plainNote = (text: string): ComposerNote => ({ tone: 'danger', parts: [{ text }] })
+
+const megabytes = (bytes: number) => bytes / 1024 / 1024
+const mbText = (bytes: number) => `${megabytes(bytes) >= 10 ? Math.round(megabytes(bytes)) : megabytes(bytes).toFixed(1)} MB`
+
+/** A thread's message with files as it was sent: everything the box held. */
+interface SentDraft {
+  text: string
+  quotes: ComposerQuote[]
+  tokens: BotToken[]
+  skill?: ComposerSkill
+  images: PendingImage[]
+  files: PendingFile[]
+}
+
+/** A message that came back while the box held new words: offered with Restore. */
+interface Unsent {
+  draft: SentDraft
+  refused?: FileRefusal
+  uncertain?: true
+}
+
+/** A short line naming a message that was not sent: its first words, else its first attachment. */
+function unsentPreview(message: SentDraft): string {
+  const words = message.text.trim().split('\n')[0]!.trim()
+  if (words) return words.length > 40 ? `${words.slice(0, 40).trimEnd()}…` : words
+  return message.files[0]?.name ?? message.images[0]?.name ?? 'a message'
+}
+
+/**
+ * A thread's message with files on its way, by draft key, until the computer answers: the draft as sent, and how its
+ * send ends. Meanwhile the draft stays saved as it was sent (the box's own saves wait), so a composer that opens after
+ * an app restart finds it there, marked as sent (`saveDraftSending`); one that opens before the answer starts empty and
+ * takes the outcome from here. Taken by the computer, the saved draft is cleared; not taken, the message waits here
+ * for a composer of that draft to put it back.
+ */
+const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult> }>()
+
+/** Clears a draft's saved words, quotes, bots, skill and attachments: its message was taken. */
+function clearSavedDraft(key: string): void {
+  saveDraft(key, '')
+  saveBotTokens(key, [])
+  saveDraftQuotes(key, [])
+  saveDraftSkill(key, undefined)
+  saveDraftSending(key, false)
+  void saveDraftAttachments(key, { images: [], files: [] })
+}
+
+/** Forgets the messages on their way, as an app restart does; tests start clean. */
+export function resetSendingDrafts(): void {
+  sendingDrafts.clear()
+}
+
+const sendFailed = (result: SendResult): result is Exclude<SendResult, true> => result !== true
+const refusalOf = (result: SendResult) => (typeof result === 'object' && 'refused' in result ? result.refused : undefined)
+const isUncertain = (result: SendResult) => typeof result === 'object' && 'uncertain' in result
+
+/** The note for a message whose outcome is not known. */
+const UNCERTAIN_NOTE: ComposerNote = { tone: 'info', parts: [{ text: 'This message may have been sent.', strong: true }, { text: ' Check the chat before you send it again.' }] }
 
 /** A composer that sends files of any type as they are (a bot chat), rather than images read for an agent. */
 export interface ComposerFiles {
@@ -85,7 +174,7 @@ export interface ComposerProps {
   controls?: ComposerControls
   /** The computer's speech models: an empty composer's button records and types the transcript. */
   speech?: ComputerSpeech
-  onSend(text: string, extras: SendExtras): Promise<boolean> | boolean
+  onSend(text: string, extras: SendExtras): Promise<SendResult> | SendResult
   /** Starts voice chat: shown in send's place while the composer is empty and no reply runs, as on the desktop. */
   onVoiceChat?(): void
   onStop(): void
@@ -105,6 +194,11 @@ export interface ComposerProps {
    * for an image) until it is sent or removed. Without it, the controls' footer attaches images only.
    */
   files?: ComposerFiles
+  /**
+   * A thread's videos and any other files beside its pictures: Attach offers Camera (photo or video), Photos (pictures
+   * and videos) and Files (any type), within the computer's limits. Without it the controls attach pictures only.
+   */
+  threadFiles?: ComposerThreadFiles
   /** Other bots an `@` word can tag (a bot chat): a pick shows as `@Name` and goes as the desktop's bot tag. */
   taggableBots?: readonly TaggableBot[]
   /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
@@ -161,13 +255,23 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * like the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
  * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, taggableBots: botsToTag, onDraftLength, oneRow = false }: ComposerProps) {
-  const [text, setText] = useState(() => (draftKey ? loadDraft(draftKey) : ''))
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false }: ComposerProps) {
+  // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
+  const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
+  // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
+  const [unsent, setUnsent] = useState<Unsent>()
+  // Meanwhile the box's changes are not saved: the draft as sent stays saved until it is taken, or put back.
+  const keepSaved = !!sending || !!unsent
+  const pausedSaves = useRef(keepSaved)
+  pausedSaves.current = keepSaved
+  // Opened while the draft's message is on its way, the box starts empty: the message comes back if it is not taken.
+  const startEmpty = !!sending
+  const [text, setText] = useState(() => (draftKey && !startEmpty ? loadDraft(draftKey) : ''))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
   // kept with the draft, so a tag survives leaving the chat.
-  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey ? loadBotTokens(draftKey, text) : [] }))
+  const [botTokens, setBotTokens] = useState<{ text: string; tokens: BotToken[] }>(() => ({ text, tokens: draftKey && !startEmpty ? loadBotTokens(draftKey, text) : [] }))
   // An input method is composing a word: its keys and the list's picks wait until it ends.
   const composing = useRef(false)
   const latestText = useRef(text)
@@ -183,14 +287,26 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // Thumbnails are object URLs: the files still here when the composer goes give theirs back.
   const filesRef = useRef(files)
   filesRef.current = files
+  // A video's poster frame and length are read once it is in the draft (picked, or kept from before).
+  const readingPosters = useRef(new Set<string>())
+  useEffect(() => {
+    for (const entry of files) {
+      if (entry.kind !== 'video' || entry.poster || entry.durationMs !== undefined || readingPosters.current.has(entry.id)) continue
+      readingPosters.current.add(entry.id)
+      void readVideoPreview(entry.file).then((preview) => {
+        if (!preview.poster && preview.durationMs === undefined) return
+        setFiles((current) => current.map((item) => (item.id === entry.id ? { ...item, ...preview } : item)))
+      })
+    }
+  }, [files])
   useEffect(() => () => filesRef.current.forEach(releaseFile), [])
   // The skill, images and files wait with the draft, so they are still here when the app comes back or the page
   // reloads (the text and quotes are kept the same way). Nothing is saved until the kept ones are read back.
-  const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey ? loadDraftSkill(draftKey) : undefined))
-  useEffect(() => { if (draftKey) saveDraftSkill(draftKey, skill) }, [draftKey, skill])
-  const [attachmentsRead, setAttachmentsRead] = useState(!draftKey)
+  const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey && !startEmpty ? loadDraftSkill(draftKey) : undefined))
+  useEffect(() => { if (draftKey && !keepSaved) saveDraftSkill(draftKey, skill) }, [draftKey, skill, keepSaved])
+  const [attachmentsRead, setAttachmentsRead] = useState(!draftKey || startEmpty)
   useEffect(() => {
-    if (!draftKey) return undefined
+    if (!draftKey || startEmpty) return undefined
     let live = true
     void loadDraftAttachments(draftKey).then((kept) => {
       if (!live) return
@@ -202,9 +318,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return () => { live = false }
   }, [draftKey])
   useEffect(() => {
-    if (draftKey && attachmentsRead) void saveDraftAttachments(draftKey, { images, files })
-  }, [draftKey, attachmentsRead, images, files])
-  const [error, setError] = useState<string>()
+    if (draftKey && attachmentsRead && !keepSaved) void saveDraftAttachments(draftKey, { images, files })
+  }, [draftKey, attachmentsRead, images, files, keepSaved])
+  // A note inside the field (a limit, a file not added or not sent); a plain error is one too. A draft still marked as
+  // sent when the composer opens (the app restarted before the computer answered) may have been sent.
+  const [note, setNote] = useState<ComposerNote | undefined>(() => (draftKey && !startEmpty && loadDraftSending(draftKey) ? UNCERTAIN_NOTE : undefined))
+  const setError = (text?: string) => setNote(text ? plainNote(text) : undefined)
   const [sheet, setSheet] = useState<'model' | 'skills' | 'context'>()
   const [skillQuery, setSkillQuery] = useState('')
   const [sheetKey, setSheetKey] = useState(0)
@@ -214,11 +333,26 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const picker = useRef<HTMLInputElement>(null)
   const camera = useRef<HTMLInputElement>(null)
   const photos = useRef<HTMLInputElement>(null)
+  const videoCamera = useRef<HTMLInputElement>(null)
   const [attaching, setAttaching] = useState(false)
+  // Android's camera in the app takes a photo or records a video, not both: Camera asks which first.
+  const [cameraChoice, setCameraChoice] = useState(false)
   const native = useMemo(nativePhotoSources, [])
+  // A thread's videos and other files, against what its computer takes: how many and how large together. Pictures keep
+  // their own limits.
+  const filesSupport = threadFiles?.support
+  const threadTakesFiles = !!threadFiles && filesSupport?.files !== false
+  const threadTakesVideos = !!threadFiles && filesSupport?.files !== false && filesSupport?.videos !== false
+  const maxFiles = filesSupport?.maxFiles ?? THREAD_FILES_MAX
+  const maxFileBytes = filesSupport?.maxBytes ?? THREAD_FILES_MAX_BYTES
   const finePointer = useFinePointer()
   // Reply quotes from text selected in the conversation (ComposerQuotes.tsx); they go out before the typed words.
-  const { quotes, setQuotes } = useComposerQuotes(field, draftKey)
+  const { quotes, setQuotes } = useComposerQuotes(field, draftKey, pausedSaves)
+  // The quotes are saved as they change, unless saves wait; once they no longer do, the box's are saved.
+  useEffect(() => { if (draftKey && !keepSaved) saveDraftQuotes(draftKey, quotes) }, [keepSaved])
+  // What the box holds, for a message offered back between renders.
+  const latest = useRef({ text, images, files, quotes, skill })
+  latest.current = { text, images, files, quotes, skill }
 
   // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
   // with the text it was taken from. The text shows the words there while dictating (DictationText).
@@ -279,15 +413,15 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return () => { live = false; observer?.disconnect() }
   }, [])
 
-  useEffect(() => { if (draftKey) saveDraft(draftKey, text) }, [draftKey, text])
+  useEffect(() => { if (draftKey && !keepSaved) saveDraft(draftKey, text) }, [draftKey, text, keepSaved])
   useEffect(() => { onDraftLength?.(visibleLength(text.trim())) }, [text, onDraftLength])
   // Every edit moves the picked bots with their words, and drops one whose word was changed.
   useEffect(() => {
     if (botTokens.text !== text) setBotTokens({ text, tokens: remapBotTokens(botTokens.text, text, botTokens.tokens) })
   }, [text, botTokens])
   useEffect(() => {
-    if (draftKey && botTokens.text === text) saveBotTokens(draftKey, botTokens.tokens)
-  }, [draftKey, text, botTokens])
+    if (draftKey && !keepSaved && botTokens.text === text) saveBotTokens(draftKey, botTokens.tokens)
+  }, [draftKey, text, botTokens, keepSaved])
 
   useEffect(() => {
     if (!prefill) return
@@ -342,7 +476,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0
   const canSend = !disabled && hasContent
-  // Steer mode applies while a reply runs, to text alone: images and skills still queue.
+  // Steer mode applies while a reply runs, to text alone, and in a thread to files too: pictures and skills still queue.
   const steers = active && sendMode?.mode === 'steer' && !!onSteer
 
   const openSkills = (query: string) => {
@@ -366,7 +500,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       case 'steer':
         if (!command.args) return false
         // Without a running turn the guidance is an ordinary message, as on the desktop.
-        if (!active || !onSteer) return onSend(command.args, extras())
+        if (!active || !onSteer) return (await onSend(command.args, extras())) === true
         return onSteer(command.args)
       default:
         return false
@@ -379,7 +513,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return {
       ...(mode !== undefined ? { mode } : {}),
       ...(images.length ? { images: images.map(({ name, mimeType, data }) => ({ name, mimeType, data })) } : {}),
-      ...(files.length ? { files: files.map((entry) => entry.file) } : {}),
+      // A file renamed in the draft (an extension added for its type) goes under that name.
+      ...(files.length ? { files: files.map((entry) => (entry.name === entry.file.name ? entry.file : new File([entry.file], entry.name, { type: entry.file.type }))) } : {}),
+      ...(threadFiles && files.length ? { fileDetails: files.map(({ poster, durationMs }) => ({ ...(poster ? { poster } : {}), ...(durationMs !== undefined ? { durationMs } : {}) })) } : {}),
     }
   }
 
@@ -411,6 +547,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (!(await onSteer(draft.trim()))) { setText((current) => current || typed); restoreQuotes() }
       return
     }
+    // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
+    if (threadFiles && files.length && draftKey) {
+      sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, invert)
+      return
+    }
     const sentImages = images
     const sentFiles = files
     const sentSkill = skill
@@ -423,7 +564,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setError(undefined)
     // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
     const sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
-    if (!sent) {
+    if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {
         setText(typed)
@@ -440,6 +581,137 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       const typedCommand = slashCommands ? parseCommand(draft, commands) : undefined
       if (typedCommand) rememberCommand(typedCommand.name)
     }
+  }
+
+  /**
+   * Sends a thread's message with files. The box empties for the next message, but the saved draft stays the message
+   * as sent until the computer answers: taken, it is cleared; not taken, the message comes back (`offer`). A composer
+   * that opens meanwhile finds it the same way, and one that opens after the app restarted finds the draft itself.
+   */
+  function sendHeld(key: string, typed: string, draft: string, sentQuotes: ComposerQuote[], sentTokens: BotToken[], invert: boolean) {
+    // One message with files at a time: the saved draft holds it until it is taken or put back.
+    if (keepSaved) {
+      setNote({ tone: 'info', parts: sending
+        ? [{ text: 'A message with files is still on its way.', strong: true }, { text: ' Send this one once it’s there.' }]
+        : [{ text: 'A message wasn’t sent.', strong: true }, { text: ' Restore or dismiss it first.' }] })
+      return
+    }
+    const sentDraft: SentDraft = { text: typed, quotes: sentQuotes, tokens: sentTokens, ...(skill ? { skill } : {}), images, files: files.map(({ refusal: _refusal, ...entry }) => entry) }
+    // In Steer mode a message with files and no pictures goes into the running reply (queued, then moved there).
+    const payload: SendExtras = { ...extras(), ...(active && onSteer && !images.length && !skill && steers !== invert ? { steer: true } : {}) }
+    saveDraftSending(key, true)
+    pausedSaves.current = true
+    // The attachments as sent are saved before the send goes: an earlier save may still be on its way.
+    const saved = saveDraftAttachments(key, { images, files: sentDraft.files }).catch(() => undefined)
+    const outcome: Promise<SendResult> = saved
+      // Like the desktop, an image-only message still needs words for the agent; files alone are a message (the
+      // computer adds the line naming them).
+      .then(() => onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload))
+      .catch((): SendResult => false)
+      .then((result) => {
+        if (result === true) {
+          clearSavedDraft(key)
+          sentDraft.files.forEach(releaseFile)
+          if (sendingDrafts.get(key)?.outcome === outcome) sendingDrafts.delete(key)
+        } else if (!isUncertain(result)) saveDraftSending(key, false)
+        return result
+      })
+    const entry = { draft: sentDraft, outcome }
+    sendingDrafts.set(key, entry)
+    setSending(entry)
+    setText('')
+    setQuotes([])
+    setImages([])
+    setFiles([])
+    setSkill(undefined)
+    setError(undefined)
+  }
+
+  // The draft's message with files, once the computer answers: taken, saves go on with the box; not taken, it comes
+  // back. A composer opened meanwhile (a reconnect, the thread left and opened again) does this in the first one's place.
+  useEffect(() => {
+    if (!sending || !draftKey) return undefined
+    const key = draftKey
+    let live = true
+    void sending.outcome.then((result) => {
+      if (!live) return
+      if (sendingDrafts.get(key) === sending) sendingDrafts.delete(key)
+      setSending(undefined)
+      if (sendFailed(result)) offer(sending.draft, result)
+    })
+    return () => { live = false }
+  }, [sending, draftKey])
+
+  // A draft marked as maybe sent keeps its warning until it is sent, emptied or dismissed.
+  useEffect(() => {
+    if (!draftKey || keepSaved || !attachmentsRead) return
+    if (text.trim() || images.length || files.length || quotes.length || skill) return
+    saveDraftSending(draftKey, false)
+    setNote((current) => (current === UNCERTAIN_NOTE ? undefined : current))
+  }, [draftKey, keepSaved, attachmentsRead, text, images, files, quotes, skill])
+
+  /**
+   * A message the computer did not take: back in the box at once while the box is empty; otherwise offered with a note
+   * ("Couldn't send: …", Restore), so words written since are never written over.
+   */
+  function offer(back: SentDraft, result: Exclude<SendResult, true>) {
+    const refused = refusalOf(result)
+    const message: Unsent = { draft: back, ...(refused ? { refused } : {}), ...(isUncertain(result) ? { uncertain: true as const } : {}) }
+    if (boxEmpty()) putBack(message)
+    else setUnsent(message)
+  }
+
+  /** Closes the note; the warning that a draft may have been sent goes with it for good. */
+  function dismissNote() {
+    if (draftKey && note === UNCERTAIN_NOTE) saveDraftSending(draftKey, false)
+    setNote(undefined)
+  }
+
+  /** Lets go of the message offered back: the saved draft becomes the box's. */
+  function dismissUnsent() {
+    unsent?.draft.files.forEach(releaseFile)
+    if (draftKey) saveDraftSending(draftKey, false)
+    setUnsent(undefined)
+  }
+
+  /** Nothing in the box: no words, pictures, files, quotes or skill. */
+  function boxEmpty(): boolean {
+    const now = latest.current
+    return !now.text.trim() && !now.images.length && !now.files.length && !now.quotes.length && !now.skill
+  }
+
+  /**
+   * A message that was not sent, back in the box: its words (with its picked bots) before any written since, its quotes,
+   * pictures and files before any added since, and its skill unless another took its place. A file the computer refused
+   * says so on its tile; a message whose outcome is not known says to check the chat.
+   */
+  function putBack(message: Unsent) {
+    const { draft: back, refused, uncertain } = message
+    const now = latest.current
+    const text = now.text.trim() ? (back.text.trim() ? `${back.text}\n\n${now.text}` : now.text) : back.text
+    if (!now.text.trim()) setBotTokens({ text, tokens: back.tokens })
+    else if (back.text.trim()) {
+      // The bots picked in the words written since move along with them.
+      const shift = text.length - now.text.length
+      setBotTokens((current) => ({ text, tokens: [...back.tokens, ...(current.text === now.text ? current.tokens : []).map((token) => ({ ...token, start: token.start + shift, end: token.end + shift }))] }))
+    }
+    setText(text)
+    // The computer names a refused file by its name: with two of that name, no tile is marked and the note says so.
+    const named = refused ? back.files.filter((entry) => entry.name === refused.file || sendableName(entry.file) === refused.file) : []
+    const refusedEntry = named.length === 1 ? named[0] : undefined
+    const images = [...back.images.filter((image) => !now.images.some((entry) => entry.id === image.id)), ...now.images]
+    const files = [...back.files.filter((file) => !now.files.some((entry) => entry.id === file.id)).map((entry) => (entry === refusedEntry ? { ...entry, refusal: refused!.message } : entry)), ...now.files]
+    const quotes = [...back.quotes, ...now.quotes]
+    const skill = now.skill ?? back.skill
+    latest.current = { text, images, files, quotes, skill }
+    setImages(images)
+    setFiles(files)
+    setQuotes(quotes)
+    setSkill(skill)
+    if (refused) setNote({ tone: 'danger', parts: [{ text: `${refusedEntry?.name ?? refused.file} wasn’t sent.`, strong: true }, { text: named.length > 1 ? ` ${refused.message} ${named.length} files have that name: remove the one it means to send the rest.` : ` ${refused.message} Remove it to send the rest.` }] })
+    else if (uncertain) setNote(UNCERTAIN_NOTE)
+    // Back in the box, it is an ordinary draft again, unless it may have been sent: then its warning stays with it.
+    if (draftKey && !uncertain) saveDraftSending(draftKey, false)
   }
 
   /** Puts an edit into the box and moves the caret to `caret`. */
@@ -486,9 +758,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     void (async () => {
       setText('')
       if (slashCommands || !(await runCommand({ name: command.name, args: '' }))) {
-        // A bot's command goes alone: the files and images stay in the composer for the next message.
-        const sent = await onSend(`/${command.name}`, slashCommands ? {} : extras())
-        if (!sent) setText(`/${command.name}`)
+        // A bot's or a thread's command goes alone: the files and images stay in the composer for the next message.
+        const sent = await onSend(`/${command.name}`, slashCommands || threadFiles ? {} : extras())
+        if (sent !== true) setText(`/${command.name}`)
       }
     })()
   }
@@ -554,7 +826,15 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   /** Opens a picker from the attach sheet, inside the tap so the system lets it open. */
   function choose(input: { current: HTMLInputElement | null }) {
     setAttaching(false)
+    setCameraChoice(false)
     input.current?.click()
+  }
+
+  /** A thread's Files row on a computer that takes no files: it says so instead of opening a picker. */
+  function filesRefused() {
+    setAttaching(false)
+    const computer = threadFiles?.computerName ?? 'This computer'
+    setNote({ tone: 'info', parts: [{ text: `${computer} can’t receive files.`, strong: true }, { text: ' Update Mousse there to send them.' }] })
   }
 
   function onPicked(input: HTMLInputElement) {
@@ -563,9 +843,68 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     take(picked)
   }
 
+  /**
+   * A thread's videos and other files (pictures go as `images`, through `addFiles`): each is checked up front against
+   * what the computer takes: whether it takes files and videos at all, the types it takes, and the number and size of a
+   * message's files together. What does not fit is left out; the note says why. Counted from the files already added,
+   * a pick made before the last one shows still keeps to the limits.
+   */
+  function addThreadFiles(picked: File[]): ComposerNote | undefined {
+    if (!threadFiles || !picked.length) return undefined
+    const support = threadFiles.support
+    const computer = threadFiles.computerName ?? 'This computer'
+    let count = filesRef.current.length
+    let bytes = filesRef.current.reduce((sum, entry) => sum + entry.file.size, 0)
+    const added: PendingFile[] = []
+    type Named = Pick<File, 'name' | 'size'>
+    const left = { count: 0, big: [] as Named[], videos: [] as Named[], files: [] as Named[], types: [] as Named[], empty: [] as Named[] }
+    for (const file of picked) {
+      const named = { ...pendingFile(file), name: sendableName(file) }
+      // While the computer's answer is still on its way, a file is added; sending checks again.
+      if (support && !support.files) { left.files.push({ name: named.name, size: file.size }); continue }
+      if (count >= maxFiles) { left.count++; continue }
+      if (support && !support.videos && isThreadVideoName(named.name)) { left.videos.push({ name: named.name, size: file.size }); continue }
+      if (support?.extensions && !support.extensions.has(threadFileExtension(named.name))) { left.types.push({ name: named.name, size: file.size }); continue }
+      if (!file.size) { left.empty.push(file); continue }
+      if (bytes + file.size > maxFileBytes) { left.big.push(file); continue }
+      added.push(named)
+      count++
+      bytes += file.size
+    }
+    if (added.length) {
+      filesRef.current = [...filesRef.current, ...added]
+      setFiles((current) => [...current, ...added])
+    }
+    const notAdded = (list: Named[], what: string): { text: string; strong: true } =>
+      ({ text: list.length === 1 ? `${list[0].name || 'A file'} wasn’t added.` : `${list.length} ${what} weren’t added.`, strong: true })
+    const typesOf = (list: Named[]) => [...new Set(list.map((file) => threadFileExtension(file.name)))].map((extension) => (extension ? `.${extension}` : 'unnamed')).join(', ')
+    if (left.types.length) return { tone: 'danger', parts: [notAdded(left.types, 'files'), { text: ` ${computer} doesn’t take ${typesOf(left.types)} files.` }] }
+    if (left.files.length) return { tone: 'info', parts: [notAdded(left.files, 'files'), { text: ` ${computer} can’t receive files. Update Mousse there to send them.` }] }
+    if (left.videos.length) return { tone: 'info', parts: [notAdded(left.videos, 'videos'), { text: ` ${computer} can’t receive videos. Update Mousse there to send them.` }] }
+    if (left.empty.length) return { tone: 'danger', parts: [notAdded(left.empty, 'files'), { text: left.empty.length === 1 ? ' It’s empty.' : ' They’re empty.' }] }
+    if (left.big.length) {
+      const limit = `a message takes up to ${mbText(maxFileBytes)} of files`
+      return { tone: 'danger', parts: left.big.length === 1 ? [notAdded(left.big, 'files'), { text: ` It’s ${mbText(left.big[0].size)}, and ${limit}.` }] : [notAdded(left.big, 'files'), { text: ` Together they’re over the limit: ${limit}.` }] }
+    }
+    if (left.count) return { tone: 'danger', parts: [{ text: `Up to ${maxFiles} files per message. ` }, { text: left.count === 1 ? '1 wasn’t added.' : `${left.count} weren’t added.`, strong: true }] }
+    return undefined
+  }
+
   function take(picked: File[]) {
     if (fileOptions) addAnyFiles(picked)
-    else void addFiles(picked)
+    else if (!threadFiles) void addFiles(picked)
+    else {
+      // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
+      const pictures = picked.filter((file) => file.type.startsWith('image/'))
+      const others = picked.filter((file) => !file.type.startsWith('image/'))
+      if (!others.length) { void addFiles(pictures); return }
+      // The files' note comes last, so it is the one that shows.
+      void (pictures.length ? addFiles(pictures) : Promise.resolve()).then(() => {
+        const note = addThreadFiles(others)
+        if (note) setNote(note)
+        else if (!pictures.length) setNote(undefined)
+      })
+    }
   }
   // A native pick ends after later renders: it adds through the latest counts, not the ones it started with.
   const takeLatest = useRef(take)
@@ -574,6 +913,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   /** In the app: the camera, or the iOS photo library, through the camera plugin rather than the system's chooser. */
   function fromNative(source: 'camera' | 'library') {
     setAttaching(false)
+    setCameraChoice(false)
     const room = fileOptions ? fileOptions.max - files.length : MAX_IMAGES - images.length
     const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(Math.max(1, room))
     picking.then((picked) => takeLatest.current(picked), (error: unknown) => {
@@ -584,6 +924,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   function removeFile(id: string) {
     const gone = files.find((entry) => entry.id === id)
     if (gone) releaseFile(gone)
+    // The note about a refused file goes with it.
+    if (gone?.refusal) setNote(undefined)
     setFiles((current) => current.filter((entry) => entry.id !== id))
   }
 
@@ -643,18 +985,18 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     if (!controls && !fileOptions) return
-    const pasted = [...event.clipboardData.files].filter((file) => fileOptions || file.type.startsWith('image/'))
+    const pasted = [...event.clipboardData.files].filter((file) => fileOptions || threadFiles || file.type.startsWith('image/'))
     if (!pasted.length) return
     event.preventDefault()
-    if (fileOptions) addAnyFiles(pasted)
-    else void addFiles(pasted)
+    take(pasted)
   }
 
   const model = controls?.model
   const label = model ? modelLabel(model.providers, model.providerId, model.modelId, model.instanceId) : undefined
   const run = model ? runSettingsOf(model.providers, model.providerId, model.modelId, model.instanceId) : undefined
   const modelText = [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run?.fast ? 'Fast' : '', run?.level].filter(Boolean).join(' ')
-  const steersText = steers && !images.length && !files.length && !skill
+  // A thread's files steer too (queued, then moved into the reply); pictures and a skill always queue.
+  const steersText = steers && !skill && !images.length && (!files.length || !!threadFiles)
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
   const modeShown = !!sendMode && !!onSteer && active && !dictating
@@ -665,9 +1007,34 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // attach and the microphone at its end, and send as its own circle beside it. Unlike the phone app, emoji and the
   // microphone stay while there is text: both add at the caret, as on the desktop.
   const inline = oneRow
+  // A thread's files (pictures aside): their count and size, shown only while near a limit.
+  const fileBytes = files.reduce((sum, entry) => sum + entry.file.size, 0)
+  const nearCount = !!filesSupport?.files && files.length > 0 && files.length >= maxFiles - 1
+  const nearBytes = !!filesSupport?.files && fileBytes >= maxFileBytes * 0.75
+  const limits = (nearCount || nearBytes) && (
+    <div className="m-composer__limits" aria-live="polite">
+      {nearCount ? <b>{files.length} of {maxFiles} files</b> : <span>{files.length} {files.length === 1 ? 'file' : 'files'}</span>}
+      {nearBytes && <b>{megabytes(fileBytes).toFixed(1)} of {mbText(maxFileBytes)}</b>}
+    </div>
+  )
+  const attachLabel = fileOptions ? 'Attach files' : threadFiles ? 'Attach' : 'Attach images'
   const top = (
     <>
-      {error && <p className="m-composer__error" role="alert">{error}</p>}
+      {note && (
+        <div className={`m-composer__note m-composer__note--${note.tone}`} role={note.tone === 'danger' ? 'alert' : 'status'}>
+          {note.tone === 'danger' ? <AlertTriangle size={18} aria-hidden="true" /> : <Info size={18} aria-hidden="true" />}
+          <p>{note.parts.map((part, index) => (part.strong ? <b key={index}>{part.text}</b> : <Fragment key={index}>{part.text}</Fragment>))}</p>
+          <button type="button" className="m-composer__note-close" aria-label="Dismiss" onClick={dismissNote}><X size={18} /></button>
+        </div>
+      )}
+      {unsent && (
+        <div className="m-composer__note m-composer__note--info" role="status">
+          <Info size={18} aria-hidden="true" />
+          <p><b>{unsent.uncertain ? 'May have been sent:' : 'Couldn’t send:'}</b> {unsentPreview(unsent.draft)}{unsent.refused && <span className="m-composer__note-why"> {unsent.refused.message}</span>}</p>
+          <button type="button" className="m-composer__note-action" onClick={() => { putBack(unsent); setUnsent(undefined) }}>Restore</button>
+          <button type="button" className="m-composer__note-close" aria-label={`Let go of ${unsentPreview(unsent.draft)}`} onClick={dismissUnsent}><X size={18} /></button>
+        </div>
+      )}
       {dictation.onlineConsent.open && (
         <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
           <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
@@ -682,7 +1049,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         </div>
       )}
       {(images.length > 0 || files.length > 0 || skill) && (
-        <div className="m-composer__attachments">
+        // One row of 88 px tiles that scrolls sideways: a picture's thumbnail, a video's frame with its length, a file's
+        // icon and short name. Remove is the accent circle on each tile's corner. A picked skill is a chip before them.
+        <div className="m-composer__attachments" data-tiles={images.length + files.length > 0 || undefined}>
           {skill && (
             <span className="m-attachment m-attachment--skill">
               <Sparkles size={14} />
@@ -690,27 +1059,15 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
               <button type="button" aria-label={`Remove skill ${skill.name}`} onClick={() => setSkill(undefined)}><X size={13} /></button>
             </span>
           )}
-          {/* A picture shows as a large thumbnail with no name (the name is its alt text), and Remove on its corner. */}
           {images.map((image) => (
-            <span key={image.id} className="m-attachment m-attachment--picture">
-              <img src={image.preview} alt={image.name} />
-              <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={14} /></button>
-            </span>
+            <AttachmentTile key={image.id} kind="picture" name={image.name} src={image.preview} onRemove={() => setImages((current) => current.filter((entry) => entry.id !== image.id))} />
           ))}
-          {files.map((file) => file.preview ? (
-            <span key={file.id} className="m-attachment m-attachment--picture">
-              <img src={file.preview} alt={file.name} />
-              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={14} /></button>
-            </span>
-          ) : (
-            <span key={file.id} className="m-attachment m-attachment--file">
-              <FileText size={14} aria-hidden="true" />
-              <span>{file.name}</span>
-              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={13} /></button>
-            </span>
+          {files.map((file) => (
+            <AttachmentTile key={file.id} kind={file.kind} name={file.name} src={file.preview ?? file.poster} durationMs={file.durationMs} refused={!!file.refusal} onRemove={() => removeFile(file.id)} />
           ))}
         </div>
       )}
+      {limits}
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )
@@ -810,7 +1167,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 {input}
                 {modeButton}
                 {(controls || fileOptions) && !dictating && (
-                  <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={fileOptions ? 'Attach files' : 'Attach images'} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                  <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={attachLabel} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={20} />
                   </button>
                 )}
@@ -867,11 +1224,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             )}
           </>
         )}
-        {/* Camera opens the camera at once; Photos the picture library; Files any document (a bot chat only). */}
+        {/* Camera opens the camera at once; Photos the picture library; Files any file (a bot chat, and a thread whose
+            computer takes files). A thread whose computer takes videos takes them from the camera and the library too. */}
         <input
           ref={camera}
           type="file"
-          accept="image/*"
+          accept={threadTakesVideos ? 'image/*,video/*' : 'image/*'}
           capture="environment"
           hidden
           aria-hidden
@@ -882,15 +1240,28 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         <input
           ref={photos}
           type="file"
-          accept="image/*"
+          accept={threadTakesVideos ? 'image/*,video/*' : 'image/*'}
           multiple
           hidden
           aria-hidden
           tabIndex={-1}
-          data-testid={fileOptions ? 'composer-photo-input' : 'composer-file-input'}
+          data-testid={fileOptions || threadTakesFiles ? 'composer-photo-input' : 'composer-file-input'}
           onChange={(event) => onPicked(event.target)}
         />
-        {fileOptions && (
+        {threadTakesVideos && native.videoChoice && (
+          <input
+            ref={videoCamera}
+            type="file"
+            accept="video/*"
+            capture="environment"
+            hidden
+            aria-hidden
+            tabIndex={-1}
+            data-testid="composer-video-input"
+            onChange={(event) => onPicked(event.target)}
+          />
+        )}
+        {(fileOptions || threadTakesFiles) && (
           <input
             ref={picker}
             type="file"
@@ -903,12 +1274,46 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           />
         )}
       </form>
-      <Sheet open={attaching} title="Attach" onClose={() => setAttaching(false)}>
-        <div className="m-list">
-          {(native.camera || !finePointer) && <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Camera" detail="Take a photo" onClick={() => native.camera ? fromNative('camera') : choose(camera)} />}
-          <ListRow leading={<span className="m-row__icon"><Image /></span>} title="Photos" detail="Choose from your library" onClick={() => native.library ? fromNative('library') : choose(photos)} />
-          {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
-        </div>
+      <Sheet open={attaching} title={cameraChoice ? 'Camera' : 'Attach'} onClose={() => { setAttaching(false); setCameraChoice(false) }}>
+        {cameraChoice ? (
+          <div className="m-list">
+            <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Photo" detail="Take a photo" onClick={() => fromNative('camera')} />
+            <ListRow leading={<span className="m-row__icon"><HugeiconsIcon icon={Video01Icon} size={20} strokeWidth={1.5} aria-hidden /></span>} title="Video" detail="Record a video" onClick={() => choose(videoCamera)} />
+          </div>
+        ) : threadFiles ? (
+          // A thread: Camera and Photos take videos too, and Files any file, where the computer takes them.
+          <>
+            <div className="m-list">
+              {(native.camera || !finePointer) && (
+                <ListRow
+                  leading={<span className="m-row__icon"><Camera /></span>}
+                  title="Camera"
+                  detail={threadTakesVideos ? 'Take a photo or a video' : 'Take a photo'}
+                  onClick={() => (threadTakesVideos ? (native.videoChoice ? setCameraChoice(true) : choose(camera)) : native.camera ? fromNative('camera') : choose(camera))}
+                />
+              )}
+              <ListRow
+                leading={<span className="m-row__icon"><Image /></span>}
+                title="Photos"
+                detail={threadTakesVideos ? 'Pictures and videos from your library' : <span className="m-row__warn">Pictures only. Update Mousse on {threadFiles.computerName ?? 'this computer'} to send videos</span>}
+                onClick={() => (!threadTakesVideos && native.library ? fromNative('library') : choose(photos))}
+              />
+              <ListRow
+                leading={<span className="m-row__icon"><FileText /></span>}
+                title="Files"
+                detail={threadTakesFiles ? 'Any file: documents, archives, code' : <span className="m-row__warn">Update Mousse on {threadFiles.computerName ?? 'this computer'} to send files</span>}
+                onClick={() => (threadTakesFiles ? choose(picker) : filesRefused())}
+              />
+            </div>
+            {filesSupport?.files && <p className="m-sheet__foot">Up to {filesSupport.maxFiles} files and {mbText(filesSupport.maxBytes)} per message.</p>}
+          </>
+        ) : (
+          <div className="m-list">
+            {(native.camera || !finePointer) && <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Camera" detail="Take a photo" onClick={() => native.camera ? fromNative('camera') : choose(camera)} />}
+            <ListRow leading={<span className="m-row__icon"><Image /></span>} title="Photos" detail="Choose from your library" onClick={() => native.library ? fromNative('library') : choose(photos)} />
+            {fileOptions && <ListRow leading={<span className="m-row__icon"><FileText /></span>} title="Files" detail={`Documents and other files, up to ${fileOptions.max}`} onClick={() => choose(picker)} />}
+          </div>
+        )}
       </Sheet>
       <EmojiPanel id={emojiPanelId} open={emoji !== 'closed'} onClose={closeEmoji} onPick={insertEmoji} />
       {speech && (

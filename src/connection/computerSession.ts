@@ -51,7 +51,9 @@ import type {
 } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
+import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
+import { checkThreadFiles, NO_THREAD_FILES, sendFailure, threadFileValues, threadFilesSupportOf, type SendReceipt, type ThreadFilesSupport } from './threadFiles'
 
 /** How long a reply may run before the phone stops waiting for its result. */
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
@@ -161,6 +163,13 @@ function queueOf(value: unknown, method: string): QueuedMessage[] {
 }
 
 /** Composer writes answer `{ ok: false, error }` for expected refusals; turn them into errors. */
+/** What the computer said when it took a sent message: the run it started, or the message it queued instead. */
+function receiptOf(value: unknown): SendReceipt {
+  if (!isObject(value)) return {}
+  const queued = isObject(value.queueItem) && typeof value.queueItem.content === 'string' ? value.queueItem.content : undefined
+  return { ...(typeof value.runId === 'string' && value.runId ? { runId: value.runId } : {}), ...(queued ? { content: queued } : {}) }
+}
+
 function refusal(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(typeof value.error === 'string' && value.error ? value.error : 'The computer refused the request.')
 }
@@ -623,6 +632,8 @@ export class RealComputerSession implements ComputerSession {
   /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
   private readonly noteListeners = new Map<string, Set<(note: ThreadNote) => void>>()
   private readonly watches = new Map<string, WatchEntry>()
+  /** What a thread message here may carry besides pictures, read once from `net.info`. */
+  private filesInfo?: Promise<ThreadFilesSupport>
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
   private readonly runs = new Map<string, string>()
   /** {@link RealSessionOptions.routedStop}. */
@@ -855,7 +866,8 @@ export class RealComputerSession implements ComputerSession {
 
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
     const content = text.trim()
-    if (!content) throw new Error('Write a message first.')
+    // Files alone are a message: the computer adds the line naming them.
+    if (!content && !options.files?.length) throw new Error('Write a message first.')
     const chat = this.chatOf(threadId)
     if (chat) return this.sendChat(chat, content)
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
@@ -874,13 +886,17 @@ export class RealComputerSession implements ComputerSession {
     const settled = call.then(
       (value) => {
         // A turn the computer refused (for example, another turn holds the thread) answers with an error.
-        if (!isObject(value) || typeof value.error !== 'string' || !value.error) return
+        if (!isObject(value) || typeof value.error !== 'string' || !value.error) {
+          options.accepted?.(receiptOf(value))
+          return
+        }
         const refused = new Error(value.error)
         if (early) throw refused
         this.reportLate(threadId, refused)
       },
       (error: unknown) => {
-        if (early) throw error
+        // A message with files gone after it went out: unless the computer refused it, it may have arrived.
+        if (early) throw options.files?.length ? sendFailure(error) : error
         this.reportLate(threadId, error)
       },
     )
@@ -889,9 +905,14 @@ export class RealComputerSession implements ComputerSession {
       .finally(() => {
         if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       })
+    // A message with files waits for the computer's answer (an engine link's, which comes once the turn is admitted:
+    // the owner's `await: 'ack'`). That is when the computer has checked the files, so a refusal of one always reaches
+    // the composer, which keeps the draft. Other messages wait only for the call's first moments, since elsewhere it
+    // answers when the turn ends.
+    const untilAdmitted = typeof this.leaf.stageValues === 'function' && !!options.files?.length
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      await Promise.race([settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_EARLY_WINDOW_MS)))])
+      await (untilAdmitted ? settled : Promise.race([settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_EARLY_WINDOW_MS)))]))
     } finally {
       clearTimeout(timer)
       early = false
@@ -1036,13 +1057,27 @@ export class RealComputerSession implements ComputerSession {
     if (item) await this.steerQueued(threadId, item)
   }
 
-  async enqueue(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
+  async enqueue(threadId: string, text: string, options: SendOptions = {}): Promise<string | void> {
     const content = text.trim()
-    if (!content) throw new Error('Write a message first.')
+    if (!content && !options.files?.length) throw new Error('Write a message first.')
     // Agent chats run one reply at a time and have no queue.
     const chat = this.chatOf(threadId)
     if (chat) return this.sendChat(chat, content)
-    await this.enqueueItem(threadId, content, options)
+    return this.enqueueItem(threadId, content, options)
+  }
+
+  threadFiles(): Promise<ThreadFilesSupport> {
+    const reading = (this.filesInfo ??= (this.leaf.netInfo ? this.leaf.netInfo() : this.leaf.rpc('net.info', {})).then(
+      (value) => threadFilesSupportOf(value, typeof this.leaf.stageValues === 'function'),
+      (error: unknown) => {
+        // A computer from before net.info refuses it: an older one, which takes pictures only. Any other failure says
+        // nothing about the computer; it is asked again next time.
+        if (error instanceof NetError && error.code === 'forbidden') return NO_THREAD_FILES
+        if (this.filesInfo === reading) this.filesInfo = undefined
+        throw error
+      },
+    ))
+    return reading
   }
 
   async listQueue(threadId: string): Promise<QueuedMessage[]> {
@@ -1104,10 +1139,10 @@ export class RealComputerSession implements ComputerSession {
     return { item: { ...current, id: copy, content: text } }
   }
 
-  async steerQueued(threadId: string, itemId: string): Promise<void> {
+  async steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void> {
     let answer: unknown
     try {
-      answer = await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId }, { idem: crypto.randomUUID() })
+      answer = await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId, ...(expectedRunId ? { expectedRunId } : {}) }, { idem: crypto.randomUUID() })
       refusal(answer)
     } catch (error) {
       // The computer may have started the message on its own before the promote reached it (or it left the queue
@@ -1160,6 +1195,18 @@ export class RealComputerSession implements ComputerSession {
 
   handedFileStates(threadId: string, messageId: string): Promise<Map<string, HandedFileState>> {
     return readHandedFileStates((method, params) => this.pictureCall(method, params), threadId, messageId)
+  }
+
+  async attachedFile(
+    threadId: string,
+    path: string,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<{ size: number; mimeType: string }> {
+    // Only a file the thread's attachment folder keeps: the computer is never asked for any other path.
+    if (!isThreadAttachmentPath(threadId, path)) throw new NetError('not_attached_file', 'This file is not in the thread’s attachments.')
+    const { size, mimeType } = await readAttachedFile((method, params) => this.pictureCall(method, params), threadId, path, sink, signal)
+    return { size, mimeType }
   }
 
   /** A picture read, whole even when the computer pages its answer. */
@@ -1249,23 +1296,35 @@ export class RealComputerSession implements ComputerSession {
   private async enqueueItem(threadId: string, content: string, options: SendOptions): Promise<string | undefined> {
     const idem = crypto.randomUUID()
     const extras = await this.chatExtras(options, 'queue.enqueue', idem)
-    const value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem })
+    let value: unknown
+    try {
+      value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem })
+    } catch (error) {
+      throw options.files?.length ? sendFailure(error) : error
+    }
     refusal(value)
-    return isObject(value) && isObject(value.item) && typeof value.item.id === 'string' ? value.item.id : undefined
+    const item = isObject(value) && isObject(value.item) ? value.item : undefined
+    if (item) options.accepted?.({ ...(typeof item.content === 'string' ? { content: item.content } : {}) })
+    return typeof item?.id === 'string' ? item.id : undefined
   }
 
   /**
-   * The mode and images a send or queued message carries. An engine link sends the images ahead as one staged value
-   * (`images`, named in `stagedValues`); the older link stages each with `attachments.stage` and names its ids.
+   * The mode, images and files a send or queued message carries. An engine link sends the images ahead as one staged
+   * value (`images`, named in `stagedValues`); the older link stages each with `attachments.stage` and names its ids.
+   * Files go only on an engine link, staged with the images (`files`), once checked against what the computer takes:
+   * a computer too old for them, or for a video among them, is never sent one.
    */
   private async chatExtras(options: SendOptions, method: 'orchestrator.send' | 'queue.enqueue', idem: string): Promise<Record<string, unknown>> {
     const extras: Record<string, unknown> = {}
     if (options.mode !== undefined) extras.mode = options.mode
     if (options.spoken && (await this.takesSpoken(method))) extras.spoken = true
-    if (options.images?.length && this.leaf.stageValues) {
-      for (const image of options.images) if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
-      const images = options.images.map((image) => ({ name: image.name.slice(0, 512) || 'image', mimeType: image.mimeType, data: image.data }))
-      extras.stagedValues = await this.leaf.stageValues(method, { images }, idem)
+    if (options.files?.length) {
+      checkThreadFiles(options.files, await this.threadFiles())
+      if (!this.leaf.stageValues) throw new NetError('upgrade_required', 'Update Mousse on this computer to send files from the phone.')
+      const images = options.images?.length ? { images: this.stagedImages(options.images) } : {}
+      extras.stagedValues = await this.leaf.stageValues(method, { ...images, files: await threadFileValues(options.files) }, idem)
+    } else if (options.images?.length && this.leaf.stageValues) {
+      extras.stagedValues = await this.leaf.stageValues(method, { images: this.stagedImages(options.images) }, idem)
     } else if (options.images?.length) {
       const ids: string[] = []
       for (const image of options.images) ids.push(await this.stageImage(image))
@@ -1282,6 +1341,12 @@ export class RealComputerSession implements ComputerSession {
     if (!this.leaf.routedVersion) return false
     const version = await this.leaf.routedVersion(method).catch(() => 0)
     return version >= SPOKEN_SINCE[method]
+  }
+
+  /** The images as the routed send's staged `images` value. */
+  private stagedImages(images: readonly ImageAttachment[]): Array<{ name: string; mimeType: string; data: string }> {
+    for (const image of images) if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
+    return images.map((image) => ({ name: image.name.slice(0, 512) || 'image', mimeType: image.mimeType, data: image.data }))
   }
 
   /** Uploads one image in chunks the computer reassembles; returns the id a send names. */

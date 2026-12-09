@@ -228,3 +228,15 @@ export function loadDraftSkill(key: string): ComposerSkill | undefined {
 export function saveDraftSkill(key: string, skill: ComposerSkill | undefined): void {
   write(`mousse.composer.skill.${key}`, skill ? JSON.stringify(skill) : null)
 }
+
+/**
+ * Whether the draft is a thread message with files that went to the computer before it answered. The draft stays
+ * saved until the answer; one still marked when a composer opens (after the app restarted) may have been sent.
+ */
+export function loadDraftSending(key: string): boolean {
+  return read(`mousse.composer.sending.${key}`) === '1'
+}
+
+export function saveDraftSending(key: string, sending: boolean): void {
+  write(`mousse.composer.sending.${key}`, sending ? '1' : null)
+}

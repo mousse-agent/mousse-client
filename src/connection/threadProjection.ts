@@ -63,6 +63,7 @@ export interface SettledThreadState {
   phase?: TurnPhase
   turnStartedAt?: number
   turnError?: string
+  runId?: string
   connectionFailed?: string
   /** The run is paused by a provider's usage limit. */
   pause?: RunPause
@@ -119,6 +120,8 @@ export class ThreadProjection {
   phase?: TurnPhase
   turnStartedAt?: number
   turnError?: string
+  /** The running turn's run (`turn.state`'s `turnId`), while one runs. */
+  runId?: string
   questions: PendingQuestions[] = []
   connectionFailed?: string
   /** The run is paused by a provider's usage limit; set only while `phase` is `paused`. */
@@ -157,6 +160,7 @@ export class ThreadProjection {
       ...(this.phase ? { phase: this.phase } : {}),
       ...(this.turnStartedAt !== undefined ? { turnStartedAt: this.turnStartedAt } : {}),
       ...(this.turnError ? { turnError: this.turnError } : {}),
+      ...(this.runId ? { runId: this.runId } : {}),
       ...(this.connectionFailed ? { connectionFailed: this.connectionFailed } : {}),
       ...(this.pause ? { pause: this.pause } : {}),
       ...(this.earlier ? { earlier: this.earlier } : {}),
@@ -193,6 +197,7 @@ export class ThreadProjection {
     this.phase = typeof value.phase === 'string' && KNOWN_PHASES.has(value.phase as TurnPhase) ? (value.phase as TurnPhase) : undefined
     this.turnStartedAt = typeof value.turnStartedAt === 'number' && Number.isFinite(value.turnStartedAt) ? value.turnStartedAt : undefined
     this.turnError = typeof value.turnError === 'string' && value.turnError ? value.turnError : undefined
+    this.runId = this.active && typeof value.runId === 'string' && value.runId ? value.runId : undefined
     this.connectionFailed = typeof value.connectionFailed === 'string' && value.connectionFailed ? value.connectionFailed : undefined
     this.pause = this.phase === 'paused' ? runPauseOf(value.pause) : undefined
     this.earlier = earlierCount(value.earlier)
@@ -210,6 +215,7 @@ export class ThreadProjection {
     this.active = false
     if (this.phase && (ACTIVE_PHASES.has(this.phase) || this.phase === 'awaiting_input')) this.phase = undefined
     this.turnStartedAt = undefined
+    this.runId = undefined
   }
 
   /** Adds an item that exists only on this phone, such as a send that failed after it was dispatched. */
@@ -249,6 +255,7 @@ export class ThreadProjection {
       ...(this.phase ? { phase: this.phase } : {}),
       ...(this.turnStartedAt !== undefined ? { turnStartedAt: this.turnStartedAt } : {}),
       ...(this.turnError ? { turnError: this.turnError } : {}),
+      ...(this.runId ? { runId: this.runId } : {}),
       questions: this.questions,
       ...(this.connectionFailed ? { connectionFailed: this.connectionFailed } : {}),
       ...(this.pause ? { pause: this.pause } : {}),
@@ -384,6 +391,9 @@ export class ThreadProjection {
     this.readPause(value)
     this.questions = pendingQuestionsOf(value.pendingQuestions, this.threadId) ?? []
     if (!this.active && this.phase && ACTIVE_PHASES.has(this.phase)) this.phase = undefined
+    // The running turn's run, as the snapshot's turn state names it.
+    const turnId = isObject(value.turnState) ? value.turnState.turnId : undefined
+    this.runId = this.active && typeof turnId === 'string' && turnId ? turnId : undefined
     return true
   }
 
@@ -427,12 +437,14 @@ export class ThreadProjection {
         this.active = false
         this.pause = undefined
         this.phase = 'completed'
+        this.runId = undefined
         return true
       case 'turn.interrupted':
       case 'turn.aborted':
         this.active = false
         this.pause = undefined
         this.phase = 'stopped'
+        this.runId = undefined
         return true
       case 'turn.state': {
         if (typeof data.phase !== 'string') return false
@@ -443,6 +455,8 @@ export class ThreadProjection {
         this.turnStartedAt = this.active && Number.isFinite(started) ? started : undefined
         this.turnError = phase === 'failed' && typeof data.error === 'string' ? data.error : undefined
         this.pause = phase === 'paused' ? runPauseOf(data.pause) : undefined
+        // The run a Steer may join: the computer names the running turn by its run.
+        this.runId = this.active && typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined
         return true
       }
       case 'connection.failed': {

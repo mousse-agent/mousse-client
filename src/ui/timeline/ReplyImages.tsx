@@ -8,6 +8,7 @@ import type { ComputerSession } from '../../connection/types'
 import { REPLY_IMAGE_MAX_BYTES } from '../../connection/threadPictures'
 import { Image as ImageIcon } from './icons'
 import { MessageImage } from './ImageLightbox'
+import { AttachmentTile } from '../components/AttachmentTile'
 import { againPicture, againPictures, mayRetry, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
 import {
   ReplyImageMessage,
@@ -34,6 +35,9 @@ export function ThreadPicturesProvider({ session, threadId, computerName, childr
       ...(session.messageImage ? { messageImage: (messageId: string, index: number) => session.messageImage!(threadId, messageId, index) } : {}),
       ...(session.handedFile ? { handedFile: (messageId, file, sink, signal) => session.handedFile!(threadId, messageId, file, sink, signal) } : {}),
       ...(session.handedFileStates ? { handedFileStates: (messageId: string) => session.handedFileStates!(threadId, messageId) } : {}),
+      threadId,
+      sentScope: `${session.nodeId}.${threadId}`,
+      ...(session.attachedFile ? { attachedFile: (path, sink, signal) => session.attachedFile!(threadId, path, sink, signal) } : {}),
     }),
     [session, threadId, computerName, prefix],
   )
@@ -171,8 +175,10 @@ function PictureLoading({ boxRef, label, title, computer, className = 'm-md-pict
 }
 
 /**
- * An image of a message (the person's own) that the thread sent without its bytes: read from the computer once near
- * the view, then shown and opened like the others. `onOpen` gets the picture's address.
+ * An image of a message (the person's own) that the thread sent without its bytes, as a tile of the message's row:
+ * read from the computer once near the view, then shown and opened like the others. While it is read the tile holds
+ * its place; one that can't be shown says why in its title, and a tap reads it again when that may help. `onOpen` gets
+ * the picture's address.
  */
 export function MessageAttachmentImage({ messageId, index, name, onOpen }: { messageId: string; index: number; name: string; onOpen: (src: string) => void }) {
   const source = useContext(ThreadPicturesContext)
@@ -185,13 +191,27 @@ export function MessageAttachmentImage({ messageId, index, name, onOpen }: { mes
   if (image.step === 'ready' && brokenUrl !== image.url) {
     const url = image.url
     return (
-      <button type="button" className="m-tl-user__image" aria-label={`Open ${name}`} onClick={() => onOpen(url)}>
-        <img src={url} alt={name} onError={() => setBrokenUrl(url)} />
-      </button>
+      <span className="m-tl-tile-slot" onErrorCapture={() => setBrokenUrl(url)}>
+        <AttachmentTile kind="picture" name={name} src={url} onOpen={() => onOpen(url)} />
+      </span>
     )
   }
   if (read && (image.step === 'idle' || image.step === 'loading' || image.step === 'waiting')) {
-    return <PictureLoading boxRef={setBox} label={name} className="m-tl-user__image m-tl-user__image-state" />
+    return (
+      <span ref={setBox} className="m-tl-tile-slot is-loading" role="img" aria-busy="true" aria-label={`${name} (loading)`} title={name}>
+        <AttachmentTile kind="picture" name={name} />
+      </span>
+    )
   }
-  return <PictureNotShown label={name} title={name} {...failure(image, key, source?.computer ?? 'the computer')} />
+  const { why, onRetry } = failure(image, key, source?.computer ?? 'the computer')
+  const label = why ? `${name} (can't be shown: ${why})` : `${name} (can't be shown)`
+  return onRetry ? (
+    <button type="button" className="m-tl-tile-slot is-failed" aria-label={`Retry ${label}`} title={why ?? name} onClick={onRetry}>
+      <AttachmentTile kind="picture" name={name} />
+    </button>
+  ) : (
+    <span className="m-tl-tile-slot is-failed" role="img" aria-label={label} title={why ?? name}>
+      <AttachmentTile kind="picture" name={name} />
+    </span>
+  )
 }

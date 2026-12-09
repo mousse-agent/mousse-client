@@ -3,10 +3,15 @@
 // In a browser these return undefined and the composer uses its file inputs instead.
 import { Capacitor } from '@capacitor/core'
 
-/** Which sources open natively here. */
-export function nativePhotoSources(): { camera: boolean; library: boolean } {
+/**
+ * Which sources open natively here. `videoChoice`: the app's camera records either a photo or a video only when asked
+ * for one of them (Android: the system's file chooser starts the video camera for a video-capable input), so the
+ * composer asks which first.
+ */
+export function nativePhotoSources(): { camera: boolean; library: boolean; videoChoice?: boolean } {
   const native = Capacitor.isNativePlatform()
-  return { camera: native, library: native && Capacitor.getPlatform() === 'ios' }
+  const platform = Capacitor.getPlatform()
+  return { camera: native, library: native && platform === 'ios', videoChoice: native && platform === 'android' }
 }
 
 /** A dismissed camera or picker is not an error. */

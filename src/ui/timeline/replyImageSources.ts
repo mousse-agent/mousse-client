@@ -84,6 +84,16 @@ export interface ThreadPictureSource {
   ) => Promise<{ size: number; mimeType: string }>
   /** What each file a reply hands is now (`thread.handedFileStates`). */
   handedFileStates?: (messageId: string) => Promise<Map<string, HandedFileState>>
+  /** The thread's id on its computer: a sent file opens only from its attachment folder (`isThreadAttachmentPath`). */
+  threadId?: string
+  /** `<nodeId>.<threadId>`: what this phone keeps the files it sent to the thread under (`sentAttachments.ts`). */
+  sentScope?: string
+  /** Reads a file sent with a message, whole, piece by piece, from the thread's attachment folder (`thread.attachedFile`). */
+  attachedFile?: (
+    path: string,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ) => Promise<{ size: number; mimeType: string }>
 }
 
 export const ThreadPicturesContext = createContext<ThreadPictureSource | undefined>(undefined)

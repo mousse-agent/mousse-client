@@ -18,6 +18,7 @@ import type {
 } from './types'
 import type { DesktopMessage } from './threadProjection'
 import { handedFilesOf } from './handedFiles'
+import { replaceAttachedFilesMarkers, type AttachedFileEntry } from './attachedFilesMarker'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -307,9 +308,9 @@ function cleanField(value: unknown, max = 4096): string | undefined {
 }
 
 /** Lifts references, attached-file markers, voice markers and browser element blocks out of user text. */
-export function parseUserContent(content: string): { text: string; files: string[]; references: ChatReference[] } {
+export function parseUserContent(content: string): { text: string; files: AttachedFileEntry[]; references: ChatReference[] } {
   const references: ChatReference[] = []
-  const files: string[] = []
+  const files: AttachedFileEntry[] = []
   let text = content.replace(REFERENCE_BLOCK, (_block, encoded: string) => {
     try {
       const values: unknown = JSON.parse(decodeURIComponent(encoded))
@@ -327,8 +328,9 @@ export function parseUserContent(content: string): { text: string; files: string
     }
     return '\n'
   })
-  text = text.replace(/\[Attached files: ([^\]]+)\]/g, (_match, list: string) => {
-    for (const name of list.split(', ')) if (name.trim()) files.push(name.trim())
+  // Each file by its name, and its path on the computer when the marker gives one; a marker in a code block stays.
+  text = replaceAttachedFilesMarkers(text, (entries) => {
+    files.push(...entries)
     return ''
   })
   text = text.replace(/\[(?:Voice message \([^)]+\)(?:, )?)+\]/g, '')
@@ -532,14 +534,14 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   const legacyAgent = message.role === 'user' && !isObject(message.origin) ? parseAgentMessage(message.content) : undefined
   const agent = message.role === 'user' ? (agentOriginOf(message.origin) ?? legacyAgent?.origin) : undefined
   let text = legacyAgent ? legacyAgent.words : agent ? agentMessageWords(message.content, message.origin) : message.content
-  let files: string[] = []
+  let files: AttachedFileEntry[] = []
   let references: ChatReference[] = []
   const images = imagesOf(message.images)
   if (message.role === 'user' && text.includes('[')) {
     const parsed = parseUserContent(text)
     text = parsed.text
     const imageNames = new Set(images.map((image) => image.name))
-    files = parsed.files.filter((name) => !imageNames.has(name))
+    files = parsed.files.filter((file) => !imageNames.has(file.name))
     references = parsed.references
   }
   let parts: ChatPart[] | undefined

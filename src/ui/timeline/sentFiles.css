@@ -1,0 +1,39 @@
+/* What a person sent with a message (SentFiles.tsx): one row of the composer's tiles (attachmentTile.css) inside the
+   bubble, its words under it. The bubble is 8px inside around the row; the words keep the plain bubble's 14px by 10px
+   inset. */
+.m-tl-user__bubble--attached { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; }
+.m-tl-user__bubble--attached > .m-tl-user__text { padding: 0 6px 2px; }
+.m-tl-user__bubble--attached > .m-tl-user__fold { margin: -6px 6px -2px; }
+.m-tl-user__bubble--attached > .m-agent-sender { margin: 2px 6px 0; }
+.m-tl-user__tiles { max-width: 100%; white-space: normal; }
+/* A tile in a slot of its own: a picture still being read, one that can't be shown, or a video whose poster may fail. */
+.m-tl-tile-slot { position: relative; flex: none; display: block; padding: 0; border: 0; border-radius: 14px; background: none; color: inherit; font: inherit; }
+button.m-tl-tile-slot { cursor: pointer; }
+.m-tl-tile-slot.is-loading > .m-tile { animation: m-tl-tile-wait 1.2s ease-in-out infinite alternate; }
+.m-tl-tile-slot.is-failed > .m-tile { color: var(--text-secondary); opacity: 0.7; }
+@keyframes m-tl-tile-wait { from { opacity: 1; } to { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .m-tl-tile-slot.is-loading > .m-tile { animation: none; } }
+/* Why a tapped file did not open, under the row. */
+.m-tl-sent__problem { margin: 0; padding: 0 6px; color: color-mix(in srgb, var(--danger) 70%, var(--text-primary)); font-size: 13px; line-height: 18px; white-space: normal; }
+
+/* A sent video full screen (the image viewer's dark overlay): the player, or a spinner with how far it came, or why it
+   can't be shown. */
+.m-tl-video__player { display: block; max-width: 100%; max-height: 100%; border-radius: 8px; background: #000; object-fit: contain; }
+.m-tl-video__state { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 320px; padding: 0 24px; color: rgba(255, 255, 255, 0.78); font-size: 14px; line-height: 20px; text-align: center; }
+.m-tl-video__state p { margin: 0; }
+.m-tl-video__bar { display: block; width: 200px; height: 3px; overflow: hidden; border-radius: 2px; background: rgba(255, 255, 255, 0.18); }
+.m-tl-video__bar > span { display: block; height: 100%; background: var(--accent); transition: width 150ms linear; }
+.m-tl-video__retry {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+}
+.m-tl-video__retry:active { background: rgba(255, 255, 255, 0.24); }
+@media (prefers-reduced-motion: reduce) { .m-tl-video__bar > span { transition: none; } }
+/* A video with no frame to show (not sent from this phone): a plain tile with the play mark, no film glyph under it. */
+.m-tl-user__tiles .m-tile--video .m-tile__glyph { display: none; }

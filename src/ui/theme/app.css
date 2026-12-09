@@ -917,7 +917,6 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 /* The microphone beside send (composer-dictate-btn): quiet like attach, wide enough for a 44px touch target. */
 .m-composer__dictate { width: 40px; }
 .m-composer__dictate::after { inset: -4px -2px; }
-.m-composer__error { font-size: 12.5px; color: var(--danger); padding: 0 4px; }
 
 /* A thread's composer (ThreadComposer.kt): one raised, rounded field with emoji, attach and the microphone, and send
    as its own 48px circle beside it. One line of text is the circle's height. */
@@ -1079,47 +1078,84 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-attachment > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
 .m-attachment button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 999px; background: transparent; color: inherit; }
 .m-attachment--skill { padding-left: 10px; background: var(--accent-tint); color: var(--accent-text); }
-/* A file with no thumbnail (a bot message's PDF, text or archive): its icon, then its name. */
-.m-attachment--file { padding-left: 10px; }
-.m-attachment--file > svg { flex: none; }
-/* A picture: a large rounded thumbnail with no name, and Remove as a small accent circle on its top-right corner (its
-   tap area reaches 48 through the field's ::after rule above). Chips (a skill, a file) line up with its top. */
-/* With pictures the row never wraps: it scrolls sideways, so many pictures never push the text box and Send off a short
-   screen with the keyboard up. Its height stays one tile. */
-.m-composer__attachments:has(.m-attachment--picture) {
+/* Attachments as 88px tiles (attachmentTile.css) in one row that never wraps: it scrolls sideways, so many attachments
+   never push the text box and Send off a short screen with the keyboard up. Its height stays one tile. A picked skill
+   is a chip in the middle of the tiles' height. */
+.m-composer__attachments:has(.m-tile) {
   flex-wrap: nowrap;
-  /* Chips sit in the middle of the tiles' height. The 8px padding above and to the right keeps the scroll edge clear of
-     each Remove's 48px tap area: a corner button's reaches 8px past its tile, a chip's 11px past its chip. */
+  /* The 8px padding above and to the right keeps the scroll edge clear of each Remove's 48px tap area: a corner
+     button's reaches 8px past its tile, a chip's 11px past its chip. */
   align-items: center;
-  padding: 8px 10px 0 0;
+  padding: 8px 12px 0 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+  /* The row fades at its right edge, where more tiles wait. */
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
 }
-.m-composer__attachments:has(.m-attachment--picture)::-webkit-scrollbar { display: none; }
-.m-composer__attachments:has(.m-attachment--picture) > .m-attachment { flex: none; }
-.m-attachment--picture {
-  position: relative;
-  width: 88px;
-  height: 88px;
+.m-composer__attachments:has(.m-tile)::-webkit-scrollbar { display: none; }
+.m-composer__attachments:has(.m-tile) > * { flex: none; }
+
+/* A note inside the field: a limit reached, or a file not added or not sent, with × to dismiss it. */
+.m-composer__note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px 6px 12px;
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 1.38;
+}
+.m-composer__note > svg { flex: none; }
+.m-composer__note p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.m-composer__note b { font-weight: 600; }
+.m-composer__note--danger { background: var(--danger-tint); color: var(--danger-text); }
+.m-composer__note--info { background: var(--ui-fill); color: var(--text-primary); }
+.m-composer__note--info > svg { color: var(--text-secondary); }
+.m-composer__note-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
   padding: 0;
-  border-radius: 14px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.8;
+}
+/* Why a message offered back was not sent, after its first words. */
+.m-composer__note-why { color: var(--text-secondary); }
+/* Restore on a message that was not sent: a quiet text button. */
+.m-composer__note-action {
+  flex: none;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 18px;
   background: var(--ui-fill);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
 }
-.m-attachment--picture img { width: 100%; height: 100%; border-radius: 14px; object-fit: cover; }
-.m-attachment--picture button {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 24px;
-  height: 24px;
-  background: var(--accent);
-  color: var(--accent-ink, #fff);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+/* The count and size of a thread's attachments, only while near a limit. */
+.m-composer__field > .m-composer__note + :not(.m-composer__row), .m-composer__field > .m-composer__limits { margin-top: 6px; }
+.m-composer__limits {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
-.m-composer__field .m-attachment--picture button { position: absolute; }
-/* The 24 circle's hit area reaches 48 (12 on each side). */
-.m-composer__field .m-attachment--picture button::after { inset: -12px; }
+.m-composer__limits b { color: var(--danger-text); font-weight: 600; }
+/* The Attach sheet: a row whose source this computer can't take yet, and the limits under the list. */
+.m-row__warn { color: var(--text-primary); }
+.m-sheet__foot { margin: 4px 16px 8px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); }
 
 /* Slash commands above the composer (composer-command-suggestions). */
 .m-command-suggestions {

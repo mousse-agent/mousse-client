@@ -20,7 +20,7 @@ export function showcaseItems(base: number): ChatItem[] {
       createdAt: t(42),
       status: 'done',
       images: [{ name: 'trace.png', mimeType: 'image/png', data: PNG_DOT }],
-      files: ['relay.log'],
+      files: [{ name: 'relay.log' }],
       references: [{ kind: 'file', title: 'relay.ts', path: 'src/net/relay.ts' }, { kind: 'thread', title: 'Relay reconnect backoff' }],
     },
     { id: 's-th1', role: 'assistant', kind: 'thinking', text: '**Tracing the reconnect path**\n\nThe log shows `ECONNRESET` right after resume, then no retry.', createdAt: t(41.8), status: 'done' },

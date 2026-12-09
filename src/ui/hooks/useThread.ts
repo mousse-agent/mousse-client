@@ -18,7 +18,8 @@ export interface ThreadState {
   sending: boolean
   /** Turn phase, pending questions and provider failures, when the computer reports them. */
   display: ThreadDisplayState
-  send(text: string, options?: SendOptions): Promise<boolean>
+  /** `handled` answers true for a failure the caller shows itself; it is then not the thread's error. */
+  send(text: string, options?: SendOptions, handled?: (cause: unknown) => boolean): Promise<boolean>
   stop(): Promise<void>
   /** Answers pending questions; undefined when this computer cannot take answers from the phone. */
   answer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
@@ -146,9 +147,9 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
   const active = pending || streaming || remoteActive || working
 
-  const send = useCallback(async (text: string, options?: SendOptions) => {
+  const send = useCallback(async (text: string, options?: SendOptions, handled?: (cause: unknown) => boolean) => {
     const trimmed = text.trim()
-    if (!session || !trimmed) return false
+    if (!session || (!trimmed && !options?.files?.length)) return false
     setSending(true)
     setError(undefined)
     setActionError(undefined)
@@ -160,6 +161,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     } catch (cause) {
       setPending(false)
       baseline.current = null
+      // A failure the caller shows itself (a file the computer refused, on its tile) is not the thread's error.
+      if (handled?.(cause)) return false
       const message = errorMessage(cause)
       setError(message)
       setActionError(message)

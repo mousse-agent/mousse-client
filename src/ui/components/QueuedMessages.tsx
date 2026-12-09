@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { QueuedMessage } from '../../connection/types'
+import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Pencil, Trash2, X } from './icons'
+import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
 
 /** Send now on the first message a compaction holds: it stops the compaction and sends with the full history. */
@@ -14,8 +15,10 @@ export function skipCompactionLabel(historyTokens?: number): string {
 function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage }) {
   const edit = queue.editDraft!
   const ref = useRef<HTMLTextAreaElement>(null)
+  // The draft is the words alone; the line naming the message's files goes back after them on save.
+  const files = splitAppendedFiles(item.content).line
   // The message's text changed elsewhere after this edit started, and the draft has changes of its own.
-  const changed = !edit.saving && item.content !== edit.base && edit.draft.trim() !== edit.base.trim()
+  const changed = !edit.saving && item.content !== edit.base && edit.draft.trim() !== splitAppendedFiles(edit.base).text.trim()
   const canSave = !edit.saving && !changed && edit.draft.trim().length > 0
   useLayoutEffect(() => {
     const element = ref.current
@@ -29,7 +32,7 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
     element.focus({ preventScroll: true })
     element.setSelectionRange(element.value.length, element.value.length)
   }, [])
-  const save = () => { if (canSave) queue.saveEdit(item, edit.draft) }
+  const save = () => { if (canSave) queue.saveEdit(item, withAppendedFiles(edit.draft, files)) }
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape') { event.preventDefault(); queue.closeEdit() }
   }
@@ -49,7 +52,7 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
       {changed && (
         <div className="m-queued__changed" role="alert">
           <span>Changed elsewhere</span>
-          <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content, draft: item.content })}>Load new</button>
+          <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content, draft: splitAppendedFiles(item.content).text })}>Load new</button>
           <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content })}>Keep mine</button>
         </div>
       )}
@@ -89,6 +92,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const busy = optimistic || busyIds.has(item.id)
         const last = index === items.length - 1
         const editing = editDraft?.itemId === item.id
+        // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
+        const shown = withoutAttachedFiles(item.content)
         const at = movable.indexOf(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
         const fixed = item.intent === 'steer'
@@ -121,10 +126,15 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   onPointerCancel={() => clearTimeout(press.current)}
                   onPointerMove={() => clearTimeout(press.current)}
                 >
-                  {item.content}
+                  {shown.text}
                   {item.imageCount > 0 && (
                     <span className="m-queued__images" aria-label={`${item.imageCount} ${item.imageCount === 1 ? 'image' : 'images'}`}>
                       <ImageIcon size={13} />{item.imageCount}
+                    </span>
+                  )}
+                  {shown.files.length > 0 && (
+                    <span className="m-queued__images m-queued__files" aria-label={`${shown.files.length} ${shown.files.length === 1 ? 'file' : 'files'}`}>
+                      <Paperclip size={13} />{shown.files.length}
                     </span>
                   )}
                 </div>

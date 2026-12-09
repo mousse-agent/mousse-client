@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerSession, SendOptions } from '../../connection/types'
+import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
+import { NetError } from '../../net/errors'
+import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
@@ -7,19 +10,19 @@ import { errorMessage } from '../hooks/useAsync'
 import { useRouter } from '../state/router'
 import { loadSendMode, saveSendMode, type SendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
-import { Composer, type ComposerControls } from './Composer'
+import { Composer, type ComposerControls, type SendExtras, type SendResult } from './Composer'
 import { Notice } from './primitives'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { sendVoiceTurn } from '../speech/voiceTurn'
 
 /**
- * The thread's composer with the computer's controls: skills, slash commands, images and the queue. The thread's model,
+ * The thread's composer with the computer's controls: skills, slash commands, pictures, videos, files and the queue. The thread's model,
  * effort and mode are read once for the thread (useThreadSettings) and changed from the title bar (ThreadTitleBar). A
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, threadId, thread, queue, settings, addition, onDraftLength, onSend }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void }) {
+export function ThreadComposer({ session, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -34,6 +37,14 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
   const { active } = thread
 
   const controls: ComposerControls | undefined = options && { skills: options.skills, commands: options.commands }
+  // What the computer takes besides pictures: read once the thread opens; picking works meanwhile, and sending checks.
+  const [filesSupport, setFilesSupport] = useState<ThreadFilesSupport>()
+  useEffect(() => {
+    if (!session.threadFiles) return undefined
+    let live = true
+    session.threadFiles().then((support) => { if (live) setFilesSupport(support) }, () => undefined)
+    return () => { live = false }
+  }, [session])
 
   const attempt = async (work: () => Promise<unknown>): Promise<boolean> => {
     setError(undefined)
@@ -48,15 +59,49 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
     }
   }
 
-  const send = async (text: string, extras: SendOptions): Promise<boolean> => {
+  // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
+  const scope = `${session.nodeId}.${threadId}`
+  useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
+  const items = useRef(thread.items)
+  items.current = thread.items
+
+  const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
     onSend?.()
+    const { steer, fileDetails, ...sent } = extras
+    // The run the person steered when they pressed Steer: the attachments join that one, or wait in the queue once it
+    // has ended, never a reply that started while they were uploading.
+    const steerRun = steer && active ? thread.display.runId : undefined
+    // Each file's size, length and poster, kept by the path the computer names for it once it takes the message.
+    const details = (sent.files ?? []).map((file, index) => ({ size: file.size, ...(file.type ? { mimeType: file.type } : {}), ...fileDetails?.[index] }))
+    const accepted = (receipt: SendReceipt) => {
+      keepSentAttachments(scope, receipt, details)
+      // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change.
+      bindSentAttachments(scope, items.current)
+    }
+    const sendOptions: SendOptions = { ...sent, ...(details.length ? { accepted } : {}) }
+    // A file the computer refused, or a send whose outcome is not known, is shown in the composer, not as the
+    // thread's error.
+    let refused: FileRefusal | undefined
+    let uncertain = false
+    const handled = (cause: unknown) => {
+      refused = fileRefusalOf(cause)
+      uncertain = !refused && isUncertainSend(cause)
+      return !!refused || uncertain
+    }
+    const result = (done: boolean): SendResult => (refused ? { refused } : uncertain ? { uncertain: true } : done)
     // Like the desktop, a message written while a turn runs, or while messages already wait, goes to the
-    // thread's queue (and shows there at once), so it never runs ahead of them.
+    // thread's queue (and shows there at once), so it never runs ahead of them. One written in Steer mode with
+    // attachments is queued with them, then moved into the reply that was running when Steer was pressed.
     if ((active || queue.items.length > 0) && options) {
       setError(undefined)
-      return queue.enqueue(text, () => session.enqueue(threadId, text, extras))
+      const queued = await queue.enqueue(text, async () => {
+        const itemId = await session.enqueue(threadId, text, sendOptions)
+        if (steerRun && typeof itemId === 'string')
+          await session.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (!runEnded(cause)) setError(errorMessage(cause)) })
+      }, handled)
+      return result(queued)
     }
-    return thread.send(text, extras)
+    return result(await thread.send(text, sendOptions, handled))
   }
 
   // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
@@ -67,7 +112,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
       onSend?.()
       return attempt(() => session.steer(threadId, text))
     }
-    return send(text, {})
+    return send(text, {}).then((sent) => sent === true)
   }
   const latestSendTyped = useRef(sendTyped)
   latestSendTyped.current = sendTyped
@@ -85,7 +130,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
       onSend?.()
       return attempt(() => session.steer(threadId, words, steerOptions))
     },
-    send,
+    send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
   })
   const voice = useVoiceChat(session.speech, {
     working: active || thread.sending,
@@ -111,6 +156,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
         controls={controls}
         speech={session.speech}
         onSend={send}
+        threadFiles={session.threadFiles ? { support: filesSupport, ...(computerName ? { computerName } : {}) } : undefined}
         onVoiceChat={voice.available ? voice.start : undefined}
         onStop={() => void thread.stop()}
         onSteer={(text) => {
@@ -124,4 +170,9 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
       />}
     </>
   )
+}
+
+/** The reply a Steer was pinned to has ended (or the message already left the queue): it simply stays queued. */
+function runEnded(cause: unknown): boolean {
+  return cause instanceof NetError && ['run_not_active', 'run_paused', 'queue_item_not_found'].includes(cause.code)
 }

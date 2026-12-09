@@ -45,7 +45,11 @@ const REASON_OF_CODE: Readonly<Record<string, ReplyFileFailure>> = {
   path_protected: 'denied',
   file_changed: 'changed',
   unknown_method: 'update',
+  method_not_found: 'update',
+  method_not_available: 'update',
   computer_outdated: 'update',
+  upgrade_required: 'update',
+  unsupported_version: 'update',
   file_too_large: 'too_large',
   cancelled: 'cancelled',
 }
@@ -192,6 +196,21 @@ async function letGoOfOthers(keep: string): Promise<void> {
   }
 }
 
+/**
+ * In a browser a fetched file is held in memory behind an object URL; as in the app's cache, one is kept at a time (a
+ * sent video can be 18 MB), so the others are let go and read again when tapped.
+ */
+function letGoOfOtherUrls(keep: string): void {
+  for (const [key, state] of [...states]) {
+    if (key === keep || state.step !== 'ready' || !state.url) continue
+    URL.revokeObjectURL(state.url)
+    set(key, REPLY_FILE_IDLE)
+  }
+}
+
+/** How many fetches have started: in a browser only the newest one's file is kept (`fetchReplyFile`). */
+let fetchesStarted = 0
+
 /** A per-file folder name from its key: the same file always lands in the same place. */
 function folderOf(key: string): string {
   let hash = 5381
@@ -208,12 +227,14 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
   if (now.step === 'reading' || now.step === 'ready') return now
   const controller = new AbortController()
   controllers.set(key, controller)
+  const turn = ++fetchesStarted
   set(key, { step: 'reading', received: 0, size: file.size })
   const native = Capacitor.isNativePlatform()
   const path = `${REPLY_FILES_CACHE}/${folderOf(key)}/${savedName(file.name)}`
   const chunks: Uint8Array[] = []
   try {
     if (native) await letGoOfOthers(key)
+    else letGoOfOtherUrls(key)
     let written = 0
     const done = await read(async (piece) => {
       if (native) {
@@ -232,6 +253,13 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
       const { uri } = await Filesystem.getUri({ path, directory: Directory.Cache })
       ready = { step: 'ready', size: done.size, mimeType, uri }
     } else {
+      // Fetches can overlap: one that ends after a newer one started is let go, to be read again when tapped; the newest
+      // lets go of any other held meanwhile.
+      if (turn !== fetchesStarted) {
+        set(key, REPLY_FILE_IDLE)
+        return REPLY_FILE_IDLE
+      }
+      letGoOfOtherUrls(key)
       ready = { step: 'ready', size: done.size, mimeType, url: URL.createObjectURL(new Blob(chunks as BlobPart[], { type: mimeType })) }
     }
     set(key, ready)

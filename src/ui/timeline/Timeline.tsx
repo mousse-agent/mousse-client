@@ -41,12 +41,12 @@ import {
   type Segment,
   type Turn,
 } from './format'
-import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, Paperclip, RowSubagent, SteerIcon, X } from './icons'
+import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
 import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText, ThreadLinkText } from './NoticeMessage'
-import { ImageGalleryContext, ImageLightbox } from './ImageLightbox'
-import { MessageAttachmentImage } from './ReplyImages'
+import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
+import { SentAttachments } from './SentFiles'
 import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
@@ -144,12 +144,15 @@ function UserMessage({ item }: { item: ChatItem }) {
 }
 
 const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) {
-  const [viewing, setViewing] = useState<{ src: string; name: string }>()
   const [expanded, setExpanded] = useState(false)
   const textRef = useRef<HTMLDivElement>(null)
   const foldable = useTallEnoughToFold(textRef, item.text)
   const folded = foldable && !expanded
   const images = item.images ?? []
+  const references = item.references ?? []
+  const files = item.files ?? []
+  const hasText = !!item.text.trim()
+  const attached = images.length > 0 || files.length > 0
   const row = useMessageRow(item.id)
   return (
     <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined}>
@@ -160,23 +163,9 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
           <span className="m-sr-only">Steered: sent into the reply while it ran</span>
         </div>
       )}
-      {images.length > 0 && (
-        <div className="m-tl-user__images">
-          {images.map((image, index) =>
-            image.data ? (
-              <button key={index} type="button" className="m-tl-user__image" aria-label={`Open ${image.name}`} onClick={() => setViewing({ src: `data:${image.mimeType};base64,${image.data}`, name: image.name })}>
-                <img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} />
-              </button>
-            ) : (
-              // Sent by name and type only (an older image of a long thread): read from the computer (ReplyImages.tsx).
-              <MessageAttachmentImage key={index} messageId={item.id} index={index} name={image.name} onOpen={(src) => setViewing({ src, name: image.name })} />
-            ),
-          )}
-        </div>
-      )}
-      {(item.files?.length || item.references?.length) && (
+      {references.length > 0 && (
         <div className="m-tl-user__pills">
-          {item.references?.map((reference, index) => {
+          {references.map((reference, index) => {
             const Icon = REFERENCE_ICONS[reference.kind as keyof typeof REFERENCE_ICONS] ?? Link
             return (
               <span key={`r${index}`} className="m-tl-pill" title={reference.path ?? reference.url ?? reference.title}>
@@ -184,20 +173,19 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
               </span>
             )
           })}
-          {item.files?.map((name, index) => (
-            <span key={`f${index}`} className="m-tl-pill" title={name}>
-              <Paperclip size={14} /> {name.length > 24 ? `${name.slice(0, 20)}…${name.slice(name.lastIndexOf('.'))}` : name}
-            </span>
-          ))}
         </div>
       )}
-      {item.text.trim() && (
-        <div className={`m-tl-user__bubble${item.agent ? ' m-tl-user__bubble--agent' : ''}`}>
+      {(hasText || attached) && (
+        <div className={`m-tl-user__bubble${item.agent ? ' m-tl-user__bubble--agent' : ''}${attached ? ' m-tl-user__bubble--attached' : ''}`}>
           {item.agent && <AgentSender agent={item.agent} />}
-          <div ref={textRef} className={`m-tl-user__text${folded ? ' m-tl-user__text--folded' : ''}`}>
-            <WithSentQuotes text={item.text} render={(part) => <ThreadLinkText text={part} />} />
-          </div>
-          {foldable && (
+          {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
+          {attached && <SentAttachments messageId={item.id} images={images} files={files} />}
+          {hasText && (
+            <div ref={textRef} className={`m-tl-user__text${folded ? ' m-tl-user__text--folded' : ''}`}>
+              <WithSentQuotes text={item.text} render={(part) => <ThreadLinkText text={part} />} />
+            </div>
+          )}
+          {hasText && foldable && (
             <button type="button" className="m-tl-user__fold" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
               {expanded ? 'Show less' : 'Show full message'}
             </button>
@@ -209,7 +197,6 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
         {item.text.trim() && <CopyButton text={item.text} />}
         {item.text.trim() && <SelectMessageButton id={item.id} />}
       </div>
-      {viewing && <ImageLightbox src={viewing.src} name={viewing.name} onClose={() => setViewing(undefined)} />}
     </div>
   )
 })

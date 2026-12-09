@@ -2,6 +2,7 @@
 // ComposerEffortPicker, the /skills picker and the context-usage popover), as bottom sheets.
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { ComposerSkill, ContextUsage, LlmProviderOption, PermissionMode, QueuedMessage } from '../../connection/types'
+import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import {
   extractFamilyLabel,
   findModelFamily,
@@ -563,12 +564,12 @@ export function QueueItemSheet({ item, onClose, canSteer, isFirst, isLast, onSte
     <Sheet open={!!item} title="Queued message" onClose={onClose}>
       {item && (
         <div className="m-options" role="menu" aria-label="Queued message">
-          <p className="m-queue-preview">{item.content}</p>
+          <p className="m-queue-preview">{withoutAttachedFiles(item.content).text}</p>
           {canSteer && <SheetOption leading={<ArrowTurnForward size={16} />} title="Send now" onClick={run(onSteer)} />}
           <SheetOption leading={<Pencil size={16} />} title="Edit" detail="Edits it in place; it keeps its place" onClick={run(onEdit)} />
           {!isFirst && <SheetOption leading={<ArrowUp size={16} />} title="Move up" onClick={run((entry) => onMove(entry, -1))} />}
           {!isLast && <SheetOption leading={<ArrowDown size={16} />} title="Move down" onClick={run((entry) => onMove(entry, 1))} />}
-          <SheetOption leading={<Copy size={16} />} title="Copy text" onClick={run((entry) => { void navigator.clipboard?.writeText(entry.content).catch(() => undefined) })} />
+          <SheetOption leading={<Copy size={16} />} title="Copy text" onClick={run((entry) => { void navigator.clipboard?.writeText(withoutAttachedFiles(entry.content).text).catch(() => undefined) })} />
           <SheetOption leading={<Trash2 size={16} />} title="Remove" onClick={run(onRemove)} />
         </div>
       )}

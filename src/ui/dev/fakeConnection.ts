@@ -2,6 +2,7 @@
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
 import { FakeBots, demoQuotesOf } from './fakeBots'
+import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
 import type {
   AccountState,
   ChatItem,
@@ -45,6 +46,7 @@ import { FakeFiles } from './fakeFiles'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
+import { sentFilesDemoItems } from './sentFilesDemo'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -133,6 +135,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
       { id: 'i1', role: 'user', text: 'Make the phone app look like the desktop: same tokens, Geist, Hugeicons.', createdAt: BASE_TIME - 9 * 60_000, status: 'done' },
       { id: 'i2', role: 'tool', toolName: 'read_file', text: 'src/renderer/styles/polish.css\n1196 lines', createdAt: BASE_TIME - 8 * 60_000, status: 'done' },
       { id: 'i3', role: 'assistant', text: 'I read the desktop tokens. The phone app now uses the mousse dark surfaces, the raised composer with its specular rim, and the same accent ramp. It follows [the relay work](mousse://thread/t-relay) and <mousse://thread/t-voices>; [@Pip](mousse://bot/bot-inbox) sorts the follow-ups. mousse://thread/t-private and mousse://thread/nod_abcdefghjkmnpqrstvwxyz0123:t-far stay on the computer. The desktop side is in https://github.com/mousse-agent/mousse/pull/2931.', createdAt: BASE_TIME - 7 * 60_000, status: 'done' },
+      ...sentFilesDemoItems('node-studio', threadId, BASE_TIME - 6.8 * 60_000),
       { id: 'i4', role: 'user', text: 'Now add the split view for tablets.', createdAt: BASE_TIME - 6 * 60_000, status: 'done' },
       { id: 'i5', role: 'assistant', text: 'Working on the two-pane layout', createdAt: BASE_TIME - 5 * 60_000, status: 'streaming' }
     ]
@@ -412,10 +415,16 @@ export class FakeSession implements ComputerSession {
     this.unstarted.delete(threadId)
     const now = Date.now()
     const list = this.itemsFor(threadId)
-    list.push({ id: `u${this.nextId++}`, role: 'user', text, createdAt: now, status: 'done' })
+    // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
+    const files = (options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))
+    const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
+    const runId = `run-${this.nextId++}`
+    list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
     const assistantId = `a${this.nextId++}`
     list.push({ id: assistantId, role: 'assistant', text: '', createdAt: now + 2, status: 'streaming' })
+    this.runIds.set(threadId, runId)
+    options?.accepted?.({ runId })
     this.touch(threadId)
     this.done.delete(threadId)
     this.waiting.delete(threadId)
@@ -429,6 +438,7 @@ export class FakeSession implements ComputerSession {
     if (!timer) return
     clearInterval(timer)
     this.streams.delete(threadId)
+    this.runIds.delete(threadId)
     const list = this.itemsFor(threadId)
     for (const item of list) if (item.status === 'streaming') item.status = 'done'
     list.push({ id: `s${this.nextId++}`, role: 'system', text: 'Stopped', createdAt: Date.now(), status: 'done' })
@@ -471,14 +481,21 @@ export class FakeSession implements ComputerSession {
     this.sent.push({ kind: 'steer', threadId, text, ...(options ? { options } : {}) })
   }
 
-  async enqueue(threadId: string, text: string, options?: SendOptions): Promise<void> {
+  async threadFiles(): Promise<ThreadFilesSupport> {
+    return { files: true, videos: true, maxFiles: THREAD_FILES_MAX, maxBytes: THREAD_FILES_MAX_BYTES }
+  }
+
+  async enqueue(threadId: string, text: string, options?: SendOptions): Promise<string> {
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
     const queue = this.queues.get(threadId) ?? []
+    const id = `q${this.nextId++}`
+    const files = (options?.files ?? []).map((file) => `${file.name} (${fakeAttachmentPath(threadId, file.name)})`)
+    const content = files.length ? `${text}\n\n[Attached files: ${files.join(', ')}]` : text
     queue.push({
-      id: `q${this.nextId++}`,
-      content: text,
+      id,
+      content,
       ...(options?.mode ? { mode: options.mode } : {}),
       imageCount: options?.images?.length ?? 0,
       enqueuedAt: Date.now(),
@@ -486,6 +503,8 @@ export class FakeSession implements ComputerSession {
       state: 'pending'
     })
     this.queues.set(threadId, queue)
+    options?.accepted?.({ content })
+    return id
   }
 
   async listQueue(threadId: string): Promise<QueuedMessage[]> {
@@ -512,10 +531,13 @@ export class FakeSession implements ComputerSession {
     return { item: { ...item } }
   }
 
-  async steerQueued(threadId: string, itemId: string): Promise<void> {
+  async steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void> {
     const queue = this.queues.get(threadId) ?? []
     const item = queue.find((entry) => entry.id === itemId)
     if (!item) throw new Error('This message already started or is no longer queued.')
+    // Like the computer: a Steer named for a run joins only that one.
+    if (expectedRunId !== undefined && (!this.isActive(threadId) || this.runIds.get(threadId) !== expectedRunId))
+      throw new NetError('run_not_active', `Run ${expectedRunId} is not the thread's active run; nothing was changed.`)
     if (!this.isActive(threadId)) {
       // Like the computer: Send now with nothing running puts the message first and starts its turn.
       this.queues.set(threadId, [item, ...queue.filter((entry) => entry !== item)])
@@ -580,8 +602,18 @@ export class FakeSession implements ComputerSession {
 
   private displayFor(threadId: string): ThreadDisplayState {
     const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
-    if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true } }
-    return { questions: this.questions.get(threadId) ?? [] }
+    const runId = this.isActive(threadId) ? this.runIds.get(threadId) : undefined
+    const run = runId ? { runId } : {}
+    if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true }, ...run }
+    return { questions: this.questions.get(threadId) ?? [], ...run }
+  }
+
+  /** The run of each thread's running reply, as the computer names it. */
+  private readonly runIds = new Map<string, string>()
+
+  /** For tests: the running reply ends and another starts at once (a queued message, say), without the phone's part. */
+  switchRun(threadId: string): void {
+    this.runIds.set(threadId, `run-${this.nextId++}`)
   }
 
   /** Closes the session; `message` stands in for the close error a real session reports. */
@@ -650,6 +682,7 @@ export class FakeSession implements ComputerSession {
   }
 
   private stream(threadId: string, itemId: string, fullText: string): void {
+    if (!this.runIds.has(threadId)) this.runIds.set(threadId, `run-${this.nextId++}`)
     const words = fullText.split(/(\s+)/)
     const item = this.itemsFor(threadId).find((entry) => entry.id === itemId)
     if (!item) return
@@ -658,6 +691,7 @@ export class FakeSession implements ComputerSession {
       if (index >= words.length) {
         clearInterval(timer)
         this.streams.delete(threadId)
+        this.runIds.delete(threadId)
         item.text = fullText
         item.status = 'done'
         const thread = this.threads.find((entry) => entry.id === threadId)
@@ -951,4 +985,9 @@ export class FakeThreadMenu extends SessionThreadActions {
     }
     throw new Error('unknown_method')
   }
+}
+
+/** Where the computer keeps a file sent to a thread, as its attached-files line names it. */
+function fakeAttachmentPath(threadId: string, name: string): string {
+  return `/tmp/mousse-attachments/${threadId}/${Math.random().toString(36).slice(2, 10)}-${name}`
 }
