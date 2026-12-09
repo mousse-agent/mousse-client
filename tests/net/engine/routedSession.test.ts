@@ -92,6 +92,37 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpc('threads.list', {})).rejects.toMatchObject({ code: 'bad_request' })
   })
 
+  it('reads a large durable result the computer sent as an artifact', async () => {
+    const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: { accepted: true, big: 'x'.repeat(50) } }))
+    const blob = `blb_${hex(sha256(whole))}`
+    const asked: unknown[] = []
+    const { link } = make((stream, message) => {
+      if (stream.label === 'mousse.blob') {
+        asked.push(message.header)
+        stream.send({ t: 'blob', bytes: whole.length })
+        stream.send({ t: 'bytes' }, [whole.subarray(0, 10)])
+        stream.send({ t: 'bytes' }, [whole.subarray(10)])
+        return stream.send({ t: 'done' })
+      }
+      stream.send({ t: 'result', result: { kind: 'bridge.artifact.result.v1', descriptor: { id: 'str_a' }, artifact: { stream: 'str_a', event: 'evt_a', blob } } })
+    })
+    expect(await link.rpc('orchestrator.send', { threadId: 't', content: 'hi' })).toEqual({ accepted: true, big: 'x'.repeat(50) })
+    expect(asked).toEqual([{ t: 'get', stream: 'str_a', blob }])
+  })
+
+  it('rejects an artifact result whose bytes do not match its digest', async () => {
+    const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: 1 }))
+    const { link } = make((stream) => {
+      if (stream.label === 'mousse.blob') {
+        stream.send({ t: 'blob', bytes: whole.length })
+        stream.send({ t: 'bytes' }, [whole])
+        return stream.send({ t: 'done' })
+      }
+      stream.send({ t: 'result', result: { kind: 'bridge.artifact.result.v1', descriptor: { id: 'str_a' }, artifact: { stream: 'str_a', event: 'evt_a', blob: `blb_${'0'.repeat(64)}` } } })
+    })
+    await expect(link.rpc('orchestrator.send', { threadId: 't' })).rejects.toMatchObject({ code: 'bad_request' })
+  })
+
   it('keeps a stream warm for four minutes and resumes from the cursor', async () => {
     vi.useFakeTimers()
     let server: ServerStream | undefined
