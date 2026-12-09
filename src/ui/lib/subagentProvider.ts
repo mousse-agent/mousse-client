@@ -1,8 +1,8 @@
 // Which provider's logo a subagent shows, as the desktop's (renderer/components/SubagentAvatar.tsx and subagentStatus.ts
 // `subagentIconId`, `threadProviderId`): the provider it was asked to run on, else (it inherited it) its parent
 // thread's, else the generic mark. The thread view provides the thread's provider and the computer's providers once,
-// for the rail above the composer and the subagent rows in the transcript; each turn of the transcript narrows the
-// thread's provider to the one that turn ran on.
+// for the rail above the composer and the subagent rows in the transcript; each turn of the transcript uses the
+// provider the computer recorded for it instead, and the generic mark where it recorded none.
 import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react'
 import type { ChatItem, LlmProviderOption } from '../../connection/types'
 import { listingFor } from './providerListings'
@@ -46,32 +46,30 @@ export function useSubagentProviderId(provider?: string, elsewhere = false): str
 /**
  * The provider each turn ran on, from what the computer recorded: its user message's `modelSelection`, else the model
  * switch it opened with (the computer writes one at the start of a turn that runs on another model), else the turn
- * before's. Turns older than any record ran on what the first record started from: the provider the first switch left,
- * or the first turn's own. A thread with no record at all gives none, and its rows show the thread's current provider.
+ * before's. A turn before any record gives none: its rows show the generic mark, never a guess.
  *
  * A fork's or merge back's marker is not a switch: it sits after the conversation it ends (a fork's, after the turns
- * it carries, whose `modelSelection` the computer drops), so it names the provider only of the turns after it. A fork's
- * marker also says what the conversation it carries came from, for those turns when nothing else does.
+ * it carries, whose `modelSelection` the computer drops), so it names the provider only of the turns after it.
  */
 export function turnProviders(turns: readonly { user?: ChatItem; replies: readonly ChatItem[] }[]): (string | undefined)[] {
   let current: string | undefined
-  let before: string | undefined
-  const ran = turns.map((turn) => {
+  return turns.map((turn) => {
     const marks = turn.replies.filter((item) => item.kind === 'handoff' && item.modelProvider)
-    const opened = marks.find((item) => !item.handoff?.transfer)
-    const forked = marks.find((item) => item.handoff?.transfer === 'fork')
-    const at = turn.user?.modelProvider ?? opened?.modelProvider ?? current ?? forked?.switchedFrom
-    if (current === undefined && at !== undefined) before = opened?.switchedFrom ?? at
+    const at = turn.user?.modelProvider ?? marks.find((item) => !item.handoff?.transfer)?.modelProvider ?? current
     current = marks.at(-1)?.modelProvider ?? at
     return at
   })
-  for (let index = 0; index < ran.length && ran[index] === undefined; index++) ran[index] = before
-  return ran
 }
 
-/** A turn's subagent rows show the provider it ran on, where the computer recorded one. */
+/**
+ * A turn's subagent rows show the provider it ran on, where the computer recorded one, and the generic mark where it
+ * recorded none: never the thread's provider now, which may not be the one that turn ran on.
+ */
 export function TurnProvider({ provider, children }: { provider?: string; children: ReactNode }) {
   const thread = useContext(SubagentProvidersContext)
-  const value = useMemo(() => (provider ? { ...thread, inherited: provider } : thread), [thread, provider])
+  const value = useMemo(() => {
+    const { inherited: _now, ...rest } = thread
+    return provider ? { ...rest, inherited: provider } : rest
+  }, [thread, provider])
   return createElement(SubagentProvidersContext.Provider, { value }, children)
 }

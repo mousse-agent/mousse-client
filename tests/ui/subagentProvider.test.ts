@@ -44,21 +44,22 @@ describe('the provider each turn ran on', () => {
     ])).toEqual(['claude', 'claude', 'codex', 'anthropic', 'anthropic'])
   })
 
-  it('gives turns older than any record what the first switch left, and nothing in a thread with no record', () => {
-    expect(turnProviders([{ user: user(), replies: [] }, { user: user(), replies: [switched('claude', 'codex')] }])).toEqual(['claude', 'codex'])
-    expect(turnProviders([{ user: user(), replies: [] }, { user: user('codex'), replies: [] }])).toEqual(['codex', 'codex'])
+  it('gives turns before any record nothing, whatever a later switch left', () => {
+    expect(turnProviders([{ user: user(), replies: [] }, { user: user(), replies: [switched('claude', 'codex')] }])).toEqual([undefined, 'codex'])
+    expect(turnProviders([{ user: user(), replies: [] }, { user: user('codex'), replies: [] }])).toEqual([undefined, 'codex'])
     expect(turnProviders([{ user: user(), replies: [] }])).toEqual([undefined])
   })
 
   it('never gives a fork’s carried turns the fork’s provider: its marker names the turns after it', () => {
     const marker = (transfer: 'fork' | 'merge_back', from: string, to: string): ChatItem => ({ ...switched(from, to), id: `${transfer}${to}`, handoff: { status: 'Forked from Draft', to, transfer } })
-    // The carried Claude turns lost their `modelSelection`; the fork, on Codex, starts after its marker.
+    // The carried Claude turns lost their `modelSelection`, so nothing says what they ran on; the fork, on Codex, starts
+    // after its marker.
     expect(turnProviders([
       { user: user(), replies: [] },
       { user: user(), replies: [marker('fork', 'claude', 'codex')] },
       { user: user('codex'), replies: [] },
       { user: user(), replies: [] },
-    ])).toEqual(['claude', 'claude', 'codex', 'codex'])
+    ])).toEqual([undefined, undefined, 'codex', 'codex'])
     // Carried turns with a record of their own keep it.
     expect(turnProviders([
       { user: user(), replies: [switched('claude', 'antigravity')] },
