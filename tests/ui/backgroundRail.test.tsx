@@ -229,6 +229,36 @@ describe('the background work rail', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
   })
 
+  it('opens a subagent on a computer this phone pairs with though that computer keeps its subagents out of its lists', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    // Net node ids this phone doesn't pair by, and subagent threads no list holds.
+    const studio = { node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Studio Mac', online: true }
+    const laptop = { node: 'nod_zyxwvtsrqpnmkjhgfedcba9876', name: 'Travel laptop', online: false }
+    const now = new Date().toISOString()
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [
+        { childThreadId: 't-relay', title: 'Hidden there', state: 'working', computer: { ...studio, ref: `${studio.node}:t-sub-hidden` }, createdAt: now, tasks: [] },
+        { childThreadId: 't-landing', title: 'Away', state: 'working', computer: { ...laptop, ref: `${laptop.node}:t-sub-away` }, createdAt: now, tasks: [] },
+      ],
+      work: { providerWork: false, items: [] },
+    })
+    await waitFor(() => expect(pills(region)).toHaveLength(2))
+    fireEvent.click(pills(region)[0]!)
+    // A computer this phone pairs with but can't reach now: why it can't open, not that it isn't paired.
+    fireEvent.click(within(await screen.findByRole('list', { name: 'What runs in the background' })).getByRole('button', { name: 'Open Away on Travel laptop' }))
+    expect(await screen.findByText(/Travel laptop is offline/)).toBeInTheDocument()
+    expect(screen.queryByText(/isn.t paired with/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // One it reaches: its thread there, read by its id, not its stand-in here (Relay reconnect backoff).
+    const open = vi.spyOn((connection as FakeMousseConnection).sessions.get('node-studio')!, 'openThread')
+    fireEvent.click(pills(region)[0]!)
+    fireEvent.click(within(await screen.findByRole('list', { name: 'What runs in the background' })).getByRole('button', { name: 'Open Hidden there on Studio Mac' }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith('t-sub-hidden', expect.any(Function)))
+    expect(screen.queryByText(/isn.t paired with/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
+  })
+
   it('says why a Stop failed', async () => {
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(pills(await rail())[0]!)

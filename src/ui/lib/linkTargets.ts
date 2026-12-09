@@ -93,6 +93,24 @@ const ELSEWHERE_THREAD: LinkNotice = {
   text: "It's on one of your computers this phone isn't paired with. Open it in Mousse on that computer, or pair this phone with it.",
 }
 
+/**
+ * Where a thread on a computer the caller names opens, when its lists can't say: a subagent's thread on another
+ * computer, which computers keep out of the lists they send phones. It opens on that computer when this phone pairs
+ * with it and reaches it, and the thread screen reads it by its id; else a note says why it can't open here. That
+ * computer is the one this phone knows by its node id (or has learned the id stands for, from a link), else the one
+ * that lists the thread, else the only one by its name.
+ */
+export function threadOnComputer(computer: { node: string; name: string }, threadId: string, sources: readonly LinkSource[]): LinkTarget['open'] {
+  const node = nodeAliases.get(computer.node) ?? computer.node
+  const holder = sources.find((entry) => entry.nodeId === node) ? undefined : sources.find(holdsThread(threadId))
+  if (holder) nodeAliases.set(computer.node, holder.nodeId)
+  const named = sources.filter((source) => source.name === computer.name)
+  const source = sources.find((entry) => entry.nodeId === node) ?? holder ?? (named.length === 1 ? named[0] : undefined)
+  if (!source) return { notice: ELSEWHERE_THREAD }
+  if (source.offline) return { notice: { title: "Can't open this thread now", text: `${source.name} is offline. Its thread opens here once it's back, or open it in Mousse on that computer.` } }
+  return { route: { name: 'thread', nodeId: source.nodeId, threadId } }
+}
+
 export function linkTarget(link: MousseLink, label: string | undefined, from: string | undefined, sources: readonly LinkSource[]): LinkTarget {
   return link.kind === 'thread' ? threadTarget(link, label, from, sources) : botTarget(link, label, from, sources)
 }

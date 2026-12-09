@@ -12,8 +12,7 @@ import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
 import { useMotionScale } from '../bots/motion'
 import { useSubagentProviderId } from '../lib/subagentProvider'
-import { parseMousseLink } from '../lib/mousseLinks'
-import { LinkOrigin, LinksContext } from '../links/MousseLinks'
+import { LinksContext } from '../links/MousseLinks'
 
 /** The current time every second while `enabled` and the page shows, for running times and countdowns. */
 function useNow(enabled: boolean): number {
@@ -263,10 +262,9 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
 }) {
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
-  // A subagent on another computer opens there, as a link to its thread does: on that computer when this phone has
-  // it, else a note on why it can't open here.
+  // A subagent on another computer opens its thread there when this phone pairs with that computer and reaches it,
+  // else a note says why it can't open here.
   const links = useContext(LinksContext)
-  const origin = useContext(LinkOrigin)
   useEffect(() => { if (!open) setError(undefined) }, [open])
   const act = access?.act === true
   const stop = useCallback((job: BackgroundJob) => {
@@ -291,8 +289,8 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
           const canStop = act && (job.childThreadId ? job.kind === 'subagent' : job.stopId !== undefined)
           const verb = job.kind === 'wake' ? 'Cancel' : 'Stop'
           const far = job.computer
-          // Its thread there, once that computer has made it; until then there is nothing to open.
-          const farLink = far?.ref ? parseMousseLink(`mousse://thread/${far.ref}`) : undefined
+          // Its thread there (`<node>:<id>`), once that computer has made it; until then there is nothing to open.
+          const farThread = far?.ref?.slice(far.ref.indexOf(':') + 1) || undefined
           return (
             <li key={job.key} className="m-bg-row" data-tone={toneOf(job)}>
               <Ring job={job} now={now} size={32} icon />
@@ -303,7 +301,7 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
                   <span className="m-sr-only">{`, ${stateWords(job)}`}</span>
                 </span>
                 {detail && <span className="m-bg-row__detail">{detail}</span>}
-                {far && <span className="m-bg-row__detail">{farLink ? `On ${far.name}` : `Starting on ${far.name}`}</span>}
+                {far && <span className="m-bg-row__detail">{farThread ? `On ${far.name}` : `Starting on ${far.name}`}</span>}
                 {job.command && job.command !== job.title && <code className="m-bg-row__command">{job.command}</code>}
                 {gone !== undefined && (
                   <span className="m-bg-row__progress" role="progressbar" aria-label={`${job.title}: time waited`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(gone * 100)}>
@@ -315,9 +313,9 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
               <span className="m-bg-row__actions">
                 {far ? links && (
                   <IconButton
-                    label={farLink ? `Open ${job.title} on ${far.name}` : `Open ${job.title}: not started on ${far.name} yet`}
-                    disabled={!farLink}
-                    onClick={() => { if (farLink) { onClose(); links.open(farLink, job.title, origin) } }}
+                    label={farThread ? `Open ${job.title} on ${far.name}` : `Open ${job.title}: not started on ${far.name} yet`}
+                    disabled={!farThread}
+                    onClick={() => { if (farThread) { onClose(); links.openOn(far, farThread, `mousse://thread/${far.ref}`) } }}
                   >
                     <ChevronRight size={18} />
                   </IconButton>

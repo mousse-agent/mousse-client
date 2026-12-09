@@ -8,7 +8,7 @@ import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter } from '../state/router'
 import { threadComputers } from '../lib/newThread'
 import { parseMousseLink, type MousseLink } from '../lib/mousseLinks'
-import { launchReady, linkTarget, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
+import { launchReady, linkTarget, threadOnComputer, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
 import { Sheet } from '../components/Sheet'
 import { Button } from '../components/primitives'
 import { Bot, Lock, MessageSquare, Monitor } from '../components/icons'
@@ -19,6 +19,8 @@ import { BOT_COLOUR_HEX, type BotColour } from '../bots/look'
 export interface LinksValue {
   target(link: MousseLink, label: string | undefined, from: string | undefined): LinkTarget
   open(link: MousseLink, label: string | undefined, from: string | undefined): void
+  /** Opens a thread on the computer it names (a subagent's thread there), or says why it can't open here. */
+  openOn(computer: { node: string; name: string }, threadId: string, href: string): void
 }
 
 let launchUrlTaken = false
@@ -58,17 +60,18 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
   const [copied, setCopied] = useState(false)
 
   const target = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => linkTarget(link, label, from, sources), [sources])
-  const open = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => {
-    const result = linkTarget(link, label, from, sources)
-    if ('route' in result.open) {
+  const go = useCallback((to: LinkTarget['open'], href: string) => {
+    if ('route' in to) {
       setNotice(undefined)
-      router.push(result.open.route)
+      router.push(to.route)
     }
     else {
       setCopied(false)
-      setNotice({ ...result.open.notice, href: link.href })
+      setNotice({ ...to.notice, href })
     }
-  }, [sources, router])
+  }, [router])
+  const open = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => go(linkTarget(link, label, from, sources).open, link.href), [sources, go])
+  const openOn = useCallback((computer: { node: string; name: string }, threadId: string, href: string) => go(threadOnComputer(computer, threadId, sources), href), [sources, go])
 
   // A link opened from outside the app may come before the computers' lists: hold it until they are read.
   const [launched, setLaunched] = useState<{ link: MousseLink; at: number }>()
@@ -97,7 +100,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer)
   }, [launched, ready, open])
 
-  const value = useMemo(() => ({ target, open }), [target, open])
+  const value = useMemo(() => ({ target, open, openOn }), [target, open, openOn])
   const close = useCallback(() => setNotice(undefined), [])
   return (
     <LinksContext.Provider value={value}>
