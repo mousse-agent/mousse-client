@@ -10,11 +10,15 @@ import { Button, ListRow, Notice, Spinner } from '../components/primitives'
 
 const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Something went wrong.')
 
-export function BotFolderSheet({ open, title, computerName, submitLabel, browse, onSubmit, onClose }: {
+export function BotFolderSheet({ open, title, computerName, submitLabel, busyLabel = 'Saving…', hint = 'Open a folder to save in it.', browse, onSubmit, onClose }: {
   open: boolean
   title: string
   computerName?: string
   submitLabel: string
+  /** The button while the computer takes the folder. */
+  busyLabel?: string
+  /** What to do before a folder is open. */
+  hint?: string
   /** The computer's folders: its starting places without a path, else the folders in it. */
   browse(path?: string): Promise<BotFolderList>
   /** Resolves with the refusal to show, or nothing once the folder is taken. */
@@ -79,7 +83,7 @@ export function BotFolderSheet({ open, title, computerName, submitLabel, browse,
       dismissible={!busy}
       footer={
         <Button variant="primary" disabled={!picked || busy || loading} onClick={() => void submit()}>
-          {busy ? <><Spinner size={14} /> Saving…</> : submitLabel}
+          {busy ? <><Spinner size={14} /> {busyLabel}</> : submitLabel}
         </Button>
       }
     >
@@ -100,7 +104,7 @@ export function BotFolderSheet({ open, title, computerName, submitLabel, browse,
             {!loading && view.folders.length === 0 && <p className="bot-folder-sheet__empty">No folders here</p>}
           </div>
         )}
-        {!picked && view && <p className="bot-folder-sheet__hint">Open a folder to save in it.</p>}
+        {!picked && view && <p className="bot-folder-sheet__hint">{hint}</p>}
         {error && <Notice>{error}</Notice>}
       </div>
     </Sheet>

@@ -32,7 +32,15 @@ import type {
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
-import { parseModels, parseTalkUsage } from '../../connection/bots'
+import { BotsFullNeededError, BotStaleError, parseModels, parseTalkUsage } from '../../connection/bots'
+import type {
+  BotFileAccessChange,
+  BotFileAccessEntry,
+  BotFileAccessView,
+  BotSandboxChange,
+  BotSandboxView,
+  BotSystemInstructions,
+} from '../../connection/bots'
 
 /** A message's reply quotes (each a paragraph in double quotes, as the desktop and the phone send them) and its other words. */
 export function demoQuotesOf(text: string): { quotes: string[]; words: string } {
@@ -119,7 +127,10 @@ function initialBots(): FakeBot[] {
         chainHold: { holdId: 'hold-1', held: 3, to: ['Pip'], wakes: 1 },
       },
       schedules: [],
-      permissions: [{ id: 'p1', title: 'search the web', note: 'Only reading pages.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true }],
+      permissions: [
+        { id: 'p1', title: 'search the web', note: 'Only reading pages.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true },
+        { id: 'p2', title: 'run commands', note: 'Ordinary commands just run. Destructive ones ask you first.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true },
+      ],
       reminders: [],
       memory: [],
       messages: [
@@ -127,7 +138,7 @@ function initialBots(): FakeBot[] {
         { seq: 2, id: 'r2', at: minutesAgo(3), author: 'bot', kind: 'text', text: 'Checking the nightly now. I’ll tell you here when I know.', chips: [{ icon: 'think', text: 'Started work', highlight: 'Check tonight’s nightly' }] },
         { seq: 3, id: 'r0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: '**Nightly 20261110 passed.** 2,814 tests, 0 failures. The Windows build took 4 minutes longer than usual.\n\n_Applet: Nightly test times. It opens on the computer._', plainFrom: 105, applets: [DEMO_APPLET_REF], chips: [{ icon: 'web', text: 'Read', highlight: 'github.com' }] },
         { seq: 4, id: 'r0b', at: minutesAgo(60 * 19), author: 'bot', kind: 'text', text: 'I drafted a note for Pip about the slow Windows build.', chips: [], reaction: '👍', cards: [{ type: 'offer', message: 'The Windows nightly build took 4 minutes longer than usual. Worth a look tomorrow.', to: 'Pip', computer: 'Studio Mac', state: 'queued' }] },
-        { seq: 5, id: 'r0c', at: minutesAgo(60 * 18), author: 'bot', kind: 'notice', text: 'I couldn’t run the test command.', chips: [], cards: [{ type: 'sandbox', computer: 'Studio Mac', text: 'The sandbox needs Docker, and Docker isn’t running.', detail: 'docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.', launch: { id: 'launch-1', revision: 3, command: 'npm run test -- --watch=false' } }] },
+        { seq: 5, id: 'r0c', at: minutesAgo(60 * 18), author: 'bot', kind: 'notice', text: 'I couldn’t run the test command.', chips: [], cards: [{ type: 'sandbox', computer: 'Studio Mac', text: 'Mousse couldn’t start the sandbox.', detail: 'sandbox-exec: sandbox_apply: Operation not permitted', reason: 'start_failed', repair: 'none', provider: 'Mousse', entry: 'mousse', launch: { id: 'launch-1', revision: 3, command: 'npm run test -- --watch=false' } }] },
         {
           seq: 6, id: 'r0d', at: minutesAgo(60 * 17), author: 'bot', kind: 'text', text: 'The nightly logs are on the photo drive. Can I read them?', chips: [{ icon: 'ask', text: 'Asked for', highlight: 'Logs' }],
           ask: { askId: 'ask-files', title: 'read /Volumes/Builds/nightly-logs', note: '', status: 'open', files: { folder: '/Volumes/Builds/nightly-logs', access: 'read', reason: 'To compare tonight’s test times with last week’s.' } },
@@ -161,10 +172,25 @@ const parentOf = (path: string): string | null => {
   return path.slice(0, path.lastIndexOf('/')) || null
 }
 
+/** The bot shown at Use on its computer: its sandbox, files and system instructions need Full access there. */
+const USE_ONLY = 'bot-inbox'
+const DEMO_SYSTEM_TEXT = 'You are a personal bot in Mousse. Reply in plain words, keep to what your owner allows, and ask before you reach for anything new.'
+
+/** Juno's sandbox on Studio Mac: on with the public web; Mousse's own runner can't start there until it is checked again. */
+interface DemoSandbox { sandbox: 'on' | 'off'; network: BotSandboxView['setting']['network']; servers: 'inside' | 'ask'; revision: number; allowances: BotSandboxView['setting']['allowances']; runnerStarts: boolean; forwards: NonNullable<BotSandboxView['servers']>['forwards'] }
+
 export class FakeBots implements ComputerBots {
   private readonly bots = initialBots()
   /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
   private kept = new Set(['launch-1'])
+  private demoSandbox: DemoSandbox = { sandbox: 'on', network: { kind: 'public' }, servers: 'ask', revision: 3, allowances: [], runnerStarts: false, forwards: [{ id: 'fwd_7a1c0b2e', port: 3000, hostPort: 3000, browser: false }] }
+  private files: { revision: number; whole?: 'read' | 'readWrite'; folders: Array<{ path: string; access: 'read' | 'readWrite'; unavailable?: true }> } = {
+    revision: 2,
+    folders: [{ path: '/Users/sam/Projects/mousse', access: 'readWrite' }, { path: '/Volumes/Archive', access: 'read', unavailable: true }],
+  }
+  private system: { text?: string; revision: number } = { revision: 1 }
+  /** Every change made in the Sandbox settings and to file access, for tests. */
+  readonly settings: Array<{ method: string; change: unknown; revision?: number }> = []
   readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
   private seq = 100
   /** Every message sent, for tests. */
@@ -295,25 +321,151 @@ export class FakeBots implements ComputerBots {
     return claims
   }
 
-  async answerFileAsk(botId: string, askId: string, _folder: string, _scope: BotFileAskScope, _access: BotFileAccessLevel): Promise<string | undefined> {
+  async answerFileAsk(botId: string, askId: string, folder: string, _scope: BotFileAskScope, access: BotFileAccessLevel): Promise<string | undefined> {
     this.settleAsk(botId, askId)
+    if (!this.files.folders.some((entry) => entry.path === folder)) this.files = { ...this.files, revision: this.files.revision + 1, folders: [...this.files.folders, { path: folder, access }] }
     return undefined
   }
 
-  async answerServerAsk(botId: string, askId: string, _port: number, to: 'browser' | number): Promise<{ opened?: BotOpenedServer; refused?: string }> {
+  async answerServerAsk(botId: string, askId: string, port: number, to: 'browser' | number): Promise<{ opened?: BotOpenedServer; refused?: string }> {
     this.settleAsk(botId, askId)
-    return { opened: { id: 'fwd_3f9a2c1b', hostPort: to === 'browser' ? 49231 : to, browser: to === 'browser' } }
+    const opened = { id: 'fwd_3f9a2c1b', hostPort: to === 'browser' ? 49231 : to, browser: to === 'browser' }
+    this.demoSandbox = { ...this.demoSandbox, forwards: [...this.demoSandbox.forwards, { ...opened, port }] }
+    return { opened }
   }
 
-  async keptLaunches(botId: string): Promise<string[]> {
-    this.find(botId)
-    return [...this.kept]
-  }
-
-  async answerLaunch(botId: string, launch: BotKeptLaunch, _answer: BotLaunchAnswer): Promise<string[]> {
+  async answerLaunch(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<BotSandboxView> {
     this.find(botId)
     if (!this.kept.delete(launch.id)) throw new Error('This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
-    return [...this.kept]
+    if (answer === 'keep_allowing') {
+      this.demoSandbox = { ...this.demoSandbox, revision: this.demoSandbox.revision + 1, allowances: [{ id: 'allow-1', access: 'outside', reason: 'start_failed' }] }
+    }
+    return this.sandboxView()
+  }
+
+  /** The Sandbox settings as Studio Mac reads them for Juno. */
+  private sandboxView(): BotSandboxView {
+    const box = this.demoSandbox
+    const runnerOff = box.sandbox === 'off' || box.allowances.length > 0
+    const runner: BotSandboxView['policy'] = runnerOff
+      ? { kind: 'open' }
+      : box.runnerStarts
+        ? { kind: 'held', network: box.network.kind === 'open' ? 'direct' : box.network.kind }
+        : { kind: 'unavailable', reason: 'start_failed', provider: 'Mousse', repair: 'none' }
+    const work: BotSandboxView['policy'] = box.sandbox === 'off' ? { kind: 'open' } : { kind: 'held', network: box.network.kind === 'open' ? 'public' : box.network.kind }
+    return {
+      setting: { sandbox: box.sandbox, network: box.network, servers: box.servers, revision: box.revision, allowances: box.allowances },
+      computer: 'Studio Mac',
+      provider: 'Claude Code',
+      policy: work,
+      ...(box.sandbox === 'on' ? { runner } : {}),
+      entries: { mousse: box.sandbox === 'off' ? { kind: 'open' } : runner, 'claude-cli': work },
+      reach: { work: { reads: 0, servers: false }, runner: { reads: 0, servers: true } },
+      launches: [...this.kept],
+      runnerLifetime: 'process_group',
+      servers: {
+        hold: box.sandbox === 'off' ? 'open' : box.network.kind === 'direct' ? 'host' : 'inside',
+        forwards: box.sandbox === 'off' ? [] : box.forwards,
+        apart: 'Claude Code',
+      },
+    }
+  }
+
+  async sandbox(botId: string, recheck = false): Promise<BotSandboxView> {
+    this.find(botId)
+    if (botId === USE_ONLY) throw new BotsFullNeededError()
+    // Checked again, Mousse's runner starts on the demo computer.
+    if (recheck) this.demoSandbox = { ...this.demoSandbox, runnerStarts: true }
+    return this.sandboxView()
+  }
+
+  async setSandbox(botId: string, change: BotSandboxChange, expectedRevision?: number): Promise<BotSandboxView> {
+    this.find(botId)
+    if (botId === USE_ONLY) throw new BotsFullNeededError()
+    if (expectedRevision !== undefined && expectedRevision !== this.demoSandbox.revision) throw new BotStaleError()
+    this.settings.push({ method: 'bots.sandbox.set', change, ...(expectedRevision !== undefined ? { revision: expectedRevision } : {}) })
+    const box = this.demoSandbox
+    this.demoSandbox = {
+      ...box,
+      revision: box.revision + 1,
+      ...(change.sandbox ? { sandbox: change.sandbox } : {}),
+      ...(change.network ? { network: change.network } : {}),
+      ...(change.servers ? { servers: change.servers } : {}),
+      ...(change.removeAllowance ? { allowances: box.allowances.filter((allowance) => allowance.id !== change.removeAllowance) } : {}),
+    }
+    // A change drops the background commands kept for a card.
+    this.kept.clear()
+    return this.sandboxView()
+  }
+
+  async installSandbox(botId: string): Promise<{ command?: string }> {
+    this.find(botId)
+    return {}
+  }
+
+  async closeServer(botId: string, forwardId: string, expectedRevision: number): Promise<BotSandboxView> {
+    this.find(botId)
+    if (expectedRevision !== this.demoSandbox.revision) throw new Error('This changed meanwhile. Look again, then answer.')
+    this.settings.push({ method: 'bots.sandbox.forward', change: { close: forwardId }, revision: expectedRevision })
+    this.demoSandbox = { ...this.demoSandbox, forwards: this.demoSandbox.forwards.filter((forward) => forward.id !== forwardId) }
+    return this.sandboxView()
+  }
+
+  private fileAccessView(): BotFileAccessView {
+    const own: BotFileAccessEntry = { kind: 'files', path: '/Users/sam/Library/Application Support/Mousse/bots/files/bot-release', access: 'readWrite' }
+    const granted: BotFileAccessEntry[] = this.files.whole
+      ? [{ kind: 'wholeComputer', path: '/', access: this.files.whole }]
+      : this.files.folders.map((entry) => ({ kind: 'folder', path: entry.path, access: entry.access, ...(entry.unavailable ? { unavailable: true as const } : {}) }))
+    return {
+      computer: 'Studio Mac',
+      revision: this.files.revision,
+      wholeComputer: Boolean(this.files.whole),
+      entries: [own, ...granted],
+      commandLines: [this.demoSandbox.sandbox === 'on' ? 'Commands can’t reach the folders above yet: they use only the files folder. File tools still work.' : 'Commands can read and change any file your account can.'],
+      platform: 'posix',
+    }
+  }
+
+  async fileAccess(botId: string): Promise<BotFileAccessView> {
+    this.find(botId)
+    if (botId === USE_ONLY) throw new BotsFullNeededError()
+    return this.fileAccessView()
+  }
+
+  async setFileAccess(botId: string, change: BotFileAccessChange, expectedRevision: number): Promise<BotFileAccessView> {
+    this.find(botId)
+    if (botId === USE_ONLY) throw new BotsFullNeededError()
+    if (expectedRevision !== this.files.revision) throw new BotStaleError()
+    this.settings.push({ method: 'bots.fileAccess.set', change, revision: expectedRevision })
+    const files = this.files
+    if ('add' in change) {
+      if (change.add.scope === 'wholeComputer') this.files = { ...files, whole: change.add.access }
+      else if (!files.folders.some((entry) => entry.path === change.add.path)) this.files = { ...files, folders: [...files.folders, { path: change.add.path, access: change.add.access }] }
+    } else if ('remove' in change) {
+      this.files = change.remove === 'wholeComputer' ? { revision: files.revision, folders: files.folders } : { ...files, folders: files.folders.filter((entry) => entry.path !== change.remove) }
+    } else {
+      const { path, access } = change.access
+      this.files = path === 'wholeComputer' ? { ...files, whole: access } : { ...files, folders: files.folders.map((entry) => (entry.path === path ? { ...entry, access } : entry)) }
+    }
+    this.files = { ...this.files, revision: files.revision + 1 }
+    return this.fileAccessView()
+  }
+
+  async systemInstructions(botId: string): Promise<BotSystemInstructions> {
+    this.find(botId)
+    if (botId === USE_ONLY) throw new BotsFullNeededError()
+    return { text: this.system.text ?? DEMO_SYSTEM_TEXT, edited: this.system.text !== undefined, behind: false, maxBytes: 40_000, revision: `rev-${this.system.revision}` }
+  }
+
+  async setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions> {
+    const entry = this.find(botId)
+    if (botId === USE_ONLY) throw new BotsFullNeededError()
+    if (expectedRevision !== undefined && expectedRevision !== `rev-${this.system.revision}`) throw new BotStaleError()
+    this.system = text === null ? { revision: this.system.revision + 1 } : { text, revision: this.system.revision + 1 }
+    const { systemEdited: _edited, ...rest } = entry.bot
+    entry.bot = text === null ? rest : { ...rest, systemEdited: true }
+    this.changed()
+    return this.systemInstructions(botId)
   }
 
   async answerChainHold(botId: string, holdId: string, _answer: 'continue' | 'stop'): Promise<void> {

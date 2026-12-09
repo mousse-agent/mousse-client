@@ -84,12 +84,18 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
     }
   }, [closing])
 
+  // The latest close and whether it may close, read when a key is pressed: a new `onClose` on each render of the page
+  // under it must not move the focus, which the sheet takes once when it opens and gives back when it closes.
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const dismissibleRef = useRef(dismissible)
+  dismissibleRef.current = dismissible
   useEffect(() => {
     if (!open) return
     const previous = document.activeElement as HTMLElement | null
     panel.current?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && dismissible && onTop()) { event.stopPropagation(); onClose() }
+      if (event.key === 'Escape' && dismissibleRef.current && onTop()) { event.stopPropagation(); closeRef.current() }
       if (event.key === 'Tab' && panel.current) containTab(panel.current, event)
     }
     document.addEventListener('keydown', onKey)
@@ -97,7 +103,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
       document.removeEventListener('keydown', onKey)
       previous?.focus?.()
     }
-  }, [open, dismissible, onClose]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open && !shown) return null
   return createPortal(

@@ -1,9 +1,9 @@
 // Structured cards on a bot's message (facts, checklist, progress, gallery, automation, offer, sandbox),
 // ported from mousse/src/renderer/components/bots/BotCards.tsx and BotStartedCards.tsx.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
+import { BOTS_FULL_NEEDED } from '../../connection/bots'
 import type {
   BotAutomationCard,
-  BotLaunchAnswer,
   BotChecklistCard,
   BotChecklistState,
   BotOfferCard,
@@ -18,7 +18,9 @@ import type {
 import { Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleMinus, Clock, Paperclip, ArrowTurnForward } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { offerStateText, sandboxTitle } from './botChatShape'
-import { BOT_SANDBOX_ALLOW_ONCE, BOT_SANDBOX_KEEP_ALLOWING } from './botAsks'
+import { BOT_SANDBOX_WAITING, botSandboxCardPolicy, botSandboxReasonText } from './botSandbox'
+import { loadSandbox, useBotSandbox } from './botSandboxStore'
+import { BotSandboxActions } from './BotSandboxSettings'
 import { BotImageFiles } from './BotImages'
 
 /** A fact's value: plain words with inline `code`, **bold**, and [links](url). */
@@ -159,7 +161,7 @@ export function BotAutomationRow({ card, runs, onOpenAbout }: {
 }
 
 /** A read-only notice Mousse made in the chat (an offer, a sandbox failure): what happened, and what to do on the computer. */
-function NoticeCard({ kind, icon, title, lines, footnote, children }: { kind: string; icon: ReactNode; title: string; lines: readonly string[]; footnote: string; children?: ReactNode }) {
+function NoticeCard({ kind, icon, title, lines, footnote, children }: { kind: string; icon: ReactNode; title: string; lines: readonly string[]; footnote?: string; children?: ReactNode }) {
   return (
     <section className="bot-started-card bot-notice-card" data-testid={`bot-${kind}-card`} aria-label={title}>
       <span className={`bot-started-card__icon bot-notice-card__icon--${kind}`} aria-hidden>{icon}</span>
@@ -167,7 +169,7 @@ function NoticeCard({ kind, icon, title, lines, footnote, children }: { kind: st
         <span className="bot-started-card__title bot-notice-card__title">{title}</span>
         {lines.map((line, index) => <span key={index} className="bot-notice-card__line">{line}</span>)}
         {children}
-        <span className="bot-notice-card__foot">{footnote}</span>
+        {footnote && <span className="bot-notice-card__foot">{footnote}</span>}
       </span>
     </section>
   )
@@ -181,62 +183,45 @@ function OfferCard({ card }: { card: BotOfferCard }) {
   )
 }
 
-const failureText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Something went wrong.')
-
 /**
- * The card Mousse posts when the sandbox can't start (desktop BotSandboxCardRow). A background command it keeps for the
- * owner offers Allow once and Keep allowing (`bots.sandbox.launch`) while the bot's computer still keeps it; once that
- * computer says it no longer does (answered, here or elsewhere, or dropped) the card settles. The command shows in full:
- * a phone has no tooltip to name it.
+ * The card Mousse posts when the sandbox can't start (desktop BotSandboxCardRow): what is wrong, that the work waits,
+ * what the sandbox printed under Details, and what can be done: Repair, Allow once and Keep allowing for a background
+ * command its computer still keeps, and Turn off this limit. It reads what the launcher it names runs with now (the
+ * Sandbox settings' view, `bots.sandbox.get`): once that starts or the sandbox is turned off, the card keeps its reason
+ * and says what holds now instead of the buttons. The kept command shows in full: a phone has no tooltip to name it.
  */
-function SandboxCard({ card, bots, botId }: { card: BotSandboxCard; bots: ComputerBots; botId: string }) {
-  const launch = card.launch
-  // Whether the bot's computer still keeps the command; unknown until it says (a phone at Use isn't told).
-  const [kept, setKept] = useState<boolean | undefined>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
-  useEffect(() => {
-    if (!launch || !bots.keptLaunches) return
-    let live = true
-    bots.keptLaunches(botId).then((ids) => { if (live) setKept(ids.includes(launch.id)) }, () => undefined)
-    return () => { live = false }
-  }, [bots, botId, launch])
-  const allow = async (answer: BotLaunchAnswer) => {
-    if (!launch || !bots.answerLaunch || busy) return
-    setBusy(true)
-    setError(undefined)
-    try {
-      setKept((await bots.answerLaunch(botId, launch, answer)).includes(launch.id))
-    } catch (failure) {
-      // Gone or changed meanwhile: the card shows what holds now; anything else says why.
-      const ids = await bots.keptLaunches?.(botId).catch(() => undefined)
-      if (ids) setKept(ids.includes(launch.id))
-      if (!ids || ids.includes(launch.id)) setError(failureText(failure))
-    } finally {
-      setBusy(false)
-    }
-  }
-  const waiting = launch && kept !== false
+function SandboxCard({ card, bots, botId, cardKey }: { card: BotSandboxCard; bots: ComputerBots; botId: string; cardKey: string }) {
+  const state = useBotSandbox(bots, botId)
+  useEffect(() => { void loadSandbox(bots, botId) }, [bots, botId])
+  const view = state.view
+  // Until the bot's computer answers, the card stands as it was posted.
+  const now = view ? botSandboxCardPolicy(view, card) : undefined
+  const settled = now !== undefined && now.kind !== 'unavailable'
+  // The background command this card keeps, while the bot's computer still keeps it.
+  const launch = card.launch && view?.launches.includes(card.launch.id) ? card.launch : undefined
+  const policy = now?.kind === 'unavailable' ? now : { ...(card.reason ? { reason: card.reason } : {}), repair: card.repair ?? 'none' }
+  const text = now?.kind === 'unavailable' ? botSandboxReasonText(now) : card.text
+  const stateLine = settled ? (now.kind === 'open' ? 'The sandbox is off now. Commands run like your own threads.' : 'The sandbox starts now.') : BOT_SANDBOX_WAITING
+  // A computer that tells a phone nothing of its sandbox (an older Mousse there) is fixed there.
+  const elsewhere = !bots.sandbox || Boolean(state.unsupported)
   return (
-    <NoticeCard kind="sandbox" icon={<CircleAlert size={14} />} title={sandboxTitle(card)}
-      lines={[card.text]} footnote="Fix it or turn it off on your computer">
+    <NoticeCard kind="sandbox" icon={<CircleAlert size={14} />} title={sandboxTitle(card)} lines={[text, stateLine]} {...(elsewhere ? { footnote: 'Fix it or turn it off on your computer' } : {})}>
       {card.detail && (
         <details className="bot-sandbox-detail">
           <summary>Details</summary>
           <span className="bot-sandbox-detail__text">{card.detail}</span>
         </details>
       )}
-      {waiting && (
-        <span className="bot-sandbox-launch">
-          <code className="bot-card-code bot-sandbox-launch__command">{launch.command}</code>
-          <span className="bot-ask-buttons" role="group" aria-label="Kept command">
-            <button type="button" disabled={busy || !bots.answerLaunch} title={`Runs it once outside the sandbox: ${launch.command}`} onClick={() => void allow('allow_once')}>{BOT_SANDBOX_ALLOW_ONCE}</button>
-            <button type="button" disabled={busy || !bots.answerLaunch} title="Background commands run outside the sandbox while it can't start here, then it runs. You can remove this in Sandbox" onClick={() => void allow('keep_allowing')}>{BOT_SANDBOX_KEEP_ALLOWING}</button>
-          </span>
-          {!bots.answerLaunch && <span className="bot-ask-refusal" role="note">Update Mousse on the computer to answer this from your phone.</span>}
-        </span>
-      )}
-      {error && <span className="bot-file-ask__refused" role="alert">{error}</span>}
+      {!settled && launch && <code className="bot-card-code bot-sandbox-launch__command" data-testid="bot-sandbox-kept">{launch.command}</code>}
+      {!settled && (state.needsFull
+        ? <span className="bot-ask-refusal" role="note">{BOTS_FULL_NEEDED}</span>
+        : view && (
+          <BotSandboxActions bots={bots} botId={botId} {...(card.computer ? { computer: card.computer } : {})}
+            policy={policy}
+            {...(card.entry !== undefined ? { entry: card.entry } : {})} cardKey={cardKey}
+            {...(launch ? { launch } : {})} />
+        ))}
+      {state.error && <span className="bot-file-ask__refused" role="alert">{state.error}</span>}
     </NoticeCard>
   )
 }
@@ -273,7 +258,7 @@ export function BotCards({ cards, bots, botId, messageId, runs, onOpenAbout }: {
         if (card.type === 'progress') return <ProgressCard key={index} card={card} />
         if (card.type === 'gallery') return <GalleryCard key={index} card={card} bots={bots} botId={botId} messageId={messageId} />
         if (card.type === 'offer') return <OfferCard key={index} card={card} />
-        if (card.type === 'sandbox') return <SandboxCard key={index} card={card} bots={bots} botId={botId} />
+        if (card.type === 'sandbox') return <SandboxCard key={index} card={card} bots={bots} botId={botId} cardKey={`${messageId}:${index}`} />
         if (card.type === 'automation') return <BotAutomationRow key={index} card={card} runs={runs} onOpenAbout={onOpenAbout} />
         return null
       })}
