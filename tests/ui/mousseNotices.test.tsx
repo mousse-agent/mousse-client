@@ -216,6 +216,31 @@ describe('alert boxes', () => {
     } finally {
       style.remove()
     }
+  })
+})
+
+describe('thread links in plain lines', () => {
+  it("make a Mousse line's named thread and a message's thread links into chips", async () => {
+    const { LinksContext } = await import('../../src/ui/links/MousseLinks')
+    const { SystemLineText, ThreadLinkText } = await import('../../src/ui/timeline/NoticeMessage')
+    const opened: string[] = []
+    const links = {
+      target: (_link: unknown, label: string | undefined) => ({ label: label ?? 'A thread', icon: 'thread' as const, tone: 'idle' as const, open: { route: { name: 'home' } } }),
+      open: (link: { href: string }) => opened.push(link.href),
+    }
+    render(
+      <LinksContext.Provider value={links as never}>
+        <p data-testid="line"><SystemLineText text="Changed by an agent in thread «Reply images» (ecc23b99-0c1e-424f-a3df-c53501e156e4): sent a note" /></p>
+        <p data-testid="text"><ThreadLinkText text="see mousse://thread/abc-1 please" /></p>
+      </LinksContext.Provider>,
+    )
+    expect(screen.getByTestId('line').textContent).toBe('Changed by an agent in thread Reply images: sent a note')
+    fireEvent.click(screen.getByRole('button', { name: /Reply images/ }))
+    fireEvent.click(screen.getByRole('button', { name: /A thread/ }))
+    expect(opened).toEqual(['mousse://thread/ecc23b99-0c1e-424f-a3df-c53501e156e4', 'mousse://thread/abc-1'])
+  })
+})
+
 describe('a subagent notice’s icon', () => {
   const results = (rows: Array<[childThreadId: string, title: string, runStatus: string, event?: 'question']>) => toChatItem(message({
     content: '',
@@ -295,27 +320,5 @@ describe('a subagent notice’s icon', () => {
     expect(mark(/^Subagent, Broke/)).toBe('openai')
     expect(icon(/^Subagent, Broke/).querySelector('.m-notice__dot')).toHaveAttribute('data-tone', 'failed')
     expect(icon(/^Subagent, Asks/).querySelector('.m-notice__dot')).toHaveAttribute('data-tone', 'asking')
-  })
-})
-
-describe('thread links in plain lines', () => {
-  it("make a Mousse line's named thread and a message's thread links into chips", async () => {
-    const { LinksContext } = await import('../../src/ui/links/MousseLinks')
-    const { SystemLineText, ThreadLinkText } = await import('../../src/ui/timeline/NoticeMessage')
-    const opened: string[] = []
-    const links = {
-      target: (_link: unknown, label: string | undefined) => ({ label: label ?? 'A thread', icon: 'thread' as const, tone: 'idle' as const, open: { route: { name: 'home' } } }),
-      open: (link: { href: string }) => opened.push(link.href),
-    }
-    render(
-      <LinksContext.Provider value={links as never}>
-        <p data-testid="line"><SystemLineText text="Changed by an agent in thread «Reply images» (ecc23b99-0c1e-424f-a3df-c53501e156e4): sent a note" /></p>
-        <p data-testid="text"><ThreadLinkText text="see mousse://thread/abc-1 please" /></p>
-      </LinksContext.Provider>,
-    )
-    expect(screen.getByTestId('line').textContent).toBe('Changed by an agent in thread Reply images: sent a note')
-    fireEvent.click(screen.getByRole('button', { name: /Reply images/ }))
-    fireEvent.click(screen.getByRole('button', { name: /A thread/ }))
-    expect(opened).toEqual(['mousse://thread/ecc23b99-0c1e-424f-a3df-c53501e156e4', 'mousse://thread/abc-1'])
   })
 })
