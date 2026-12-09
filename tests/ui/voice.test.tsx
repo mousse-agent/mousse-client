@@ -70,10 +70,11 @@ describe('dictation on the phone', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
 
     // No model is chosen on the computer yet, and a provider there offers one: it is chosen, then recording starts.
-    expect(await screen.findByRole('status', { name: /^Recording \d:\d\d$/ })).toBeInTheDocument()
+    const recorder = await screen.findByRole('group', { name: 'Recording' })
+    expect(within(recorder).getByRole('timer')).toHaveTextContent(/^\d:\d\d$/)
     expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
     expect(session.speech.selections.dictation).toMatchObject({ source: 'provider', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' })
-    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
   })
 
@@ -83,7 +84,7 @@ describe('dictation on the phone', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
 
     expect(await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)).toBeInTheDocument()
-    expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(session.speech.states['parakeet-tdt-110m']).toEqual({ status: 'downloaded' })
@@ -104,7 +105,7 @@ describe('dictation on the phone', () => {
     await waitFor(() => expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument())
     await waitFor(() => expect(session.speech.states['parakeet-tdt-110m']).toEqual({ status: 'not-downloaded' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
     expect(session.speech.selections.dictation).toBeNull()
     expect(download).toHaveBeenCalledTimes(1)
     expect(getUserMedia).not.toHaveBeenCalled()
@@ -280,6 +281,9 @@ describe('dictation on the phone', () => {
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
     box.focus()
     box.setSelectionRange(8, 13)
+    // The computer has nothing it could pick on its own, so the chooser opens.
+    const options = session.speech.options.bind(session.speech)
+    vi.spyOn(session.speech, 'options').mockImplementationOnce(async (kind) => ({ ...(await options(kind)), providers: [], local: [] }))
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     // The chooser is up first; the draft changes meanwhile, with the caret mid-text.
     const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
