@@ -74,9 +74,15 @@
 .bot-look-picker__accessory:hover { background: rgba(var(--accent-pale-rgb), 0.06); }
 .bot-look-picker__accessory[aria-checked='true'] { background: rgba(var(--accent-pale-rgb), 0.14); }
 .bot-look-picker__accessory:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* A moving face (MovingBotFace.tsx), as the desktop's performance mode: its baked pictures stand still and only the
-   eyes layer moves over them, by transforms and short animations; the whole stage hops and shudders. Nothing loops. */
+/* A moving face (MovingBotFace.tsx), as the desktop's performance mode: the body and accessory stand still while the
+   eyes, nose and whiskers turn round the head in two halves by transforms and short animations; the stage hops and
+   shudders. Nothing loops. */
 .bot-face-stage { transform-origin: 50% 92%; }
 .bot-face-eyes,
-.bot-face-blink { position: absolute; inset: 0; display: block; }
-.bot-face-eyes { transition: transform 0.24s cubic-bezier(0.3, 0.7, 0.3, 1); will-change: transform; }
+.bot-face-eye,
+.bot-face-blink,
+.bot-face-features,
+.bot-face-half { position: absolute; inset: 0; display: block; pointer-events: none; }
+.bot-face-eye,
+.bot-face-half { transition: transform 0.24s cubic-bezier(0.3, 0.7, 0.3, 1); will-change: transform; }
+.bot-face-half { transform-origin: 0 0; }

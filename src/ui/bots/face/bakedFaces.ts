@@ -18,14 +18,15 @@ import { mousseEyesWhite, WHISKER_MIN_SIZE } from './facePoses'
 /**
  * Bot faces as pictures baked from the face shader (`scripts/bake-bot-faces.mjs`), so the phone shows
  * every face at once and never runs the 3D renderer. A face is a stack of layers, each baked once:
- * - the body, in each colour, with no eyes or accessory;
+ * - the body, in each colour, with no eyes, nose or accessory;
  * - the eyes, in each shape (the Mousse's in white or near-black);
+ * - the mouse's nose (always shown, so moving faces can turn it with the eyes and whiskers);
  * - the mouse's whiskers, shown from `WHISKER_MIN_SIZE` up as the live face does;
  * - the accessory, with the body hiding the parts of it behind the body.
  * One set per character, state and view, so 8 colours, 12 accessories and 8 eye shapes need about
  * 380 pictures per view instead of one per combination.
  *
- * The mouse stacks body, eyes, whiskers, accessory (glasses sit in front of the eyes); the Mousse
+ * The mouse stacks body, eyes, nose, whiskers, accessory (glasses sit in front of the eyes); the Mousse
  * stacks body, accessory, eyes, because its eyes are painted on the front of its glass over
  * everything behind it.
  */
@@ -41,6 +42,7 @@ export type BakedFaceView = keyof typeof BAKED_FACE_PX
 export type BakedLayer =
   | { layer: 'body'; colour: BotColour }
   | { layer: 'eyes'; eyes: BotEyes; white: boolean }
+  | { layer: 'nose' }
   | { layer: 'whiskers' }
   | { layer: 'accessory'; accessory: Exclude<BotAccessory, 'none'> }
 
@@ -62,6 +64,8 @@ export function bakedFaceFile(face: BakedFace): string {
       return `${base}-body-${face.layer.colour}.webp`
     case 'eyes':
       return `${base}-eyes-${face.layer.eyes}${face.layer.white ? '-white' : ''}.webp`
+    case 'nose':
+      return `${base}-nose.webp`
     case 'whiskers':
       return `${base}-whiskers.webp`
     case 'accessory':
@@ -84,7 +88,7 @@ export function bakedFaceLayers(look: KnownBotLook, state: BotFaceState, view: B
     return [body, ...accessory, at({ layer: 'eyes', eyes: botEyesOf(look), white: mousseEyesWhite(BOT_COLOUR_HEX[look.colour]) })]
   }
   const whiskers = size >= WHISKER_MIN_SIZE ? [at({ layer: 'whiskers' })] : []
-  return [body, at({ layer: 'eyes', eyes: botEyesOf(look), white: false }), ...whiskers, ...accessory]
+  return [body, at({ layer: 'eyes', eyes: botEyesOf(look), white: false }), at({ layer: 'nose' }), ...whiskers, ...accessory]
 }
 
 /** Every picture the app can ask for: what the bake draws and what a test checks is present. */
@@ -99,7 +103,10 @@ export function allBakedFaces(): BakedFace[] {
         for (const eyes of BOT_EYES) {
           for (const white of kind === 'mousse' ? inks : [false]) add({ layer: 'eyes', eyes, white })
         }
-        if (kind === 'mouse') add({ layer: 'whiskers' })
+        if (kind === 'mouse') {
+          add({ layer: 'nose' })
+          add({ layer: 'whiskers' })
+        }
         for (const accessory of BOT_ACCESSORIES) if (accessory !== 'none') add({ layer: 'accessory', accessory })
       }
     }

@@ -5,7 +5,8 @@ import type { ComputerBots, ListBot } from '../../src/connection/bots'
 import { BotHeader } from '../../src/ui/bots/BotHeader'
 import { BotPage } from '../../src/ui/bots/BotPage'
 import { BotFace } from '../../src/ui/bots/face/BotFace'
-import { direct, eyeLineOf } from '../../src/ui/bots/face/MovingBotFace'
+import { movingFaceGeometry } from '../../src/ui/bots/face/faceGeometry'
+import { direct } from '../../src/ui/bots/face/MovingBotFace'
 import { installMatchMedia } from './helpers'
 
 const bot = (overrides: Partial<ListBot> = {}): ListBot => ({
@@ -24,16 +25,21 @@ afterEach(() => {
 })
 
 describe('moving bot faces (the desktop’s performance mode)', () => {
-  it('moves the eyes of the chat header’s face over its pictures, with no WebGL', () => {
+  it('moves the eyes, nose and whiskers of the chat header’s face over its pictures, with no WebGL', () => {
     const { container } = render(<BotHeader bot={bot()} name="Pip" />)
     const face = container.querySelector('.bot-face-moving')!
     expect(face).not.toBeNull()
     expect(face).toHaveAttribute('data-moving', 'true')
-    // The eyes are their own baked layer, moved over the still body.
-    const eyes = face.querySelector('.bot-face-eyes img')!
-    expect(eyes.getAttribute('src')).toMatch(/-eyes-/)
+    // Eyes split into two halves; nose and whiskers split into two halves at the nose seam.
+    const eyeHalves = face.querySelectorAll('.bot-face-eye img')
+    expect(eyeHalves).toHaveLength(2)
+    expect(eyeHalves[0]!.getAttribute('src')).toMatch(/-eyes-/)
+    const featureHalves = face.querySelectorAll('.bot-face-half')
+    expect(featureHalves).toHaveLength(2)
+    const featureSrcs = [...featureHalves[0]!.querySelectorAll('img')].map((img) => img.getAttribute('src'))
+    expect(featureSrcs.some((src) => src?.includes('-nose.webp'))).toBe(true)
+    expect(featureSrcs.some((src) => src?.includes('-whiskers.webp'))).toBe(true)
     expect(face.querySelector('canvas')).toBeNull()
-    expect(face.querySelectorAll('.bot-face-layer').length).toBeGreaterThan(1)
   })
 
   it('keeps the Settings tab’s big face a still picture, and moves the page bar’s', () => {
@@ -67,48 +73,71 @@ describe('moving bot faces (the desktop’s performance mode)', () => {
     expect(still.container.querySelector('.bot-face-moving')).toBeNull()
   })
 
-  it('glances and blinks when idle, by transforms only, and does nothing once stopped', () => {
+  it('glances eyes, nose and whiskers together and blinks when idle, and stops once disposed', () => {
     vi.useFakeTimers()
-    const eyes = document.createElement('span')
-    const lids = document.createElement('span')
+    const eyeL = document.createElement('span')
+    const eyeR = document.createElement('span')
+    const lidL = document.createElement('span')
+    const lidR = document.createElement('span')
+    const halfL = document.createElement('span')
+    const halfR = document.createElement('span')
     const stage = document.createElement('span')
     const animate = vi.fn()
-    lids.animate = animate as never
+    lidL.animate = animate as never
+    lidR.animate = animate as never
     stage.animate = animate as never
+    const geometry = movingFaceGeometry({ colour: 'teal', accessory: 'none' }, 'idle', 'head', 60)
     let roll = 0
     const random = () => [0.9, 0.5, 0.1, 0.8][roll++ % 4]!
-    const stop = direct('idle', 60, 'head', { current: stage }, { current: eyes }, { current: lids }, random)
+    const stop = direct('idle', () => geometry, { current: stage }, { current: [eyeL, eyeR] }, { current: [lidL, lidR] }, { current: [halfL, halfR] }, random)
     vi.advanceTimersByTime(6000)
-    expect(eyes.style.transform).toMatch(/^translate\(/)
+    expect(eyeL.style.transform).toMatch(/^translate\(/)
+    expect(eyeR.style.transform).toMatch(/^translate\(/)
+    expect(halfL.style.transform).toMatch(/^matrix\(/)
+    expect(halfR.style.transform).toMatch(/^matrix\(/)
     expect(animate).toHaveBeenCalledWith(expect.arrayContaining([{ transform: 'scaleY(0.06)', offset: 0.45 }]), expect.objectContaining({ duration: 170 }))
     stop()
-    const before = eyes.style.transform
+    const beforeEye = eyeL.style.transform
+    const beforeHalf = halfL.style.transform
     const calls = animate.mock.calls.length
     vi.advanceTimersByTime(20_000)
-    expect(eyes.style.transform).toBe(before)
+    expect(eyeL.style.transform).toBe(beforeEye)
+    expect(halfL.style.transform).toBe(beforeHalf)
     expect(animate.mock.calls.length).toBe(calls)
   })
 
-  it('hops when it needs you and sleeps still when paused', () => {
+  it('hops once when it needs you without looping, and breathes gently when paused', () => {
     vi.useFakeTimers()
     const element = () => Object.assign(document.createElement('span'), { animate: vi.fn() })
     const stage = element()
-    const stop = direct('needs_you', 60, 'head', { current: stage }, { current: element() }, { current: element() })
-    vi.advanceTimersByTime(900)
-    expect(stage.animate).toHaveBeenCalledTimes(2)
+    const needsGeometry = movingFaceGeometry({ colour: 'teal', accessory: 'none' }, 'needs_you', 'head', 60)
+    const stop = direct('needs_you', () => needsGeometry, { current: stage }, { current: [element(), element()] }, { current: [element(), element()] }, { current: [element(), element()] })
+    vi.advanceTimersByTime(10_000)
+    expect(stage.animate).toHaveBeenCalledTimes(1)
     stop()
     const sleeper = element()
-    const stopSleep = direct('paused', 60, 'head', { current: sleeper }, { current: element() }, { current: element() })
-    vi.advanceTimersByTime(20_000)
-    expect(sleeper.animate).not.toHaveBeenCalled()
+    const pauseGeometry = movingFaceGeometry({ colour: 'teal', accessory: 'none' }, 'paused', 'head', 60)
+    const stopSleep = direct('paused', () => pauseGeometry, { current: sleeper }, { current: [element(), element()] }, { current: [element(), element()] }, { current: [element(), element()] })
+    vi.advanceTimersByTime(4000)
+    expect(sleeper.animate).toHaveBeenCalledTimes(1)
     stopSleep()
   })
 
-  it('finds where the eyes are in their picture, so a blink closes them in place', () => {
-    const side = 10
-    const data = new Uint8ClampedArray(side * side * 4)
-    for (const [x, y] of [[2, 4], [7, 4], [2, 5], [7, 5]]) data[(y! * side + x!) * 4 + 3] = 255
-    expect(eyeLineOf(data, side)).toEqual({ x: 0.5, y: 0.5 })
-    expect(eyeLineOf(new Uint8ClampedArray(side * side * 4), side)).toBeUndefined()
+  it('turns mouse nose and whiskers round the head, but keeps them put with glasses or on a Mousse', () => {
+    const mouse = movingFaceGeometry({ colour: 'teal', accessory: 'none' }, 'idle', 'head', 60)
+    expect(mouse.seam).toBeGreaterThan(28)
+    expect(mouse.seam).toBeLessThan(32)
+    expect(mouse.features(0, 0)).toEqual(['none', 'none'])
+    const [left, right] = mouse.features(0.6, 0)
+    expect(left).toMatch(/^matrix\(/)
+    expect(right).toMatch(/^matrix\(/)
+    expect(left).not.toBe(right)
+
+    const glasses = movingFaceGeometry({ colour: 'teal', accessory: 'glasses' }, 'idle', 'head', 60)
+    expect(glasses.features(0.6, 0)).toEqual(['none', 'none'])
+
+    const mousse = movingFaceGeometry({ colour: 'teal', accessory: 'none', kind: 'mousse' }, 'idle', 'head', 60)
+    expect(mousse.features(0.6, 0)).toEqual(['none', 'none'])
+    expect(mousse.eye(0, 0.6, 0)).toMatch(/^translate\(/)
   })
 })
