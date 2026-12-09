@@ -37,8 +37,10 @@ function swipeRight(target: Element) {
   touch('touchend', target, 700, 306, true)
 }
 const message = () => screen.findByText(/Now add the split view for tablets/)
-/** Closes the page with its Back, and lets its slide out end. */
+/** Closes the page with its Back (from a panel, through the list of panels), and lets its slide out end. */
 function closePage() {
+  const toPanels = screen.queryByRole('button', { name: 'Back to panels' })
+  if (toPanels) fireEvent.click(toPanels)
   fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
   const layer = document.querySelector('.thread-page-layer')
   if (layer) fireEvent.animationEnd(layer)
@@ -91,6 +93,27 @@ describe('a thread’s page', () => {
     closePage()
     swipeRight(await message())
     expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
+  })
+
+  it('goes back from a panel to the list of panels, and from the list to the thread', async () => {
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
+    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
+    // A panel's Back goes to the list, not to the thread.
+    expect(screen.queryByRole('button', { name: 'Back to thread' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    expect(await screen.findByRole('list', { name: 'Panels' })).toBeInTheDocument()
+    expect(heading()).toBe('Panels')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    const layer = document.querySelector('.thread-page-layer')
+    if (layer) fireEvent.animationEnd(layer)
+    expect(document.querySelector('.thread-page-layer')).toBeNull()
+
+    // A swipe opens the panel last used, and its Back goes to the list too.
+    swipeRight(await message())
+    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    expect(await screen.findByRole('list', { name: 'Panels' })).toBeInTheDocument()
   })
 
   it('lists the thread’s changes and shows a file’s diff, a step back at a time', async () => {
@@ -248,8 +271,10 @@ describe('a thread’s page', () => {
     const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
     fireEvent.click(link)
     expect(await screen.findByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
-    // Back, and the link again before the page's slide out ends: this opening's read fails.
-    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    // Back to the list, Back to the thread, and the link again before the page's slide out ends: this opening's read
+    // fails.
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
     view.mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     fireEvent.click(link)
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
