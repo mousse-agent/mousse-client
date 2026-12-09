@@ -317,6 +317,18 @@ describe('New thread project picker', () => {
     expect(screen.getByRole('button', { name: 'Computer, Studio Mac' })).toBeInTheDocument()
   })
 
+  it('opens the Project sheet instead of moving to another computer when this one lists no project', async () => {
+    // Travel laptop is offline; what it last listed has no project, while Studio Mac lists several.
+    localStorage.setItem(`mousse.lists.v1:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-laptop' }] })
+    const chip = await screen.findByRole('button', { name: 'No project' })
+    await waitFor(() => expect(chip).toHaveAttribute('aria-pressed', 'true'))
+    fireEvent.click(chip)
+    expect(await screen.findByRole('dialog', { name: 'Project' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Computer, Travel laptop' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+  })
+
   it('opens pressed when the last new thread had no project, and its chip goes to the computer’s first project', async () => {
     localStorage.setItem('mousse.newThread.project.node-studio', '')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio' }] })
