@@ -171,6 +171,23 @@ describe('a thread’s browser, watched live', () => {
     watch.stop()
   })
 
+  it('takes each answer over the updates sent before it on the stream, keeping their picture', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, listen } = computer((_watch, stream) => {
+      // An update the computer sent before it read the watch, then the answer it made on reading it: one read here.
+      stream.send({ t: 'update', event: { watchId: 'w', loading: true, tab: { url: 'https://a.test/', title: 'A' }, frame }, pieces: 1, n: 1 }, [new Uint8Array([3])])
+      stream.send({ t: 'view', browser: { open: true, control: 'bot', loading: false, tab: { url: 'https://b.test/', title: 'B' } } })
+    })
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toEqual({
+      state: { open: true, control: 'bot', tab: { url: 'https://b.test/', title: 'B' }, tabs: [], loading: false, windowed: false },
+      picture: { bytes: new Uint8Array([3]), type: 'image/jpeg', width: 400, height: 250, at: 9 },
+      live: true,
+    })
+    watch.stop()
+  })
+
   it('renews its watch on the desktop’s interval, asks the new size when the panel resizes, and ends with stop', async () => {
     vi.useFakeTimers()
     // Each answer takes 10 ms, so a resize can come while a renewal waits for its answer.

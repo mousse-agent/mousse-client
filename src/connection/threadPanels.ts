@@ -451,8 +451,6 @@ export class ThreadBrowserWatch implements BrowserWatch {
   private readonly watchId = `w${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
   private stream?: ThreadViewStream
   private current: LiveBrowser = { live: false }
-  /** Updates heard before the first answer: they go on top of it. */
-  private early: Record<string, unknown>[] = []
   private need: BrowserNeed
   private renewTimer?: ReturnType<typeof setTimeout>
   private retryTimer?: ReturnType<typeof setTimeout>
@@ -520,9 +518,9 @@ export class ThreadBrowserWatch implements BrowserWatch {
     }
     if (this.stream !== stream || this.stopped) return
     this.retryMs = WATCH_RETRY_MS
-    let state = browserStateOf(answer)
-    for (const event of this.early) state = updatedState(state, event)
-    this.early = []
+    // The computer makes each answer as it reads the watch, and sends it at once: it is newer than every update before
+    // it on the stream, so it replaces what they changed. Only their picture stays (an answer carries none).
+    const state = browserStateOf(answer)
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
     this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
@@ -533,7 +531,6 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
-    if (!state) this.early.push(event)
     const next: LiveBrowser = { ...this.current, ...(state ? { state: updatedState(state, event) } : {}) }
     if (picture) next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at }
     // Only the computer's word, or a new picture, changes whether pictures can arrive.
@@ -549,7 +546,6 @@ export class ThreadBrowserWatch implements BrowserWatch {
     stream?.close()
     clearTimeout(this.renewTimer)
     if (this.stopped) return
-    this.early = []
     const code = error instanceof NetError ? error.code : undefined
     if (code && OUTDATED.has(code)) return this.set({ ...this.current, live: false, unsupported: BROWSER_LIVE_OUTDATED })
     // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
