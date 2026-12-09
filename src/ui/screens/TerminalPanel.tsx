@@ -155,6 +155,12 @@ function TerminalView({ terminals, threadId, row }: { terminals: ThreadTerminals
   )
 }
 
+// The terminal to show when the Terminal panel next opens in a thread: one a quick action just opened (ActionsPanel.tsx).
+const nextTerminals = new Map<string, string>()
+const terminalKey = (nodeId: string, threadId: string) => `${nodeId}/${threadId}`
+/** Shows `ptyId` the next time the thread's Terminal panel opens, in place of its first terminal. */
+export const showTerminalNext = (nodeId: string, threadId: string, ptyId: string) => { nextTerminals.set(terminalKey(nodeId, threadId), ptyId) }
+
 /**
  * A thread's terminals on its computer, as a panel of the thread's page (ThreadPanels.tsx): one open at a time, opened
  * and closed from the tabs. `leading` and `trailing` are the page's own buttons for its title bar.
@@ -165,7 +171,9 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
   const thread = lists?.threads.find((entry) => entry.id === threadId)
   const chat = lists?.chats.find((entry) => entry.threadId === threadId)
   const [rows, setRows] = useState<TerminalRow[]>()
-  const [selected, setSelected] = useState<string>()
+  const [selected, setSelected] = useState(() => nextTerminals.get(terminalKey(nodeId, threadId)))
+  // Shown once: the panel opens on its first terminal again after this.
+  useEffect(() => { nextTerminals.delete(terminalKey(nodeId, threadId)) }, [nodeId, threadId])
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 

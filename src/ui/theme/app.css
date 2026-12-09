@@ -2005,6 +2005,16 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-browser__status[data-live]::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 @media (prefers-reduced-motion: reduce) { .m-browser__frame img { transition: none; } }
 
+/* Actions (ActionsPanel.tsx): the project's quick actions, one tap runs one; a spinner while it runs, then a check. */
+.m-actions__list { padding-bottom: 4px; }
+.m-actions__row > .m-spinner, .m-actions__done { flex: none; }
+.m-actions__done { color: var(--success); }
+/* Blocked by another run, or a command with no terminals: dimmed, still focusable; taps are ignored. */
+.m-actions__row[data-blocked] { opacity: .6; }
+.m-actions__row[data-blocked]:active { background: transparent; }
+.m-actions__error { margin: 0 14px 6px 58px; color: var(--danger); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.m-actions__hint { margin: 0 auto; max-width: 760px; padding: 8px 22px calc(16px + var(--safe-bottom)); font-size: 13px; color: var(--text-secondary); }
+
 /* Expand and collapse (Collapse.tsx): the row grows from nothing while the content fades in. */
 .m-collapse { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 200ms cubic-bezier(0.2, 0, 0, 1), opacity 200ms ease; }
 .m-collapse[data-open] { grid-template-rows: 1fr; opacity: 1; }

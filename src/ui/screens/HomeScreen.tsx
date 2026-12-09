@@ -537,6 +537,23 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
   return offers
 }
 
+/**
+ * Whether the computer offers the Actions panel (its project's quick actions) once the thread's page shows: asked for
+ * the thread's project once the lists tell it (`known`), so a project this phone may not read says why.
+ */
+function useActionsOffer(session: ComputerSession | undefined, known: boolean, projectId: string | undefined, active: boolean): PanelOffers['actions'] {
+  const [offer, setOffer] = useState<PanelOffers['actions']>()
+  const api = session?.quickActions
+  useEffect(() => { setOffer(undefined) }, [api, projectId])
+  useEffect(() => {
+    if (!api || !active || !known) return undefined
+    let live = true
+    api.offer(projectId).then((answer) => { if (live) setOffer(answer) }, () => undefined)
+    return () => { live = false }
+  }, [api, known, projectId, active])
+  return offer
+}
+
 /** One thread on its computer: the timeline and composer once connected, or why it cannot open; its page (ThreadPanels.tsx) opens over it at `panel`. */
 function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wide }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; name: string; wide: boolean }) {
   const router = useRouter()
@@ -613,13 +630,15 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
   // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
   const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
+  const actionsOffer = useActionsOffer(session, Boolean(lists), thread?.projectId, swipePage.present && shownView === 'choose')
   const offers = useMemo((): PanelOffers => ({
     ...asked,
     ...(terminalsOffered ? { terminal: true } : {}),
     ...(filesOffered ? { files: true } : {}),
     // Side chats are threads of the lists: a computer that lists them offers them.
     ...(lists ? { sideChats: true } : {}),
-  }), [asked, terminalsOffered, filesOffered, lists])
+    ...(actionsOffer !== undefined ? { actions: actionsOffer } : {}),
+  }), [asked, terminalsOffered, filesOffered, lists, actionsOffer])
   const openPanel = (kind: ThreadPanelKind) => () => showPanel(kind)
   const filesButton = filesOffered
     ? <IconButton label="Files" onClick={openPanel('files')}><Folder size={20} /></IconButton>

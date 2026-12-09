@@ -53,6 +53,11 @@ export interface ThreadTerminals {
   /** Opens a shell in the thread's folder; resolves with its id. */
   create(threadId: string): Promise<string>
   kill(threadId: string, ptyId: string): Promise<void>
+  /**
+   * Types `text` into a terminal without showing it (a quick action's command, into the terminal it just opened),
+   * numbered after the input the computer already has from this phone.
+   */
+  type(threadId: string, ptyId: string, text: string): Promise<void>
   attach(threadId: string, ptyId: string, onEvent: (event: TerminalEvent) => void): TerminalAttachment
 }
 
@@ -172,6 +177,18 @@ export class SessionTerminals implements ThreadTerminals {
 
   async kill(threadId: string, ptyId: string): Promise<void> {
     await routedCall(this.link, 'pty.kill', { threadId, ptyId }, { idem: crypto.randomUUID() })
+  }
+
+  async type(threadId: string, ptyId: string, text: string): Promise<void> {
+    const found = await routedCall(this.link, 'pty.lookup', { threadId, ptyId })
+    if (found.alive === false) throw new NetError('pty_not_found', 'The terminal closed.')
+    if (found.alive !== true || !Number.isSafeInteger(found.lastSeq)) throw bad('pty.lookup')
+    let seq = found.lastSeq as number
+    for (const data of splitInput(text)) {
+      seq += 1
+      const reply = await routedCall(this.link, 'pty.write', { threadId, ptyId, seq, data })
+      if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
+    }
   }
 
   private readonly streams = new StreamClaims()

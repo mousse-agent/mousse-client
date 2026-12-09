@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import type { MousseConnection } from '../../src/connection/types'
+import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
+import { forgetQuickActionRuns } from '../../src/ui/lib/quickActionRuns'
+import { installMatchMedia, renderApp } from './helpers'
+
+beforeEach(() => {
+  forgetPanels()
+  forgetQuickActionRuns()
+  installMatchMedia()
+})
+afterEach(() => vi.restoreAllMocks())
+
+const pageAt = (threadId: string, panel: string) => [
+  { name: 'home' as const },
+  { name: 'thread' as const, nodeId: 'node-studio', threadId },
+  { name: 'thread' as const, nodeId: 'node-studio', threadId, panel: panel as 'choose' },
+]
+const heading = () => document.querySelector('.thread-page-layer h1')?.textContent
+const studio = (connection: MousseConnection) => (connection as FakeMousseConnection).sessions.get('node-studio')!
+const row = (label: string) => within(screen.getByRole('list', { name: 'Actions' })).getByRole('button', { name: new RegExp(`^${label}`) })
+
+describe('the Actions panel', () => {
+  it('is offered in the list of panels and lists the project’s actions with what each does', async () => {
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'choose') })
+    const list = await screen.findByRole('list', { name: 'Panels' })
+    await waitFor(() => expect(within(list).getAllByRole('button').map((entry) => entry.textContent)).toContain('Actions'))
+    fireEvent.click(within(list).getByRole('button', { name: 'Actions' }))
+    const actions = await screen.findByRole('list', { name: 'Actions' })
+    expect(heading()).toBe('Actions')
+    expect(within(actions).getAllByRole('button').map((entry) => entry.textContent)).toEqual([
+      'Commit and pushSend here · Commit and push your changes feature wise',
+      'Review the branchNew thread + send · Review the changes on this branch for bugs and missing tests.',
+      'Git statusRun command · git status',
+    ])
+  })
+
+  it('sends a “Send here” action to the thread, queued while a turn runs, with a check once done', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    fireEvent.click(row('Commit and push'))
+    expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
+    // The redesign thread's turn is still running: the message waits in its queue, as the composer does.
+    expect(studio(connection).sent).toContainEqual({ kind: 'queue', threadId: 't-redesign', text: 'Commit and push your changes feature wise' })
+    // The panel stays, as the desktop's side card does.
+    expect(heading()).toBe('Actions')
+  })
+
+  it('sends straight away when no turn runs', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    fireEvent.click(row('Commit and push'))
+    await waitFor(() => expect(studio(connection).sent).toContainEqual({ kind: 'send', threadId: 't-icons', text: 'Commit and push your changes feature wise' }))
+  })
+
+  it('runs one action at a time, and shows why a run failed', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    let fail!: (error: Error) => void
+    vi.spyOn(session, 'enqueue').mockImplementation(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+    const create = vi.spyOn(session, 'createThread')
+    fireEvent.click(row('Commit and push'))
+    expect(await screen.findByRole('status', { name: 'Running' })).toBeInTheDocument()
+    // Another action waits: its row is dimmed and a tap does nothing.
+    expect(row('Review the branch')).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(row('Review the branch'))
+    expect(create).not.toHaveBeenCalled()
+    await waitFor(() => expect(fail).toBeTypeOf('function'))
+    fail(new Error('The queue is full.'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The queue is full.')
+    expect(row('Review the branch')).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('starts a “New thread + send” action’s thread in the project, sends there and opens it', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    fireEvent.click(row('Review the branch'))
+    expect(await screen.findByText('Review the changes on this branch for bugs and missing tests.')).toBeInTheDocument()
+    const session = studio(connection)
+    expect(session.created).toContainEqual({ projectId: 'p-client', title: 'Review the branch' })
+    const sent = session.sent.find((entry) => entry.text === 'Review the changes on this branch for bugs and missing tests.')
+    expect(sent?.threadId).toMatch(/^t-new-/)
+  })
+
+  it('types a “Run command” action into a new terminal and shows that terminal', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Git status'))
+    // The thread already had one terminal: the action's is the second, and it is the one shown.
+    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+    expect(heading()).toBe('Terminal')
+    const output = await screen.findByRole('log', { name: 'Terminal 2 output' })
+    await waitFor(() => expect(output).toHaveTextContent('git status On branch main'))
+    expect(studio(connection).terminals.typed).toEqual([{ id: 'pty-2', text: 'git status\r' }])
+  })
+
+  it('says so for a thread with no project', async () => {
+    renderApp({ signedIn: true, routes: pageAt('t-scratch', 'actions') })
+    expect(await screen.findByText('This thread isn’t in a project, so it has no actions.')).toBeInTheDocument()
+  })
+
+  it('says how to add actions to a project that has none', async () => {
+    renderApp({ signedIn: true, routes: pageAt('t-relay', 'actions') })
+    expect(await screen.findByText(/^No actions for mousse yet\./)).toBeInTheDocument()
+  })
+})

@@ -52,14 +52,14 @@ describe('a thread’s page', () => {
     swipeRight(await message())
     const list = await screen.findByRole('list', { name: 'Panels' })
     expect(heading()).toBe('Panels')
-    await waitFor(() => expect(within(list).getAllByRole('button').map((row) => row.textContent)).toEqual(['Browser', 'Terminal', 'Files', 'Changes', 'Pull request', 'Side chats']))
+    await waitFor(() => expect(within(list).getAllByRole('button').map((row) => row.textContent)).toEqual(['Browser', 'Terminal', 'Files', 'Changes', 'Pull request', 'Side chats', 'Actions']))
     // Arrow keys move between the rows.
     within(list).getByRole('button', { name: 'Browser' }).focus()
     fireEvent.keyDown(list, { key: 'ArrowDown' })
     expect(within(list).getByRole('button', { name: 'Terminal' })).toHaveFocus()
     fireEvent.keyDown(list, { key: 'ArrowUp' })
     fireEvent.keyDown(list, { key: 'ArrowUp' })
-    expect(within(list).getByRole('button', { name: 'Side chats' })).toHaveFocus()
+    expect(within(list).getByRole('button', { name: 'Actions' })).toHaveFocus()
     // The thread under the page is out of reach meanwhile.
     expect(screen.getByLabelText('Message').closest('[inert]')).not.toBeNull()
     closePage()

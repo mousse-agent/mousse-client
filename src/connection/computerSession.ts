@@ -6,6 +6,7 @@ import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
+import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionBackground, STREAM_OPENED, type ThreadBackgroundApi, type ThreadNote } from './backgroundWork'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
@@ -586,6 +587,7 @@ export class RealComputerSession implements ComputerSession {
   readonly terminals: ThreadTerminals
   readonly files: ThreadFiles
   readonly panels: ThreadPanelsApi
+  readonly quickActions: QuickActionsApi
   readonly background: ThreadBackgroundApi
   private readonly leaf: SessionLink
   /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
@@ -620,6 +622,7 @@ export class RealComputerSession implements ComputerSession {
     this.terminals = new SessionTerminals(this.leaf)
     this.files = new SessionFiles(this.leaf)
     this.panels = new SessionThreadPanels(this.leaf)
+    this.quickActions = new SessionQuickActions(this.leaf)
     this.background = new SessionBackground(this.leaf, {
       live: options.privateThreadStreams === true,
       notes: (threadId, listener) => {
