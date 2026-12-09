@@ -445,6 +445,9 @@ describe('timeline', () => {
       const { container } = render(<Markdown text={`| Name | Status | Notes |\n| --- | --- | --- |\n| relay | done | ${long} |\n| a middling cell of some thirty chars | ok | x |`} />)
       const cells = [...container.querySelectorAll('td')]
       expect(cells.map((cell) => cell.className)).toEqual(['m-md-td-short', 'm-md-td-short', 'm-md-td-long', '', 'm-md-td-short', 'm-md-td-short'])
+      // A link is measured by the words it shows, not its address.
+      const linked = render(<Markdown text={'| Docs |\n| --- |\n| [API docs](https://example.com/a/very/long/path/to/the/documentation/page) |'} />)
+      expect(linked.container.querySelector('td')).toHaveClass('m-md-td-short')
       const wrap = container.querySelector('.m-md-table-wrap')!
       // Wider than the reply: the right side fades until the table is scrolled to its end.
       expect(wrap).toHaveAttribute('data-more-right')

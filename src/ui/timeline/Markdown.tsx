@@ -286,7 +286,7 @@ function block(token: Token, key: string, live = false): ReactNode {
           </thead>
           <tbody>
             {table.rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>{row.map((cell, index) => <td key={index} className={cellWidthClass(cell.text.length)} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}r${rowIndex}c${index}`)}</td>)}</tr>
+              <tr key={rowIndex}>{row.map((cell, index) => <td key={index} className={cellWidthClass(plainText(cell.tokens).length)} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}r${rowIndex}c${index}`)}</td>)}</tr>
             ))}
           </tbody>
         </MarkdownTable>
