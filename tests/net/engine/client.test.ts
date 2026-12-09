@@ -168,6 +168,11 @@ describe('EngineClient', () => {
     await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'peer_offline', message: 'peer_offline (stream ended: internal)' })
   })
 
+  it('keeps a removal final instead of reading it as the computer being offline', async () => {
+    const { client } = make((stream) => stream.reset('removed'))
+    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'revoked', reason: 'removed' })
+  })
+
   it('reads an empty stream as an empty snapshot', async () => {
     const { client } = make((stream, message) => {
       if (message.header.t === 'subscribe') stream.send({ t: 'subscribed', head: { epoch: 1, seq: 0 }, replayThrough: 0 })

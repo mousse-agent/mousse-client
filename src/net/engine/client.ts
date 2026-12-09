@@ -40,6 +40,8 @@ export function fromEngineError(error: unknown): NetError {
 }
 
 function linkLost(reason: string | undefined): NetError {
+  // The computer removed this phone: final, never retried.
+  if (reason === 'removed') return new NetError('revoked', 'This computer removed this phone.', { reason })
   return reason === 'unresponsive'
     ? new NetError('peer_offline', 'The other computer stopped answering.', { reason })
     : reason
