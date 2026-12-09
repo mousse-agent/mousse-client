@@ -1,0 +1,231 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { createRoot, type Root } from 'react-dom/client'
+import { dragConversation, installMatchMedia, renderApp } from './helpers'
+import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
+import { ThreadView } from '../../src/ui/screens/ThreadView'
+import { RouterProvider } from '../../src/ui/state/router'
+import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+
+/**
+ * jsdom draws nothing: the scroller gets a height the test sets, a view 500 tall, and a scroll position kept between
+ * 0 and the end, as a browser keeps it.
+ */
+function layout(scroller: HTMLElement, height: number) {
+  const view = { height, top: 0 }
+  Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => view.height })
+  Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+  Object.defineProperty(scroller, 'scrollTop', {
+    configurable: true,
+    get: () => view.top,
+    set: (value: number) => { view.top = Math.max(0, Math.min(value, view.height - 500)) },
+  })
+  return { view, end: () => view.height - 500 }
+}
+
+/** jsdom has no ResizeObserver: this one records what is observed, and `resized` says when a size changed. */
+function observeSizes() {
+  const observers: Array<{ callback: () => void; targets: Element[] }> = []
+  vi.stubGlobal('ResizeObserver', class {
+    private readonly entry: { callback: () => void; targets: Element[] }
+    constructor(callback: () => void) {
+      this.entry = { callback, targets: [] }
+      observers.push(this.entry)
+    }
+    observe(target: Element) { this.entry.targets.push(target) }
+    unobserve() {}
+    disconnect() { this.entry.targets = [] }
+  })
+  return (target: Element) => { for (const observer of observers) if (observer.targets.includes(target)) observer.callback() }
+}
+
+async function open(options: { tickMs?: number } = {}) {
+  renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }], ...options })
+  await screen.findByLabelText('Message')
+  await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
+  await screen.findByRole('button', { name: /^Thread settings: / })
+  const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
+  return { scroller, transcript: scroller.querySelector('.m-transcript')! }
+}
+
+const jumpShown = () => !document.querySelector('.m-tl-jump')!.hasAttribute('data-hidden')
+
+function send(text: string) {
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+}
+
+describe('following the end of a thread', () => {
+  beforeEach(() => installMatchMedia())
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('lands a reader who scrolled up exactly on the end when they send, though what is above the end is drawn taller after the jump', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 4000)
+    scroller.scrollTop = end()
+    dragConversation(scroller, 1500)
+    expect(jumpShown()).toBe(true)
+    send('Hello')
+    expect(scroller.scrollTop).toBe(end())
+    // A turn the reader had not seen since it ended is drawn at its real height only once the view reaches it: the
+    // conversation grows 1200 px above the end, and the view, kept in place, is short of it. That is not the reader.
+    view.height += 1200
+    fireEvent.scroll(scroller)
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+    expect(jumpShown()).toBe(false)
+    // The reply that follows keeps the view on the end.
+    await waitFor(() => expect(screen.getAllByText('Hello').length).toBeGreaterThan(0))
+    view.height += 300
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('leaves a reader who moves up even a little while a reply streams, until they come back to the end', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open({ tickMs: 150 })
+    const { view, end } = layout(scroller, 3000)
+    send('Long job')
+    await screen.findByRole('button', { name: 'Stop' })
+    expect(scroller.scrollTop).toBe(end())
+    dragConversation(scroller, 30)
+    const reading = scroller.scrollTop
+    expect(reading).toBe(end() - 30)
+    expect(jumpShown()).toBe(true)
+    // The reply grows under them, word by word: nothing moves the reader.
+    const reply = document.querySelector('[data-role="assistant"][aria-busy="true"]')!
+    const words = reply.textContent
+    view.height += 200
+    resized(transcript)
+    await waitFor(() => expect(reply.textContent).not.toBe(words))
+    expect(scroller.scrollTop).toBe(reading)
+    // Back at the end, the view follows the reply again.
+    dragConversation(scroller, -(end() - reading))
+    expect(jumpShown()).toBe(false)
+    view.height += 200
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('keeps following through a sideways swipe or a tap on a message', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    // Swipe to reply moves across; a tap barely moves.
+    dragConversation(scroller, 6, 80)
+    dragConversation(scroller, 0, 3)
+    expect(jumpShown()).toBe(false)
+    view.height += 400
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('takes the reader to the end at once with Go to latest, and follows from there', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    dragConversation(scroller, 900)
+    fireEvent.click(screen.getByRole('button', { name: 'Go to latest' }))
+    expect(scroller.scrollTop).toBe(end())
+    expect(jumpShown()).toBe(false)
+    view.height += 800
+    fireEvent.scroll(scroller)
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('lets a live turn remember its drawn height, so one that ends off screen keeps it', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const remembering = [...css.matchAll(/([^{}]+)\{[^}]*contain-intrinsic-size:\s*auto\b/g)].map((rule) => rule[1]!.trim())
+    const live = document.createElement('div')
+    live.className = 'm-tl-turn'
+    expect(remembering.some((selector) => live.matches(selector))).toBe(true)
+  })
+})
+
+describe('older messages put in front of the reader', () => {
+  const item = (n: number): ChatItem => ({ id: `m${n}`, role: 'assistant', text: `Reply ${n}`, createdAt: n, kind: 'message', status: 'done' })
+  let root: Root | undefined
+  let host: HTMLElement | undefined
+  const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+
+  beforeEach(() => {
+    installMatchMedia()
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = true
+  })
+  afterEach(async () => {
+    await act(async () => root?.unmount())
+    host?.remove()
+    root = undefined
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = undefined
+  })
+
+  it('keep what the reader looks at in place, also when the browser already kept it there', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
+    const session = await connection.openComputer('node-studio')
+    // The computer holds m0..m19; the phone shows m8..m19, and a read brings the four before.
+    // (Not readable until the test has laid the view out: jsdom's view is 0 tall, which reads on at once.)
+    let shown = Array.from({ length: 12 }, (_, n) => n + 8)
+    let loadable = false
+    let notify: ((items: ChatItem[], state?: ThreadDisplayState) => void) | undefined
+    const publish = () => notify?.(
+      [{ id: 'local-earlier', role: 'system', text: `${shown[0]} earlier messages`, createdAt: 0 }, ...shown.map(item)],
+      { questions: [], earlier: { count: shown[0]!, loadable } },
+    )
+    let deliver: () => void = () => undefined
+    session.openThread = (_threadId, onItems) => {
+      notify = onItems
+      publish()
+      return Promise.resolve(() => undefined)
+    }
+    session.loadEarlier = () => new Promise<void>((done) => {
+      deliver = () => {
+        shown = [4, 5, 6, 7, ...shown]
+        publish()
+        done()
+      }
+    })
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await act(async () => root!.render(<RouterProvider><ThreadView session={session} threadId="t-long" /></RouterProvider>))
+    const scroller = host.querySelector<HTMLElement>('.m-thread__scroll')!
+    // As a browser lays it out: each message 100 tall, a spinner 40. Like Chromium, a layout that something above the
+    // view grew in moves the view by as much, so what is on screen stays (not at the very top, where it does not).
+    const height = () => scroller.querySelectorAll('[data-item-id]').length * 100 + scroller.querySelectorAll('.m-loading').length * 40
+    let laid = height()
+    let top = 0
+    const lay = () => {
+      const now = height()
+      if (now !== laid && top > 0) top += now - laid
+      laid = now
+    }
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => { lay(); return laid } })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => { lay(); return top },
+      set: (value: number) => { lay(); top = Math.max(0, Math.min(value, laid - 500)) },
+    })
+    loadable = true
+    await act(async () => publish())
+    expect(scroller.scrollTop).toBe(700)
+    // The reader scrolls up to near the top: the page before is asked for.
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 150
+      fireEvent.scroll(scroller)
+    })
+    // The spinner above the view moved it down by its height, as the browser does.
+    expect(host.querySelector('.m-loading')).not.toBeNull()
+    expect(scroller.scrollTop).toBe(190)
+    await act(async () => deliver())
+    // What the reader looked at stays where it was on screen: four messages more above it, 400 px.
+    expect(host.querySelector('.m-loading')).toBeNull()
+    expect(scroller.scrollTop).toBe(150 + 400)
+  })
+})
