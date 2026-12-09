@@ -532,6 +532,9 @@ export class ThreadBrowserWatch implements BrowserWatch {
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
     const next: LiveBrowser = { ...this.current, ...(state ? { state: updatedState(state, event) } : {}) }
+    // A picture is of an open browser, and one shown here (not in a window on the computer): an agent that opened its
+    // browser after the panel did shows it at once, not at the next answer.
+    if (picture && next.state) next.state = { ...next.state, open: true, windowed: false }
     if (picture) next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at }
     // Only the computer's word, or a new picture, changes whether pictures can arrive.
     if (typeof event.stalled === 'string') next.live = false

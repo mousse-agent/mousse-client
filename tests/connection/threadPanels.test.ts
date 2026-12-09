@@ -188,6 +188,18 @@ describe('a thread’s browser, watched live', () => {
     watch.stop()
   })
 
+  it('shows a browser the agent opened after the panel did with its first picture, not at the next answer', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { open: false, control: 'bot' } }))
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ state: { open: false }, live: false })
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', tab: { url: 'https://example.com/', title: 'Example Domain' }, frame }, pieces: 1, n: 1 }, [new Uint8Array([5])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ state: { open: true, windowed: false, tab: { url: 'https://example.com/' } }, picture: { bytes: new Uint8Array([5]) }, live: true })
+    watch.stop()
+  })
+
   it('renews its watch on the desktop’s interval, asks the new size when the panel resizes, and ends with stop', async () => {
     vi.useFakeTimers()
     // Each answer takes 10 ms, so a resize can come while a renewal waits for its answer.
