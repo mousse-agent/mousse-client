@@ -42,8 +42,8 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   const [asked, setAsked] = useState<{ nodeId?: string; projectId?: string; group?: string; pick: number }>(() => ({ nodeId: askedNode, projectId: askedProject, pick: 0 }))
   // The project the body shows now ('' for none), to carry it to another computer.
   const [current, setCurrent] = useState<{ nodeId: string; projectId: string; name?: string }>()
-  // The project shown before No project was picked (its group key), for the No project chip to go back to.
-  const [returnTo, setReturnTo] = useState<string>()
+  // The project shown before No project was picked, for the No project chip to go back to.
+  const [returnTo, setReturnTo] = useState<{ nodeId: string; projectId: string }>()
 
   const entries = useMemo(() => usable.map((entry) => ({ nodeId: entry.nodeId, connect: entry.online })), [usable])
   const views = useComputerViews(entries)
@@ -71,27 +71,26 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   const pickGroup = (group: ProjectGroup | undefined) => {
     setPickingProject(false)
     if (!group) {
-      if (currentGroup) setReturnTo(currentGroup.key)
+      if (current?.projectId) setReturnTo({ nodeId: current.nodeId, projectId: current.projectId })
       if (nodeId) choose(nodeId, '')
       return
     }
     const place = placeFor(group, { lastUsed: loadProjectComputer(group.key), current: nodeId, online })
     if (place) choose(place.nodeId, place.projectId)
   }
-  // The No project chip: on, the thread starts in no project on this computer; off, it goes back to a project and keeps
-  // the computer when it can: the project shown before, else this computer's last used or first, else the one shown
-  // before on its own computer, else the first listed.
+  // The No project chip: on, the thread starts in no project on this computer. Off, it goes back to a project on this
+  // computer when it has one: the project shown before, else one of the same name, else its last used or first. Only
+  // a computer with no projects moves, as the Project sheet would, to the project shown before or the first listed.
   const toggleNoProject = (on: boolean) => {
     if (on) { pickGroup(undefined); return }
-    const isHere = (group: ProjectGroup) => group.places.some((place) => place.nodeId === nodeId)
-    const previous = groups.find((group) => group.key === returnTo)
-    const fallback = nodeId ? defaultProject(views.get(nodeId)?.lists?.projects ?? [], undefined, loadLastProject(nodeId) || undefined) : ''
-    pickGroup(
-      (previous && isHere(previous) ? previous : undefined)
-      ?? groups.find((group) => group.places.some((place) => place.nodeId === nodeId && place.projectId === fallback))
-      ?? previous
-      ?? groups[0],
-    )
+    const here = nodeId ? views.get(nodeId)?.lists?.projects ?? [] : []
+    const previous = returnTo && groups.find((group) => group.places.some((place) => place.nodeId === returnTo.nodeId && place.projectId === returnTo.projectId))
+    const local =
+      (returnTo && returnTo.nodeId === nodeId && here.some((project) => project.id === returnTo.projectId) ? returnTo.projectId : undefined)
+      ?? previous?.places.find((place) => place.nodeId === nodeId)?.projectId
+      ?? (nodeId ? defaultProject(here, undefined, loadLastProject(nodeId) || undefined) : '')
+    if (nodeId && local) { choose(nodeId, local); return }
+    pickGroup(previous ?? groups[0])
   }
   // Another computer keeps the project when it has one of the same name.
   const pickComputer = (next: string) => {

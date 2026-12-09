@@ -298,6 +298,25 @@ describe('New thread project picker', () => {
     expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: '' }])
   })
 
+  it('goes back to the project on the same computer, even when that project last started on another one', async () => {
+    // Travel laptop is online with its own mousse, and mousse's last new thread started there.
+    localStorage.setItem('mousse.newThread.projectComputer.mousse', 'node-laptop')
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    ;(connection as FakeMousseConnection).setOnline('node-laptop', true)
+    expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Computer, Studio Mac' }))
+    const menu = await screen.findByRole('dialog', { name: 'Run on' })
+    await waitFor(() => expect(within(menu).getAllByText('Online · Has mousse')).toHaveLength(2))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run on' })).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'No project' }))
+    expect(await screen.findByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'No project' }))
+    expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Computer, Studio Mac' })).toBeInTheDocument()
+  })
+
   it('opens pressed when the last new thread had no project, and its chip goes to the computer’s first project', async () => {
     localStorage.setItem('mousse.newThread.project.node-studio', '')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio' }] })
