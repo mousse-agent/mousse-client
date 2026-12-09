@@ -364,6 +364,51 @@ describe('timeline', () => {
     expect(loud).toHaveTextContent('exit 1')
   })
 
+  it("joins Mousse's notices to the turn they arrived in, and folds the background work's own with the work", () => {
+    const monitor = (id: string, title: string, kind: 'background' | 'keep_working', createdAt: number): ChatItem => ({
+      id,
+      role: 'user',
+      kind: 'message',
+      text: `<mousse_notice kind="monitor_event">${title}</mousse_notice>`,
+      createdAt,
+      status: 'done',
+      notice: { subagent: [{ delegationId: id, childThreadId: 't', title, runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind, lines: [], end: { reason: kind === 'background' ? 'exit' : 'stopped', code: 0 } as never } }] },
+    })
+    const result: ChatItem = {
+      id: 'n-sub',
+      role: 'user',
+      kind: 'message',
+      text: '<mousse_notice kind="subagent_result">done</mousse_notice>',
+      createdAt: at + 40_000,
+      status: 'done',
+      steered: true,
+      notice: { subagent: [{ delegationId: 'd1', childThreadId: 'c1', title: 'Review the fix', runStatus: 'completed', fullyShown: true }] },
+    }
+    const reply = (id: string, text: string, createdAt: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text, createdAt, status: 'done' })
+    const thread: ChatItem[] = [
+      items[0],
+      reply('r1', 'Pushed. Waiting for the checks.', at + 10_000),
+      monitor('n-wait', 'Wait for checks to finish', 'keep_working', at + 30_000),
+      result,
+      monitor('n-bg', 'npm test', 'background', at + 45_000),
+      reply('r2', 'Checks passed and the review is in.', at + 50_000),
+    ]
+    render(<Timeline items={thread} display={idle} active={false} />)
+    // One turn: the notices are no prompts of their own, so there is one Worked line.
+    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
+    // The holds' and commands' ends fold with the work, as the rail above the composer already showed them; a
+    // subagent's result stays in view, and is no steer.
+    expect(screen.queryByText('Wait for checks to finish')).not.toBeInTheDocument()
+    expect(screen.queryByText('npm test')).not.toBeInTheDocument()
+    expect(screen.getByText('Review the fix')).toBeInTheDocument()
+    expect(screen.queryByText('Steer')).not.toBeInTheDocument()
+    expect(screen.getByText('Checks passed and the review is in.')).toBeInTheDocument()
+    expect(screen.queryByText('Pushed. Waiting for the checks.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    expect(screen.getByText('Wait for checks to finish')).toBeInTheDocument()
+    expect(screen.getByText('Pushed. Waiting for the checks.')).toBeInTheDocument()
+  })
+
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
     const tool = (id: string, name: string, input: Record<string, unknown>, createdAt: number): ChatItem => ({
       id,

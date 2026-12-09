@@ -549,12 +549,16 @@ export interface Turn {
   replies: ChatItem[]
 }
 
-/** Splits the timeline into turns: each user message and everything after it. */
+/**
+ * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
+ * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
+ * is no prompt: it joins the turn it arrived in, steered or not, and what the agent does about it follows it there.
+ */
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
   for (const item of items) {
-    // A message steered into a running reply joins that reply where it entered it (message-list.tsx groupMessagesIntoTurns).
-    if (item.role === 'user' && item.steered && turns.length) turns[turns.length - 1].replies.push(item)
+    // A message steered into a running reply joins that reply where it entered it, and so does a notice.
+    if (item.role === 'user' && (item.steered || item.notice) && turns.length) turns[turns.length - 1].replies.push(item)
     else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
@@ -784,8 +788,21 @@ export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatIte
   return settlePart(replies, cutOff)
 }
 
-/** A message of the person's steered into the turn's reply. */
-export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered
+/** A message of the person's steered into the turn's reply. A notice steered in is no message of the person's. */
+export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered && !item.notice
+
+/**
+ * A notice that only reports this thread's own background work: its monitors, background commands and holds ending,
+ * or the runtime's own background tasks finishing (subagentNotice.ts `isMonitorOnlyNotice`, nativeSubagents.ts
+ * `readBackgroundNotice`). It is the work's own bookkeeping: a finished turn folds it with the work, and the rail above
+ * the composer shows what still runs.
+ */
+export function isWorkNotice(item: ChatItem): boolean {
+  const notice = item.notice
+  if (!notice || notice.settle?.length) return false
+  if (notice.subagent?.length) return notice.subagent.every((entry) => entry.event === 'monitor')
+  return !!notice.background?.length
+}
 
 function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   let answer = -1
@@ -812,6 +829,8 @@ export type FoldRow = {
   text?: boolean
   /** Stays in view whatever the fold: an error, a question, a plan, a notice, a marker, an unrecovered failure. */
   keep?: boolean
+  /** A notice of the turn's own background work (`isWorkNotice`): it folds with the work and is never the answer. */
+  work?: boolean
   /** A subagent still working. */
   running?: boolean
 }
@@ -834,7 +853,7 @@ function foldPart(rows: FoldRow[]): boolean[] {
     if (row.kind === 'tools') break
     if (row.kind === 'cards') continue
     if (row.toolsOnly) break
-    if (row.keep) continue
+    if (row.keep || row.work) continue
     if (row.text) answer = index
     break
   }
@@ -842,7 +861,7 @@ function foldPart(rows: FoldRow[]): boolean[] {
     if (row.kind === 'tools') return !row.keep
     if (row.kind === 'cards') return !row.running
     if (row.keep || index === answer) return false
-    return !!row.toolsOnly || !!row.text
+    return !!row.toolsOnly || !!row.text || !!row.work
   })
 }
 

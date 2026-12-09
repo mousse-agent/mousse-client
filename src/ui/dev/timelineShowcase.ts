@@ -87,6 +87,16 @@ export function showcaseItems(base: number): ChatItem[] {
     { id: 's-ms2', role: 'tool', kind: 'tool', text: '', createdAt: t(39.3), status: 'done', toolName: 'mcp__mousse__thread_create', tool: { name: 'Mcp', rawName: 'thread_create', server: 'mousse', title: 'thread_create', summary: '', details: [], input: { kind: 'subagent', title: 'Resume test reviewer', message: 'Review the resume test.' } } },
     { id: 's-st1', role: 'user', kind: 'message', text: 'Keep the session when you reset the backoff.', createdAt: t(39.2), status: 'done', steered: true },
     { id: 's-ms3', role: 'tool', kind: 'tool', text: '', createdAt: t(39.1), status: 'done', toolName: 'mcp__mousse__task_update', tool: { name: 'Mcp', rawName: 'task_update', server: 'mousse', title: 'task_update', summary: '', details: [], input: { title: 'Fix the close handler', status: 'done' } } },
+    // A hold the agent kept while it waited for CI: the rail above the composer showed it while it ran.
+    {
+      id: 's-nw',
+      role: 'user',
+      kind: 'message',
+      text: '<mousse_notice kind="work_wait">Wait for checks to finish</mousse_notice>',
+      createdAt: t(38.6),
+      status: 'done',
+      notice: { subagent: [{ delegationId: 'hold-ci', childThreadId: 't-showcase', title: 'Wait for checks to finish', runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind: 'keep_working', lines: [], end: { reason: 'stopped' } } }] },
+    },
     {
       id: 's-a1',
       role: 'assistant',
