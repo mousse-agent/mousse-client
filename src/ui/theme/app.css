@@ -1460,6 +1460,11 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
   box-shadow: var(--ui-specular);
   overflow: hidden;
 }
+/* Quick choices over the settings card: No project in one tap (the desktop's New thread picker footer action). */
+.m-new-thread__quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 20px; }
+.m-new-thread__quick + .m-new-thread__settings { margin-top: 12px; }
+/* "No project" is the desktop's empty mark: a dashed square. */
+.m-no-project-mark { flex: none; width: 12px; height: 12px; border: 1.5px dashed currentColor; border-radius: 3px; opacity: 0.75; }
 .m-setting-row--toggle[aria-pressed='true'] .m-setting-row__icon,
 .m-setting-row--toggle[aria-pressed='true'] .m-setting-row__value { color: var(--accent-text); }
 .m-new-thread .m-thread__composer { padding-top: 0; }
