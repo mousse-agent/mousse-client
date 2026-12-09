@@ -86,7 +86,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   const reload = useCallback(() => setAttempt((count) => count + 1), [])
 
   const feedback = useRunFeedback(nodeId)
-  const running = feedback?.phase === 'running'
+  const running = feedback.run?.phase === 'running'
   // An action that opens a thread or a terminal does so only while this panel is still shown: not once it is gone, nor
   // while it slides out after Back.
   const shown = useRef(!closing)
@@ -196,9 +196,10 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   }
 
   const actions = listed?.actions
-  // A run's error shows under its row; one whose action is no longer listed (removed on the computer) shows above, with
-  // what the run left open still offered.
-  const orphan = feedback?.phase === 'error' && actions && !actions.some((entry) => runKey(entry) === feedback.key) ? feedback : undefined
+  // A run's error shows under its row, each failed run's apart; one whose action is no longer listed (removed on the
+  // computer) shows above, with what the run left open still offered.
+  const listedKeys = actions ? new Set(actions.map(runKey)) : undefined
+  const orphans = listedKeys ? feedback.errors.filter((entry) => !listedKeys.has(entry.key)) : []
   const missing = listed?.missing ? <p className="m-actions__hint">{MISSING[listed.missing]}</p> : null
   let body: ReactNode
   if (!lists) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
@@ -224,7 +225,8 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
       <>
         <ul className="m-files__list m-actions__list" aria-label="Actions">
           {actions.map((action) => {
-            const own = feedback?.key === runKey(action) ? feedback : null
+            const own = feedback.run?.key === runKey(action) ? feedback.run : null
+            const errors = feedback.errors.filter((entry) => entry.key === runKey(action))
             const noTerminal = action.kind === 'bash' && !canType
             // A row blocked by another run stays focusable: aria-disabled, with taps ignored.
             const blocked = noTerminal || (running && own?.phase !== 'running')
@@ -260,12 +262,12 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
                   )}
                 </div>
                 {long && open && <pre className="m-actions__payload" aria-label={`The whole ${what} of ${action.label}`}>{action.payload.trim()}</pre>}
-                {own?.phase === 'error' && (
-                  <div className="m-actions__error" role="alert">
-                    <p>{own.message}</p>
-                    {reopen(own.open)}
+                {errors.map((entry) => (
+                  <div key={entry.id} className="m-actions__error" role="alert">
+                    <p>{entry.message}</p>
+                    {reopen(entry.open)}
                   </div>
-                )}
+                ))}
               </li>
             )
           })}
@@ -280,7 +282,11 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Actions" subtitle={threadTitle} trailing={<>{refresh}{bar.trailing}</>} />
       <div className="m-files__body" data-overscroll="">
-        {orphan && <div className="m-actions__orphan"><Notice>{orphan.message}{reopen(orphan.open)}</Notice></div>}
+        {orphans.length > 0 && (
+          <div className="m-actions__orphan">
+            {orphans.map((entry) => <Notice key={entry.id}>{entry.message}{reopen(entry.open)}</Notice>)}
+          </div>
+        )}
         {body}
       </div>
     </div>

@@ -194,6 +194,28 @@ describe('the Actions panel', () => {
     expect(screen.getByRole('button', { name: 'Open the thread' })).toBeInTheDocument()
   })
 
+  it('offers each started thread whose message the computer refused late, not only the last', async () => {
+    const refusals: Array<(error: Error) => void> = []
+    for (let round = 0; round < 2; round++) {
+      const { connection, unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+      await screen.findByRole('list', { name: 'Actions' })
+      vi.spyOn(studio(connection), 'send').mockImplementation(async (_threadId, _text, options) => { if (options?.onLateFailure) refusals.push(options.onLateFailure) })
+      fireEvent.click(row('Review the branch'))
+      await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+      unmount()
+    }
+    expect(refusals).toHaveLength(2)
+    refusals[0]!(new Error('The first failed.'))
+    refusals[1]!(new Error('The second failed.'))
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+      expect.stringContaining('The first failed.'),
+      expect.stringContaining('The second failed.'),
+    ])
+    expect(screen.getAllByRole('button', { name: 'Open the thread' })).toHaveLength(2)
+  })
+
   it('turns a done “Send here” into its refusal when the computer refuses it late', async () => {
     const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })

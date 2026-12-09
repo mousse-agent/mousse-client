@@ -11,10 +11,28 @@ export const RECOVERY_FEEDBACK_MS = 30_000
 /** What a run that failed partway left open: the thread it started, or the terminal it opened in the thread it ran in. */
 export type RunLeftOpen = { thread: string } | { terminal: string; threadId: string }
 
-/** The action last run on a computer (`key` names it), and where its run is. */
-export type RunFeedback =
-  | { key: string; phase: 'running' | 'done' }
-  | { key: string; phase: 'error'; message: string; open?: RunLeftOpen }
+/** The action running on a computer now, or done a moment ago (`key` names it). */
+export interface RunProgress {
+  key: string
+  phase: 'running' | 'done'
+}
+
+/**
+ * A run's error, shown under its action for a while. Each failed run keeps its own, so what one left open (a thread or
+ * a terminal) is never lost to another's.
+ */
+export interface RunError {
+  id: number
+  key: string
+  message: string
+  open?: RunLeftOpen
+}
+
+/** What a computer's actions show: the run on its way or just done, and the errors of recent runs, oldest first. */
+export interface RunFeedback {
+  run: RunProgress | null
+  errors: readonly RunError[]
+}
 
 /** A run that failed after it started something: the error names it, so it can be opened rather than started again. */
 export class QuickActionError extends Error {
@@ -26,27 +44,47 @@ export class QuickActionError extends Error {
 
 interface ComputerRuns {
   inFlight: boolean
-  feedback: RunFeedback | null
-  timer?: ReturnType<typeof setTimeout>
-  /** A refusal that came after its run reported done, kept while another run is on its way, shown once it ends. */
-  late?: RunFeedback
+  feedback: RunFeedback
+  runTimer?: ReturnType<typeof setTimeout>
+  errorTimers: Map<number, ReturnType<typeof setTimeout>>
 }
 
+const NO_FEEDBACK: RunFeedback = { run: null, errors: [] }
 const computers = new Map<string, ComputerRuns>()
 const listeners = new Set<() => void>()
+let nextError = 1
 
 function runsOf(nodeId: string): ComputerRuns {
   let runs = computers.get(nodeId)
-  if (!runs) computers.set(nodeId, (runs = { inFlight: false, feedback: null }))
+  if (!runs) computers.set(nodeId, (runs = { inFlight: false, feedback: NO_FEEDBACK, errorTimers: new Map() }))
   return runs
 }
 
-function show(nodeId: string, feedback: RunFeedback | null): void {
-  runsOf(nodeId).feedback = feedback
+function update(runs: ComputerRuns, change: Partial<RunFeedback>): void {
+  runs.feedback = { ...runs.feedback, ...change }
   for (const listener of [...listeners]) listener()
 }
 
 const errorText = (error: unknown): string => (error instanceof Error && error.message ? error.message : typeof error === 'string' && error ? error : 'Action failed.')
+
+const shownFor = (error: RunError): number => (error.open ? RECOVERY_FEEDBACK_MS : ERROR_FEEDBACK_MS)
+
+/** Shows a run's error under its action, beside any other's, for a while. */
+function addError(runs: ComputerRuns, error: Omit<RunError, 'id'>): void {
+  const entry: RunError = { id: nextError++, ...error }
+  update(runs, { errors: [...runs.feedback.errors, entry] })
+  runs.errorTimers.set(entry.id, setTimeout(() => dropErrors(runs, (shown) => shown.id === entry.id), shownFor(entry)))
+}
+
+function dropErrors(runs: ComputerRuns, drop: (error: RunError) => boolean): void {
+  const dropped = runs.feedback.errors.filter(drop)
+  if (!dropped.length) return
+  for (const error of dropped) {
+    clearTimeout(runs.errorTimers.get(error.id))
+    runs.errorTimers.delete(error.id)
+  }
+  update(runs, { errors: runs.feedback.errors.filter((error) => !drop(error)) })
+}
 
 /**
  * Runs an action on a computer and reports its progress. Does nothing while another of that computer's actions is still
@@ -56,46 +94,40 @@ export async function runQuickAction(nodeId: string, key: string, execute: () =>
   const runs = runsOf(nodeId)
   if (runs.inFlight) return
   runs.inFlight = true
-  clearTimeout(runs.timer)
-  show(nodeId, { key, phase: 'running' })
-  let next: RunFeedback
+  clearTimeout(runs.runTimer)
+  // Running an action again replaces its own earlier error, unless that one offers what its run left open.
+  dropErrors(runs, (error) => error.key === key && !error.open)
+  update(runs, { run: { key, phase: 'running' } })
+  let failed: { error: unknown } | undefined
   try {
     await execute()
-    next = { key, phase: 'done' }
   } catch (error) {
-    next = { key, phase: 'error', message: errorText(error), ...(error instanceof QuickActionError ? { open: error.open } : {}) }
+    failed = { error }
   } finally {
     runs.inFlight = false
   }
-  settle(nodeId, next)
-}
-
-const shownFor = (feedback: RunFeedback): number =>
-  feedback.phase !== 'error' ? DONE_FEEDBACK_MS : feedback.open ? RECOVERY_FEEDBACK_MS : ERROR_FEEDBACK_MS
-
-/** Shows a run's outcome for a while; then a late refusal kept meanwhile, if there is one. */
-function settle(nodeId: string, feedback: RunFeedback): void {
-  const runs = runsOf(nodeId)
-  clearTimeout(runs.timer)
-  show(nodeId, feedback)
-  runs.timer = setTimeout(() => {
-    const late = runs.late
-    runs.late = undefined
-    if (late) settle(nodeId, late)
-    else show(nodeId, null)
-  }, shownFor(feedback))
+  if (failed) {
+    update(runs, { run: null })
+    addError(runs, { key, message: errorText(failed.error), ...(failed.error instanceof QuickActionError ? { open: failed.error.open } : {}) })
+    return
+  }
+  update(runs, { run: { key, phase: 'done' } })
+  runs.runTimer = setTimeout(() => update(runs, { run: null }), DONE_FEEDBACK_MS)
 }
 
 /**
- * A refusal of an action that already reported done (the computer refused its message after the send resolved): it
- * replaces what the computer's actions show, with what the run left open, so the message is not taken for sent. While
- * another action runs it waits for that run's outcome.
+ * A refusal of an action that already reported done (the computer refused its message after the send resolved): its
+ * error shows with what the run left open, beside any other's, so the message is not taken for sent. It replaces that
+ * action's done check if it still shows.
  */
 export function reportLateFailure(nodeId: string, key: string, message: string, open?: RunLeftOpen): void {
   const runs = runsOf(nodeId)
-  const feedback: RunFeedback = { key, phase: 'error', message, ...(open ? { open } : {}) }
-  if (runs.inFlight) runs.late = feedback
-  else settle(nodeId, feedback)
+  const run = runs.feedback.run
+  if (run?.key === key && run.phase === 'done') {
+    clearTimeout(runs.runTimer)
+    update(runs, { run: null })
+  }
+  addError(runs, { key, message, ...(open ? { open } : {}) })
 }
 
 function subscribe(listener: () => void): () => void {
@@ -103,13 +135,16 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-/** Feedback for the action last run on a computer; null once it has cleared. */
-export function useRunFeedback(nodeId: string): RunFeedback | null {
-  return useSyncExternalStore(subscribe, () => computers.get(nodeId)?.feedback ?? null)
+/** What a computer's actions show now. */
+export function useRunFeedback(nodeId: string): RunFeedback {
+  return useSyncExternalStore(subscribe, () => computers.get(nodeId)?.feedback ?? NO_FEEDBACK)
 }
 
 /** Forgets every computer's runs (tests). */
 export function forgetQuickActionRuns(): void {
-  for (const runs of computers.values()) clearTimeout(runs.timer)
+  for (const runs of computers.values()) {
+    clearTimeout(runs.runTimer)
+    for (const timer of runs.errorTimers.values()) clearTimeout(timer)
+  }
   computers.clear()
 }

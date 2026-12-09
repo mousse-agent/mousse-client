@@ -595,6 +595,8 @@ export class RealComputerSession implements ComputerSession {
   private readonly watches = new Map<string, WatchEntry>()
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
   private readonly runs = new Map<string, string>()
+  /** Settles when the send holding a thread's `runs` entry is answered or fails (never rejects). */
+  private readonly runEnds = new Map<string, Promise<void>>()
   /** The computer does not let a phone call `queue.edit` (Mousse before it was exposed to devices). */
   private queueEditRefused = false
   private ended?: SessionEndReason
@@ -827,12 +829,21 @@ export class RealComputerSession implements ComputerSession {
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
     const id = newId('rpc')
     this.runs.set(threadId, id)
+    let ended!: () => void
+    this.runEnds.set(threadId, new Promise<void>((resolve) => (ended = resolve)))
+    const end = () => {
+      if (this.runs.get(threadId) === id) {
+        this.runs.delete(threadId)
+        this.runEnds.delete(threadId)
+      }
+      ended()
+    }
     const idem = crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
       extras = await this.chatExtras(options, 'orchestrator.send', idem)
     } catch (error) {
-      if (this.runs.get(threadId) === id) this.runs.delete(threadId)
+      end()
       throw error
     }
     const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS })
@@ -855,11 +866,7 @@ export class RealComputerSession implements ComputerSession {
         late(error)
       },
     )
-    void settled
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.runs.get(threadId) === id) this.runs.delete(threadId)
-      })
+    void settled.catch(() => undefined).finally(end)
     // An engine link answers a send once the computer admitted its turn: waited for whole when the caller asks.
     if (options.untilAccepted && this.answersOnAdmission()) {
       try {
@@ -887,12 +894,20 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async sendOrQueue(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
-    // On an engine link the computer queues a send behind a running turn as it takes it; an agent chat has no queue.
-    if (this.answersOnAdmission() || this.chatOf(threadId)) return this.send(threadId, text, options)
-    // On the older link a send waits for the thread, so a message for a running turn is queued. The phone API's queue
-    // starts a queued message at once when the thread is idle (`enqueueAndDrain`), so one queued just as the turn
-    // ended still runs.
-    if (await this.isTurnActive(threadId).catch(() => false)) return this.enqueue(threadId, text, options)
+    // An agent chat runs one reply at a time and has no queue.
+    if (this.chatOf(threadId)) return this.send(threadId, text, options)
+    if (this.answersOnAdmission()) {
+      // The computer queues a send behind a running turn as it takes it. A send of this phone's still waiting to be
+      // admitted (one from the composer, say) is answered first, so this one goes behind it rather than being refused
+      // here; the engine answers on admission, so the wait is short.
+      while (this.runs.has(threadId)) await this.runEnds.get(threadId)
+      return this.send(threadId, text, options)
+    }
+    // On the older link a send waits for the thread, so a message for a running turn is queued: also one for a send of
+    // this phone's still on its way, which holds the thread until its turn ends. The phone API's queue starts a queued
+    // message at once when the thread is idle (`enqueueAndDrain`), so one queued just as the turn ended still runs.
+    const active = this.runs.has(threadId) || (await this.isTurnActive(threadId).catch(() => false))
+    if (active || this.runs.has(threadId)) return this.enqueue(threadId, text, options)
     return this.send(threadId, text, options)
   }
 
