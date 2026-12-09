@@ -249,6 +249,8 @@
   padding: 6px 12px;
   text-align: left;
 }
+.bot-system-line > .bot-reply-button { align-self: center; margin-left: 4px; }
+.bot-system-line.is-note > span { overflow-wrap: anywhere; }
 .bot-system-line.is-error > span {
   color: var(--danger-text);
   background: color-mix(in srgb, var(--danger, #e79090) 12%, transparent);
@@ -503,6 +505,71 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   gap: 5px;
 }
 .bot-ask-details p { margin: 0; }
+
+/* A folder ask (BotFileAskReplies) and a server ask (BotServerAskReplies): the bot's reason, how far to allow, the answer. */
+.bot-file-ask__note { margin: 0; font-size: var(--bot-meta); line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-file-ask__refused { margin: 0; font-size: var(--bot-meta); line-height: 1.45; color: var(--danger-text); overflow-wrap: anywhere; }
+.bot-file-ask__scopes { display: flex; flex-wrap: wrap; gap: 6px; }
+.bot-file-ask__scope {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.bot-file-ask__scope[aria-checked='true'] { color: var(--accent-text); border-color: transparent; background: var(--accent-tint); font-weight: 550; }
+.bot-file-ask__scope:disabled { opacity: 0.6; }
+
+/* A memory export's folder on the bot's computer (BotFolderSheet). */
+.bot-folder-sheet { display: flex; flex-direction: column; gap: 10px; }
+.bot-folder-sheet__where { margin: 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-folder-sheet__loading { display: flex; justify-content: center; padding: 16px 0; }
+.bot-folder-sheet__empty, .bot-folder-sheet__hint { margin: 0; padding: 6px 2px; font-size: 13px; color: var(--text-secondary); }
+.bot-folder-sheet .m-row__detail { overflow-wrap: anywhere; }
+
+/* A kept background command on the sandbox card: the command and Allow once / Keep allowing. */
+.bot-sandbox-launch { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 2px; }
+/* A command reads literally: no "--" ligatures. */
+.bot-sandbox-launch__command { display: block; white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 8px; font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; }
+.bot-sandbox-detail { font-size: 12px; color: var(--text-secondary); }
+.bot-sandbox-detail summary { cursor: pointer; }
+.bot-sandbox-detail__text { display: block; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-variant-ligatures: none; }
+
+/* Bot messages held past the limit between bots (BotChainHoldNotice), over the composer. */
+.bot-chain-hold {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+}
+.bot-chain-hold > svg { flex: none; color: var(--status-waiting); }
+.bot-chain-hold[data-tone='error'] { color: var(--danger-text); background: var(--danger-tint); }
+.bot-chain-hold__text { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.bot-chain-hold__text > span { font-size: 12.5px; color: var(--text-secondary); }
+.bot-chain-hold[data-tone='error'] .bot-chain-hold__text > span { color: inherit; }
+.bot-chain-hold__actions { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.bot-chain-hold__actions > button {
+  min-height: 34px;
+  padding: 5px 13px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-primary);
+  background: var(--ui-fill);
+}
+.bot-chain-hold__actions > button.is-primary { color: var(--accent-ink); background: var(--accent-fill-light), var(--accent); }
+.bot-chain-hold__actions > button:disabled { opacity: 0.55; }
+.bot-chain-hold__actions > .bot-chain-hold__dismiss { display: grid; place-items: center; width: 34px; padding: 0; background: transparent; color: inherit; }
 
 /* Held tool action review card (#1390, #1556, #1545). */
 .bot-action-card {

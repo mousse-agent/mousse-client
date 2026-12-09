@@ -1,10 +1,18 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
-// open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message.
+// open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
+// what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
 import { appletSourceHash } from '../../connection/applets'
 import type { AppletSubmission } from '../../connection/types'
 import type {
   BotActionRefusal,
   BotAppletRef,
+  BotAskAnswer,
+  BotFileAccessLevel,
+  BotFileAskScope,
+  BotFolderList,
+  BotKeptLaunch,
+  BotLaunchAnswer,
+  BotOpenedServer,
   BotFile,
   BotAttachmentImage,
   BotChatMessage,
@@ -108,6 +116,7 @@ function initialBots(): FakeBot[] {
         lastReply: 'Checking the nightly now. I’ll tell you here when I know.',
         unread: 0, createdAt: minutesAgo(60 * 24 * 9),
         work: [{ id: 'act-9', title: 'Check tonight’s nightly', status: 'running', startedAt: minutesAgo(4) }],
+        chainHold: { holdId: 'hold-1', held: 3, to: ['Pip'], wakes: 1 },
       },
       schedules: [],
       permissions: [{ id: 'p1', title: 'search the web', note: 'Only reading pages.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true }],
@@ -118,14 +127,45 @@ function initialBots(): FakeBot[] {
         { seq: 2, id: 'r2', at: minutesAgo(3), author: 'bot', kind: 'text', text: 'Checking the nightly now. I’ll tell you here when I know.', chips: [{ icon: 'think', text: 'Started work', highlight: 'Check tonight’s nightly' }] },
         { seq: 3, id: 'r0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: '**Nightly 20261110 passed.** 2,814 tests, 0 failures. The Windows build took 4 minutes longer than usual.\n\n_Applet: Nightly test times. It opens on the computer._', plainFrom: 105, applets: [DEMO_APPLET_REF], chips: [{ icon: 'web', text: 'Read', highlight: 'github.com' }] },
         { seq: 4, id: 'r0b', at: minutesAgo(60 * 19), author: 'bot', kind: 'text', text: 'I drafted a note for Pip about the slow Windows build.', chips: [], reaction: '👍', cards: [{ type: 'offer', message: 'The Windows nightly build took 4 minutes longer than usual. Worth a look tomorrow.', to: 'Pip', computer: 'Studio Mac', state: 'queued' }] },
-        { seq: 5, id: 'r0c', at: minutesAgo(60 * 18), author: 'bot', kind: 'notice', text: 'I couldn’t run the test command.', chips: [], cards: [{ type: 'sandbox', computer: 'Studio Mac', text: 'The sandbox needs Docker, and Docker isn’t running.' }] },
+        { seq: 5, id: 'r0c', at: minutesAgo(60 * 18), author: 'bot', kind: 'notice', text: 'I couldn’t run the test command.', chips: [], cards: [{ type: 'sandbox', computer: 'Studio Mac', text: 'The sandbox needs Docker, and Docker isn’t running.', detail: 'docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock.', launch: { id: 'launch-1', revision: 3, command: 'npm run test -- --watch=false' } }] },
+        {
+          seq: 6, id: 'r0d', at: minutesAgo(60 * 17), author: 'bot', kind: 'text', text: 'The nightly logs are on the photo drive. Can I read them?', chips: [{ icon: 'ask', text: 'Asked for', highlight: 'Logs' }],
+          ask: { askId: 'ask-files', title: 'read /Volumes/Builds/nightly-logs', note: '', status: 'open', files: { folder: '/Volumes/Builds/nightly-logs', access: 'read', reason: 'To compare tonight’s test times with last week’s.' } },
+        },
+        {
+          seq: 7, id: 'r0e', at: minutesAgo(60 * 16), author: 'bot', kind: 'text', text: 'I started the test report viewer in my sandbox.', chips: [],
+          ask: { askId: 'ask-server', title: 'open port 4173', note: '', status: 'open', server: { port: 4173, reason: 'So you can look through the report in your browser.' } },
+        },
+        {
+          seq: 8, id: 'r0f', at: minutesAgo(60 * 15), author: 'bot', kind: 'text', text: 'Want a copy of what I remember about the nightly?', chips: [],
+          ask: { askId: 'ask-export', title: 'save its memory to a folder', note: 'A copy of what it remembers, as files. Nothing is removed.', status: 'open', kind: 'export_memory' },
+        },
       ].sort((a, b) => a.at.localeCompare(b.at)).map((message, index) => ({ ...message, seq: index + 1 })) as BotChatMessage[],
     },
   ]
 }
 
+/** The folders of the demo computer, by path ('' for its starting places). */
+const DEMO_FOLDERS: Record<string, Array<{ name: string; path: string }>> = {
+  '': [{ name: 'Home', path: '/Users/sam' }, { name: 'Builds', path: '/Volumes/Builds' }],
+  '/Users/sam': [{ name: 'Documents', path: '/Users/sam/Documents' }, { name: 'Projects', path: '/Users/sam/Projects' }],
+  '/Users/sam/Documents': [{ name: 'Bots', path: '/Users/sam/Documents/Bots' }],
+  '/Users/sam/Documents/Bots': [],
+  '/Users/sam/Projects': [{ name: 'mousse', path: '/Users/sam/Projects/mousse' }],
+  '/Users/sam/Projects/mousse': [],
+  '/Volumes/Builds': [{ name: 'nightly-logs', path: '/Volumes/Builds/nightly-logs' }],
+  '/Volumes/Builds/nightly-logs': [],
+}
+const parentOf = (path: string): string | null => {
+  if (path === '/Users/sam' || path === '/Volumes/Builds') return null
+  return path.slice(0, path.lastIndexOf('/')) || null
+}
+
 export class FakeBots implements ComputerBots {
   private readonly bots = initialBots()
+  /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
+  private kept = new Set(['launch-1'])
+  readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
   private seq = 100
   /** Every message sent, for tests. */
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
@@ -202,11 +242,11 @@ export class FakeBots implements ComputerBots {
     this.changed()
   }
 
-  async answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage> {
+  async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage> {
     const entry = this.find(botId)
     const index = entry.messages.findIndex((message) => message.ask?.askId === askId)
     if (index < 0) throw new Error('This ask was already answered.')
-    const updated = { ...entry.messages[index], ask: { ...entry.messages[index].ask!, status: answer === 'allow' ? 'allowed' as const : 'not_now' as const } }
+    const updated = { ...entry.messages[index], ask: { ...entry.messages[index].ask!, status: answer === 'not_now' ? 'not_now' as const : 'allowed' as const, ...(answer === 'allow_once' ? { allowedOnce: true as const } : {}) } }
     entry.messages[index] = updated
     const { needsOwner: _needs, ...rest } = entry.bot
     entry.bot = { ...rest, state: 'idle', stateText: '' }
@@ -226,6 +266,62 @@ export class FakeBots implements ComputerBots {
     }
     this.changed()
     return null
+  }
+
+  /** The ask settles as the bot's computer settles it once a folder or server is allowed there. */
+  private settleAsk(botId: string, askId: string): void {
+    const entry = this.find(botId)
+    const index = entry.messages.findIndex((message) => message.ask?.askId === askId)
+    if (index < 0) return
+    entry.messages[index] = { ...entry.messages[index]!, ask: { ...entry.messages[index]!.ask!, status: 'allowed' } }
+    this.changed()
+  }
+
+  async folders(path?: string): Promise<BotFolderList> {
+    const folders = DEMO_FOLDERS[path ?? '']
+    if (!folders) throw new Error('That folder is not there. Pick another one.')
+    return { path: path ?? null, parent: path ? parentOf(path) : null, folders }
+  }
+
+  /** The `bots.memory.export` version this demo computer takes: from 2 the export answers its ask itself. */
+  exportVersion = 2
+
+  async exportMemory(botId: string, dir: string, askId?: string): Promise<boolean> {
+    this.find(botId)
+    // As the call goes out: the ask's id only to a computer that takes it.
+    const claims = askId !== undefined && this.exportVersion >= 2
+    this.exports.push({ botId, dir, ...(claims ? { askId } : {}) })
+    if (claims) this.settleAsk(botId, askId)
+    return claims
+  }
+
+  async answerFileAsk(botId: string, askId: string, _folder: string, _scope: BotFileAskScope, _access: BotFileAccessLevel): Promise<string | undefined> {
+    this.settleAsk(botId, askId)
+    return undefined
+  }
+
+  async answerServerAsk(botId: string, askId: string, _port: number, to: 'browser' | number): Promise<{ opened?: BotOpenedServer; refused?: string }> {
+    this.settleAsk(botId, askId)
+    return { opened: { id: 'fwd_3f9a2c1b', hostPort: to === 'browser' ? 49231 : to, browser: to === 'browser' } }
+  }
+
+  async keptLaunches(botId: string): Promise<string[]> {
+    this.find(botId)
+    return [...this.kept]
+  }
+
+  async answerLaunch(botId: string, launch: BotKeptLaunch, _answer: BotLaunchAnswer): Promise<string[]> {
+    this.find(botId)
+    if (!this.kept.delete(launch.id)) throw new Error('This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
+    return [...this.kept]
+  }
+
+  async answerChainHold(botId: string, holdId: string, _answer: 'continue' | 'stop'): Promise<void> {
+    const entry = this.find(botId)
+    if (entry.bot.chainHold?.holdId !== holdId) throw new Error('These were already answered. The chat shows what waits now.')
+    const { chainHold: _hold, ...rest } = entry.bot
+    entry.bot = rest
+    this.changed()
   }
 
   async answerQuestion(botId: string, questionId: string, choice: string, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {

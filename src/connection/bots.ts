@@ -11,6 +11,8 @@ import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } fr
 import type { AppletSubmission } from './types'
 import type { StreamSnapshot } from '../net/session'
 import { SnapshotAssembler } from './lists'
+import { routedCall } from './terminals'
+import { NetError } from '../net/errors'
 
 import type { BotChatCacheScope } from './botChatCache'
 
@@ -46,18 +48,34 @@ export interface BotChip {
 
 export type BotAskStatus = 'open' | 'allowed' | 'not_now' | 'withdrawn'
 
+/** An ask's answer (`bots.asks.answer`): `allow_once` lets one destructive command run now (an ask with `once`). */
+export type BotAskAnswer = 'allow' | 'allow_once' | 'not_now'
+
+/** What a bot may do in a folder it is let into: read only, or read and change (desktop `BotFileAccessLevel`). */
+export type BotFileAccessLevel = 'read' | 'readWrite'
+/** How far an Allow on a folder ask reaches: the folder asked for, its drive, or the whole computer. */
+export type BotFileAskScope = 'folder' | 'drive' | 'wholeComputer'
+
 export interface BotAskCard {
   askId: string
   title: string
   note: string
   tip?: string
   status: BotAskStatus
+  /** `export_memory`: Allow picks a folder on the bot's computer and saves the bot's memory there. */
   kind?: 'permission' | 'export_memory'
   carriesOn?: true
   carried?: number
   idle?: true
   details?: { summary: string; items: string[]; more?: string }
   loading?: true
+  /** One destructive command's ask: Allow once (`allow_once`) beside Allow, which gives Full commands. */
+  once?: true
+  allowedOnce?: true
+  /** A folder ask: the folder and access the bot asked for, and why. Absent from other asks and older computers. */
+  files?: { folder: string; access: BotFileAccessLevel; reason?: string }
+  /** A server ask: the port its server listens on in its sandbox, the port it asked for, and why. */
+  server?: { port: number; hostPort?: number; reason?: string }
 }
 
 export type BotActionStatus = 'open' | 'approved' | 'running' | 'done' | 'failed' | 'uncertain' | 'declined' | 'expired' | 'withdrawn'
@@ -212,11 +230,55 @@ export interface BotOfferCard {
   sentTo?: string
 }
 
+/** A background command the sandbox kept because it can't start: it never ran, and the owner may let it through. */
+export interface BotKeptLaunch {
+  id: string
+  /** The sandbox setting's revision the card was posted under, sent back with the answer. */
+  revision: number
+  command: string
+}
+
 /** The command sandbox can't start on the bot's computer: fixed or turned off there. */
 export interface BotSandboxCard {
   type: 'sandbox'
   text: string
   computer?: string
+  /** What the sandbox printed when it failed to start, shown under Details. */
+  detail?: string
+  /** A background command it keeps: Allow once or Keep allowing (`bots.sandbox.launch`) while the computer still keeps it. */
+  launch?: BotKeptLaunch
+}
+
+/** A kept command's answer: run it once outside the sandbox, or let background commands through from now on. */
+export type BotLaunchAnswer = 'allow_once' | 'keep_allowing'
+
+/** What a bot holds past the limit between bots (`BotSummary.chainHold`), waiting on the owner's Continue or Stop. */
+export interface BotChainHold {
+  /** The batch an answer names (`bots.chainHold.answer`). */
+  holdId: string
+  held: number
+  /** The bots its held messages are for, by name. */
+  to: string[]
+  /** Held wake-ups. */
+  wakes: number
+}
+
+/** The folders of the bot's computer as `folders.browse` lists them: none but names and full paths there. */
+export interface BotFolderList {
+  /** The folder listed; null for the starting places (the home folder and the drives). */
+  path: string | null
+  /** The folder above it, or null at the top. */
+  parent: string | null
+  folders: Array<{ name: string; path: string }>
+  truncated?: true
+}
+
+/** A server opened to the owner (`bots.sandbox.forward`): reached at `127.0.0.1:hostPort` on the bot's computer. */
+export interface BotOpenedServer {
+  id: string
+  hostPort: number
+  /** Opened for the owner's browser: it has a name of its own under `localhost`. */
+  browser: boolean
 }
 
 export type RemoteBotCard =
@@ -352,6 +414,8 @@ export interface ListBot {
   tasks?: BotTaskItem[]
   /** What the chat turn is doing right now. */
   activity?: BotChip
+  /** Messages to other bots or wake-ups held past the limit between bots, waiting on Continue or Stop. */
+  chainHold?: BotChainHold
 }
 
 export interface BotChatPage {
@@ -525,8 +589,30 @@ export interface ComputerBots {
   stop(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
-  answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage>
+  answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   answerAction?(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now', names?: { botName?: string; serverName?: string }): Promise<BotActionRefusal | null>
+  // What only a person answers for a bot (issue #81): each call to a person-only row carries `window: 'person'`.
+  /** The folders of the bot's computer (`routed.folders.browse`): its starting places without `path`, else those in it. */
+  folders?(path?: string): Promise<BotFolderList>
+  /**
+   * A memory export ask's Allow: the bot's memory saved in `dir`, a folder read from its computer (`bots.memory.export`).
+   * With `askId`, a computer that takes it answers that ask itself; resolves to whether it did, so no answer call follows.
+   */
+  exportMemory?(botId: string, dir: string, askId?: string): Promise<boolean>
+  /**
+   * A folder ask's Read only or Read and write: `folder` widened by `scope`, sent with the ask's id at the revision the
+   * bot's computer has now (`bots.fileAccess.get`, then `bots.fileAccess.set`). Resolves to why it was refused, or
+   * undefined once it is allowed (or was answered elsewhere).
+   */
+  answerFileAsk?(botId: string, askId: string, folder: string, scope: BotFileAskScope, access: BotFileAccessLevel): Promise<string | undefined>
+  /** A server ask's Open in browser or Open on port N (`bots.sandbox.get`, then `bots.sandbox.forward` with the ask's id). */
+  answerServerAsk?(botId: string, askId: string, port: number, to: 'browser' | number): Promise<{ opened?: BotOpenedServer; refused?: string }>
+  /** The ids of the background commands the bot's sandbox keeps now (`bots.sandbox.get`). */
+  keptLaunches?(botId: string): Promise<string[]>
+  /** A kept command's Allow once or Keep allowing (`bots.sandbox.launch`); resolves to the ids kept after it. */
+  answerLaunch?(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<string[]>
+  /** A held chain's Continue or Stop (`bots.chainHold.answer`). */
+  answerChainHold?(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
   answerQuestion?(botId: string, questionId: string, choice: string, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }>
   snoozeReminder?(botId: string, messageId: string, choice: BotSnoozeChoice): Promise<BotChatMessage>
   get(botId: string): Promise<BotDetail>
@@ -832,6 +918,9 @@ export function parseChip(value: unknown): BotChip | undefined {
   }
 }
 
+/** A TCP port: a server ask's port inside the sandbox, or the one it asked for. */
+const isPort = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535
+
 function ask(value: unknown): BotAskCard | undefined {
   if (!isObject(value) || !str(value.askId) || !str(value.title)) return undefined
   const details = isObject(value.details) && str(value.details.summary) && Array.isArray(value.details.items)
@@ -840,6 +929,12 @@ function ask(value: unknown): BotAskCard | undefined {
       items: value.details.items.filter((item): item is string => typeof item === 'string'),
       ...(str(value.details.more) ? { more: value.details.more as string } : {}),
     }
+    : undefined
+  const files = isObject(value.files) && str(value.files.folder) && (value.files.access === 'read' || value.files.access === 'readWrite')
+    ? { folder: value.files.folder as string, access: value.files.access as BotFileAccessLevel, ...(str(value.files.reason) ? { reason: value.files.reason as string } : {}) }
+    : undefined
+  const server = isObject(value.server) && isPort(value.server.port)
+    ? { port: value.server.port, ...(isPort(value.server.hostPort) ? { hostPort: value.server.hostPort } : {}), ...(str(value.server.reason) ? { reason: value.server.reason as string } : {}) }
     : undefined
   return {
     askId: value.askId as string,
@@ -853,6 +948,10 @@ function ask(value: unknown): BotAskCard | undefined {
     ...(value.idle === true ? { idle: true as const } : {}),
     ...(details ? { details } : {}),
     ...(value.loading === true ? { loading: true as const } : {}),
+    ...(value.once === true ? { once: true as const } : {}),
+    ...(value.allowedOnce === true ? { allowedOnce: true as const } : {}),
+    ...(files ? { files } : {}),
+    ...(server ? { server } : {}),
   }
 }
 
@@ -957,7 +1056,16 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
     }
   }
   if (value.type === 'sandbox' && str(value.text)) {
-    return { type: 'sandbox', text: value.text as string, ...(str(value.computer) ? { computer: value.computer as string } : {}) }
+    const launch = isObject(value.launch) && str(value.launch.id) && typeof value.launch.revision === 'number' && Number.isSafeInteger(value.launch.revision) && typeof value.launch.command === 'string'
+      ? { id: value.launch.id as string, revision: value.launch.revision, command: value.launch.command }
+      : undefined
+    return {
+      type: 'sandbox',
+      text: value.text as string,
+      ...(str(value.computer) ? { computer: value.computer as string } : {}),
+      ...(str(value.detail) ? { detail: value.detail as string } : {}),
+      ...(launch ? { launch } : {}),
+    }
   }
   if (value.type === 'watcher' && str(value.watcherId) && str(value.title) && typeof value.command === 'string') {
     return { type: 'watcher', watcherId: value.watcherId as string, title: value.title as string, command: value.command }
@@ -1148,6 +1256,11 @@ export function parseBot(value: unknown): ListBot | undefined {
   const watchers = Array.isArray(value.watchers) ? listOf(value.watchers, parseWatcher) : undefined
   const tasks = Array.isArray(value.tasks) ? listOf(value.tasks, parseTask) : undefined
   const activity = parseChip(value.activity)
+  const hold = value.chainHold
+  const count = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0)
+  const chainHold = isObject(hold) && str(hold.holdId) && count(hold.held) > 0
+    ? { holdId: hold.holdId as string, held: count(hold.held), to: Array.isArray(hold.to) ? hold.to.filter((name): name is string => typeof name === 'string' && name !== '') : [], wakes: count(hold.wakes) }
+    : undefined
   return {
     id: value.id as string,
     name: str(value.name) ?? 'Bot',
@@ -1171,6 +1284,7 @@ export function parseBot(value: unknown): ListBot | undefined {
     ...(watchers ? { watchers } : {}),
     ...(tasks ? { tasks } : {}),
     ...(activity ? { activity } : {}),
+    ...(chainHold ? { chainHold } : {}),
   }
 }
 
@@ -1380,6 +1494,62 @@ function refusalOf(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(str(value.error) ?? 'The computer refused the request.')
 }
 
+/**
+ * The mark a person's call carries to a row only a person may answer (desktop `BOT_PERSON_KEY`): a computer's router
+ * sets it for its window's call alone, and a phone, which carries only its person, for its own.
+ */
+const BOT_PERSON = { window: 'person' } as const
+
+/** `folders.browse`'s answer; undefined when it is not one. Only folders cross: a name and a full path each. */
+export function parseFolderList(value: unknown): BotFolderList | undefined {
+  if (!isObject(value) || !Array.isArray(value.folders)) return undefined
+  if (value.path !== null && value.path !== undefined && !str(value.path)) return undefined
+  const folders = listOf(value.folders, (entry) => (isObject(entry) && str(entry.name) && str(entry.path) ? { name: entry.name as string, path: entry.path as string } : undefined))
+  return {
+    path: str(value.path) ?? null,
+    parent: str(value.parent) ?? null,
+    folders,
+    ...(value.truncated === true ? { truncated: true as const } : {}),
+  }
+}
+
+/** Why the folders of the bot's computer couldn't be read, in plain words. */
+function folderBrowseText(error: unknown): string {
+  if (error instanceof NetError) {
+    if (error.reason === 'work_off') return 'This computer lets this phone view threads only. Pick the folder on the computer.'
+    if (error.code === 'forbidden') return 'This computer doesn’t let this phone see its folders. Pick the folder on the computer.'
+    if (['not_found', 'unknown_method', 'upgrade_required', 'unsupported_version'].includes(error.code)) return 'Update Mousse on the computer to pick a folder there from your phone.'
+    if (['deadline_exceeded', 'peer_offline', 'route_unreachable'].includes(error.code)) return 'The computer didn’t answer.'
+  }
+  return error instanceof Error && error.message && !/^[a-z_]+$/.test(error.message) ? error.message : 'The folders couldn’t be read.'
+}
+
+/** The sandbox setting's revision in `bots.sandbox.get`'s view, which a change is sent under. */
+function sandboxRevision(value: unknown): number {
+  const revision = isObject(value) && isObject(value.setting) ? value.setting.revision : undefined
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw new Error('The computer sent an unexpected answer to bots.sandbox.get.')
+  return revision
+}
+
+/** The kept background commands a sandbox view names (`BotSandboxView.launches`); none from an older computer. */
+function launchesOf(value: unknown): string[] {
+  return isObject(value) && Array.isArray(value.launches) ? value.launches.filter((id): id is string => typeof id === 'string' && id !== '') : []
+}
+
+function openedServer(value: unknown): BotOpenedServer | undefined {
+  if (!isObject(value) || !str(value.id) || !isPort(value.hostPort)) return undefined
+  return { id: value.id as string, hostPort: value.hostPort, browser: value.browser === true }
+}
+
+/**
+ * Where an opened server is reached on the bot's computer (desktop `forwardUrl`): one opened for the browser has a name
+ * of its own under `localhost`, so its pages share no cookies with other local apps.
+ */
+export function openedServerUrl(server: BotOpenedServer): string {
+  if (!server.browser) return `http://127.0.0.1:${server.hostPort}/`
+  return `http://f${server.id.replace(/[^0-9a-z]/gi, '').slice(0, 8).toLowerCase()}.localhost:${server.hostPort}/`
+}
+
 /** What a thing a method names is called when the computer says it is gone (`stream_unknown`). */
 const GONE: Record<string, string> = {
   'bots.reminders.cancel': 'This reminder is gone.',
@@ -1398,9 +1568,45 @@ const GONE: Record<string, string> = {
   'bots.chat.react': 'This message is gone.',
 }
 
+/** A Full row refused to a phone at Use (`bots_full_needed`). */
+export const BOTS_FULL_NEEDED = 'Give this phone Full access to bots on the computer to change this.'
+
+/** A folder ask's refusals (desktop `BOT_FILE_ACCESS_REFUSALS`, shared/bots/personal/fileAccess.ts): only the reason crosses. */
+export const BOT_FILE_ACCESS_REFUSALS: Readonly<Record<string, string>> = {
+  bot_not_found: 'This bot is gone.',
+  transfer_in_progress: 'This bot is moving to another computer. Change this once the move finishes.',
+  ask_not_found: 'This folder request is gone.',
+  ask_answered: 'This was already answered.',
+  ask_not_ready: 'Wait until the bot finishes its message.',
+  invalid_answer: 'Answer with the folder the bot asked for.',
+  ask_changed: "The folder leads somewhere else now. Choose Don't allow, then let the bot ask again.",
+  stale: 'File access changed on another device.',
+  invalid_file_access: "The bot's computer refused this file access change. Check that the folder is available and can be shared.",
+}
+/** A folder ask's answer refused as stale twice: what the bot's computer has now shows (desktop `BOT_FILE_ACCESS_STALE`). */
+export const BOT_FILE_ACCESS_STALE = 'Changed on another device. This is how it is now.'
+
+/** Why the bot's computer refused the folder of a memory export (desktop `BOT_SETUP_REFUSALS`, mms/bots/setupRefusals.ts). */
+export const BOT_SAVE_FOLDER_REFUSALS: Readonly<Record<string, string>> = {
+  save_folder_missing: 'That folder is not there. Pick another one.',
+  save_folder_network: 'Network and device paths cannot be used from another computer.',
+  save_folder_hidden: 'Hidden folders cannot be used from another computer.',
+  save_folder_data: 'That folder is part of the Mousse data folder, or contains it. Pick another one.',
+  save_folder_sensitive: 'That folder holds credentials or settings, or is inside or above one that does, so another computer cannot save there.',
+}
+
+/** What a refusal of a person's answer means, for the rows whose refusals carry no words of their own. */
+const ANSWER_CONFLICTS: Record<string, string> = {
+  'bots.chainHold.answer': 'These were already answered. The chat shows what waits now.',
+  'bots.sandbox.launch': 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.',
+  'bots.sandbox.forward': "The server couldn't be opened on its computer. Try again, or choose Don't allow.",
+  'bots.memory.export': "This computer doesn't save a memory export from other devices.",
+}
+
 /**
  * A computer's refusal in plain words. Its own words stay on the computer: only the code crosses the wire (and a
- * `forbidden` refusal's reason), so the phone says what each code means for the method it called.
+ * `forbidden` refusal's reason, or a `conflict`'s application code), so the phone says what each means for the method
+ * it called.
  */
 export function plainBotError(method: string, error: unknown): unknown {
   const code = (error as { code?: unknown } | undefined)?.code
@@ -1408,15 +1614,26 @@ export function plainBotError(method: string, error: unknown): unknown {
   if (code === 'forbidden') {
     // `bots_off`: this phone may not use bots at all (its device setting on the computer).
     if (reason === 'setting_off' || reason === 'bots_off') return new BotsNotSharedError()
-    // A memory export ask or "use your threads" without Full access needs the computer.
-    if (method === 'bots.asks.answer') return new Error('Answer this on the computer.')
-    if (method === 'bots.permissions.set') return new Error('Allow this on the computer.')
+    // A Full row at Use.
+    if (reason === 'bots_full_needed') return new Error(BOTS_FULL_NEEDED)
+    // An ask only the bot's computer answers: one from before it took a let-alone or memory export answer from a phone.
+    if (reason === 'answer_on_computer') return new Error('Answer this on the computer.')
+    // A grant that would let the bot use threads with full access needs Full access there.
+    if (reason === 'full_access_needed' || method === 'bots.permissions.set') return new Error('Allow this on the computer.')
     // A method a computer does not offer phones is refused with no reason.
     if (reason === undefined) return new BotsUnsupportedError()
-    if (reason === 'bots_full_needed') return new Error('Give this phone Full access to bots on the computer to change this.')
     return new Error('This phone may not do this on the computer.')
   }
   if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
+  // An ask another device's memory export is answering now: nothing changed.
+  if (code === 'conflict' && reason === 'ask_busy') return new Error('This is being answered on another device.')
+  // A folder, server or memory export ask's refusal names its reason; a held chain or kept command already answered names none.
+  if (code === 'conflict' && (method === 'bots.fileAccess.set' || method === 'bots.sandbox.forward' || method === 'bots.memory.export') && typeof reason === 'string' && BOT_FILE_ACCESS_REFUSALS[reason])
+    return new Error(method === 'bots.sandbox.forward' && reason === 'stale' ? 'This changed meanwhile. Look again, then answer.' : BOT_FILE_ACCESS_REFUSALS[reason])
+  if (code === 'conflict' && ANSWER_CONFLICTS[method]) return new Error(ANSWER_CONFLICTS[method])
+  // A memory export's folder the bot's computer won't save in: why, where its reason crosses.
+  if (method === 'bots.memory.export' && code === 'bad_request')
+    return new Error((typeof reason === 'string' ? BOT_SAVE_FOLDER_REFUSALS[reason] : undefined) ?? 'Its computer can’t save the memory in that folder. Pick another one.')
   // A file on its way: the computer holds too many from this phone, or takes none from other devices.
   if (method === 'bots.stage' && code === 'conflict') return new Error('The computer couldn’t take this file now. Send it again in a moment.')
   if (method === 'bots.stage' && code === 'too_large') return new Error(`A file is larger than ${MAX_BOT_FILE_BYTES / 1024 / 1024} MB.`)
@@ -1427,24 +1644,31 @@ export function plainBotError(method: string, error: unknown): unknown {
 
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
-  private reacts?: Promise<boolean>
+  private versions?: Promise<Record<string, unknown>>
 
   constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope, private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>) {}
 
   /**
-   * `net.info.bots` names the version of each bot method a device may call (`bots.chat.react` from version 1). A computer
-   * without it is older. A failed probe is not cached, so the next chat asks again.
+   * `net.info.bots` names the version of each bot method a device may call; a computer without it is older and names
+   * none. A failed probe is not cached, so the next call asks again.
    */
-  canReact(): Promise<boolean> {
-    if (this.reacts) return this.reacts
-    const probe = this.rpc('net.info', {}).then((value) => {
-      const versions = isObject(value) && isObject(value.bots) ? value.bots : undefined
-      const version = versions?.['bots.chat.react']
-      return typeof version === 'number' && version >= 1
-    })
-    this.reacts = probe
-    probe.catch(() => { if (this.reacts === probe) this.reacts = undefined })
-    return probe.catch(() => false)
+  private botVersions(): Promise<Record<string, unknown>> {
+    if (this.versions) return this.versions
+    const probe = this.rpc('net.info', {}).then((value) => (isObject(value) && isObject(value.bots) ? value.bots : {}))
+    this.versions = probe
+    probe.catch(() => { if (this.versions === probe) this.versions = undefined })
+    return probe
+  }
+
+  /** The version of `method` this computer takes from a device: 0 when it names none, or can't be asked. */
+  private async botVersion(method: string): Promise<number> {
+    const version = await this.botVersions().then((versions) => versions[method], () => undefined)
+    return typeof version === 'number' && Number.isFinite(version) ? version : 0
+  }
+
+  /** The computer takes reactions from version 1 of `bots.chat.react`. */
+  async canReact(): Promise<boolean> {
+    return (await this.botVersion('bots.chat.react')) >= 1
   }
 
   async react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage> {
@@ -1547,7 +1771,7 @@ export class SessionBots implements ComputerBots {
     await this.call('bots.chat.markRead', { botId, seq }, true)
   }
 
-  async answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage> {
+  async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage> {
     const value = await this.call('bots.asks.answer', { botId, askId, answer }, true)
     const message = isObject(value) ? parseBotMessage(value.message) : undefined
     if (!message) throw new Error('The computer sent an unexpected answer to bots.asks.answer.')
@@ -1570,6 +1794,92 @@ export class SessionBots implements ComputerBots {
       if (refused) return refused
       throw plainBotError('bots.actions.answer', error)
     }
+  }
+
+  // ---- What only a person answers (issue #81). A phone carries only its person, so its call to a person-only row is
+  // marked as a computer's router marks a window's (`BOT_PERSON`); no other call carries the mark.
+
+  async folders(path?: string): Promise<BotFolderList> {
+    let value: Record<string, unknown>
+    try {
+      value = await routedCall({ rpc: (method, params, options) => this.rpc(method, params as Record<string, unknown>, options) }, 'folders.browse', path ? { path } : {})
+    } catch (error) {
+      throw new Error(folderBrowseText(error))
+    }
+    const list = parseFolderList(value)
+    if (!list) throw new Error('The computer sent an unexpected answer to folders.browse.')
+    return list
+  }
+
+  async exportMemory(botId: string, dir: string, askId?: string): Promise<boolean> {
+    // From version 2 the computer takes the ask with the export: it claims the open ask before it writes (a Not now
+    // meanwhile is refused), allows it once the files are there, and gives a retry the same files without writing them
+    // again. An older one only writes: its ask is answered with a second call.
+    // Only a computer that answers says which it is: one that can't be asked now gets nothing, so a Not now given on it
+    // meanwhile is never written past.
+    let claims = false
+    if (askId !== undefined) {
+      const versions = await this.botVersions().catch(() => undefined)
+      if (!versions) throw new Error('Couldn’t reach the computer to save the memory. Try again.')
+      const version = versions['bots.memory.export']
+      claims = typeof version === 'number' && version >= 2
+    }
+    await this.call('bots.memory.export', { botId, dir, ...(claims ? { askId } : {}) }, true)
+    return claims
+  }
+
+  async answerFileAsk(botId: string, askId: string, folder: string, scope: BotFileAskScope, access: BotFileAccessLevel): Promise<string | undefined> {
+    // Read at the moment of the answer, so a change made elsewhere since the card was drawn is not undone; a change that
+    // lands between the read and the answer is read once more (desktop botFileAccessStore.answer).
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const now = await this.rpc('bots.fileAccess.get', { botId })
+        refusalOf(now)
+        const revision = isObject(now) && isObject(now.setting) ? now.setting.revision : undefined
+        if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) throw new Error('The computer sent an unexpected answer to bots.fileAccess.get.')
+        const value = await this.rpc('bots.fileAccess.set', { botId, ...BOT_PERSON, change: { add: { path: folder, scope, access } }, expectedRevision: revision, askId }, { idem: crypto.randomUUID() })
+        refusalOf(value)
+        return undefined
+      } catch (error) {
+        const code = (error as { code?: unknown } | undefined)?.code
+        const reason = code === 'conflict' ? (error as { reason?: unknown }).reason : undefined
+        // Answered already (on another device): its card settles on its own.
+        if (reason === 'ask_answered') return undefined
+        if (reason === 'stale') {
+          if (attempt === 0) continue
+          return BOT_FILE_ACCESS_STALE
+        }
+        const plain = typeof code === 'string' ? plainBotError('bots.fileAccess.set', error) : error
+        return plain instanceof Error ? plain.message : 'The folder couldn’t be allowed.'
+      }
+    }
+  }
+
+  async answerServerAsk(botId: string, askId: string, port: number, to: 'browser' | number): Promise<{ opened?: BotOpenedServer; refused?: string }> {
+    try {
+      // A card's answer reads the setting as it is there now: another device may have changed it since the chat opened.
+      const revision = sandboxRevision(await this.call('bots.sandbox.get', { botId }, false))
+      const value = await this.rpc('bots.sandbox.forward', { botId, ...BOT_PERSON, change: { open: { port, to } }, expectedRevision: revision, askId }, { idem: crypto.randomUUID() })
+      refusalOf(value)
+      const opened = isObject(value) ? openedServer(value.opened) : undefined
+      return opened ? { opened } : {}
+    } catch (error) {
+      if (to !== 'browser' && (error as { reason?: unknown } | undefined)?.reason === 'port_in_use') return { refused: `Port ${to} is in use on its computer. Choose another.` }
+      const plain = plainBotError('bots.sandbox.forward', error)
+      return { refused: plain instanceof Error ? plain.message : 'The server couldn’t be opened.' }
+    }
+  }
+
+  async keptLaunches(botId: string): Promise<string[]> {
+    return launchesOf(await this.call('bots.sandbox.get', { botId }, false))
+  }
+
+  async answerLaunch(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<string[]> {
+    return launchesOf(await this.call('bots.sandbox.launch', { botId, launchId: launch.id, answer, expectedRevision: launch.revision, ...BOT_PERSON }, true))
+  }
+
+  async answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void> {
+    await this.call('bots.chainHold.answer', { botId, holdId, answer, ...BOT_PERSON }, true)
   }
 
   async answerQuestion(
