@@ -31,7 +31,7 @@ import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
-import { lastPanel, rememberPanel, ThreadPanelPage, type PanelOffers } from './ThreadPanels'
+import { ThreadPanelPage, type PanelOffers } from './ThreadPanels'
 import { ThreadOptionsHost } from '../sidebar/ThreadOptionsHost'
 import { useThreadBatch } from '../sidebar/ThreadBatch'
 import type { ThreadOptionsResult } from '../sidebar/ThreadOptionsSheet'
@@ -579,7 +579,6 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const showPanel = useCallback((view: ThreadPanelView, linked?: LinkedPullRequest) => {
     router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: 'choose' })
     if (view === 'choose') return
-    rememberPanel(nodeId, threadId, view)
     router.push({ name: 'thread', nodeId, threadId, panel: view, ...(linked ? { pullRequest: linked } : {}) })
   }, [router, pageOf, nodeId, threadId])
   const closePage = useCallback(() => router.unwind(pageOf), [router, pageOf])
@@ -613,10 +612,10 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const screen = useRef<HTMLElement>(null)
   const pageReady = Boolean(session) && link !== 'removed'
   const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
-  const swipePage = useSwipePage(screen, open, pageReady, () => showPanel(lastPanel(nodeId, threadId) ?? 'choose'))
+  const swipePage = useSwipePage(screen, open, pageReady, () => showPanel('choose'))
   // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
-  // panel last used here, or on the list of panels.
-  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
+  // list of panels, whichever panel was open last.
+  const shownView = swipePage.shown?.view ?? 'choose'
   // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
   // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
   const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
