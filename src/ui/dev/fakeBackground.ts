@@ -9,10 +9,10 @@ interface Picture { subagents: unknown[]; work: { items: unknown[]; providerWork
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 const ahead = (ms: number) => new Date(Date.now() + ms).toISOString()
 
-/** The redesign thread's background work: a subagent, a command, a monitor and a wake-up. */
+/** The redesign thread's background work: a subagent (on another provider than the thread's), a command, a monitor and a wake-up. */
 function seed(): Picture {
   return {
-    subagents: [{ childThreadId: 't-relay', title: 'Review the tablet layout', state: 'working', model: 'opus', createdAt: ago(134_000), tasks: [] }],
+    subagents: [{ childThreadId: 't-relay', title: 'Review the tablet layout', state: 'working', provider: 'pi:openai', model: 'gpt-5.5', createdAt: ago(134_000), tasks: [] }],
     work: {
       providerWork: false,
       items: [

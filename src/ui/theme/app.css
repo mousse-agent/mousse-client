@@ -2023,6 +2023,8 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
   color: var(--text-primary);
   font-size: 13px;
 }
+/* A subagent's pill leads with its provider's logo in a larger ring, 4 in from the pill's round end. */
+.m-bg-pill__face[data-logo] { padding-left: 4px; }
 .m-bg-pill:active .m-bg-pill__face { background: color-mix(in srgb, var(--bg-tone) 22%, var(--surface-strong, var(--app-window-bg))); }
 .m-bg-pill:focus-visible { outline: none; }
 .m-bg-pill:focus-visible .m-bg-pill__face { box-shadow: 0 0 0 2px var(--accent); }

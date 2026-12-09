@@ -124,10 +124,37 @@ describe('the background work rail', () => {
       expect(turns(ring.querySelector(':scope > .m-bg-ring__svg')!)).toBe(true)
       expect([...ring.querySelectorAll('*')].filter(turns)).toEqual([ring.querySelector(':scope > .m-bg-ring__svg')])
     }
-    for (const icon of list.querySelectorAll('.m-bg-ring__icon')) {
+    // A kind's icon, or a subagent's provider logo (on the rail too).
+    const marks = [...list.querySelectorAll('.m-bg-ring__icon'), ...region.querySelectorAll('.m-bg-ring__icon')]
+    expect(marks.length).toBeGreaterThan(rings.length / 2)
+    for (const icon of marks) {
       expect(icon.closest('.m-bg-ring__svg')).toBeNull()
-      expect(turns(icon.querySelector('svg')!)).toBe(false)
+      expect(turns(icon.firstElementChild!)).toBe(false)
     }
+  })
+
+  it('shows a subagent’s provider logo in its ring, on the rail and in the sheet: its own provider, else its thread’s', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const markOf = (element: Element) => element.querySelector('.m-bg-ring__icon [data-mark]')?.getAttribute('data-mark')
+    // The demo subagent runs on another account than its thread (OpenAI's): that provider's logo, in a ring that turns.
+    const [subagent, command] = pills(region)
+    await waitFor(() => expect(markOf(subagent!)).toBe('openai'))
+    expect(subagent!.querySelector('.m-bg-ring')).toHaveAttribute('data-turning')
+    expect(subagent!).toHaveAccessibleName(/^Subagent: Review the tablet layout, running/)
+    // Other kinds keep their small ring, with no mark in it.
+    expect(command!.querySelector('.m-bg-ring__icon')).toBeNull()
+
+    // A subagent that inherited its thread's provider, and the provider's own helper agent, show the thread's logo.
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [{ childThreadId: 'c', title: 'Inherits', state: 'working', provider: null, createdAt: new Date().toISOString(), tasks: [] }],
+      work: { providerWork: true, items: [], providerTasks: [{ id: 'a', kind: 'agent', description: 'Explore' }] },
+    })
+    await waitFor(() => expect(pills(region).map((pill) => pill.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Inherits', 'Explore']))
+    expect(pills(region).map(markOf)).toEqual(['anthropic', 'anthropic'])
+    fireEvent.click(pills(region)[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    expect(within(list).getAllByRole('listitem').map(markOf)).toEqual(['anthropic', 'anthropic'])
   })
 
   it('stops a command, cancels a wake-up and opens or stops a subagent from the sheet', async () => {

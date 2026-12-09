@@ -1,14 +1,17 @@
 // A thread's background work above its composer (the desktop's strip, BackgroundWorkRow.tsx and BackgroundWorkIsland.tsx):
 // a row of small pills that scrolls sideways, one per job (subagents, commands, monitors, holds, wake-ups, scheduled
-// jobs), each with a ring in its kind's colour that turns while it works, its title and its time. A tap opens a sheet
-// that lists them all, with Open for a subagent's thread and Stop or Cancel where the computer lets this phone.
+// jobs), each with a ring in its kind's colour that turns while it works, its title and its time; a subagent's ring holds
+// its provider's logo. A tap opens a sheet that lists them all, with Open for a subagent's thread and Stop or Cancel
+// where the computer lets this phone.
 import { useCallback, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind } from '../../connection/backgroundWork'
 import { Activity, Bell, ChevronRight, Clock, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
 import { IconButton, Notice } from './primitives'
+import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
 import { useMotionScale } from '../bots/motion'
+import { useSubagentProviderId } from '../lib/subagentProvider'
 
 /** The current time every second while `enabled` and the page shows, for running times and countdowns. */
 function useNow(enabled: boolean): number {
@@ -122,16 +125,31 @@ const waited = (job: BackgroundJob, now: number) => (job.due ? Math.min(1, Math.
 
 // ------------------------------------------------------------------------------------------------ Ring
 
+/** The rail's ring: a small one, or a larger one around a subagent's logo (the desktop island's provider ring). */
+const PILL_RING = 14
+const PILL_LOGO_RING = 24
+
+/**
+ * What a job's ring holds, as the desktop island's mark: a subagent's provider logo (the provider it runs on, else its
+ * thread's, else the generic mark), or its kind's icon.
+ */
+function JobMark({ job, size }: { job: BackgroundJob; size: number }) {
+  const providerId = useSubagentProviderId(job.provider)
+  if (job.kind === 'subagent') return <ProviderIcon providerId={providerId} size={size} />
+  const Icon = KIND_ICONS[job.kind]
+  return <Icon size={size} aria-hidden="true" />
+}
+
 /**
  * A job's ring in its kind's colour: an arc turning while it works, a still ring while nothing of it runs (a wake-up, a
- * job, a subagent that waits), or a timed wake-up's wait still to go. `icon` puts its kind's icon inside (the sheet).
+ * job, a subagent that waits), or a timed wake-up's wait still to go. `icon` puts its mark inside: its kind's icon, or a
+ * subagent's provider logo.
  */
 function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size: number; icon?: boolean }) {
   const turning = job.working && !job.finished
   const gone = waited(job, now)
   const r = 8
   const round = 2 * Math.PI * r
-  const Icon = KIND_ICONS[job.kind]
   return (
     <span className="m-bg-ring" data-tone={toneOf(job)} data-turning={turning || undefined} style={{ width: size, height: size }} aria-hidden="true">
       <svg className="m-bg-ring__svg" viewBox="0 0 20 20" width={size} height={size}>
@@ -144,7 +162,7 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
           strokeDasharray={turning ? `${round * 0.3} ${round}` : gone !== undefined ? `${round * (1 - gone)} ${round}` : undefined}
         />
       </svg>
-      {icon && <span className="m-bg-ring__icon"><Icon size={Math.round(size * 0.5)} aria-hidden="true" /></span>}
+      {icon && <span className="m-bg-ring__icon"><JobMark job={job} size={Math.round(size * 0.5)} /></span>}
     </span>
   )
 }
@@ -206,11 +224,13 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }:
           <ul className="m-bg-rail__list">
             {shown.map((job) => {
               const meta = jobMeta(job, now)
+              // A subagent's pill leads with its provider's logo in its ring.
+              const logo = job.kind === 'subagent'
               return (
                 <li key={job.key}>
                   <button type="button" className="m-bg-pill" aria-label={jobLabel(job, now)} aria-haspopup="dialog" onClick={() => setOpen(true)}>
-                    <span className="m-bg-pill__face" data-tone={toneOf(job)}>
-                      <Ring job={job} now={now} size={14} />
+                    <span className="m-bg-pill__face" data-tone={toneOf(job)} data-logo={logo || undefined}>
+                      <Ring job={job} now={now} size={logo ? PILL_LOGO_RING : PILL_RING} icon={logo} />
                       <span className="m-bg-pill__title">{job.title}</span>
                       {job.kind === 'schedule' && job.paused && <Pause size={12} aria-hidden="true" className="m-bg-pill__meta" />}
                       {meta && <span className="m-bg-pill__meta">{meta}</span>}

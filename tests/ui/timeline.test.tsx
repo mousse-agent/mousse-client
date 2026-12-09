@@ -7,6 +7,7 @@ import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
+import { SubagentProvidersContext } from '../../src/ui/lib/subagentProvider'
 
 afterEach(() => cleanup())
 // The highlighter is a lazy chunk; load it up front so its first compile does not eat the waitFor timeout.
@@ -628,6 +629,34 @@ describe('timeline', () => {
     const failedRow = screen.getByRole('button', { name: 'Measure on Android, Failed' })
     expect(failedRow).toHaveTextContent('No device.')
     expect(failedRow).not.toHaveTextContent('Failed')
+  })
+
+  it('shows a runtime’s own subagents with their thread’s provider logo, and the generic mark until it is known', () => {
+    const task: ChatItem = {
+      id: 'k1',
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt: at + 1000,
+      status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: 'Survey reconnect UX' }, output: 'A pill.' },
+    }
+    const turn = [items[0], task, { ...task, id: 'k2' }]
+    const marks = (container: HTMLElement) => [...container.querySelectorAll('.m-tl-sub__avatar [data-mark]')].map((mark) => mark.getAttribute('data-mark'))
+    const { container, rerender } = render(
+      <SubagentProvidersContext.Provider value={{}}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    fireEvent.click(within(screen.getByRole('group', { name: /^2 subagents/ })).getByRole('button', { expanded: false }))
+    // The group's stack and each row.
+    expect(marks(container)).toEqual(['mousse', 'mousse', 'mousse', 'mousse'])
+    rerender(
+      <SubagentProvidersContext.Provider value={{ inherited: 'openai' }}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(marks(container)).toEqual(['openai', 'openai', 'openai', 'openai'])
   })
 
   it('shows backslashes and code as written, and wraps code until Wrap is turned off', () => {
