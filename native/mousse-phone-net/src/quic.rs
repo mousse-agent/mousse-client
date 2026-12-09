@@ -135,7 +135,7 @@ mod enabled {
         ConnectionId,
     };
     use mousse_net_io::{
-        punch::{Leg, PunchError, Puncher, ViewFn},
+        punch::{Leg, Ports, PunchError, Puncher, ViewFn},
         quic::{Socket, SocketConfig},
         relay::ObserveToken,
         Caller, Connection, SystemClock,
@@ -397,11 +397,12 @@ mod enabled {
     /// bound port, while it is on one. Cellular, link-local and down interfaces
     /// are left out.
     fn view(lan: Arc<AtomicBool>) -> ViewFn {
-        Arc::new(move |port| {
+        Arc::new(move |ports: Ports| {
             let on_lan = lan.load(Ordering::SeqCst);
             let mut candidates = Vec::new();
             let mut interfaces = Vec::new();
-            if on_lan {
+            // IPv4 LAN candidates on the IPv4 socket's port, when it is bound.
+            if let (true, Some(port)) = (on_lan, ports.v4) {
                 for interface in if_addrs::get_if_addrs().unwrap_or_default() {
                     if CELLULAR
                         .iter()
@@ -614,12 +615,13 @@ mod loopback_tests {
     }
 
     fn loopback_view() -> ViewFn {
-        Arc::new(|port| {
+        Arc::new(|ports: mousse_net_io::punch::Ports| {
             (
-                vec![Candidate::new(SocketAddr::from((
-                    Ipv4Addr::LOCALHOST,
-                    port,
-                )))],
+                ports
+                    .v4
+                    .map(|port| Candidate::new(SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
+                    .into_iter()
+                    .collect(),
                 LanScope {
                     lan_way: true,
                     interfaces: vec![],

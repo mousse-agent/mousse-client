@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-core"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?tag=v1.4.1#59e0f4f9f06e2ec7fc7091f1ad00b17ccc41b54d"
+source = "git+https://github.com/mousse-agent/mousse-net?tag=v1.4.2#4c64e64383592695aa45b372845a2322b23b070f"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1312,7 +1312,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-io"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?tag=v1.4.1#59e0f4f9f06e2ec7fc7091f1ad00b17ccc41b54d"
+source = "git+https://github.com/mousse-agent/mousse-net?tag=v1.4.2#4c64e64383592695aa45b372845a2322b23b070f"
 dependencies = [
  "core-foundation",
  "futures-core",
