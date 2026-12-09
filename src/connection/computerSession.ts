@@ -165,6 +165,17 @@ function refusal(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(typeof value.error === 'string' && value.error ? value.error : 'The computer refused the request.')
 }
 
+/** What Try now or Cancel on a paused run says when it fails. A run that is no longer paused is the usual cause. */
+export function pauseActionMessage(error: unknown, what: string): string {
+  const code = isObject(error) && typeof error.code === 'string' ? error.code : ''
+  if (code === 'conflict') return 'This run is no longer paused.'
+  if (code === 'forbidden') return `This computer doesn’t let this phone ${what}. Do it in Mousse on the computer.`
+  if (code === 'unknown_method' || code === 'not_found' || code === 'upgrade_required' || code === 'unsupported_version')
+    return `Update Mousse on the computer to ${what} from this phone.`
+  const line = error instanceof Error ? error.message.split('\n').map((part) => part.trim()).find(Boolean) : undefined
+  return line ? `Could not ${what}: ${line}` : `Could not ${what}. Try again.`
+}
+
 function stringList(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
 }
@@ -884,6 +895,27 @@ export class RealComputerSession implements ComputerSession {
     } finally {
       clearTimeout(timer)
       early = false
+    }
+  }
+
+  resumePausedRun(threadId: string, runId: string): Promise<void> {
+    return this.pauseAction('runs.resumeNow', threadId, runId, 'continue the run')
+  }
+
+  cancelPausedRun(threadId: string, runId: string): Promise<void> {
+    return this.pauseAction('runs.cancelPause', threadId, runId, 'cancel the run')
+  }
+
+  /** Try now or Cancel on a run a usage limit paused, through the computer's routed rows (they answer nothing on success). */
+  private async pauseAction(method: 'runs.resumeNow' | 'runs.cancelPause', threadId: string, runId: string, what: string): Promise<void> {
+    try {
+      const reply = await this.leaf.rpc(`routed.${method}`, { threadId, runId }, { idem: crypto.randomUUID() })
+      if (isObject(reply) && reply.ok === false) {
+        const error = isObject(reply.error) ? reply.error : {}
+        throw new NetError(typeof error.code === 'string' ? error.code : 'internal', typeof error.message === 'string' ? error.message : '')
+      }
+    } catch (error) {
+      throw new Error(pauseActionMessage(error, what))
     }
   }
 

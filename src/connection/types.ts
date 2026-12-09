@@ -329,6 +329,26 @@ export type TurnPhase =
   | 'completed'
   | 'stopped'
   | 'failed'
+  /** The run hit a provider's usage limit and waits for it to reset (`RunPause`). Not an active turn. */
+  | 'paused'
+
+/** A run paused by a provider's usage limit (the desktop's TurnPause), as the thread's notice shows it. */
+export interface RunPause {
+  runId: string
+  /** When the limit resets, ms: the provider's time, or Mousse's guess when `estimated`. */
+  until: number
+  estimated: boolean
+  /** The run continues by itself at `until`; otherwise only Try now (or Cancel) moves it on. */
+  autoResume: boolean
+  /** The reset passed while Mousse was off for more than a day: it will not continue by itself. */
+  stale?: true
+  /** The paused run was itself the continue turn of an earlier pause. */
+  again?: true
+  /** The provider whose limit was hit (`claude`, `openai-codex`, …). */
+  provider?: string
+  /** The window that was hit, as the provider names it (`five_hour`, `seven_day`, …). */
+  limitKind?: string
+}
 
 export interface PendingQuestionOption {
   id: string
@@ -362,6 +382,8 @@ export interface ThreadDisplayState {
   questions: PendingQuestions[]
   /** The computer could not reach its model provider. */
   connectionFailed?: string
+  /** The run is paused by a provider's usage limit. */
+  pause?: RunPause
   /** Older messages of a long thread still on the computer; `loadable` when `loadEarlier` can fetch them. */
   earlier?: { count: number; loadable: boolean }
 }
@@ -552,6 +574,10 @@ export interface ComputerSession {
   dismissQuestions?(threadId: string, requestId: string): Promise<boolean>
   send(threadId: string, text: string, options?: SendOptions): Promise<void>
   abort(threadId: string): Promise<void>
+  /** Continues a run paused by a usage limit now instead of at its reset. Refused when it is no longer paused. */
+  resumePausedRun?(threadId: string, runId: string): Promise<void>
+  /** Ends a usage-limit pause without continuing: the run is cancelled and the thread's held messages go on. */
+  cancelPausedRun?(threadId: string, runId: string): Promise<void>
   isTurnActive(threadId: string): Promise<boolean>
   /**
    * Follows the computer's projects, threads, chats and their run status. Calls `lists` with the

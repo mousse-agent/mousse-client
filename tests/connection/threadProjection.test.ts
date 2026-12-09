@@ -266,6 +266,35 @@ describe('thread display state', () => {
     expect(projection.state().phase).toBe('stopped')
   })
 
+  it('reads a usage-limit pause from a snapshot and from turn states, and keeps it in saved state', () => {
+    const until = '2026-12-09T15:40:00.000Z'
+    const projection = new ThreadProjection('t1')
+    projection.apply(snapshot('t1', {
+      messages: [],
+      activeTurn: { active: false, running: false, paused: { runId: 'r1', until, estimated: false, autoResume: true, limitKind: 'five_hour' } },
+      turnState: { threadId: 't1', phase: 'paused', pause: { runId: 'r1', until, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } },
+    }))
+    expect(projection.state()).toMatchObject({ phase: 'paused', pause: { runId: 'r1', until: Date.parse(until), estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } })
+    expect(projection.active).toBe(false)
+
+    const restored = new ThreadProjection('t1')
+    expect(restored.restore(JSON.parse(JSON.stringify(projection.settled())))).toBe(true)
+    expect(restored.state().pause).toEqual(projection.state().pause)
+
+    // An older computer sends only `activeTurn.paused`.
+    const older = new ThreadProjection('t1')
+    older.apply(snapshot('t1', { messages: [], activeTurn: { active: false, paused: { runId: 'r2', until, estimated: true, autoResume: false } } }))
+    expect(older.state()).toMatchObject({ phase: 'paused', pause: { runId: 'r2', estimated: true, autoResume: false } })
+
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'thinking' })])
+    expect(projection.state().pause).toBeUndefined()
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'paused', pause: { runId: 'r3', until, estimated: false, autoResume: false, again: true } })])
+    expect(projection.state()).toMatchObject({ phase: 'paused', pause: { runId: 'r3', again: true } })
+    projection.apply(snapshot('t1', { messages: [], activeTurn: { active: false } }))
+    expect(projection.state().pause).toBeUndefined()
+    expect(projection.state().phase).toBeUndefined()
+  })
+
   it('applies live deltas without undoing finished messages', () => {
     const projection = new ThreadProjection('t1')
     projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi')] }))

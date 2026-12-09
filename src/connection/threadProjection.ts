@@ -5,10 +5,10 @@
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import type { StreamRecord } from '../net/session'
-import type { ChatItem, PendingQuestions, ThreadDisplayState, TurnPhase } from './types'
+import type { ChatItem, PendingQuestions, RunPause, ThreadDisplayState, TurnPhase } from './types'
 import { foldItems, pendingQuestionsOf, toChatItem } from './timelineItems'
 
-const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed'])
+const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed', 'paused'])
 const ACTIVE_PHASES = new Set<TurnPhase>(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
 const CHUNK_BYTES = 32 * 1024
 const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024
@@ -64,6 +64,8 @@ export interface SettledThreadState {
   turnStartedAt?: number
   turnError?: string
   connectionFailed?: string
+  /** The run is paused by a provider's usage limit. */
+  pause?: RunPause
   /** Older messages of a long thread that are still on the computer. */
   earlier?: number
   /** Where to ask for them: the cursor `thread.messages` reads the page before. */
@@ -119,6 +121,8 @@ export class ThreadProjection {
   turnError?: string
   questions: PendingQuestions[] = []
   connectionFailed?: string
+  /** The run is paused by a provider's usage limit; set only while `phase` is `paused`. */
+  pause?: RunPause
   /** Older messages of a long thread that are still on the computer (a snapshot carries the newest 8 MiB). */
   earlier = 0
   /** The cursor of the oldest message the phone has, for `thread.messages`; absent when the computer gave none. */
@@ -154,6 +158,7 @@ export class ThreadProjection {
       ...(this.turnStartedAt !== undefined ? { turnStartedAt: this.turnStartedAt } : {}),
       ...(this.turnError ? { turnError: this.turnError } : {}),
       ...(this.connectionFailed ? { connectionFailed: this.connectionFailed } : {}),
+      ...(this.pause ? { pause: this.pause } : {}),
       ...(this.earlier ? { earlier: this.earlier } : {}),
       ...(this.earlier && this.earlierBefore ? { earlierBefore: this.earlierBefore } : {}),
     }
@@ -189,6 +194,7 @@ export class ThreadProjection {
     this.turnStartedAt = typeof value.turnStartedAt === 'number' && Number.isFinite(value.turnStartedAt) ? value.turnStartedAt : undefined
     this.turnError = typeof value.turnError === 'string' && value.turnError ? value.turnError : undefined
     this.connectionFailed = typeof value.connectionFailed === 'string' && value.connectionFailed ? value.connectionFailed : undefined
+    this.pause = this.phase === 'paused' ? runPauseOf(value.pause) : undefined
     this.earlier = earlierCount(value.earlier)
     this.earlierBefore = this.earlier && typeof value.earlierBefore === 'string' && value.earlierBefore ? value.earlierBefore : undefined
     return true
@@ -245,6 +251,7 @@ export class ThreadProjection {
       ...(this.turnError ? { turnError: this.turnError } : {}),
       questions: this.questions,
       ...(this.connectionFailed ? { connectionFailed: this.connectionFailed } : {}),
+      ...(this.pause ? { pause: this.pause } : {}),
     }
   }
 
@@ -374,6 +381,7 @@ export class ThreadProjection {
     this.overlaid.clear()
     this.localItems = []
     if (isObject(value.activeTurn)) this.active = value.activeTurn.active === true
+    this.readPause(value)
     this.questions = pendingQuestionsOf(value.pendingQuestions, this.threadId) ?? []
     if (!this.active && this.phase && ACTIVE_PHASES.has(this.phase)) this.phase = undefined
     return true
@@ -411,16 +419,19 @@ export class ThreadProjection {
       }
       case 'turn.started':
         this.active = true
+        this.pause = undefined
         this.connectionFailed = undefined
         this.turnError = undefined
         return true
       case 'turn.completed':
         this.active = false
+        this.pause = undefined
         this.phase = 'completed'
         return true
       case 'turn.interrupted':
       case 'turn.aborted':
         this.active = false
+        this.pause = undefined
         this.phase = 'stopped'
         return true
       case 'turn.state': {
@@ -431,6 +442,7 @@ export class ThreadProjection {
         const started = typeof data.startedAt === 'string' ? Date.parse(data.startedAt) : NaN
         this.turnStartedAt = this.active && Number.isFinite(started) ? started : undefined
         this.turnError = phase === 'failed' && typeof data.error === 'string' ? data.error : undefined
+        this.pause = phase === 'paused' ? runPauseOf(data.pause) : undefined
         return true
       }
       case 'connection.failed': {
@@ -441,6 +453,19 @@ export class ThreadProjection {
       default:
         return false
     }
+  }
+
+  /**
+   * A snapshot's usage-limit pause: `turnState` (its phase and pause, with the provider) when the computer sends it,
+   * else `activeTurn.paused` (no provider). A snapshot with neither has no pause.
+   */
+  private readPause(value: Record<string, unknown>): void {
+    const turn = isObject(value.turnState) ? value.turnState : undefined
+    const fromTurn = turn?.phase === 'paused' ? runPauseOf(turn.pause) : undefined
+    const fromActive = isObject(value.activeTurn) ? runPauseOf(value.activeTurn.paused) : undefined
+    this.pause = fromTurn ?? fromActive
+    if (this.pause) this.phase = 'paused'
+    else if (this.phase === 'paused') this.phase = undefined
   }
 
   /** What is older than the phone's first message, from a snapshot's or a page's `earlier`. */
@@ -506,4 +531,24 @@ function placeByTime(messages: readonly DesktopMessage[], message: DesktopMessag
 
 function earlierCount(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0
+}
+
+/** A usage-limit pause as the computer sends it (ISO `until`), or as the phone saved it (ms); undefined when unusable. */
+export function runPauseOf(value: unknown): RunPause | undefined {
+  if (!isObject(value) || typeof value.runId !== 'string' || !value.runId) return undefined
+  const until = typeof value.until === 'number' ? value.until : typeof value.until === 'string' ? Date.parse(value.until) : NaN
+  if (!Number.isFinite(until)) return undefined
+  const text = (field: unknown) => (typeof field === 'string' && field ? field.slice(0, 64) : undefined)
+  const provider = text(value.provider)
+  const limitKind = text(value.limitKind)
+  return {
+    runId: value.runId,
+    until,
+    estimated: value.estimated === true,
+    autoResume: value.autoResume === true,
+    ...(value.stale === true ? { stale: true as const } : {}),
+    ...(value.again === true ? { again: true as const } : {}),
+    ...(provider ? { provider } : {}),
+    ...(limitKind ? { limitKind } : {}),
+  }
 }

@@ -873,3 +873,10 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-tl-live__toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
 .m-tl-live__toggle[aria-expanded='true'] .m-tl-row__chevron { transform: rotate(90deg); }
 .m-tl-live .m-tl-group-scroll { margin-top: 2px; }
+
+/* ---------- A run paused by a usage limit (PausedRunNotice) ---------- */
+.m-paused { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--status-waiting) 40%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--status-waiting) 8%, transparent); font-size: 13px; }
+.m-paused__title { display: flex; align-items: center; gap: 6px; color: var(--text-primary); font-weight: 550; overflow-wrap: anywhere; }
+.m-paused__detail { color: var(--text-secondary); overflow-wrap: anywhere; }
+.m-paused__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.m-paused__error { color: var(--danger); }
