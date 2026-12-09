@@ -1,10 +1,11 @@
 // The panels of a thread's page (ThreadPanels.tsx) beyond Terminal and Files, as the desktop's panels show them:
 // Changes (the files the thread changed, and each one's diff), Pull request (the thread's branch's pull request: its
-// state, checks, reviews and comments, and the size of the change), Browser (the state of the thread agent's browser)
-// and Side chats (the thread's side chats, each opened as a thread).
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
-import { panelMessage } from '../../connection/threadPanels'
+// state, checks, reviews and comments, and the size of the change), Browser (the thread agent's browser, watched live:
+// a picture of its page with its address, title and tabs; view only) and Side chats (the thread's side chats, each
+// opened as a thread).
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import { BROWSER_VIEW_FPS, panelMessage } from '../../connection/threadPanels'
 import { useComputer } from '../hooks/connection'
 import { Check, CircleDotDashed, CircleX, ExternalLink, GitCompare, GitPullRequest, Globe, MessagesSquare, RefreshCw } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
@@ -268,60 +269,150 @@ export function PullRequestPanel({ panels, threadId, threadTitle, bar }: { panel
 
 // ------------------------------------------------------------------------------------------------ Browser
 
-/** How often the browser's state is read again while its panel shows. */
+/** How often the browser's state is read again while its panel shows it without a live view. */
 export const BROWSER_POLL_MS = 5000
+/** The most screen pixels per CSS pixel the picture is asked at: sharp on a phone, and light on its data. */
+const BROWSER_PIXEL_RATIO = 2
 
-export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar }) {
-  const read = useMemo(() => () => panels.browser(threadId), [panels, threadId])
-  const { value, error, reload } = useRead<BrowserState>(read, 'Couldn’t read the thread’s browser.')
+/** Whether the app is in front: in the background (or with the screen off) the panel watches nothing. */
+function usePageShown(): boolean {
+  const [shown, setShown] = useState(() => document.visibilityState !== 'hidden')
   useEffect(() => {
-    const timer = window.setInterval(reload, BROWSER_POLL_MS)
-    return () => window.clearInterval(timer)
-  }, [reload])
+    const update = () => setShown(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
+  return shown
+}
 
-  let body: ReactNode
-  if (error && !value) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={error} onRetry={reload} />
-  else if (!value) body = loading('Loading the browser')
-  else if (!value.open) body = <Empty icon={<Globe size={28} aria-hidden="true" />}>The thread’s browser is closed. It opens when the agent browses.</Empty>
-  else {
-    body = (
-      <div className="m-pr">
-        {value.tab && (
-          <div className="m-pr__head">
-            <h2>{value.tab.title || value.tab.url}</h2>
-            <p className="m-pr__meta m-browser__url">{value.tab.url}</p>
-            <p className="m-pr__meta">
-              {value.loading ? 'Loading… · ' : ''}
-              {value.control === 'owner' ? 'Someone took it over' : 'The agent uses it'}
-              {value.windowed ? ' · in a window on the computer' : ''}
-            </p>
-          </div>
-        )}
-        {value.asks && <Notice tone="info">{`The agent needs a person: ${value.asks}`}</Notice>}
-        {value.problem && <Notice>{value.problem}</Notice>}
-        {value.stalled && <Notice tone="info">{value.stalled}</Notice>}
-        {error && <Notice>{error}</Notice>}
-        {value.tabs.length > 1 && (
-          <section className="m-pr__section" aria-label="Tabs">
-            <h3>Tabs</h3>
-            <ul className="m-pr__list">
-              {value.tabs.map((tab) => (
-                <li key={tab.id} className="m-pr__comment" aria-current={tab.id === value.tabId || undefined}>
-                  <p className="m-pr__body">{tab.title || tab.url}</p>
-                  <p className="m-pr__meta m-browser__url">{tab.url}</p>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        <p className="m-pr__meta">The live picture of the page shows in Mousse on the computer.</p>
+/** The picture's width the panel asks for: the page's width in the panel, at the screen's pixel ratio. */
+function pictureNeed(scroller: HTMLElement | null): { width: number; fps: number } {
+  // The page sits in the panel's column (`.m-pr`: at most 760 px, 20 px each side).
+  const column = Math.min(760, scroller?.clientWidth || window.innerWidth || 360) - 40
+  return { width: Math.max(1, column) * Math.min(BROWSER_PIXEL_RATIO, window.devicePixelRatio || 1), fps: BROWSER_VIEW_FPS }
+}
+
+/** The thread's browser watched live while the panel shows and the app is in front; `restart` opens the watch again. */
+function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: RefObject<HTMLElement | null>) {
+  const shown = usePageShown()
+  const [live, setLive] = useState<LiveBrowser>()
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    if (!shown) return undefined
+    const element = scroller.current
+    const watch = panels.watchBrowser(threadId, pictureNeed(element), setLive)
+    const observer = element && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => watch.resize(pictureNeed(element))) : undefined
+    if (element) observer?.observe(element)
+    return () => {
+      observer?.disconnect()
+      watch.stop()
+    }
+  }, [panels, threadId, scroller, shown, attempt])
+  const restart = useCallback(() => setAttempt((count) => count + 1), [])
+  return { live, restart }
+}
+
+/** A picture's bytes as an address the page can show, given up once it is replaced. */
+function usePictureUrl(picture: BrowserPicture | undefined): string | undefined {
+  const url = useMemo(() => {
+    if (!picture || typeof URL.createObjectURL !== 'function') return undefined
+    return URL.createObjectURL(new Blob([picture.bytes as BlobPart], { type: picture.type }))
+  }, [picture])
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
+  return url
+}
+
+/** What the view says of the browser in a word or two, as the desktop's view says it. */
+function browserStatus(state: BrowserState, live: boolean | undefined): string {
+  if (state.windowed) return 'In a window on the computer'
+  if (live === false) return 'Not updating'
+  if (state.loading) return 'Loading…'
+  if (state.control === 'owner') return 'Someone took it over'
+  return live ? 'Live' : ''
+}
+
+/** The live picture of the page, sized as it shows; a calm placeholder until the first one comes. */
+function PagePicture({ picture, live, title }: { picture?: BrowserPicture; live: boolean; title: string }) {
+  const url = usePictureUrl(picture)
+  if (!picture || !url) {
+    return (
+      <div className="m-browser__frame m-browser__frame--wait" role="status">
+        <Spinner label="Waiting for the page’s picture" />
       </div>
     )
   }
   return (
+    <div className="m-browser__frame" data-live={live || undefined} style={{ aspectRatio: picture.width > 0 && picture.height > 0 ? `${picture.width} / ${picture.height}` : undefined }}>
+      <img src={url} alt={title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'} draggable={false} />
+    </div>
+  )
+}
+
+function BrowserView({ state, live, picture, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; note?: string; error?: string }) {
+  const status = browserStatus(state, live)
+  const title = state.tab?.title || state.tab?.url || ''
+  return (
+    <div className="m-pr">
+      <div className="m-pr__head">
+        {state.tab && <h2>{title}</h2>}
+        {state.tab && <p className="m-pr__meta m-browser__url">{state.tab.url}</p>}
+        <p className="m-pr__meta">
+          {status && <span className="m-browser__status" data-live={status === 'Live' || undefined}>{status}</span>}
+          {status && state.control === 'bot' && <span aria-hidden="true">·</span>}
+          {state.control === 'bot' && <span>The agent uses it</span>}
+        </p>
+      </div>
+      {live !== undefined && !state.windowed && <PagePicture live={live} title={title} {...(picture ? { picture } : {})} />}
+      {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
+      {state.problem && <Notice>{state.problem}</Notice>}
+      {state.stalled && <Notice tone="info">{state.stalled}</Notice>}
+      {error && <Notice>{error}</Notice>}
+      {state.tabs.length > 1 && (
+        <section className="m-pr__section" aria-label="Tabs">
+          <h3>Tabs</h3>
+          <ul className="m-pr__list">
+            {state.tabs.map((tab) => (
+              <li key={tab.id} className="m-pr__comment" aria-current={tab.id === state.tabId || undefined}>
+                <p className="m-pr__body">{tab.title || tab.url}</p>
+                <p className="m-pr__meta m-browser__url">{tab.url}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {note && <p className="m-pr__meta">{note}</p>}
+    </div>
+  )
+}
+
+export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar }) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const { live, restart } = useLiveBrowser(panels, threadId, scroller)
+  // Without a live view (an older Mousse, a connection without one), the state is read every few seconds instead.
+  const reading = live?.unsupported !== undefined
+  const read = useMemo(() => (reading ? () => panels.browser(threadId) : undefined), [panels, threadId, reading])
+  const { value, error, reload } = useRead<BrowserState>(read, 'Couldn’t read the thread’s browser.')
+  useEffect(() => {
+    if (!reading) return undefined
+    const timer = window.setInterval(reload, BROWSER_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [reload, reading])
+
+  const closed = <Empty icon={<Globe size={28} aria-hidden="true" />}>The thread’s browser is closed. It opens when the agent browses.</Empty>
+  let body: ReactNode
+  if (reading) {
+    if (error && !value) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={error} onRetry={reload} />
+    else if (!value) body = loading('Loading the browser')
+    else if (!value.open) body = closed
+    else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
+  } else if (live?.state) {
+    body = live.state.open ? <BrowserView state={live.state} live={live.live} {...(live.picture ? { picture: live.picture } : {})} /> : closed
+  } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
+  else body = loading('Loading the browser')
+  return (
     <div className="m-screen m-panel">
-      <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reload}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />
-      <div className="m-files__body" data-overscroll="">{body}</div>
+      <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reading ? reload : restart}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />
+      <div ref={scroller} className="m-files__body" data-overscroll="">{body}</div>
     </div>
   )
 }

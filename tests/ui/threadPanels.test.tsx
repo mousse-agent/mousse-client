@@ -120,11 +120,60 @@ describe('a thread’s page', () => {
     expect(await screen.findByText('This thread’s branch has no pull request.')).toBeInTheDocument()
   })
 
-  it('shows the state of the thread’s browser', async () => {
-    renderApp({ signedIn: true, routes: pageAt('browser') })
-    expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
-    expect(screen.getByText('The agent uses it')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
+  describe('the Browser panel', () => {
+    let urls = 0
+    const revoked: string[] = []
+    beforeEach(() => {
+      revoked.length = 0
+      vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:page-${urls++}`, revokeObjectURL: (url: string) => { revoked.push(url) } }))
+    })
+    const panelsOf = (connection: unknown) => (connection as FakeMousseConnection).sessions.get('node-studio')!.panels
+    const setShown = (shown: boolean) => {
+      Object.defineProperty(document, 'visibilityState', { value: shown ? 'visible' : 'hidden', configurable: true })
+      fireEvent(document, new Event('visibilitychange'))
+    }
+    afterEach(() => setShown(true))
+
+    it('shows the live picture of the page with its title, address and tabs', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(screen.getByText('http://localhost:5173/', { selector: '.m-pr__head .m-browser__url' })).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: 'The page “Mousse” in the thread’s browser' })).toHaveAttribute('src', expect.stringMatching(/^blob:page-/))
+      expect(screen.getByText('Live')).toBeInTheDocument()
+      expect(screen.getByText('The agent uses it')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
+      expect(screen.queryByText(/shows in Mousse on the computer/)).not.toBeInTheDocument()
+      const panels = panelsOf(connection)
+      expect([...panels.watches].map((watch) => watch.need.fps)).toEqual([5])
+      // Watched live, the state is not read on its own.
+      expect(panels.calls.filter((call) => call.method === 'browser')).toEqual([])
+    })
+
+    it('stops watching when the app goes to the background or the panel closes', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      await screen.findByRole('img', { name: /The page/ })
+      const panels = panelsOf(connection)
+      expect(panels.watches.size).toBe(1)
+      setShown(false)
+      expect(panels.watches.size).toBe(0)
+      setShown(true)
+      await waitFor(() => expect(panels.watches.size).toBe(1))
+      expect(panels.calls.filter((call) => call.method === 'watchBrowser')).toHaveLength(2)
+      closePage()
+      expect(panels.watches.size).toBe(0)
+      expect(revoked.length).toBeGreaterThan(0)
+    })
+
+    it('reads the state instead, and says to update, when the computer has no live views', async () => {
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(screen.getByText('Update Mousse on this computer to watch the page live from the phone.')).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
+    })
   })
 
   it('lists the thread’s side chats and opens one', async () => {

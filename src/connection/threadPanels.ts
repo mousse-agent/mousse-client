@@ -2,14 +2,16 @@
 // them: routed rows of the desktop (mousse/src/shared/bridge/routed.ts) that take the thread. Changes lists the files
 // the thread changed (`review.files`) and compares one (`review.file`); Pull request finds the thread's branch's pull
 // request (`pullRequests.get`) and reads it (`pullRequests.detail`), with the size of the change (`git.diffStats`);
-// Browser reads the state of the thread agent's browser (`browser.view.get`). Replies too large for one RPC reply come
-// paged (`routedRead`). Side chats need no call: they are threads of the lists.
+// Browser reads the state of the thread agent's browser (`browser.view.get`), and watches it live on a view stream of
+// its own (`ThreadBrowserWatch`). Replies too large for one RPC reply come paged (`routedRead`). Side chats need no
+// call: they are threads of the lists.
 import { NetError } from '../net/errors'
+import { THREAD_VIEW_REFUSALS, THREAD_VIEW_RENEW_MS, type ThreadViewHandlers, type ThreadViewPicture, type ThreadViewStream } from '../net/engine/threadView'
 import type { SessionLink } from '../net/session'
 import { needsComputerGrant } from './terminals'
 import { routedRead } from './workspaceFiles'
 
-type Link = Pick<SessionLink, 'rpc'>
+type Link = Pick<SessionLink, 'rpc' | 'openThreadView'>
 
 export type ReviewScopeKind = 'thread' | 'worktree'
 export type ReviewFileStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'typechange' | 'untracked'
@@ -91,6 +93,53 @@ export interface BrowserState {
   windowed: boolean
 }
 
+/** The picture's width in pixels and pictures a second the Browser panel asks for. */
+export interface BrowserNeed {
+  width: number
+  fps: number
+}
+
+/** A whole picture of the browser's followed tab: a JPEG, and its size in pixels. */
+export interface BrowserPicture {
+  bytes: Uint8Array
+  /** Its media type: a JPEG from the computer. */
+  type: string
+  width: number
+  height: number
+  /** When it was taken (ms since the epoch). */
+  at: number
+}
+
+/** What the Browser panel shows while it watches the browser live. */
+export interface LiveBrowser {
+  /** The browser's state, once the computer answered the watch. */
+  state?: BrowserState
+  /** The latest whole picture of its page. */
+  picture?: BrowserPicture
+  /** Pictures can arrive now. */
+  live: boolean
+  /** Why there is no live view (an older Mousse, a link without one): the panel reads the state instead. */
+  unsupported?: string
+  /** Why the first watch failed; it is tried again. */
+  error?: string
+}
+
+/** A live watch of a thread's browser. */
+export interface BrowserWatch {
+  /** The panel's size changed: the watch asks for this from now on. */
+  resize(need: BrowserNeed): void
+  stop(): void
+}
+
+/** Pictures a second the Browser panel asks for: enough to follow the agent, and light on the phone's data. */
+export const BROWSER_VIEW_FPS = 5
+/** The widest picture the Browser panel asks for, in pixels. */
+export const BROWSER_VIEW_MAX_WIDTH = 1280
+/** What the panel says when the computer's Mousse has no live views for phones. */
+export const BROWSER_LIVE_OUTDATED = 'Update Mousse on this computer to watch the page live from the phone.'
+/** What the panel says when this connection has no live views. */
+export const BROWSER_LIVE_ELSEWHERE = 'The live picture of the page shows in Mousse on the computer.'
+
 /** A panel the computer offers this phone: `true`, a short reason it can't be opened, or undefined when it has none. */
 export type PanelOffer = true | string | undefined
 
@@ -104,6 +153,11 @@ export interface ThreadPanelsApi {
   /** The size of the thread's change; undefined where the computer does not tell it or this phone may not read it. */
   diffStats(threadId: string): Promise<DiffStats | undefined>
   browser(threadId: string): Promise<BrowserState>
+  /**
+   * Watches the browser live while the panel shows it: its state, and pictures of its page at `need`. `listener` hears
+   * each change; `stop` ends the watch.
+   */
+  watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch
 }
 
 /** The rows each panel needs. */
@@ -314,20 +368,202 @@ export class SessionThreadPanels implements ThreadPanelsApi {
 
   async browser(threadId: string): Promise<BrowserState> {
     const result = await routedRead(this.link, 'browser.view.get', { threadId })
-    const view = isObject(result.browser) ? result.browser : bad('browser.view.get')
-    const tab = isObject(view.tab) && typeof view.tab.url === 'string' ? { url: view.tab.url, title: text(view.tab.title) ?? '' } : undefined
-    const problem = isObject(view.problem) ? problemLine(view.problem) : undefined
-    return {
-      open: view.open === true,
-      control: view.control === 'owner' ? 'owner' : 'bot',
-      ...(tab ? { tab } : {}),
-      ...(text(view.tabId) ? { tabId: view.tabId as string } : {}),
-      tabs: list(view.tabs, (entry) => (typeof entry.id === 'string' && typeof entry.url === 'string' ? { id: entry.id, url: entry.url, title: text(entry.title) ?? '' } : undefined)),
-      loading: view.loading === true,
-      ...(text(view.asks) ? { asks: view.asks as string } : {}),
-      ...(text(view.stalled) ? { stalled: view.stalled as string } : {}),
-      ...(problem ? { problem } : {}),
-      windowed: view.windowed === true,
+    return browserStateOf(isObject(result.browser) ? result.browser : bad('browser.view.get'))
+  }
+
+  watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch {
+    const open = this.link.openThreadView?.bind(this.link)
+    return new ThreadBrowserWatch(threadId, need, listener, open)
+  }
+}
+
+/** A tab as the computer lists it; undefined without its address. */
+function browserTabOf(value: unknown): { url: string; title: string } | undefined {
+  return isObject(value) && typeof value.url === 'string' ? { url: value.url, title: text(value.title) ?? '' } : undefined
+}
+
+/** The tabs as the computer lists them, each with its id and address. */
+function browserTabsOf(value: unknown): BrowserTab[] {
+  return list(value, (entry) => (typeof entry.id === 'string' && typeof entry.url === 'string' ? { id: entry.id, url: entry.url, title: text(entry.title) ?? '' } : undefined))
+}
+
+/** What the browser's page ran into, in a plain line; undefined when it ran into nothing. */
+function browserProblemOf(value: unknown): string | undefined {
+  return isObject(value) ? problemLine(value) : undefined
+}
+
+/** The browser's state as the computer says it (`ThreadBrowserView`: a `browser.view.get` reply, or a watch's answer). */
+export function browserStateOf(view: Record<string, unknown>): BrowserState {
+  const tab = browserTabOf(view.tab)
+  const problem = browserProblemOf(view.problem)
+  return {
+    open: view.open === true,
+    control: view.control === 'owner' ? 'owner' : 'bot',
+    ...(tab ? { tab } : {}),
+    ...(text(view.tabId) ? { tabId: view.tabId as string } : {}),
+    tabs: browserTabsOf(view.tabs),
+    loading: view.loading === true,
+    ...(text(view.asks) ? { asks: view.asks as string } : {}),
+    ...(text(view.stalled) ? { stalled: view.stalled as string } : {}),
+    ...(problem ? { problem } : {}),
+    windowed: view.windowed === true,
+  }
+}
+
+/** Ends of a watch that say the computer's Mousse has no live views for phones. */
+const OUTDATED = new Set(['not_supported', 'bad_request', 'incompatible_peer', 'unsupported_version', 'upgrade_required'])
+/** How long a lost watch waits before it is opened again, first; it doubles up to the renewal interval. */
+const WATCH_RETRY_MS = 1_000
+
+type OpenThreadView = (threadId: string, watchId: string, handlers: ThreadViewHandlers) => ThreadViewStream
+
+const clampNeed = (need: BrowserNeed): BrowserNeed => ({
+  width: Math.max(1, Math.min(BROWSER_VIEW_MAX_WIDTH, Math.round(need.width))),
+  fps: Math.max(1, Math.round(need.fps)),
+})
+
+/** The state after one update of the browser, as the desktop's viewer applies it (`watchedBrowserStore.ts`). */
+function updatedState(state: BrowserState, event: Record<string, unknown>): BrowserState {
+  const next: BrowserState = { ...state }
+  if (event.control === 'bot' || event.control === 'owner') next.control = event.control
+  const tab = browserTabOf(event.tab)
+  if (tab) next.tab = tab
+  if (typeof event.tabId === 'string') next.tabId = event.tabId
+  if (Array.isArray(event.tabs)) next.tabs = browserTabsOf(event.tabs)
+  if (event.loading === true || event.loading === false) next.loading = event.loading
+  if (event.problem === null) delete next.problem
+  else {
+    const problem = browserProblemOf(event.problem)
+    if (problem) next.problem = problem
+  }
+  if (typeof event.stalled === 'string') next.stalled = event.stalled
+  if (event.live === true) delete next.stalled
+  return next
+}
+
+/**
+ * The Browser panel's live watch of a thread agent's browser: one view stream (`ThreadViewStream`), its watch renewed
+ * every `THREAD_VIEW_RENEW_MS` as the desktop renews its own, and opened again after a lost stream. Each renewal's answer
+ * is the browser's whole state; updates in between change parts of it, and pictures come with them. A computer that
+ * refuses the watch for its version, or a link with no view streams, leaves the panel to read the state instead.
+ */
+export class ThreadBrowserWatch implements BrowserWatch {
+  private readonly watchId = `w${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
+  private stream?: ThreadViewStream
+  private current: LiveBrowser = { live: false }
+  /** Updates heard before the first answer: they go on top of it. */
+  private early: Record<string, unknown>[] = []
+  private need: BrowserNeed
+  private renewTimer?: ReturnType<typeof setTimeout>
+  private retryTimer?: ReturnType<typeof setTimeout>
+  private retryMs = WATCH_RETRY_MS
+  private stopped = false
+
+  constructor(
+    private readonly threadId: string,
+    need: BrowserNeed,
+    private readonly listener: (live: LiveBrowser) => void,
+    private readonly open: OpenThreadView | undefined,
+  ) {
+    this.need = clampNeed(need)
+    if (open) this.start()
+    else queueMicrotask(() => this.set({ live: false, unsupported: BROWSER_LIVE_ELSEWHERE }))
+  }
+
+  resize(need: BrowserNeed): void {
+    const next = clampNeed(need)
+    if (next.width === this.need.width && next.fps === this.need.fps) return
+    this.need = next
+    if (this.stream && this.current.state) void this.renew()
+  }
+
+  stop(): void {
+    if (this.stopped) return
+    this.stopped = true
+    clearTimeout(this.renewTimer)
+    clearTimeout(this.retryTimer)
+    const stream = this.stream
+    this.stream = undefined
+    stream?.close()
+  }
+
+  private start(): void {
+    if (this.stopped || !this.open) return
+    let stream: ThreadViewStream | undefined
+    try {
+      stream = this.open(this.threadId, this.watchId, {
+        update: (event, picture) => {
+          if (stream && this.stream === stream) this.heard(event, picture)
+        },
+        ended: (error) => {
+          if (stream && this.stream === stream) this.lost(error)
+        },
+      })
+    } catch (error) {
+      this.lost(error)
+      return
     }
+    this.stream = stream
+    void this.renew()
+  }
+
+  private async renew(): Promise<void> {
+    clearTimeout(this.renewTimer)
+    const stream = this.stream
+    if (!stream || this.stopped) return
+    let answer: Record<string, unknown>
+    try {
+      answer = await stream.watch(this.need)
+    } catch (error) {
+      if (this.stream === stream) this.lost(error)
+      return
+    }
+    if (this.stream !== stream || this.stopped) return
+    this.retryMs = WATCH_RETRY_MS
+    let state = browserStateOf(answer)
+    for (const event of this.early) state = updatedState(state, event)
+    this.early = []
+    // The answer says whether pictures can reach the panel now.
+    const { error: _error, ...rest } = this.current
+    this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
+    // One renewal at a time, whichever watch (a resize's, the last renewal's) answered last.
+    clearTimeout(this.renewTimer)
+    this.renewTimer = setTimeout(() => void this.renew(), THREAD_VIEW_RENEW_MS)
+  }
+
+  private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
+    const state = this.current.state
+    if (!state) this.early.push(event)
+    const next: LiveBrowser = { ...this.current, ...(state ? { state: updatedState(state, event) } : {}) }
+    if (picture) next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at }
+    // Only the computer's word, or a new picture, changes whether pictures can arrive.
+    if (typeof event.stalled === 'string') next.live = false
+    else if (event.live === true || picture) next.live = true
+    this.set(next)
+  }
+
+  /** The stream ended or its watch failed: a refusal ends the live view; anything else opens it again after a while. */
+  private lost(error: unknown): void {
+    const stream = this.stream
+    this.stream = undefined
+    stream?.close()
+    clearTimeout(this.renewTimer)
+    if (this.stopped) return
+    this.early = []
+    const code = error instanceof NetError ? error.code : undefined
+    if (code && OUTDATED.has(code)) return this.set({ ...this.current, live: false, unsupported: BROWSER_LIVE_OUTDATED })
+    // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
+    if (code === 'stream_unknown') return this.set({ ...this.current, live: false, unsupported: BROWSER_LIVE_ELSEWHERE })
+    if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
+      return this.set({ ...this.current, live: false, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
+    this.set({ ...this.current, live: false, ...(this.current.state ? {} : { error: panelMessage(error, 'Couldn’t watch the thread’s browser.') }) })
+    this.retryTimer = setTimeout(() => this.start(), this.retryMs)
+    this.retryMs = Math.min(THREAD_VIEW_RENEW_MS, this.retryMs * 2)
+  }
+
+  private set(next: LiveBrowser): void {
+    if (this.stopped) return
+    this.current = next
+    this.listener(next)
   }
 }

@@ -1,7 +1,7 @@
 // A thread's Changes, Pull request and Browser panels for the fake connection: the dev preview and UI tests show them
 // without a desktop.
 import { NetError } from '../../net/errors'
-import type { BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, PanelOffer, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {
@@ -38,9 +38,31 @@ const PULL_REQUEST: PullRequestDetail = {
   ],
 }
 
+const BROWSER: BrowserState = {
+  open: true,
+  control: 'bot',
+  tab: { url: 'http://localhost:5173/', title: 'Mousse' },
+  tabId: 'tab-1',
+  tabs: [{ id: 'tab-1', url: 'http://localhost:5173/', title: 'Mousse' }, { id: 'tab-2', url: 'https://developer.android.com/', title: 'Android Developers' }],
+  loading: false,
+  windowed: false,
+}
+
+/** A drawn page for the live view's picture: a title bar and a few lines of text. */
+const PAGE_PICTURE = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">'
+  + '<rect width="1280" height="800" fill="#f6f4f1"/><rect width="1280" height="72" fill="#2b2622"/>'
+  + '<text x="40" y="46" font-family="sans-serif" font-size="28" fill="#f6f4f1">Mousse</text>'
+  + '<rect x="40" y="128" width="720" height="32" rx="8" fill="#d9d2ca"/><rect x="40" y="188" width="1040" height="20" rx="6" fill="#e5dfd8"/>'
+  + '<rect x="40" y="228" width="960" height="20" rx="6" fill="#e5dfd8"/><rect x="40" y="268" width="880" height="20" rx="6" fill="#e5dfd8"/>'
+  + '</svg>',
+)
+
 export class FakeThreadPanels implements ThreadPanelsApi {
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string }> = []
+  /** The live watches open now, and the size each asks for, for tests. */
+  readonly watches = new Set<{ threadId: string; need: BrowserNeed }>()
 
   constructor(private readonly latencyMs = 0) {}
 
@@ -90,14 +112,23 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   async browser(threadId: string): Promise<BrowserState> {
     this.calls.push({ method: 'browser', threadId })
     await this.wait()
+    return { ...BROWSER, tabs: [...BROWSER.tabs] }
+  }
+
+  watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch {
+    this.calls.push({ method: 'watchBrowser', threadId })
+    const watch = { threadId, need }
+    this.watches.add(watch)
+    let stopped = false
+    void this.wait().then(() => {
+      if (!stopped) listener({ state: { ...BROWSER, tabs: [...BROWSER.tabs] }, picture: { bytes: PAGE_PICTURE, type: 'image/svg+xml', width: 1280, height: 800, at: Date.now() }, live: true })
+    })
     return {
-      open: true,
-      control: 'bot',
-      tab: { url: 'http://localhost:5173/', title: 'Mousse' },
-      tabId: 'tab-1',
-      tabs: [{ id: 'tab-1', url: 'http://localhost:5173/', title: 'Mousse' }, { id: 'tab-2', url: 'https://developer.android.com/', title: 'Android Developers' }],
-      loading: false,
-      windowed: false,
+      resize: (next) => { watch.need = next },
+      stop: () => {
+        stopped = true
+        this.watches.delete(watch)
+      },
     }
   }
 }
