@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { backgroundJobs, backgroundMessage, SessionBackground, STREAM_OPENED, subagentIdentities, type BackgroundJob, type SubagentIdentity, type ThreadNote } from '../../src/connection/backgroundWork'
+import { backgroundJobs, backgroundMessage, SessionBackground, STREAM_OPENED, subagentIdentities, subagentReader, type BackgroundJob, type SubagentIdentity, type ThreadNote } from '../../src/connection/backgroundWork'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
@@ -33,6 +33,9 @@ function notes() {
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+/** A `SubagentIdentity` as the watch gives it (a thread and nothing of a job's), or an array holding one at any depth. */
+const holdsSubagent = (value: unknown): boolean =>
+  Array.isArray(value) ? value.some(holdsSubagent) : typeof value === 'object' && value !== null && 'childThreadId' in value && !('key' in value)
 const T0 = '2026-12-08T10:00:00.000Z'
 const T1 = '2026-12-08T11:00:00.000Z'
 const WORK = {
@@ -102,7 +105,7 @@ describe('a thread’s background work', () => {
       { childThreadId: 'c1', provider: 'claude-work' },
       { childThreadId: 'c2', computer: { node: 'node-pc', name: 'Studio PC' } },
       { childThreadId: 'c3' },
-      { childThreadId: 'c4', provider: 'codex' },
+      { childThreadId: 'c4', provider: 'codex', removed: true },
     ])
     expect(subagentIdentities(undefined)).toEqual([])
     // The watch gives them with the jobs, though the rail lists only the running ones.
@@ -111,6 +114,36 @@ describe('a thread’s background work', () => {
     const stop = new SessionBackground(link, { pollMs: 60_000 }).watch('t1', (_jobs, subagents) => seen.push(subagents))
     await flush()
     expect(seen.at(-1)!.map((subagent) => subagent.childThreadId)).toEqual(['c1', 'c2', 'c3', 'c4'])
+    stop()
+  })
+
+  it('keeps the computer a deleted subagent was seen on, which its row no longer names, and reads each list once', async () => {
+    const far = { node: 'node-pc', name: 'Studio PC' }
+    const running = { subagents: [{ childThreadId: 'c5', title: 'Far', state: 'working', createdAt: T0, tasks: [], computer: far }] }
+    const deleted = { subagents: [], removed: [{ childThreadId: 'c5', title: '', state: 'done', createdAt: T0, tasks: [], removed: true }, { childThreadId: 'c6', title: '', state: 'done', createdAt: T0, tasks: [], removed: true }] }
+    const read = subagentReader()
+    expect(read(running)).toEqual([{ childThreadId: 'c5', computer: far }])
+    // Seen running there before: still there. Never seen: only marked deleted, so its logo can't be guessed.
+    const after = read(deleted)
+    expect(after).toEqual([{ childThreadId: 'c5', computer: far, removed: true }, { childThreadId: 'c6', removed: true }])
+    // The same answer again, or an equal one, gives the same list.
+    expect(read(deleted)).toBe(after)
+    expect(read(structuredClone(deleted))).toBe(after)
+
+    // A watch reads the list only when its answer changes: updates to the rest of the work give the same list.
+    const stream = notes()
+    const { link } = fakeLink({ 'routed.threads.backgroundWork': () => WORK, 'routed.subagents.list': () => SUBAGENTS })
+    const seen: SubagentIdentity[][] = []
+    const stop = new SessionBackground(link, { notes: stream.notes, live: true }).watch('t1', (_jobs, subagents) => seen.push(subagents))
+    await flush()
+    const shown = seen.length
+    const stringify = vi.spyOn(JSON, 'stringify')
+    stream.push('t1', { type: 'thread.backgroundWork', data: { threadId: 't1', providerWork: false, items: [] } })
+    expect(seen).toHaveLength(shown + 1)
+    expect(seen.at(-1)).toBe(seen.at(-2))
+    // Only the jobs were compared: the subagents' list was not written out again.
+    expect(stringify.mock.calls.filter(([value]) => holdsSubagent(value))).toEqual([])
+    stringify.mockRestore()
     stop()
   })
 

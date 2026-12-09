@@ -69,6 +69,8 @@ export interface SubagentIdentity {
   childThreadId: string
   provider?: string
   computer?: { node: string; name: string; ref?: string }
+  /** Its thread is gone (`subagents.list`'s `removed` rows), and its row no longer names the computer it ran on. */
+  removed?: true
 }
 
 /** What this phone may do with a thread's background work, as the computer says. */
@@ -82,7 +84,7 @@ export interface ThreadBackgroundApi {
   access(): Promise<BackgroundAccess | undefined>
   /**
    * Follows a thread's background work: `onJobs` gets the whole list now and after every change, with every subagent of
-   * the thread, finished ones too. Returns a stop.
+   * the thread, finished ones too (the same list again while none of them changes). Returns a stop.
    */
   watch(threadId: string, onJobs: (jobs: BackgroundJob[], subagents: SubagentIdentity[]) => void): () => void
   /** Stops a command, monitor, hold or subagent, or cancels a wake-up. */
@@ -134,11 +136,51 @@ function identityOf(entry: Record<string, unknown> & { childThreadId: string }):
   }
 }
 
-/** Every subagent `subagents.list` names, in any state, and those whose thread is gone (its `removed` rows). */
-export function subagentIdentities(value: unknown): SubagentIdentity[] {
+type Computer = NonNullable<SubagentIdentity['computer']>
+
+const identities = (rows: unknown): SubagentIdentity[] =>
+  (Array.isArray(rows) ? rows : []).flatMap((entry) => (isObject(entry) && typeof entry.childThreadId === 'string' ? [identityOf(entry as Record<string, unknown> & { childThreadId: string })] : []))
+
+/**
+ * Every subagent `subagents.list` names, in any state, and those whose thread is gone (its `removed` rows). The computer
+ * leaves a removed row's `computer` out: one `elsewhere` remembers from earlier answers (each subagent's computer, by
+ * its thread) is kept on it.
+ */
+export function subagentIdentities(value: unknown, elsewhere?: Map<string, Computer>): SubagentIdentity[] {
   if (!isObject(value)) return []
-  const rows = [...(Array.isArray(value.subagents) ? value.subagents : []), ...(Array.isArray(value.removed) ? value.removed : [])]
-  return rows.flatMap((entry) => (isObject(entry) && typeof entry.childThreadId === 'string' ? [identityOf(entry as Record<string, unknown> & { childThreadId: string })] : []))
+  const live = identities(value.subagents)
+  const removed = identities(value.removed)
+  for (const subagent of [...live, ...removed]) if (subagent.computer) elsewhere?.set(subagent.childThreadId, subagent.computer)
+  return [
+    ...live,
+    ...removed.map((subagent): SubagentIdentity => {
+      const computer = subagent.computer ?? elsewhere?.get(subagent.childThreadId)
+      return { ...subagent, ...(computer ? { computer } : {}), removed: true }
+    }),
+  ]
+}
+
+/**
+ * Reads one watch's `subagents.list` answers into `SubagentIdentity` lists: each answer once, however many updates
+ * show it, giving the same list again while nothing in it changes; and the computer each subagent was seen on is kept
+ * for when its thread is gone.
+ */
+export function subagentReader(): (value: unknown) => SubagentIdentity[] {
+  const elsewhere = new Map<string, Computer>()
+  let from: unknown
+  let list: SubagentIdentity[] = []
+  let key = '[]'
+  return (value) => {
+    if (value === from) return list
+    from = value
+    const next = subagentIdentities(value, elsewhere)
+    const nextKey = JSON.stringify(next)
+    if (nextKey !== key) {
+      list = next
+      key = nextKey
+    }
+    return list
+  }
 }
 
 function subagentJobs(value: unknown): BackgroundJob[] {
@@ -309,17 +351,20 @@ export class SessionBackground implements ThreadBackgroundApi {
     let work: unknown
     let subagents: unknown
     let shown = ''
+    const listSubagents = subagentReader()
+    let shownSubagents: SubagentIdentity[] | undefined
     // Pushes counted, so a read sent before a push never overwrites it.
     let workPushes = 0
     let subagentPushes = 0
     const show = () => {
       if (stopped) return
       const jobs = backgroundJobs(subagents, work)
-      const identities = subagentIdentities(subagents)
-      const key = JSON.stringify([jobs, identities])
-      if (key === shown) return
+      const listed = listSubagents(subagents)
+      const key = JSON.stringify(jobs)
+      if (key === shown && listed === shownSubagents) return
       shown = key
-      onJobs(jobs, identities)
+      shownSubagents = listed
+      onJobs(jobs, listed)
     }
     const readWork = () => {
       const pushed = workPushes

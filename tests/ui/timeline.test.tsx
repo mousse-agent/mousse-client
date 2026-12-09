@@ -754,6 +754,36 @@ describe('timeline', () => {
     expect(marks(container)).toEqual(['claude', 'claude', 'claude', 'claude'])
   })
 
+  it('gives a notice about a subagent that inherited its provider the one its start turn ran on, not the notice’s turn', () => {
+    const start: ChatItem = {
+      id: 'start', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', toolName: 'mcp__mousse__thread_create',
+      tool: { name: 'Mcp', rawName: 'thread_create', server: 'mousse', title: 'thread_create', summary: '', details: [], input: { kind: 'subagent', title: 'Reviewer' }, output: { delegationId: 'd-rev', childThreadId: 'c-rev', title: 'Reviewer' } },
+    }
+    const notice: ChatItem = {
+      id: 'n', role: 'user', kind: 'message', text: '', createdAt: at + 9000, status: 'done', modelProvider: 'codex',
+      notice: { subagent: [
+        { delegationId: 'd-rev', childThreadId: 'c-rev', title: 'Reviewer', runStatus: 'completed', fullyShown: true },
+        { delegationId: 'd-old', childThreadId: 'c-old', title: 'Older one', runStatus: 'completed', fullyShown: true },
+      ] },
+    }
+    const thread: ChatItem[] = [
+      { ...items[0], id: 'q1', modelProvider: 'claude' }, start,
+      { id: 'q2', role: 'user', kind: 'message', text: 'Switch', createdAt: at + 5000, status: 'done', modelProvider: 'codex' },
+      { id: 'sw', role: 'system', kind: 'handoff', text: '', createdAt: at + 5001, status: 'done', handoff: { status: 'Model changed', to: 'GPT' }, modelProvider: 'codex', switchedFrom: 'claude' },
+      notice,
+    ]
+    // Both inherited the thread's provider; the transcript shows the call that started only the first.
+    const subagents = new Map([['c-rev', { childThreadId: 'c-rev' }], ['c-old', { childThreadId: 'c-old' }]])
+    render(
+      <SubagentProvidersContext.Provider value={{ inherited: 'codex', subagents }}>
+        <Timeline items={thread} display={{ questions: [], phase: 'idle' }} active={false} />
+      </SubagentProvidersContext.Provider>,
+    )
+    const markOf = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-notice__icon [data-mark]')?.getAttribute('data-mark') ?? 'robot'
+    expect(markOf(/^Subagent, Reviewer/)).toBe('claude')
+    expect(markOf(/^Subagent, Older one/)).toBe('robot')
+  })
+
   it('shows the generic mark on an old turn before any record, not the thread’s provider now', () => {
     const task = (id: string, createdAt: number): ChatItem => ({
       id, role: 'tool', kind: 'tool', text: '', createdAt, status: 'done',

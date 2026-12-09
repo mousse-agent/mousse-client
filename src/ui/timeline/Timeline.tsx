@@ -57,7 +57,7 @@ import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
 import { Collapse } from '../components/Collapse'
-import { TurnProvider, turnProviders } from '../lib/subagentProvider'
+import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
 
 // ---- Message actions ----
 
@@ -876,6 +876,12 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true
 }
 
+function sameEntries(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false
+  for (const [key, value] of a) if (b.get(key) !== value) return false
+  return true
+}
+
 function sameImages(a: Array<{ src: string; name: string }>, b: Array<{ src: string; name: string }>): boolean {
   return a.length === b.length && a.every((image, index) => image.src === b[index].src && image.name === b[index].name)
 }
@@ -954,6 +960,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   const images = useStable(useMemo(() => threadImages(items, safeHref), [items]), sameImages)
   // The provider each turn ran on, so its subagent rows keep that logo after the thread switches model.
   const ranOn = useMemo(() => turnProviders(turns), [turns])
+  // The provider the turn that started each subagent ran on, for a notice about one that inherited it.
+  const started = useStable(useMemo(() => subagentStarts(turns, ranOn), [turns, ranOn]), sameEntries)
   const eligible = useStable<ReadonlySet<string>>(useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items]), sameSet)
   const selection = useMessageSelection(selectionKey, eligible)
   // Read through a ref so the reply callback, and with it the selection context, keeps its identity while a reply streams.
@@ -1042,7 +1050,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           if (index < firstShown && !keepMounted.has(index)) return null
           const last = index === turns.length - 1
           return (
-            <TurnProvider key={turn.key} provider={ranOn[index]}>
+            <TurnProvider key={turn.key} provider={ranOn[index]} started={started}>
               <TurnView
                 turn={turn}
                 live={last && active}

@@ -3,9 +3,9 @@
 // them as the real session does.
 import { NetError } from '../../net/errors'
 import { SHOWCASE_SUBAGENTS, SHOWCASE_THREAD_ID } from './timelineShowcase'
-import { backgroundJobs, subagentIdentities, type BackgroundAccess, type BackgroundJob, type SubagentIdentity, type ThreadBackgroundApi } from '../../connection/backgroundWork'
+import { backgroundJobs, subagentReader, type BackgroundAccess, type BackgroundJob, type SubagentIdentity, type ThreadBackgroundApi } from '../../connection/backgroundWork'
 
-interface Picture { subagents: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
+interface Picture { subagents: unknown[]; removed?: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
 
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 const ahead = (ms: number) => new Date(Date.now() + ms).toISOString()
@@ -79,9 +79,10 @@ export class FakeBackground implements ThreadBackgroundApi {
 
   watch(threadId: string, onJobs: (jobs: BackgroundJob[], subagents: SubagentIdentity[]) => void): () => void {
     let live = true
+    const readSubagents = subagentReader()
     const show = () => {
-      const { subagents, work } = this.picture(threadId)
-      void this.wait().then(() => { if (live) onJobs(backgroundJobs({ subagents }, work), subagentIdentities({ subagents })) })
+      const picture = this.picture(threadId)
+      void this.wait().then(() => { if (live) onJobs(backgroundJobs({ subagents: picture.subagents }, picture.work), readSubagents(picture)) })
     }
     let set = this.listeners.get(threadId)
     if (!set) this.listeners.set(threadId, (set = new Set()))

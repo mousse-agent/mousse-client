@@ -3,7 +3,7 @@
 // jobs), each with a ring in its kind's colour that turns while it works, its title and its time; a subagent's ring holds
 // its provider's logo. A tap opens a sheet that lists them all, with Open for a subagent's thread and Stop or Cancel
 // where the computer lets this phone.
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
 import { Activity, Bell, ChevronRight, Clock, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
@@ -30,18 +30,16 @@ const NO_SUBAGENTS: SubagentIdentity[] = []
 
 /**
  * The thread's background work as the computer tells it, and what this phone may do with it; none while it offers none.
- * With it, every subagent of the thread (finished ones too), kept as it was while none of them changes.
+ * With it, every subagent of the thread (finished ones too).
  */
 export function useBackgroundJobs(session: ComputerSession, threadId: string): { jobs: BackgroundJob[]; subagents: SubagentIdentity[]; access?: BackgroundAccess } {
   const api = session.background
   const [access, setAccess] = useState<BackgroundAccess>()
   const [jobs, setJobs] = useState<BackgroundJob[]>([])
   const [subagents, setSubagents] = useState<SubagentIdentity[]>(NO_SUBAGENTS)
-  const subagentsKey = useRef('[]')
   useEffect(() => {
     setJobs([])
     setSubagents(NO_SUBAGENTS)
-    subagentsKey.current = '[]'
     if (!api) return undefined
     let live = true
     let unwatch: (() => void) | undefined
@@ -49,12 +47,10 @@ export function useBackgroundJobs(session: ComputerSession, threadId: string): {
       (granted) => {
         if (!live || !granted) return
         setAccess(granted)
+        // The watch gives the same list of subagents again while none of them changes.
         unwatch = api.watch(threadId, (next, all) => {
           if (!live) return
           setJobs(next)
-          const key = JSON.stringify(all)
-          if (key === subagentsKey.current) return
-          subagentsKey.current = key
           setSubagents(all)
         })
       },

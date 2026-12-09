@@ -233,22 +233,49 @@ describe('a subagent notice’s icon', () => {
         { childThreadId: 'c-codex', provider: 'codex' },
         { childThreadId: 'c-account', provider: 'claude:work' },
         { childThreadId: 'c-inherits' },
+        { childThreadId: 'c-started' },
         { childThreadId: 'c-far', provider: 'claude', computer: { node: 'nod_x', name: 'Studio PC', ref: 'nod_x:t1' } },
         { childThreadId: 'c-far-default', computer: { node: 'nod_x', name: 'Studio PC' } },
+      ),
+      started: new Map([['c-started', 'codex']]),
+    }
+    render(
+      <SubagentProvidersContext.Provider value={value}>
+        <NoticeMessage item={results([['c-codex', 'Codex one', 'completed'], ['c-account', 'Account one', 'completed'], ['c-inherits', 'Inherits', 'completed'], ['c-started', 'Started here', 'completed'], ['c-far', 'Far one', 'completed'], ['c-far-default', 'Far default', 'completed']])} />
+      </SubagentProvidersContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '1 more' }))
+    expect(mark(/^Subagent, Codex one/)).toBe('openai')
+    expect(mark(/^Subagent, Account one/)).toBe('claude')
+    // It inherited its parent's provider: the one the turn that started it ran on, and the robot when that is unknown,
+    // never the provider of the turn the notice came in.
+    expect(mark(/^Subagent, Started here/)).toBe('openai')
+    expect(mark(/^Subagent, Inherits/)).toBe('robot')
+    // On another computer: only an id that names its provider; that computer's default stays the robot.
+    expect(mark(/^Subagent, Far one/)).toBe('claude')
+    expect(mark(/^Subagent, Far default/)).toBe('robot')
+  })
+
+  it('stays the robot for a deleted subagent unless its id names its provider anywhere', () => {
+    const value: SubagentProviders = {
+      inherited: 'anthropic',
+      providers: [{ id: 'claude', instanceId: 'claude:work' }],
+      started: new Map([['c-default', 'claude']]),
+      subagents: listed(
+        // Its row no longer says where it ran: its computer's default, or an account there, could be anything.
+        { childThreadId: 'c-default', removed: true },
+        { childThreadId: 'c-account', provider: 'claude:work', removed: true },
+        { childThreadId: 'c-named', provider: 'codex', removed: true },
       ),
     }
     render(
       <SubagentProvidersContext.Provider value={value}>
-        <NoticeMessage item={results([['c-codex', 'Codex one', 'completed'], ['c-account', 'Account one', 'completed'], ['c-inherits', 'Inherits', 'completed'], ['c-far', 'Far one', 'completed'], ['c-far-default', 'Far default', 'completed']])} />
+        <NoticeMessage item={results([['c-default', 'Deleted default', 'completed'], ['c-account', 'Deleted account', 'completed'], ['c-named', 'Deleted named', 'completed']])} />
       </SubagentProvidersContext.Provider>,
     )
-    expect(mark(/^Subagent, Codex one/)).toBe('openai')
-    expect(mark(/^Subagent, Account one/)).toBe('claude')
-    // It inherited the thread's provider.
-    expect(mark(/^Subagent, Inherits/)).toBe('anthropic')
-    // On another computer: only an id that names its provider; that computer's default stays the robot.
-    expect(mark(/^Subagent, Far one/)).toBe('claude')
-    expect(mark(/^Subagent, Far default/)).toBe('robot')
+    expect(mark(/^Subagent, Deleted default/)).toBe('robot')
+    expect(mark(/^Subagent, Deleted account/)).toBe('claude')
+    expect(mark(/^Subagent, Deleted named/)).toBe('openai')
   })
 
   it('stays the robot for a subagent the list doesn’t name, or without a list, and keeps a failure or question in view', () => {
