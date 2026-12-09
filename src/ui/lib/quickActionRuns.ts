@@ -8,8 +8,8 @@ export const DONE_FEEDBACK_MS = 1600
 export const ERROR_FEEDBACK_MS = 8000
 export const RECOVERY_FEEDBACK_MS = 30_000
 
-/** What a run that failed partway left open: the thread it started, or the terminal it opened. */
-export type RunLeftOpen = { thread: string } | { terminal: string }
+/** What a run that failed partway left open: the thread it started, or the terminal it opened in the thread it ran in. */
+export type RunLeftOpen = { thread: string } | { terminal: string; threadId: string }
 
 /** The action last run on a computer (`key` names it), and where its run is. */
 export type RunFeedback =

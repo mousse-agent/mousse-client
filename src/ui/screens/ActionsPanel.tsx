@@ -103,11 +103,19 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
     return next
   })
 
-  /** Opens what a run that failed partway left open. */
-  const openLeft = (left: RunLeftOpen) => {
-    if ('thread' in left) return onOpenThread(left.thread)
-    showTerminalNext(nodeId, threadId, left.terminal)
-    onOpenTerminal()
+  /**
+   * The button that opens what a run that failed partway left open: the thread it started, from any thread; the terminal
+   * it opened, only in the thread it ran in, whose terminals it is among.
+   */
+  const reopen = (left: RunLeftOpen | undefined): ReactNode => {
+    if (!left) return null
+    if ('thread' in left) return <button type="button" className="m-actions__open" onClick={() => onOpenThread(left.thread)}>Open the thread</button>
+    if (left.threadId !== threadId) return null
+    const open = () => {
+      showTerminalNext(nodeId, threadId, left.terminal)
+      onOpenTerminal()
+    }
+    return <button type="button" className="m-actions__open" onClick={open}>Open the terminal</button>
   }
 
   const run = (tapped: QuickAction) => {
@@ -140,7 +148,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           await terminals.type(threadId, ptyId, `${payload}\r`)
         } catch (failed) {
           // The terminal is open, and the command may have reached it: it is offered, not opened again by a retry.
-          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { terminal: ptyId })
+          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { terminal: ptyId, threadId })
         }
         if (!shown.current) return
         showTerminalNext(nodeId, threadId, ptyId)
@@ -177,8 +185,9 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   }
 
   const actions = listed?.actions
-  // A run's error shows under its row; one whose action is no longer listed (removed on the computer) shows above.
-  const orphan = feedback?.phase === 'error' && actions && !actions.some((entry) => runKey(entry) === feedback.key) ? feedback.message : undefined
+  // A run's error shows under its row; one whose action is no longer listed (removed on the computer) shows above, with
+  // what the run left open still offered.
+  const orphan = feedback?.phase === 'error' && actions && !actions.some((entry) => runKey(entry) === feedback.key) ? feedback : undefined
   const missing = listed?.missing ? <p className="m-actions__hint">{MISSING[listed.missing]}</p> : null
   let body: ReactNode
   if (!lists) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
@@ -243,11 +252,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
                 {own?.phase === 'error' && (
                   <div className="m-actions__error" role="alert">
                     <p>{own.message}</p>
-                    {own.open && (
-                      <button type="button" className="m-actions__open" onClick={() => openLeft(own.open!)}>
-                        {'thread' in own.open ? 'Open the thread' : 'Open the terminal'}
-                      </button>
-                    )}
+                    {reopen(own.open)}
                   </div>
                 )}
               </li>
@@ -264,7 +269,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Actions" subtitle={threadTitle} trailing={<>{refresh}{bar.trailing}</>} />
       <div className="m-files__body" data-overscroll="">
-        {orphan && <div className="m-actions__orphan"><Notice>{orphan}</Notice></div>}
+        {orphan && <div className="m-actions__orphan"><Notice>{orphan.message}{reopen(orphan.open)}</Notice></div>}
         {body}
       </div>
     </div>

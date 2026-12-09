@@ -155,6 +155,27 @@ describe('the Actions panel', () => {
     expect(create).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps that terminal on offer once the action is removed, and only in the thread it ran in', async () => {
+    vi.spyOn(FakeTerminals.prototype, 'type').mockRejectedValue(new NetError('outcome_uncertain', 'Some of what you typed may not have reached the terminal.'))
+    const { connection, unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Git status'))
+    await screen.findByRole('button', { name: 'Open the terminal' })
+    // Removed on the computer: the row goes, and the error above the list still offers the terminal.
+    studio(connection).quickActions.changed.set('qa-status', null)
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh actions' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Actions' })).queryByRole('button', { name: /^Git status/ })).toBeNull())
+    expect(screen.getByRole('alert')).toHaveTextContent('Check the new terminal before running this again.')
+    expect(screen.getByRole('button', { name: 'Open the terminal' })).toBeInTheDocument()
+    unmount()
+
+    // Another thread of the same project shows the error, but not that terminal: it is not among its own.
+    renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check the new terminal before running this again.')
+    expect(screen.queryByRole('button', { name: 'Open the terminal' })).toBeNull()
+  })
+
   it('offers a started thread whose message was not sent', async () => {
     const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })
