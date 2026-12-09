@@ -11,7 +11,7 @@ import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
-import { sendModeWhileReplying, setSendModeWhileReplying, subscribeSendMode, type SendMode } from '../lib/composerPrefs'
+import { SendModeChoice } from '../components/SendModeChoice'
 import { Collapse } from '../components/Collapse'
 import { showToast } from '../toast/toastStore'
 
@@ -40,22 +40,16 @@ function BotFacesSection() {
 
 /**
  * Where a message sent while the agent replies goes, for every thread on this phone: the composer has no switch of its
- * own. Voice chat and dictated words follow it too.
+ * own. Voice chat and dictated words follow it too. A thread's list of panels shows the same choice.
  */
 function MessagesSection() {
-  const mode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
   return (
     <SettingsGroup title="Messages" icon={MessageSquare}>
       <SettingsRow
         title="While the agent replies, send messages to"
         description="Queue waits for the reply to end. Steer joins it."
       >
-        <Segmented<SendMode>
-          label="While the agent replies, send messages to"
-          value={mode}
-          onChange={setSendModeWhileReplying}
-          options={[{ value: 'queue', label: 'Queue' }, { value: 'steer', label: 'Steer' }]}
-        />
+        <SendModeChoice label="While the agent replies, send messages to" />
       </SettingsRow>
     </SettingsGroup>
   )

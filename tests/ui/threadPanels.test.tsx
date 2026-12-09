@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Capacitor } from '@capacitor/core'
 import { NetError } from '../../src/net/errors'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -9,11 +9,15 @@ import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import { installMatchMedia, renderApp } from './helpers'
+import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
 beforeEach(() => {
   installMatchMedia()
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  setSendModeWhileReplying('queue')
+})
 
 const THREAD = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign' }]
 const pageAt = (panel: string) => [...THREAD, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: panel as 'choose' }]
@@ -45,6 +49,34 @@ function closePage() {
 }
 
 describe('a thread’s page', () => {
+  it('shows the app’s Queue or Steer choice under the panels, and a change there reaches the composer and Settings', async () => {
+    setSendModeWhileReplying('steer')
+    // A thread whose reply is running, so its composer says where a message goes.
+    const live = { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-showcase-live' }
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, live, { ...live, panel: 'choose' }] })
+    const list = await screen.findByRole('list', { name: 'Panels' })
+    const choice = screen.getByRole('tablist', { name: 'While the agent replies' })
+    // Under the list of panels, not one of its rows.
+    expect(list).not.toContainElement(choice)
+    expect(within(choice).getByRole('tab', { name: 'Steer' })).toHaveAttribute('aria-selected', 'true')
+    const box = screen.getByLabelText('Message')
+    await waitFor(() => expect(box).toHaveAttribute('placeholder', 'Steer the reply'))
+
+    // The composer under the page follows a change at once.
+    fireEvent.click(within(choice).getByRole('tab', { name: 'Queue' }))
+    expect(within(choice).getByRole('tab', { name: 'Queue' })).toHaveAttribute('aria-selected', 'true')
+    expect(box).toHaveAttribute('placeholder', 'Queue a message')
+    expect(sendModeWhileReplying()).toBe('queue')
+    fireEvent.click(within(choice).getByRole('tab', { name: 'Steer' }))
+    expect(box).toHaveAttribute('placeholder', 'Steer the reply')
+
+    // Settings › Messages shows the choice made here.
+    cleanup()
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+    const settings = within(screen.getByRole('region', { name: 'Messages' })).getByRole('tablist', { name: 'While the agent replies, send messages to' })
+    expect(within(settings).getByRole('tab', { name: 'Steer' })).toHaveAttribute('aria-selected', 'true')
+  })
+
   it('opens on a swipe right on the list of panels, and Back returns to the thread', async () => {
     renderApp({ signedIn: true, routes: THREAD })
     swipeRight(await message())
