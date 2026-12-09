@@ -130,14 +130,21 @@ describe('a person’s answers from the phone', () => {
         expect(computerOf.calls.at(-1)).toMatchObject({ method: 'bots.memory.export', params: { botId: 'b1', dir: '/Users/sam/Documents' } })
         expect(computerOf.calls.at(-1)!.params).not.toHaveProperty('askId')
       }
-      // A probe that fails sends the export as to an older computer, and is asked again next time.
+      // A probe that fails sends nothing: only a computer that says it is older gets the export without its ask. The person
+      // tries again, and the probe is asked again.
       let probes = 0
       const flaky = computer({ 'net.info': () => { probes += 1; if (probes === 1) throw new NetError('deadline_exceeded'); return { bots: { 'bots.memory.export': 2 } } }, 'bots.memory.export': { files: [] } })
-      expect(await flaky.bots.exportMemory('b1', '/d', 'esc_1')).toBe(false)
+      await expect(flaky.bots.exportMemory('b1', '/d', 'esc_1')).rejects.toThrow(/Try again/)
+      expect(flaky.calls.map(({ method }) => method)).toEqual(['net.info'])
       expect(await flaky.bots.exportMemory('b1', '/d', 'esc_1')).toBe(true)
+      expect(flaky.calls.at(-1)).toMatchObject({ method: 'bots.memory.export', params: { askId: 'esc_1' } })
       // Answered on the computer meanwhile (a Not now there first): nothing is written, and the phone says so.
       const answered = computer({ 'net.info': { bots: { 'bots.memory.export': 2 } }, 'bots.memory.export': () => { throw conflict('ask_answered') } })
       await expect(answered.bots.exportMemory('b1', '/d', 'esc_1')).rejects.toThrow('This was already answered.')
+      // Another device's export is answering it now: nothing changed, and the phone says so.
+      const busy = computer({ 'net.info': { bots: { 'bots.memory.export': 2 } }, 'bots.memory.export': () => { throw conflict('ask_busy') }, 'bots.asks.answer': () => { throw conflict('ask_busy') } })
+      await expect(busy.bots.exportMemory('b1', '/d', 'esc_1')).rejects.toThrow('This is being answered on another device.')
+      await expect(busy.bots.answer('b1', 'esc_1', 'not_now')).rejects.toThrow('This is being answered on another device.')
     })
 
     it('says each refusal of a folder, server, kept command, held chain and memory export in words', async () => {

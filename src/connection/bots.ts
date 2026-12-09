@@ -1593,6 +1593,8 @@ export function plainBotError(method: string, error: unknown): unknown {
     return new Error('This phone may not do this on the computer.')
   }
   if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
+  // An ask another device's memory export is answering now: nothing changed.
+  if (code === 'conflict' && reason === 'ask_busy') return new Error('This is being answered on another device.')
   // A folder, server or memory export ask's refusal names its reason; a held chain or kept command already answered names none.
   if (code === 'conflict' && (method === 'bots.fileAccess.set' || method === 'bots.sandbox.forward' || method === 'bots.memory.export') && typeof reason === 'string' && BOT_FILE_ACCESS_REFUSALS[reason])
     return new Error(method === 'bots.sandbox.forward' && reason === 'stale' ? 'This changed meanwhile. Look again, then answer.' : BOT_FILE_ACCESS_REFUSALS[reason])
@@ -1781,7 +1783,15 @@ export class SessionBots implements ComputerBots {
     // From version 2 the computer takes the ask with the export: it claims the open ask before it writes (a Not now
     // meanwhile is refused), allows it once the files are there, and gives a retry the same files without writing them
     // again. An older one only writes: its ask is answered with a second call.
-    const claims = askId !== undefined && (await this.botVersion('bots.memory.export')) >= 2
+    // Only a computer that answers says which it is: one that can't be asked now gets nothing, so a Not now given on it
+    // meanwhile is never written past.
+    let claims = false
+    if (askId !== undefined) {
+      const versions = await this.botVersions().catch(() => undefined)
+      if (!versions) throw new Error('Couldn’t reach the computer to save the memory. Try again.')
+      const version = versions['bots.memory.export']
+      claims = typeof version === 'number' && version >= 2
+    }
     await this.call('bots.memory.export', { botId, dir, ...(claims ? { askId } : {}) }, true)
     return claims
   }
