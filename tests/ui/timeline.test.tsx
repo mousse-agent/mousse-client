@@ -659,6 +659,30 @@ describe('timeline', () => {
     expect(marks(container)).toEqual(['openai', 'openai', 'openai', 'openai'])
   })
 
+  it('keeps an earlier turn’s subagent rows on the provider that turn ran on after the thread switches', () => {
+    const task = (id: string, createdAt: number): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: `Survey ${id}` }, output: 'A pill.' },
+    })
+    const turn: ChatItem[] = [
+      { ...items[0], id: 'q1', modelProvider: 'claude' },
+      task('k1', at + 1000),
+      { id: 'q2', role: 'user', kind: 'message', text: 'Again', createdAt: at + 5000, status: 'done', modelProvider: 'codex' },
+      { id: 'sw', role: 'system', kind: 'handoff', text: '', createdAt: at + 5001, status: 'done', handoff: { status: 'Model changed', from: 'Claude', to: 'GPT' }, modelProvider: 'codex', switchedFrom: 'claude' },
+      task('k2', at + 6000),
+    ]
+    const { container } = render(
+      <SubagentProvidersContext.Provider value={{ inherited: 'codex' }}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    for (const fold of screen.queryAllByRole('button', { name: /Worked for/ })) fireEvent.click(fold)
+    const markOf = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-tl-sub__avatar [data-mark]')?.getAttribute('data-mark')
+    expect(markOf(/^Survey k1/)).toBe('claude')
+    expect(markOf(/^Survey k2/)).toBe('openai')
+    expect(container.querySelectorAll('.m-tl-sub__avatar')).toHaveLength(2)
+  })
+
   it('shows backslashes and code as written, and wraps code until Wrap is turned off', () => {
     expect(keepLiteralBackslashes('a\\/b \\* `c\\` \\\\host')).toBe('a\\\\/b \\* `c\\` \\\\\\\\host')
     const { container } = render(<Markdown text={'At C:\\me\\.cache and /^a\\/b/ but \\*not italic\\*.\n\n```sh\nnpm test -- --run\n```'} />)

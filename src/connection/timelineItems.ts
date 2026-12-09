@@ -437,11 +437,14 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   if (message.hidden) return undefined
   const kind = str(message.kind)
   const createdAt = Date.parse(message.timestamp)
+  // The provider a user message's turn ran on, so the turn's subagent rows keep its logo after the thread switches.
+  const ranOn = message.role === 'user' && isObject(message.modelSelection) ? str(message.modelSelection.provider).trim() : ''
   const base = {
     id: message.id,
     createdAt: Number.isFinite(createdAt) ? createdAt : 0,
     ...(str(message.turnId) ? { turnId: str(message.turnId) } : {}),
     ...(message.incomplete === true ? { incomplete: true } : {}),
+    ...(ranOn ? { modelProvider: ranOn } : {}),
   }
   const error = errorOf(message.error)
   const streaming = message.streaming === true
@@ -487,12 +490,17 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   }
 
   if (kind === 'context_handoff' && isObject(message.contextHandoff)) {
+    const providerOf = (side: unknown) => (isObject(side) ? str(side.provider).trim() : '')
+    const from = providerOf(message.contextHandoff.from)
+    const to = providerOf(message.contextHandoff.to)
     return {
       ...base,
       role: 'system',
       kind: 'handoff',
       text: message.content,
       handoff: handoffOf(message.contextHandoff, message.content),
+      ...(to ? { modelProvider: to } : {}),
+      ...(from ? { switchedFrom: from } : {}),
       status: 'done',
     }
   }

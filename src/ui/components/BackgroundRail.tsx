@@ -134,7 +134,8 @@ const PILL_LOGO_RING = 24
  * thread's, else the generic mark), or its kind's icon.
  */
 function JobMark({ job, size }: { job: BackgroundJob; size: number }) {
-  const providerId = useSubagentProviderId(job.provider)
+  // A subagent on another computer is drawn from its own instance id only (or the generic mark), never from this one's.
+  const providerId = useSubagentProviderId(job.provider, job.computer !== undefined)
   if (job.kind === 'subagent') return <ProviderIcon providerId={providerId} size={size} />
   const Icon = KIND_ICONS[job.kind]
   return <Icon size={size} aria-hidden="true" />

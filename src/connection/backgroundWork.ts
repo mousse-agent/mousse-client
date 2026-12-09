@@ -48,10 +48,12 @@ export interface BackgroundJob {
   /** A subagent: its thread, which Open shows and Stop stops. */
   childThreadId?: string
   /**
-   * A subagent: the provider it was asked to run on (`subagents.list`'s `provider`, an instance id); absent when it
-   * runs on its parent thread's, whose logo it then shows.
+   * A subagent: the provider it was asked to run on (`subagents.list`'s `provider`, an instance id of the computer that
+   * runs it); absent when it runs on its parent thread's, or on another computer's default.
    */
   provider?: string
+  /** A subagent that runs on another computer: that computer (its Net node id and name), whose ids its `provider` names. */
+  computer?: { node: string; name: string }
 }
 
 /** What this phone may do with a thread's background work, as the computer says. */
@@ -110,6 +112,8 @@ function subagentJobs(value: unknown): BackgroundJob[] {
     const since = msOf(isObject(last) ? last.createdAt : undefined) ?? msOf(entry.createdAt)
     const model = text(entry.model)
     const provider = text(entry.provider)
+    const computer = isObject(entry.computer) ? entry.computer : undefined
+    const node = text(computer?.node)
     return [{
       key: `subagent:${entry.childThreadId}`,
       kind: 'subagent',
@@ -121,6 +125,7 @@ function subagentJobs(value: unknown): BackgroundJob[] {
       ...(entry.state === 'needs_input' ? { asks: true } : {}),
       childThreadId: entry.childThreadId,
       ...(provider ? { provider } : {}),
+      ...(node ? { computer: { node, name: text(computer?.name) ?? node } } : {}),
     }]
   })
 }

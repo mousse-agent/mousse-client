@@ -53,7 +53,7 @@ const SUBAGENTS = {
   threadId: 't1',
   subagents: [
     { childThreadId: 'c1', title: 'Review\n the diff', state: 'working', provider: 'claude-work', model: 'opus', createdAt: T0, tasks: [{ createdAt: T1 }] },
-    { childThreadId: 'c2', title: 'Ask', state: 'needs_input', provider: null, createdAt: T0, tasks: [] },
+    { childThreadId: 'c2', title: 'Ask', state: 'needs_input', provider: null, createdAt: T0, tasks: [], computer: { node: 'node-pc', name: 'Studio PC', online: true } },
     { childThreadId: 'c3', title: 'Done', state: 'done', createdAt: T0, tasks: [] },
   ],
 }
@@ -78,8 +78,10 @@ describe('a thread’s background work', () => {
     const byKey = Object.fromEntries(jobs.map((job) => [job.key, job])) as Record<string, BackgroundJob>
     expect(byKey['subagent:c1']).toMatchObject({ title: 'Review the diff', detail: 'opus', since: Date.parse(T1), childThreadId: 'c1', provider: 'claude-work' })
     expect(byKey['subagent:c2']).toMatchObject({ asks: true, state: 'needs_input' })
-    // A subagent that inherited its parent's provider names none (it shows the thread's logo).
+    // A subagent that runs on its computer's default names none; one on another computer keeps that computer.
     expect(byKey['subagent:c2']!.provider).toBeUndefined()
+    expect(byKey['subagent:c2']!.computer).toEqual({ node: 'node-pc', name: 'Studio PC' })
+    expect(byKey['subagent:c1']!.computer).toBeUndefined()
     expect(byKey.b1).toMatchObject({ command: 'npm test', latest: 'ok done', since: Date.parse(T0), stopId: 'b1' })
     expect(byKey.m1).toMatchObject({ detail: 'wss://x' })
     // A wake-up on an event says what it waits for; one at a time counts down.

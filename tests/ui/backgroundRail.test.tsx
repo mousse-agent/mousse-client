@@ -157,6 +157,25 @@ describe('the background work rail', () => {
     expect(within(list).getAllByRole('listitem').map(markOf)).toEqual(['anthropic', 'anthropic'])
   })
 
+  it('draws a subagent on another computer from its own instance id only, never from this thread’s provider', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const markOf = (element: Element) => element.querySelector('.m-bg-ring__icon [data-mark]')?.getAttribute('data-mark')
+    const elsewhere = { node: 'node-pc', name: 'Studio PC', online: true }
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [
+        // On that computer's default, which this phone does not know: the generic mark, not this thread's Anthropic.
+        { childThreadId: 'r1', title: 'Default there', state: 'working', provider: null, computer: elsewhere, createdAt: new Date().toISOString(), tasks: [] },
+        { childThreadId: 'r2', title: 'Codex there', state: 'working', provider: 'codex', computer: elsewhere, createdAt: new Date().toISOString(), tasks: [] },
+        // An account this computer lists is not looked up here: its id names no provider, so the generic mark.
+        { childThreadId: 'r3', title: 'Account there', state: 'working', provider: 'pi-work', computer: elsewhere, createdAt: new Date().toISOString(), tasks: [] },
+      ],
+      work: { providerWork: false, items: [] },
+    })
+    await waitFor(() => expect(pills(region).map((pill) => pill.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Default there', 'Codex there', 'Account there']))
+    await waitFor(() => expect(pills(region).map(markOf)).toEqual(['mousse', 'openai', 'mousse']))
+  })
+
   it('stops a command, cancels a wake-up and opens or stops a subagent from the sheet', async () => {
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(pills(await rail())[1]!)
