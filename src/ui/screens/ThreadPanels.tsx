@@ -4,7 +4,7 @@
 // mounted: switching unmounts the last one, which closes its terminals, streams and reads. Swiping again opens the
 // panel last used in this thread.
 import type { KeyboardEvent, ReactNode } from 'react'
-import type { ThreadPanelKind, ThreadPanelView } from '../state/router'
+import type { LinkedPullRequest, ThreadPanelKind, ThreadPanelView } from '../state/router'
 import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Terminal, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
 import type { ThreadPanelsApi } from '../../connection/threadPanels'
@@ -85,6 +85,8 @@ export interface ThreadPanelPageProps {
   /** In Files: the folder shown and the file; in Changes: the file whose diff shows. */
   path?: string
   file?: string
+  /** In Pull request: one a link in the thread names, shown in place of the thread's own. */
+  pullRequest?: LinkedPullRequest
   offers: PanelOffers
   /** The computer's reads behind Changes, Pull request and Browser. */
   panels?: ThreadPanelsApi
@@ -98,9 +100,11 @@ export interface ThreadPanelPageProps {
   onStep(step: { path?: string; file?: string }): void
   /** Opens another thread (a side chat). */
   onOpenThread(threadId: string): void
+  /** Closes the page and opens a linked pull request the computer can't show in the browser. */
+  onOpenInBrowser(url: string): void
 }
 
-export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, offers, panels, onShow, onClose, onBack, onStep, onOpenThread }: ThreadPanelPageProps) {
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
   const choose = <IconButton label="Switch panel" onClick={() => onShow('choose')}><LayoutGrid size={20} /></IconButton>
   // Deeper in a panel, Back goes up a step; at its start it goes back to the thread.
@@ -123,7 +127,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
   } else if (panels && view === 'changes') {
     content = <ChangesPanel panels={panels} threadId={threadId} file={file} bar={bar} onOpen={(opened) => onStep({ file: opened })} />
   } else if (panels && view === 'pullRequest') {
-    content = <PullRequestPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} />
+    content = <PullRequestPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})} />
   } else if (panels && view === 'browser') {
     content = <BrowserPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} />
   } else {

@@ -60,7 +60,7 @@ function RouteScreen({ route }: { route: Route }) {
   const router = useRouter()
   switch (route.name) {
     case 'home': return <HomeScreen />
-    case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId, ...(route.panel ? { panel: route.panel, path: route.path, file: route.file } : {}) }} />
+    case 'thread': return <HomeScreen selected={{ nodeId: route.nodeId, threadId: route.threadId, ...(route.panel ? { panel: route.panel, path: route.path, file: route.file, pullRequest: route.pullRequest } : {}) }} />
     case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId, ...(route.panel ? { panel: route.panel } : {}) }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />

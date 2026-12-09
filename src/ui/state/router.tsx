@@ -5,6 +5,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { closeTopLayer, useBackLayer } from './backLayers'
 import { beginThreadOpen } from '../../perf/threadOpen'
+import type { PullRequestIdentity } from '../../connection/threadPanels'
 
 /** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
 export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
@@ -13,14 +14,17 @@ export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
 export type ThreadPanelKind = 'browser' | 'terminal' | 'files' | 'changes' | 'pullRequest' | 'sideChats'
 /** What a thread's page shows: the list of panels to pick from, or one panel. */
 export type ThreadPanelView = 'choose' | ThreadPanelKind
+/** A pull request a link in the thread names, shown in its Pull request panel in place of the thread's own. */
+export type LinkedPullRequest = PullRequestIdentity & { url: string }
 
 export type Route =
   | { name: 'home' }
   /**
    * A thread on its computer, with its page open over it at `panel`. In Files, `path` is the folder shown ('' or
-   * absent for the thread's own) and `file` the file; each step into a folder or file is a route of its own.
+   * absent for the thread's own) and `file` the file; each step into a folder or file is a route of its own. In Pull
+   * request, `pullRequest` is one a link in the thread names, else the panel shows the thread's own.
    */
-  | { name: 'thread'; nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string }
+  | { name: 'thread'; nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest }
   /** A bot's chat on its computer, with its page open over it at `panel` (BotPage.tsx). */
   | { name: 'bot'; nodeId: string; botId: string; panel?: BotPageTab }
   /** A new thread; the computer and project start as given, or as last used. */

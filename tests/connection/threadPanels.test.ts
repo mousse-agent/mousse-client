@@ -105,6 +105,31 @@ describe('a thread’s panels', () => {
     expect(calls.find((call) => call.method === 'routed.pullRequests.detail')?.params).toEqual({ threadId: 't1', number: 7 })
   })
 
+  it('reads a pull request a message of the thread links, on the thread’s computer', async () => {
+    const { link, calls } = fakeLink({
+      'net.info': () => ({ routed: { ...ALL_ROWS, 'pullRequests.view': 1 } }),
+      'routed.pullRequests.view': (params) => {
+        if (params.number !== 7) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
+        return { detail: { ...PR, body: 'Why', author: 'ann', reviewDecision: 'approved', reviews: [], comments: [], checkRuns: [] } }
+      },
+    })
+    const panels = new SessionThreadPanels(link)
+    const pullRequest = { host: 'github.com', nameWithOwner: 'o/r', number: 7 }
+    expect(await panels.viewPullRequest('t1', pullRequest, true)).toMatchObject({ number: 7, title: 'Panels', body: 'Why', author: 'ann', reviewDecision: 'approved' })
+    expect(calls.find((call) => call.method === 'routed.pullRequests.view')?.params).toEqual({ threadId: 't1', host: 'github.com', nameWithOwner: 'o/r', number: 7, force: true })
+    await expect(panels.viewPullRequest('t1', { ...pullRequest, number: 8 })).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+    expect(calls.filter((call) => call.method === 'routed.pullRequests.view').at(-1)?.params).toEqual({ threadId: 't1', host: 'github.com', nameWithOwner: 'o/r', number: 8 })
+  })
+
+  it('says a Mousse that can’t read a linked pull request needs an update, without asking it', async () => {
+    const { link, calls } = fakeLink({ 'net.info': () => ({ routed: ALL_ROWS }) })
+    const panels = new SessionThreadPanels(link)
+    const failure = await panels.viewPullRequest('t1', { host: 'github.com', nameWithOwner: 'o/r', number: 7 }).catch((error: unknown) => error)
+    expect(failure).toMatchObject({ code: 'upgrade_required' })
+    expect(panelMessage(failure, 'x')).toBe('Update Mousse on this computer to see this from the phone.')
+    expect(calls.some((call) => call.method === 'routed.pullRequests.view')).toBe(false)
+  })
+
   it('leaves the change’s size out when the computer does not tell it or refuses it', async () => {
     const without = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: { 'pullRequests.get': 1 } }) }).link)
     expect(await without.diffStats('t1')).toBeUndefined()

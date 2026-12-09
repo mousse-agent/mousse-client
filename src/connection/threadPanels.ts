@@ -1,10 +1,11 @@
 // The reads behind a thread's Changes, Pull request and Browser panels (ThreadPanels.tsx), as the desktop's panels make
 // them: routed rows of the desktop (mousse/src/shared/bridge/routed.ts) that take the thread. Changes lists the files
 // the thread changed (`review.files`) and compares one (`review.file`); Pull request finds the thread's branch's pull
-// request (`pullRequests.get`) and reads it (`pullRequests.detail`), with the size of the change (`git.diffStats`);
-// Browser reads the state of the thread agent's browser (`browser.view.get`), and watches it live on a view stream of
-// its own (`ThreadBrowserWatch`). Replies too large for one RPC reply come paged (`routedRead`). Side chats need no
-// call: they are threads of the lists.
+// request (`pullRequests.get`) and reads it (`pullRequests.detail`), with the size of the change (`git.diffStats`), or
+// reads a pull request a message of the thread links (`pullRequests.view`, a link tapped in the thread); Browser reads
+// the state of the thread agent's browser (`browser.view.get`), and watches it live on a view stream of its own
+// (`ThreadBrowserWatch`). Replies too large for one RPC reply come paged (`routedRead`). Side chats need no call: they
+// are threads of the lists.
 import { NetError } from '../net/errors'
 import { THREAD_VIEW_REFUSALS, THREAD_VIEW_RENEW_MS, type ThreadViewHandlers, type ThreadViewPicture, type ThreadViewStream } from '../net/engine/threadView'
 import type { SessionLink } from '../net/session'
@@ -71,6 +72,15 @@ export interface PullRequestDetail extends PullRequestInfo {
   comments: PullRequestComment[]
   checkRuns: PullRequestCheck[]
   mergeState?: string
+}
+
+/** A GitHub pull request named by its repository, as a link to it names it. */
+export interface PullRequestIdentity {
+  /** `github.com` */
+  host: string
+  /** `owner/repo` */
+  nameWithOwner: string
+  number: number
 }
 
 export interface DiffStats { additions: number; deletions: number; filesChanged: number }
@@ -173,6 +183,11 @@ export interface ThreadPanelsApi {
   changedFile(threadId: string, scope: ReviewScopeKind, file: Pick<ChangedFile, 'path' | 'oldPath'>): Promise<ChangedFileSides>
   pullRequest(threadId: string, force?: boolean): Promise<PullRequestLookup>
   pullRequestDetail(threadId: string, number: number, force?: boolean): Promise<PullRequestDetail>
+  /**
+   * A pull request a message of the thread links, read by the thread's computer with its GitHub login. It refuses one
+   * no message of the thread links; a Mousse too old to read it fails with `upgrade_required`.
+   */
+  viewPullRequest(threadId: string, pullRequest: PullRequestIdentity, force?: boolean): Promise<PullRequestDetail>
   /** The size of the thread's change; undefined where the computer does not tell it or this phone may not read it. */
   diffStats(threadId: string): Promise<DiffStats | undefined>
   browser(threadId: string): Promise<BrowserState>
@@ -262,6 +277,42 @@ function problemLine(problem: Record<string, unknown>): string {
   }
 }
 
+/** A pull request's detail in a reply (`pullRequests.detail`, `pullRequests.view`). */
+function pullRequestDetail(result: Record<string, unknown>, what: string): PullRequestDetail {
+  const detail = isObject(result.detail) ? result.detail : bad(what)
+  const decision = detail.reviewDecision
+  return {
+    ...pullRequestInfo(detail, what),
+    body: text(detail.body) ?? '',
+    author: text(detail.author) ?? '',
+    reviewDecision: decision === 'approved' || decision === 'changes_requested' || decision === 'review_required' ? decision : null,
+    reviews: list(detail.reviews, (entry) => (typeof entry.id === 'string' ? {
+      id: entry.id,
+      author: text(entry.author) ?? '',
+      state: text(entry.state) ?? 'commented',
+      body: text(entry.body) ?? '',
+      submittedAt: text(entry.submittedAt) ?? null,
+      url: text(entry.url) ?? '',
+    } : undefined)),
+    comments: list(detail.comments, (entry) => (typeof entry.id === 'string' ? {
+      id: entry.id,
+      author: text(entry.author) ?? '',
+      body: text(entry.body) ?? '',
+      createdAt: text(entry.createdAt) ?? '',
+      url: text(entry.url) ?? '',
+      path: text(entry.path) ?? null,
+      line: typeof entry.line === 'number' ? entry.line : null,
+    } : undefined)),
+    checkRuns: list(detail.checkRuns, (entry) => (typeof entry.name === 'string' ? {
+      name: entry.name,
+      state: text(entry.state) ?? 'none',
+      url: text(entry.url) ?? null,
+      ...(text(entry.workflowName) ? { workflowName: entry.workflowName as string } : {}),
+    } : undefined)),
+    ...(text(detail.mergeState) ? { mergeState: detail.mergeState as string } : {}),
+  }
+}
+
 export class SessionThreadPanels implements ThreadPanelsApi {
   private routes?: Promise<Record<string, unknown> | undefined>
   private readonly offers = new Map<string, Promise<PanelOffer>>()
@@ -342,38 +393,15 @@ export class SessionThreadPanels implements ThreadPanelsApi {
 
   async pullRequestDetail(threadId: string, number: number, force = false): Promise<PullRequestDetail> {
     const result = await routedRead(this.link, 'pullRequests.detail', { threadId, number, ...(force ? { force: true } : {}) })
-    const detail = isObject(result.detail) ? result.detail : bad('pullRequests.detail')
-    const decision = detail.reviewDecision
-    return {
-      ...pullRequestInfo(detail, 'pullRequests.detail'),
-      body: text(detail.body) ?? '',
-      author: text(detail.author) ?? '',
-      reviewDecision: decision === 'approved' || decision === 'changes_requested' || decision === 'review_required' ? decision : null,
-      reviews: list(detail.reviews, (entry) => (typeof entry.id === 'string' ? {
-        id: entry.id,
-        author: text(entry.author) ?? '',
-        state: text(entry.state) ?? 'commented',
-        body: text(entry.body) ?? '',
-        submittedAt: text(entry.submittedAt) ?? null,
-        url: text(entry.url) ?? '',
-      } : undefined)),
-      comments: list(detail.comments, (entry) => (typeof entry.id === 'string' ? {
-        id: entry.id,
-        author: text(entry.author) ?? '',
-        body: text(entry.body) ?? '',
-        createdAt: text(entry.createdAt) ?? '',
-        url: text(entry.url) ?? '',
-        path: text(entry.path) ?? null,
-        line: typeof entry.line === 'number' ? entry.line : null,
-      } : undefined)),
-      checkRuns: list(detail.checkRuns, (entry) => (typeof entry.name === 'string' ? {
-        name: entry.name,
-        state: text(entry.state) ?? 'none',
-        url: text(entry.url) ?? null,
-        ...(text(entry.workflowName) ? { workflowName: entry.workflowName as string } : {}),
-      } : undefined)),
-      ...(text(detail.mergeState) ? { mergeState: detail.mergeState as string } : {}),
-    }
+    return pullRequestDetail(result, 'pullRequests.detail')
+  }
+
+  async viewPullRequest(threadId: string, pullRequest: PullRequestIdentity, force = false): Promise<PullRequestDetail> {
+    const routed = await this.routed()
+    if (!routed || !('pullRequests.view' in routed)) throw new NetError('upgrade_required', 'Update Mousse on this computer to see this from the phone.')
+    const { host, nameWithOwner, number } = pullRequest
+    const result = await routedRead(this.link, 'pullRequests.view', { threadId, host, nameWithOwner, number, ...(force ? { force: true } : {}) })
+    return pullRequestDetail(result, 'pullRequests.view')
   }
 
   async diffStats(threadId: string): Promise<DiffStats | undefined> {

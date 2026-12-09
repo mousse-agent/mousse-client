@@ -121,6 +121,12 @@ export const MarkdownImageRenderer = createContext<((image: { src: string; alt?:
  */
 export const MarkdownLinkOpener = createContext<((href: string) => (() => void) | undefined) | undefined>(undefined)
 
+/**
+ * How a view opens a web link in the app instead of the phone's browser (a GitHub pull request link in a thread opens
+ * its Pull request panel): true when it opened it, false to leave it to the browser.
+ */
+export const MarkdownWebLinkOpener = createContext<((href: string) => boolean) | undefined>(undefined)
+
 function ImageToken({ href, alt, title }: { href: string; alt: string; title?: string }) {
   const render = useContext(MarkdownImageRenderer)
   // A renderer that answers nothing leaves the image to the transcript's own drawing.
@@ -146,6 +152,24 @@ function LocalLink({ href, title, children }: { href: string; title?: string; ch
       onClick={(event) => {
         event.preventDefault()
         open()
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+/** A web link: opened by the view's `MarkdownWebLinkOpener` where it takes it, else in the phone's browser. */
+function WebLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+  const opener = useContext(MarkdownWebLinkOpener)
+  return (
+    <a
+      className="m-md-link"
+      href={href}
+      title={title}
+      onClick={(event) => {
+        event.preventDefault()
+        if (!opener?.(href)) openLink(href)
       }}
     >
       {children}
@@ -210,20 +234,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       }
       const href = safeHref(link.href)
       if (!href) return <LocalLink key={key} href={link.href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</LocalLink>
-      return (
-        <a
-          key={key}
-          className="m-md-link"
-          href={href}
-          title={link.title ?? undefined}
-          onClick={(event) => {
-            event.preventDefault()
-            openLink(href)
-          }}
-        >
-          {inline(link.tokens, key, true)}
-        </a>
-      )
+      return <WebLink key={key} href={href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</WebLink>
     }
     case 'image': {
       const image = token as Tokens.Image

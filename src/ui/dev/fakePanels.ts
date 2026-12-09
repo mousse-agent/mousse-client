@@ -2,7 +2,7 @@
 // without a desktop.
 import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
-import type { BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {
@@ -59,6 +59,28 @@ const PAGE_PICTURE = new TextEncoder().encode(
   + '</svg>',
 )
 
+/** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
+export const LINKED_PULL_REQUEST: PullRequestDetail = {
+  number: 2931,
+  title: 'Open pull request links in the Pull request panel',
+  url: 'https://github.com/mousse-agent/mousse/pull/2931',
+  state: 'merged',
+  isDraft: false,
+  headRefName: 'fix/pr-links-in-panel',
+  baseRefName: 'main',
+  checks: 'passing',
+  checkCounts: { passed: 2, failed: 0, pending: 0, waiting: 0, total: 2 },
+  body: 'A GitHub pull request link in a thread opens in the Pull request panel instead of the browser.',
+  author: 'animatrix',
+  reviewDecision: 'approved',
+  reviews: [{ id: 'r2', author: 'reviewer', state: 'approved', body: 'Works on a thread of another computer too.', submittedAt: '2026-12-08T10:00:00Z', url: 'https://github.com/mousse-agent/mousse/pull/2931#r2' }],
+  comments: [],
+  checkRuns: [
+    { name: 'typecheck', state: 'passing', url: null },
+    { name: 'test', state: 'passing', url: null },
+  ],
+}
+
 export class FakeThreadPanels implements ThreadPanelsApi {
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string }> = []
@@ -103,6 +125,15 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     this.calls.push({ method: 'pullRequestDetail', threadId })
     await this.wait()
     return PULL_REQUEST
+  }
+
+  /** As the thread's computer: only a pull request a message of the thread links. */
+  async viewPullRequest(threadId: string, pullRequest: PullRequestIdentity): Promise<PullRequestDetail> {
+    this.calls.push({ method: 'viewPullRequest', threadId })
+    await this.wait()
+    const linked = threadId === 't-redesign' && pullRequest.host === 'github.com' && pullRequest.nameWithOwner.toLowerCase() === 'mousse-agent/mousse' && pullRequest.number === LINKED_PULL_REQUEST.number
+    if (!linked) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
+    return LINKED_PULL_REQUEST
   }
 
   async diffStats(): Promise<DiffStats | undefined> {

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
+import { Markdown } from '../../src/ui/timeline/Markdown'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -114,6 +115,58 @@ describe('a thread’s page', () => {
     expect(within(screen.getByRole('region', { name: 'Checks' })).getAllByRole('listitem')).toHaveLength(3)
     expect(screen.getByText('Could this list be 48px rows?')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
+  })
+
+  it('opens a pull request a link in the thread names in the Pull request panel, and Back returns to the thread', async () => {
+    const browser = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
+    expect(await screen.findByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
+    expect(heading()).toBe('Pull request')
+    expect(screen.getByText('mousse-agent/mousse')).toBeInTheDocument()
+    expect(screen.getByText('Merged')).toBeInTheDocument()
+    expect(screen.getByText('Works on a thread of another computer too.')).toBeInTheDocument()
+    // Read by the thread's computer, not looked up as the thread's own branch's.
+    expect((connection as FakeMousseConnection).sessions.get('node-studio')!.panels.calls).toEqual([{ method: 'viewPullRequest', threadId: 't-redesign' }])
+    expect(browser).not.toHaveBeenCalled()
+    closePage()
+    expect(document.querySelector('.thread-page-layer')).toBeNull()
+    expect(await message()).toBeInTheDocument()
+    // The list's Pull request shows the thread's own again.
+    fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch panel' }))
+    fireEvent.click(within(await screen.findByRole('list', { name: 'Panels' })).getByRole('button', { name: 'Pull request' }))
+    expect(await screen.findByRole('heading', { level: 2, name: /Thread panels on the phone/ })).toBeInTheDocument()
+  })
+
+  it('opens a linked pull request the computer can’t show in the browser, and leaves the thread on screen', async () => {
+    const browser = vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(Object.assign(new Error('No message of that thread links this pull request.'), { code: 'pull_request_not_linked' }))
+    renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
+    await waitFor(() => expect(browser).toHaveBeenCalledWith('https://github.com/mousse-agent/mousse/pull/2931', '_blank', 'noopener,noreferrer'))
+    expect(browser).toHaveBeenCalledTimes(1)
+    const layer = document.querySelector('.thread-page-layer')
+    if (layer) fireEvent.animationEnd(layer)
+    await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+    expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
+  })
+
+  it('opens a pull request link in the browser while the computer is out of reach', async () => {
+    const browser = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
+    vi.spyOn((connection as FakeMousseConnection).sessions.get('node-studio')!, 'state').mockReturnValue('connecting')
+    fireEvent.click(link)
+    expect(browser).toHaveBeenCalledWith('https://github.com/mousse-agent/mousse/pull/2931', '_blank', 'noopener,noreferrer')
+    expect(document.querySelector('.thread-page-layer')).toBeNull()
+  })
+
+  it('leaves a pull request link outside a thread, as in a bot’s chat, to the browser', async () => {
+    const browser = vi.spyOn(window, 'open').mockReturnValue(null)
+    render(<Markdown text="See https://github.com/o/r/pull/7." />)
+    fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/o/r/pull/7' }))
+    expect(browser).toHaveBeenCalledWith('https://github.com/o/r/pull/7', '_blank', 'noopener,noreferrer')
   })
 
   it('says when the thread’s branch has no pull request', async () => {
