@@ -41,6 +41,8 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   const [asked, setAsked] = useState<{ nodeId?: string; projectId?: string; group?: string; pick: number }>(() => ({ nodeId: askedNode, projectId: askedProject, pick: 0 }))
   // The project the body shows now ('' for none), to carry it to another computer.
   const [current, setCurrent] = useState<{ nodeId: string; projectId: string; name?: string }>()
+  // The project shown before No project was picked, for the No project chip to go back to.
+  const [returnTo, setReturnTo] = useState<{ nodeId: string; projectId: string; name?: string }>()
 
   const entries = useMemo(() => usable.map((entry) => ({ nodeId: entry.nodeId, connect: entry.online })), [usable])
   const views = useComputerViews(entries)
@@ -67,9 +69,27 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   }
   const pickGroup = (group: ProjectGroup | undefined) => {
     setPickingProject(false)
-    if (!group) { if (nodeId) choose(nodeId, ''); return }
+    if (!group) {
+      if (current?.projectId) setReturnTo({ nodeId: current.nodeId, projectId: current.projectId, ...(current.name ? { name: current.name } : {}) })
+      if (nodeId) choose(nodeId, '')
+      return
+    }
     const place = placeFor(group, { lastUsed: loadProjectComputer(group.key), current: nodeId, online })
     if (place) choose(place.nodeId, place.projectId)
+  }
+  // The No project chip: on, the thread starts in no project on this computer. Off, it goes back to a project on this
+  // computer: the project shown before, else one of its name, else the computer's last used or first. The chip never
+  // moves to another computer: when this one lists no project, the Project sheet opens to pick where.
+  const toggleNoProject = (on: boolean) => {
+    if (on) { pickGroup(undefined); return }
+    const here = sortedProjects(nodeId ? views.get(nodeId)?.lists?.projects ?? [] : [])
+    const name = returnTo?.name ? projectGroupKey(returnTo.name) : undefined
+    const local =
+      (returnTo && returnTo.nodeId === nodeId && here.some((project) => project.id === returnTo.projectId) ? returnTo.projectId : undefined)
+      ?? (name ? here.find((project) => projectGroupKey(project.name) === name)?.id : undefined)
+      ?? (nodeId ? defaultProject(here, undefined, loadLastProject(nodeId) || undefined) : '')
+    if (nodeId && local) choose(nodeId, local)
+    else setPickingProject(true)
   }
   // Another computer keeps the project when it has one of the same name.
   const pickComputer = (next: string) => {
@@ -101,6 +121,7 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
           onPickComputer={() => setPicking(true)}
           onPickProject={() => setPickingProject(true)}
           canPickProject={groups.length > 0}
+          onNoProject={toggleNoProject}
           onChosen={setCurrent}
         />
       ) : (
@@ -160,7 +181,7 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   )
 }
 
-function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickComputer, onPickProject, canPickProject, onChosen }: {
+function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickComputer, onPickProject, canPickProject, onNoProject, onChosen }: {
   computer: Computer
   askedProject?: string
   /** A project to find by name (projectGroupKey) once this computer lists its projects. */
@@ -171,6 +192,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   onPickProject(): void
   /** Another computer's projects are listed: the project can be picked while this computer's are not. */
   canPickProject: boolean
+  /** The No project chip: true starts the thread in no project on this computer, false goes back to a project. */
+  onNoProject(on: boolean): void
   /** The project shown now, on this computer ('' for none). */
   onChosen(choice: { nodeId: string; projectId: string; name?: string }): void
 }) {
@@ -220,6 +243,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const worktreeLabel = workspaceLabel(worktree, branches?.current ?? null, baseBranch)
   const project = projects.find((entry) => entry.id === chosen)
   const projectLabel = project?.name ?? (chosen && !lists ? 'Project' : 'No project')
+  // Pressed once the computer's projects are read, so a project still loading does not flash as none.
+  const noProject = !!lists && chosen === ''
   const projectName = project?.name
   useEffect(() => {
     if (lists) onChosen({ nodeId: computer.nodeId, projectId: chosen, ...(projectName ? { name: projectName } : {}) })
@@ -265,6 +290,16 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       <div className="m-new-thread__stage">
         <div className="m-new-thread__center">
           <ThreadWelcome key={computer.nodeId} seed={computer.nodeId} draftLength={draftLength} />
+          {/* A quick choice above the project: No project in one tap, and back again. Hidden when there is no project to
+              leave or go back to. */}
+          {(canPickProject || projects.length > 0) && (
+            <div className="m-new-thread__quick">
+              <button type="button" className="m-chip m-chip--icon" aria-pressed={noProject} onClick={() => onNoProject(!noProject)}>
+                <span className="m-no-project-mark" aria-hidden="true" />
+                No project
+              </button>
+            </div>
+          )}
           {/* As the phone app's empty thread (ThreadWelcome.kt): the new thread's settings in one card under the mark. */}
           <div className="m-new-thread__settings" role="group" aria-label="New thread settings">
             <SettingRow label="Project" value={projectLabel} icon={<Folder size={24} />} disabled={!lists && !canPickProject} onClick={onPickProject} />

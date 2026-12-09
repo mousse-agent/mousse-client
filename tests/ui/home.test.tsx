@@ -296,4 +296,73 @@ describe('New thread project picker', () => {
     expect(rows.length).toBeGreaterThan(1)
     expect(within(sheet).getByText('mousse').closest('button')!.querySelector('.m-sb-avatar')).toHaveTextContent(/^\w{1,2}$/)
   })
+
+  it('sets No project in one tap from its chip, on the same computer, and goes back to the project shown before', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Project, mousse' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project' })).getByText('website'))
+    const chip = await screen.findByRole('button', { name: 'No project' })
+    expect(chip).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(chip)
+    expect(await screen.findByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'No project' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Computer, Studio Mac' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Project' })).not.toBeInTheDocument()
+
+    // Off again: back to the project shown before, not the computer's first.
+    fireEvent.click(screen.getByRole('button', { name: 'No project' }))
+    expect(await screen.findByRole('button', { name: 'Project, website' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'No project' })).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'No project' }))
+    expect(await screen.findByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+    const field = screen.getByLabelText('Message')
+    await waitFor(() => expect(field).not.toBeDisabled())
+    fireEvent.change(field, { target: { value: 'Outside any project' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Outside any project')).toBeInTheDocument()
+    expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: '' }])
+  })
+
+  it('goes back to the project on the same computer, even when that project last started on another one', async () => {
+    // Travel laptop is online with its own mousse, and mousse's last new thread started there.
+    localStorage.setItem('mousse.newThread.projectComputer.mousse', 'node-laptop')
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    ;(connection as FakeMousseConnection).setOnline('node-laptop', true)
+    expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Computer, Studio Mac' }))
+    const menu = await screen.findByRole('dialog', { name: 'Run on' })
+    await waitFor(() => expect(within(menu).getAllByText('Online · Has mousse')).toHaveLength(2))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run on' })).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'No project' }))
+    expect(await screen.findByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'No project' }))
+    expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Computer, Studio Mac' })).toBeInTheDocument()
+  })
+
+  it('opens the Project sheet instead of moving to another computer when this one lists no project', async () => {
+    // Travel laptop is offline; what it last listed has no project, while Studio Mac lists several.
+    localStorage.setItem(`mousse.lists.v1:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-laptop' }] })
+    const chip = await screen.findByRole('button', { name: 'No project' })
+    await waitFor(() => expect(chip).toHaveAttribute('aria-pressed', 'true'))
+    fireEvent.click(chip)
+    expect(await screen.findByRole('dialog', { name: 'Project' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Computer, Travel laptop' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+  })
+
+  it('opens pressed when the last new thread had no project, and its chip goes to the computer’s first project', async () => {
+    localStorage.setItem('mousse.newThread.project.node-studio', '')
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio' }] })
+    expect(await screen.findByRole('button', { name: 'Project, No project' })).toBeInTheDocument()
+    const chip = await screen.findByRole('button', { name: 'No project' })
+    await waitFor(() => expect(chip).toHaveAttribute('aria-pressed', 'true'))
+    fireEvent.click(chip)
+    expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+  })
 })
