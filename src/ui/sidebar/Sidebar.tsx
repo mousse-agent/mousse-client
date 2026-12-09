@@ -84,7 +84,7 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
     case 'waiting':
       return <CircleDotDashed size={15} className="m-sb-status m-sb-status--running" aria-label="Waiting" />
     case 'paused':
-      return <Pause size={15} className="m-sb-status" aria-label="Paused" />
+      return <Pause size={15} className="m-sb-status" aria-label="Paused by a usage limit" />
     default:
       return null
   }
@@ -105,7 +105,7 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
     case 'waiting':
       return <CircleDotDashed size={15} strokeWidth={1.75} aria-label="Waiting" />
     case 'paused':
-      return <Pause size={15} strokeWidth={1.75} aria-label="Paused" />
+      return <Pause size={15} strokeWidth={1.75} aria-label="Paused by a usage limit" />
     default:
       return null
   }

@@ -23,6 +23,11 @@ export interface ThreadState {
   /** Answers pending questions; undefined when this computer cannot take answers from the phone. */
   answer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   dismiss?: (requestId: string) => Promise<void>
+  /**
+   * Try now (`resume`) or Cancel on a run a usage limit paused (`display.pause`); throws a message to show when it
+   * fails. Undefined when this phone's connection has no way to ask.
+   */
+  pauseAction?: (action: 'resume' | 'cancel', runId: string) => Promise<void>
   /** Shows the page of messages before the oldest one shown, when `display.earlier` is loadable. */
   loadEarlier?: () => Promise<void>
   /** True while a page of older messages is on its way. */
@@ -206,6 +211,12 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     }
   }, [session, threadId])
 
+  const pauseAction = useCallback(async (action: 'resume' | 'cancel', runId: string) => {
+    if (!session?.resumePausedRun || !session.cancelPausedRun) return
+    await (action === 'resume' ? session.resumePausedRun(threadId, runId) : session.cancelPausedRun(threadId, runId))
+    askActive(300)
+  }, [session, threadId, askActive])
+
   const loadEarlier = useCallback((): Promise<void> => {
     if (!session?.loadEarlier) return Promise.resolve()
     if (earlierRead.current) return earlierRead.current
@@ -237,5 +248,6 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     ...(session?.loadEarlier ? { loadEarlier } : {}),
     ...(session?.answerQuestions ? { answer } : {}),
     ...(session?.dismissQuestions ? { dismiss } : {}),
+    ...(session?.resumePausedRun && session.cancelPausedRun ? { pauseAction } : {}),
   }
 }

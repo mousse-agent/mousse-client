@@ -13,6 +13,7 @@ import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../comp
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
+import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
@@ -287,6 +288,9 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
             </ThreadPicturesProvider>
           )}
           {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {!thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
+            <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
+          )}
           {!thread.loading && <QueuedMessages queue={queue} />}
         </div>
       </div>
