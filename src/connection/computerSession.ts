@@ -512,6 +512,8 @@ class ThreadWatch {
     try {
       // Resumed: a watch still waiting to be ready (a restored copy lost before it caught up) gets ready on catch-up.
       this.follow(this.head!, true)
+      // What the stream carries changed meanwhile unseen (background work, for one): whoever follows reads it again.
+      this.onNote?.({ type: STREAM_OPENED })
     } catch {
       this.resync()
     }

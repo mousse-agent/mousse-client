@@ -415,6 +415,29 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('has the background work read again when the stream follows on after a lost path', async () => {
+    const { session, remote } = await setup({ privateThreadStreams: true })
+    const opening = session.openThread('t1', () => undefined)
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    const seen: string[][] = []
+    const stop = session.background.watch('t1', (jobs) => seen.push(jobs.map((job) => job.key)))
+    await remote.answer('routed.threads.backgroundWork', { ok: true, result: { threadId: 't1', providerWork: false, items: [] } })
+    await remote.answer('routed.subagents.list', { ok: true, result: { threadId: 't1', subagents: [] } })
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    // A job that started while the stream was lost shows from the read after it follows on.
+    const item = { id: 'b1', kind: 'background', description: 'npm test', startedAt: '2026-12-08T10:00:00Z', until: '2026-12-08T11:00:00Z' }
+    await remote.answer('routed.threads.backgroundWork', { ok: true, result: { threadId: 't1', providerWork: false, items: [item] } })
+    await until(() => seen.at(-1)?.[0] === 'b1')
+    stop()
+    session.close()
+  })
+
   it('hands the background work its thread’s stream pushes to whoever follows it', async () => {
     const { session, remote } = await setup({ privateThreadStreams: true })
     const opening = session.openThread('t1', () => undefined)
