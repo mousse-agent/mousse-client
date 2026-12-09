@@ -10,7 +10,7 @@ import { useComputer } from '../hooks/connection'
 import { Check, CircleDotDashed, CircleX, ExternalLink, GitCompare, GitPullRequest, Globe, MessagesSquare, RefreshCw } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
 import { diffLines } from '../lib/lineDiff'
-import { openLink, safeHref } from '../timeline/actions'
+import { openLink, opensLinksLater, safeHref } from '../timeline/actions'
 import { agoWords } from '../usage/usage'
 import type { LinkedPullRequest } from '../state/router'
 
@@ -39,11 +39,12 @@ function useRead<T>(read: (() => Promise<T>) | undefined, fallback: string) {
   return { value, error, reload }
 }
 
-function Failed({ icon, message, onRetry }: { icon: ReactNode; message: string; onRetry?: () => void }) {
+function Failed({ icon, message, onRetry, children }: { icon: ReactNode; message: string; onRetry?: () => void; children?: ReactNode }) {
   return (
     <div className="m-files__state" role="alert">
       {icon}
       <p>{message}</p>
+      {children}
       {onRetry && <Button variant="ghost" onClick={onRetry}>Try again</Button>}
     </div>
   )
@@ -246,7 +247,8 @@ function PullRequestView({ detail, stats, repo }: { detail: PullRequestDetail; s
 
 /**
  * The thread's branch's pull request, or `linked`: one a link in the thread names, read by the thread's computer. When
- * the computer can't show a linked one (an older Mousse, a refusal, no answer), `onCantShow` hands it to the browser.
+ * the computer can't show a linked one (an older Mousse, a refusal, no answer), `onCantShow` hands it to the browser;
+ * where a link can't open without a tap (the web build), the panel says why and offers Open in browser.
  */
 export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, onCantShow }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar; linked?: LinkedPullRequest; onCantShow?(url: string): void }) {
   const [force, setForce] = useState(false)
@@ -267,13 +269,19 @@ export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, o
   const handedOver = useRef(false)
   const url = linked?.url
   useEffect(() => {
-    if (!url || !onCantShow || !error || value || handedOver.current) return
+    if (!url || !onCantShow || !error || value || handedOver.current || !opensLinksLater()) return
     handedOver.current = true
     onCantShow(url)
   }, [url, onCantShow, error, value])
 
   let body: ReactNode
-  if (error) body = <Failed icon={<GitPullRequest size={28} aria-hidden="true" />} message={error} onRetry={reload} />
+  if (error) {
+    body = (
+      <Failed icon={<GitPullRequest size={28} aria-hidden="true" />} message={error} onRetry={reload}>
+        {url && <Button icon={<ExternalLink size={16} />} onClick={() => openLink(url)}>Open in browser</Button>}
+      </Failed>
+    )
+  }
   else if (!value) body = loading('Loading the pull request')
   else if (value.unavailable) body = <Empty icon={<GitPullRequest size={28} aria-hidden="true" />}>{value.unavailable}</Empty>
   else if (!value.detail) body = <Empty icon={<GitPullRequest size={28} aria-hidden="true" />}>This thread’s branch has no pull request.</Empty>

@@ -38,6 +38,14 @@ export function safeHref(href: string | undefined): string | undefined {
   }
 }
 
+/**
+ * Whether a link can open without a tap just before it: the app's own browser can, a web page's popup blocker stops a
+ * late one.
+ */
+export function opensLinksLater(): boolean {
+  return Capacitor.isNativePlatform()
+}
+
 export function openLink(href: string): void {
   if (href.startsWith('mailto:')) {
     window.location.href = href

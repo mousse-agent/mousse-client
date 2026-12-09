@@ -39,6 +39,19 @@ export const rememberPanel = (nodeId: string, threadId: string, kind: ThreadPane
 /** Forgets every thread's last panel (tests). */
 export const forgetPanels = () => lastPanels.clear()
 
+// Each opening of a linked pull request (a tap on its link) gets a panel of its own, so it reads afresh even when the
+// page of the one before it is still sliding out: the route's object stands for the opening.
+const openings = new WeakMap<LinkedPullRequest, number>()
+let openingCount = 0
+function openingOf(linked: LinkedPullRequest): number {
+  let opening = openings.get(linked)
+  if (opening === undefined) {
+    opening = ++openingCount
+    openings.set(linked, opening)
+  }
+  return opening
+}
+
 /** The list of panels to pick from, as the desktop's "Add a panel": an icon and a name on each row. */
 function PanelChooser({ offers, onPick }: { offers: PanelOffers; onPick(kind: ThreadPanelKind): void }) {
   const rows = THREAD_PANELS.filter((entry) => offers[entry.kind] !== undefined)
@@ -127,7 +140,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
   } else if (panels && view === 'changes') {
     content = <ChangesPanel panels={panels} threadId={threadId} file={file} bar={bar} onOpen={(opened) => onStep({ file: opened })} />
   } else if (panels && view === 'pullRequest') {
-    content = <PullRequestPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})} />
+    content = <PullRequestPanel key={pullRequest ? `linked-${openingOf(pullRequest)}` : 'own'} panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})} />
   } else if (panels && view === 'browser') {
     content = <BrowserPanel panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} />
   } else {
