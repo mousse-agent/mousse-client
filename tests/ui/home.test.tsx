@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { Computer, ComputerLists } from '../../src/connection/types'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { defaultComputer, defaultProject, offersModel } from '../../src/ui/lib/newThread'
+import { defaultComputer, defaultProject, offersModel, quickChatComputer } from '../../src/ui/lib/newThread'
 import { loadProjectChoice } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 import { welcomeLine } from '../../src/ui/lib/composerText'
@@ -256,6 +256,20 @@ describe('the default computer of a new thread', () => {
     expect(defaultComputer([list[3], list[4]])).toBeUndefined()
   })
 
+  it('runs a Quick chat only on a computer online now: the one picked, else the last used, else the authority, else the first online', () => {
+    const pickedOf = (options: { picked?: string; lastUsed?: string }, computers = list) => {
+      const choice = quickChatComputer(computers, options)
+      return choice && `${choice.computer.nodeId}:${choice.reason}`
+    }
+    expect(pickedOf({ picked: 'c', lastUsed: 'a' })).toBe('c:picked')
+    expect(pickedOf({ lastUsed: 'c' })).toBe('c:last')
+    // Offline, not added or not a computer: passed over.
+    expect(pickedOf({ picked: 'a', lastUsed: 'b' })).toBe('c:online')
+    expect(pickedOf({ lastUsed: 'phone' })).toBe('c:online')
+    expect(pickedOf({ lastUsed: 'a' }, [computer('a', { online: false }), computer('m', { authority: true }), computer('z')])).toBe('m:main')
+    expect(pickedOf({ lastUsed: 'a' }, [computer('a', { online: false }), computer('d', { enrolled: false })])).toBeUndefined()
+  })
+
   it('picks the project asked for, else the last used, else the first', () => {
     const projects = [{ id: 'p2', name: 'b', order: 1, pinned: false }, { id: 'p1', name: 'a', order: 0, pinned: false }]
     expect(defaultProject(projects, 'p2', 'p1')).toBe('p2')
@@ -364,5 +378,90 @@ describe('New thread project picker', () => {
     await waitFor(() => expect(chip).toHaveAttribute('aria-pressed', 'true'))
     fireEvent.click(chip)
     expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+  })
+})
+
+describe('New thread Quick chat', () => {
+  const cardRows = () => within(screen.getByRole('group', { name: 'New thread settings' })).getAllByRole('button').map((row) => row.getAttribute('aria-label'))
+
+  it('starts a thread in no project on a computer that is online, passing over the last used one when it is offline', async () => {
+    localStorage.setItem('mousse.newThread.computer', 'node-laptop')
+    localStorage.setItem('mousse.newThread.project.node-studio', 'p-site')
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    expect(await screen.findByRole('button', { name: 'Computer, Travel laptop' })).toBeInTheDocument()
+    const chip = screen.getByRole('button', { name: 'Quick chat' })
+    expect(chip).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(chip)
+    expect(await screen.findByRole('button', { name: 'Runs on, Studio Mac, Online now' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Quick chat' })).toHaveAttribute('aria-pressed', 'true')
+    // Only the computer, model and access are left to choose; Quick chat already has no project.
+    await waitFor(() => expect(cardRows()).toEqual(['Runs on, Studio Mac, Online now', 'Model, Opus 4.8', 'Access, Auto-accept edits']))
+    expect(screen.queryByRole('button', { name: 'No project' })).not.toBeInTheDocument()
+    expect(screen.getByText('Travel laptop (last used) is offline. No project, no worktree.')).toBeInTheDocument()
+
+    const field = screen.getByLabelText('Message')
+    await waitFor(() => expect(field).not.toBeDisabled())
+    fireEvent.change(field, { target: { value: 'Quick question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Quick question')).toBeInTheDocument()
+    const session = (connection as FakeMousseConnection).lastSession!
+    expect(session.nodeId).toBe('node-studio')
+    expect(session.created).toEqual([{ projectId: '' }])
+    // The next new thread opens as a Quick chat; a new thread there otherwise still starts in the project used before.
+    expect(localStorage.getItem('mousse.newThread.quickChat')).toBe('1')
+    expect(localStorage.getItem('mousse.newThread.computer')).toBe('node-studio')
+    expect(localStorage.getItem('mousse.newThread.project.node-studio')).toBe('p-site')
+  })
+
+  it('opens as the last new thread was made, and offers only online computers', async () => {
+    localStorage.setItem('mousse.newThread.quickChat', '1')
+    localStorage.setItem('mousse.newThread.project.node-studio', 'p-site')
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Runs on, Studio Mac, Online now' }))
+    const menu = await screen.findByRole('dialog', { name: 'Run on' })
+    expect(within(menu).getByText('Travel laptop').closest('button')).toBeDisabled()
+    expect(within(menu).getByText('Studio Mac').closest('button')).not.toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run on' })).not.toBeInTheDocument())
+
+    // Off: back to the computer and project a new thread starts in otherwise.
+    fireEvent.click(screen.getByRole('button', { name: 'Quick chat' }))
+    expect(await screen.findByRole('button', { name: 'Project, website' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Computer, Studio Mac' })).toBeInTheDocument()
+  })
+
+  it('says when no computer is online, and sends nothing', async () => {
+    localStorage.setItem('mousse.newThread.quickChat', '1')
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    ;(connection as FakeMousseConnection).setOnline('node-studio', false)
+    expect(await screen.findByText('No computer is online. Open Mousse on one to chat.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Runs on, None online' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toBeDisabled()
+  })
+
+  it('starts with the model last picked for a thread in no project on that computer', async () => {
+    localStorage.setItem('mousse.newThread.quickChat', '1')
+    const first = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Model, Opus 4.8' }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
+    expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
+    const field = screen.getByLabelText('Message')
+    await waitFor(() => expect(field).not.toBeDisabled())
+    fireEvent.change(field, { target: { value: 'Which model?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Which model?')).toBeInTheDocument()
+    expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    first.unmount()
+
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
+  })
+
+  it('starts without Quick chat when opened for a project', async () => {
+    localStorage.setItem('mousse.newThread.quickChat', '1')
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    expect(await screen.findByRole('button', { name: 'Project, mousse' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Quick chat' })).toHaveAttribute('aria-pressed', 'false')
   })
 })

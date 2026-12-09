@@ -9,14 +9,14 @@ import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption, effortsOf, mod
 import { ACCESS_DETAIL, AccessIcon, EffortIcon, SettingRow } from '../components/ThreadTitleBar'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { EmptyState } from '../components/EmptyState'
-import { Check, ChevronLeft, Folder, GitBranch, Monitor, Sparkles } from '../components/icons'
+import { Check, ChevronLeft, Folder, GitBranch, Monitor, Sparkles, Zap } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { ProjectAvatar } from '../sidebar/Sidebar'
 import { mergedKey } from '../sidebar/model'
 import { useProjectIcons } from '../sidebar/projectIcons'
-import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer } from '../lib/composerPrefs'
-import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, sortedProjects, threadComputers, type ProjectGroup } from '../lib/newThread'
+import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
+import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
 
 /**
  * A new thread, as the phone app's empty thread (ThreadWelcome.kt): a plain top bar, the outline Mousse mark and the
@@ -28,6 +28,10 @@ import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey
  * The project comes first: the project list holds every computer's projects, those of the same name as one
  * choice, and picking one moves to the computer last used for it (else this one, else one online). The
  * computer list then says which computers have the project.
+ *
+ * Quick chat skips the choosing, as the desktop's Quick chat does: the thread starts in no project, without a worktree,
+ * on a computer that is online now (the last used, else the one that adds devices, else the first online). The card
+ * keeps only the computer it chose, with why, and the model and access.
  */
 export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: { nodeId?: string; projectId?: string }) {
   const router = useRouter()
@@ -43,6 +47,11 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   const [current, setCurrent] = useState<{ nodeId: string; projectId: string; name?: string }>()
   // The project shown before No project was picked, for the No project chip to go back to.
   const [returnTo, setReturnTo] = useState<{ nodeId: string; projectId: string; name?: string }>()
+  // Quick chat opens as the last new thread was made, unless the screen was opened for a computer or a project.
+  const [quick, setQuick] = useState(() => !askedNode && askedProject === undefined && loadQuickChat())
+  // The computer picked for Quick chat on this screen; none lets Quick chat choose one that is online.
+  const [quickPick, setQuickPick] = useState<string>()
+  const quickChoice = useMemo(() => quickChatComputer(usable, { picked: quickPick, lastUsed: loadLastComputer() }), [usable, quickPick])
 
   const entries = useMemo(() => usable.map((entry) => ({ nodeId: entry.nodeId, connect: entry.online })), [usable])
   const views = useComputerViews(entries)
@@ -91,9 +100,17 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
     if (nodeId && local) choose(nodeId, local)
     else setPickingProject(true)
   }
+  // Quick chat on or off. Off goes back to the computer and project shown before; either way drops the worktree and
+  // model picked for the other.
+  const toggleQuick = (on: boolean) => {
+    setQuick(on)
+    setQuickPick(undefined)
+    setAsked((value) => ({ ...value, pick: value.pick + 1 }))
+  }
   // Another computer keeps the project when it has one of the same name.
   const pickComputer = (next: string) => {
     setPicking(false)
+    if (quick) { setQuickPick(next); return }
     if (next === nodeId) return
     const place = currentGroup?.places.find((entry) => entry.nodeId === next)
     // Before that computer lists its projects, the project is kept by name and found once they arrive.
@@ -105,7 +122,9 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
     if (!nodeId && usable.length) setNodeId(defaultComputer(usable, loadLastComputer())?.nodeId)
   }, [nodeId, usable])
 
-  const computer = usable.find((entry) => entry.nodeId === nodeId)
+  // With no computer online, Quick chat stays on the computer the screen would use, which shows it is offline.
+  const computer = (quick ? quickChoice?.computer : undefined) ?? usable.find((entry) => entry.nodeId === nodeId)
+  const lastUsed = loadLastComputer()
   const back = <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
 
   return (
@@ -115,13 +134,18 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
         <NewThreadBody
           key={computer.nodeId}
           computer={computer}
-          askedProject={computer.nodeId === asked.nodeId ? asked.projectId : undefined}
-          askedGroup={computer.nodeId === asked.nodeId ? asked.group : undefined}
+          askedProject={quick ? '' : computer.nodeId === asked.nodeId ? asked.projectId : undefined}
+          askedGroup={!quick && computer.nodeId === asked.nodeId ? asked.group : undefined}
           pick={asked.pick}
           onPickComputer={() => setPicking(true)}
           onPickProject={() => setPickingProject(true)}
           canPickProject={groups.length > 0}
           onNoProject={toggleNoProject}
+          quick={quick ? {
+            ...(quickChoice ? { reason: quickChoice.reason } : {}),
+            ...(quickChoice && quickChoice.reason !== 'picked' && quickChoice.reason !== 'last' && lastUsed && usable.some((entry) => entry.nodeId === lastUsed) ? { offlineLast: nameOf(lastUsed) } : {}),
+          } : undefined}
+          onQuickChat={toggleQuick}
           onChosen={setCurrent}
         />
       ) : (
@@ -140,7 +164,9 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
                 leading={<span className="m-row__icon"><Monitor /><StatusDot state={entry.online ? 'online' : 'offline'} /></span>}
                 title={entry.name}
                 detail={has === undefined ? state : has ? `${state} · Has ${currentGroup!.name}` : `${state} · No ${currentGroup!.name} here`}
-                trailing={entry.nodeId === nodeId ? <Check size={18} /> : undefined}
+                trailing={entry.nodeId === computer?.nodeId ? <Check size={18} /> : undefined}
+                // Quick chat runs only on a computer that is online now.
+                disabled={quick && !entry.online}
                 onClick={() => pickComputer(entry.nodeId)}
               />
             )
@@ -181,7 +207,10 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   )
 }
 
-function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickComputer, onPickProject, canPickProject, onNoProject, onChosen }: {
+/** What the card says of Quick chat's computer: why it was chosen. One picked on the screen needs no reason. */
+const QUICK_REASON: Record<QuickChatReason, string | undefined> = { picked: undefined, last: 'Last used', main: 'Online now', online: 'Online now' }
+
+function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickComputer, onPickProject, canPickProject, onNoProject, quick, onQuickChat, onChosen }: {
   computer: Computer
   askedProject?: string
   /** A project to find by name (projectGroupKey) once this computer lists its projects. */
@@ -194,6 +223,12 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   canPickProject: boolean
   /** The No project chip: true starts the thread in no project on this computer, false goes back to a project. */
   onNoProject(on: boolean): void
+  /**
+   * Quick chat is on: no project and no worktree, on this computer chosen for being online (`reason`; none while no
+   * computer is online). `offlineLast` names the last used computer when it was passed over for being offline.
+   */
+  quick?: { reason?: QuickChatReason; offlineLast?: string }
+  onQuickChat(on: boolean): void
   /** The project shown now, on this computer ('' for none). */
   onChosen(choice: { nodeId: string; projectId: string; name?: string }): void
 }) {
@@ -256,7 +291,9 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     try {
       const created = await session.createThread({ projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}) })
       saveLastComputer(computer.nodeId)
-      saveLastProject(computer.nodeId, chosen)
+      saveQuickChat(!!quick)
+      // A Quick chat keeps the project a new thread on this computer starts in otherwise.
+      if (!quick) saveLastProject(computer.nodeId, chosen)
       if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
       rememberProjectChoice(computer.nodeId, chosen, { worktree, baseBranch, ...(settings.userPick ? { model: settings.userPick } : {}) })
       if (settings.picked) await session.setThreadModel(created.id, settings.picked)
@@ -270,8 +307,10 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     }
   }
 
+  const noneOnline = !!quick && !quick.reason
   const status =
-    link === 'open' ? undefined
+    noneOnline ? 'No computer is online. Open Mousse on one to chat.'
+    : link === 'open' ? undefined
     : link === 'error' || link === 'closed' ? linkError ?? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : link === 'removed' ? `${computer.name} removed this phone.`
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
@@ -290,27 +329,43 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       <div className="m-new-thread__stage">
         <div className="m-new-thread__center">
           <ThreadWelcome key={computer.nodeId} seed={computer.nodeId} draftLength={draftLength} />
-          {/* A quick choice above the project: No project in one tap, and back again. Hidden when there is no project to
-              leave or go back to. */}
-          {(canPickProject || projects.length > 0) && (
-            <div className="m-new-thread__quick">
+          {/* Quick choices above the project: Quick chat, and No project in one tap. Quick chat already has no project,
+              and No project hides when there is no project to leave or go back to. */}
+          <div className="m-new-thread__quick">
+            <button type="button" className="m-chip m-chip--icon" aria-pressed={!!quick} onClick={() => onQuickChat(!quick)}>
+              <Zap size={16} aria-hidden="true" />
+              Quick chat
+            </button>
+            {!quick && (canPickProject || projects.length > 0) && (
               <button type="button" className="m-chip m-chip--icon" aria-pressed={noProject} onClick={() => onNoProject(!noProject)}>
                 <span className="m-no-project-mark" aria-hidden="true" />
                 No project
               </button>
-            </div>
-          )}
+            )}
+          </div>
           {/* As the phone app's empty thread (ThreadWelcome.kt): the new thread's settings in one card under the mark. */}
           <div className="m-new-thread__settings" role="group" aria-label="New thread settings">
-            <SettingRow label="Project" value={projectLabel} icon={<Folder size={24} />} disabled={!lists && !canPickProject} onClick={onPickProject} />
-            <SettingRow label="Computer" value={computer.name} icon={<Monitor size={24} />} onClick={onPickComputer} />
-            <SettingRow
-              label="Worktree"
-              value={chosen ? worktreeLabel : 'Pick a project first'}
-              icon={<GitBranch size={24} />}
-              disabled={!chosen}
-              onClick={() => setOpen('worktree')}
-            />
+            {quick ? (
+              <SettingRow
+                label="Runs on"
+                value={noneOnline ? 'None online' : computer.name}
+                {...(quick.reason && QUICK_REASON[quick.reason] ? { detail: QUICK_REASON[quick.reason] } : {})}
+                icon={<Monitor size={24} />}
+                onClick={onPickComputer}
+              />
+            ) : (
+              <>
+                <SettingRow label="Project" value={projectLabel} icon={<Folder size={24} />} disabled={!lists && !canPickProject} onClick={onPickProject} />
+                <SettingRow label="Computer" value={computer.name} icon={<Monitor size={24} />} onClick={onPickComputer} />
+                <SettingRow
+                  label="Worktree"
+                  value={chosen ? worktreeLabel : 'Pick a project first'}
+                  icon={<GitBranch size={24} />}
+                  disabled={!chosen}
+                  onClick={() => setOpen('worktree')}
+                />
+              </>
+            )}
             {options && (
               <>
                 <SettingRow label="Model" value={modelName} icon={providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
@@ -318,6 +373,9 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
               </>
             )}
           </div>
+          {quick && !noneOnline && (
+            <p className="m-new-thread__hint">{quick.offlineLast ? `${quick.offlineLast} (last used) is offline. ` : ''}No project, no worktree.</p>
+          )}
         </div>
       </div>
       <div className="m-thread__composer">
@@ -325,7 +383,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
         {error && <Notice>{error}</Notice>}
         <Composer
           active={false}
-          disabled={!session}
+          disabled={!session || noneOnline}
           draftKey={`${computer.nodeId}.new`}
           controls={settings.controls}
           speech={session?.speech}

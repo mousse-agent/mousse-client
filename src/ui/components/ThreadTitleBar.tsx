@@ -185,12 +185,15 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
   )
 }
 
-/** One row of the Thread sheet: icon, name, the current value and a chevron (ThreadSettings.kt's SettingRow). */
-export function SettingRow({ label, value, icon, warning = false, disabled = false, onClick }: { label: string; value: string; icon: ReactNode; warning?: boolean; disabled?: boolean; onClick(): void }) {
+/**
+ * One row of the Thread sheet: icon, name, the current value and a chevron (ThreadSettings.kt's SettingRow). `detail`
+ * is a small line under the name, such as why a computer was chosen.
+ */
+export function SettingRow({ label, value, detail, icon, warning = false, disabled = false, onClick }: { label: string; value: string; detail?: string; icon: ReactNode; warning?: boolean; disabled?: boolean; onClick(): void }) {
   return (
-    <button type="button" className="m-setting-row" aria-label={`${label}, ${value}`} aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
+    <button type="button" className="m-setting-row" aria-label={`${label}, ${value}${detail ? `, ${detail}` : ''}`} aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
       <span className={warning ? 'm-setting-row__icon m-settings__warning' : 'm-setting-row__icon'} aria-hidden="true">{icon}</span>
-      <span className="m-setting-row__label">{label}</span>
+      <span className="m-setting-row__label">{label}{detail && <span className="m-setting-row__detail">{detail}</span>}</span>
       <span className="m-setting-row__value">{value}</span>
       <ChevronDown size={20} className="m-setting-row__chevron" aria-hidden="true" />
     </button>

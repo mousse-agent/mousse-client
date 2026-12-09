@@ -51,6 +51,15 @@ export function saveLastComputer(nodeId: string): void {
   write('mousse.newThread.computer', nodeId)
 }
 
+/** Whether the last new thread was a Quick chat: the screen opens the same way next time. */
+export function loadQuickChat(): boolean {
+  return read('mousse.newThread.quickChat') === '1'
+}
+
+export function saveQuickChat(on: boolean): void {
+  write('mousse.newThread.quickChat', on ? '1' : null)
+}
+
 /** The project a new thread on this computer last went to; an empty string is no project. */
 export function loadLastProject(nodeId: string): string | undefined {
   return read(`mousse.newThread.project.${nodeId}`) ?? undefined
@@ -108,10 +117,10 @@ export interface ProjectChoice {
   baseBranch?: string
 }
 
-const choiceKey = (nodeId: string, projectId: string) => `mousse.newThread.choice.${nodeId}.${projectId}`
+// No project ('') has a key of its own on each computer, so a Quick chat starts with the model last picked for one.
+const choiceKey = (nodeId: string, projectId: string) => (projectId ? `mousse.newThread.choice.${nodeId}.${projectId}` : `mousse.newThread.noProjectChoice.${nodeId}`)
 
 export function loadProjectChoice(nodeId: string, projectId: string): ProjectChoice {
-  if (!projectId) return {}
   try {
     const parsed: unknown = JSON.parse(read(choiceKey(nodeId, projectId)) ?? '{}')
     if (typeof parsed !== 'object' || parsed === null) return {}
@@ -128,7 +137,6 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
 
 /** Remembers what was picked; what was not picked this time keeps what was remembered before. */
 export function rememberProjectChoice(nodeId: string, projectId: string, choice: ProjectChoice): void {
-  if (!projectId) return
   const next = { ...loadProjectChoice(nodeId, projectId), ...Object.fromEntries(Object.entries(choice).filter(([, value]) => value !== undefined)) }
   write(choiceKey(nodeId, projectId), JSON.stringify(next))
 }
