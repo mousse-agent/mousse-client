@@ -8,6 +8,7 @@ import {
   parseBot,
   parseBotMessage,
   parseFolderList,
+  parseSandboxView,
   SessionBots,
   type BotAskCard,
   type BotFolderList,
@@ -38,6 +39,15 @@ function computer(answers: Record<string, unknown | ((params: Record<string, unk
   return { bots, calls }
 }
 
+/** A sandbox as `bots.sandbox.get` answers it: on with the public web, its work's commands held. */
+export const sandboxView = (overrides: Record<string, unknown> = {}) => ({
+  setting: { sandbox: 'on', network: { kind: 'public' }, revision: 4 },
+  computer: 'Studio Mac',
+  provider: 'Claude Code',
+  policy: { kind: 'held', network: { kind: 'public' } },
+  launches: [],
+  ...overrides,
+})
 const conflict = (reason?: string) => new NetError('conflict', 'conflict', reason ? { reason } : undefined)
 const forbidden = (reason?: string) => new NetError('forbidden', 'forbidden', reason ? { reason } : undefined)
 const ask = (overrides: Partial<BotAskCard> = {}): BotAskCard => ({ askId: 'ask_1', title: 'read /Volumes/Builds/logs', note: '', status: 'open', ...overrides })
@@ -50,7 +60,7 @@ describe('a person’s answers from the phone', () => {
 
   describe('the calls', () => {
     it('marks only the person-only rows with window: person, each with the keys the computer takes', async () => {
-      const view = { setting: { revision: 4 }, launches: ['launch-1'] }
+      const view = sandboxView({ launches: ['launch-1'] })
       const { bots, calls } = computer({
         'bots.asks.answer': { message: { seq: 1, id: 'm1', author: 'bot', kind: 'text', text: '', chips: [] } },
         'routed.folders.browse': { ok: true, result: { path: '/Users/sam', parent: null, folders: [{ name: 'Documents', path: '/Users/sam/Documents' }] } },
@@ -68,8 +78,8 @@ describe('a person’s answers from the phone', () => {
       await bots.exportMemory('b1', '/Users/sam/Documents')
       expect(await bots.answerFileAsk('b1', 'ask_files', '/Volumes/Builds/logs', 'drive', 'readWrite')).toBeUndefined()
       expect(await bots.answerServerAsk('b1', 'ask_server', 4173, 'browser')).toEqual({ opened: { id: 'fwd_3f9a2c1b', hostPort: 49231, browser: true } })
-      expect(await bots.keptLaunches('b1')).toEqual(['launch-1'])
-      expect(await bots.answerLaunch('b1', { id: 'launch-1', revision: 3, command: 'npm test' }, 'keep_allowing')).toEqual([])
+      expect((await bots.sandbox('b1')).launches).toEqual(['launch-1'])
+      expect((await bots.answerLaunch('b1', { id: 'launch-1', revision: 3, command: 'npm test' }, 'keep_allowing')).launches).toEqual([])
       await bots.answerChainHold('b1', 'hold-1', 'continue')
 
       const sent = calls.map(({ method, params }) => [method, params])
@@ -151,7 +161,7 @@ describe('a person’s answers from the phone', () => {
       const refuse = (method: string, error: unknown, extra: Record<string, unknown> = {}) =>
         computer({ ...extra, [method]: () => { throw error } }).bots
       const access = { 'bots.fileAccess.get': { setting: { revision: 1 } } }
-      const sandbox = { 'bots.sandbox.get': { setting: { revision: 2 }, launches: ['launch-1'] } }
+      const sandbox = { 'bots.sandbox.get': sandboxView({ launches: ['launch-1'] }) }
       expect(await refuse('bots.fileAccess.set', conflict('ask_changed'), access).answerFileAsk('b', 'a', '/d', 'folder', 'read'))
         .toBe("The folder leads somewhere else now. Choose Don't allow, then let the bot ask again.")
       // A phone at Use: the read of the revision is a Full row too.
@@ -204,12 +214,12 @@ describe('a person’s answers from the phone', () => {
       const message = parseBotMessage({
         seq: 1, id: 'm1', author: 'bot', kind: 'text', text: 'x', chips: [],
         ask: { askId: 'a', title: 't', note: '', status: 'open', once: true, files: { folder: 'F:\\Photos', access: 'readWrite', reason: 'Sort them.' }, server: { port: 80, hostPort: 8080, reason: 'See it.' } },
-        cards: [{ type: 'sandbox', computer: 'Desktop', reason: 'start_failed', repair: 'none', text: 'It failed.', detail: 'boom', launch: { id: 'l1', revision: 2, command: 'npm test' } }],
+        cards: [{ type: 'sandbox', computer: 'Desktop', reason: 'start_failed', repair: 'none', provider: 'Mousse', entry: 'mousse', text: 'It failed.', detail: 'boom', launch: { id: 'l1', revision: 2, command: 'npm test' } }],
       })!
       expect(message.ask).toMatchObject({ once: true, files: { folder: 'F:\\Photos', access: 'readWrite', reason: 'Sort them.' }, server: { port: 80, hostPort: 8080, reason: 'See it.' } })
-      expect(message.cards).toEqual([{ type: 'sandbox', computer: 'Desktop', text: 'It failed.', detail: 'boom', launch: { id: 'l1', revision: 2, command: 'npm test' } }])
+      expect(message.cards).toEqual([{ type: 'sandbox', computer: 'Desktop', reason: 'start_failed', repair: 'none', provider: 'Mousse', entry: 'mousse', text: 'It failed.', detail: 'boom', launch: { id: 'l1', revision: 2, command: 'npm test' } }])
       // From an older computer, or malformed: left out.
-      const older = parseBotMessage({ seq: 1, id: 'm1', author: 'bot', kind: 'text', text: 'x', chips: [], ask: { askId: 'a', title: 't', status: 'open', files: { folder: '/x', access: 'all' }, server: { port: 0 } }, cards: [{ type: 'sandbox', text: 'x', launch: { id: 'l' } }] })!
+      const older = parseBotMessage({ seq: 1, id: 'm1', author: 'bot', kind: 'text', text: 'x', chips: [], ask: { askId: 'a', title: 't', status: 'open', files: { folder: '/x', access: 'all' }, server: { port: 0 } }, cards: [{ type: 'sandbox', text: 'x', launch: { id: 'l' }, reason: 'gone_wrong', repair: 'maybe' }] })!
       expect(older.ask).not.toHaveProperty('files')
       expect(older.ask).not.toHaveProperty('server')
       expect(older.cards).toEqual([{ type: 'sandbox', text: 'x' }])
@@ -336,23 +346,26 @@ describe('a person’s answers from the phone', () => {
     })
 
     it('a kept command offers Allow once and Keep allowing while the computer keeps it', async () => {
+      const unavailable = { kind: 'unavailable', reason: 'start_failed', provider: 'Mousse', repair: 'none' }
       let kept = ['launch-1']
-      const answerLaunch = vi.fn(async () => { kept = []; return kept })
-      const bots = { keptLaunches: vi.fn(async () => kept), answerLaunch } as unknown as ComputerBots
-      const card = { type: 'sandbox' as const, computer: 'Studio Mac', text: 'The sandbox needs Docker.', detail: 'docker: no daemon', launch: { id: 'launch-1', revision: 3, command: 'npm run test' } }
+      const read = () => parseSandboxView(sandboxView({ policy: unavailable, launches: kept }))!
+      const answerLaunch = vi.fn(async () => { kept = []; return read() })
+      const bots = { sandbox: vi.fn(async () => read()), answerLaunch, setSandbox: vi.fn() } as unknown as ComputerBots
+      const card = { type: 'sandbox' as const, computer: 'Studio Mac', text: 'Mousse couldn’t start the sandbox.', detail: 'sandbox-exec: not permitted', launch: { id: 'launch-1', revision: 3, command: 'npm run test' } }
       const view = render(<BotCards cards={[card]} bots={bots} botId="b1" messageId="m1" />)
-      const buttons = await screen.findByRole('group', { name: 'Kept command' })
-      expect(within(buttons).getAllByRole('button').map((button) => button.textContent)).toEqual(['Allow once', 'Keep allowing'])
+      const buttons = await screen.findByRole('group', { name: 'Command sandbox' })
+      expect(within(buttons).getAllByRole('button').map((button) => button.textContent)).toEqual(['Repair', 'Allow once', 'Keep allowing', 'Turn off this limit'])
       expect(screen.getByText('npm run test')).toBeInTheDocument()
       expect(screen.getByText('Details')).toBeInTheDocument()
       fireEvent.click(within(buttons).getByRole('button', { name: 'Allow once' }))
-      await waitFor(() => expect(screen.queryByRole('group', { name: 'Kept command' })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow once' })).not.toBeInTheDocument())
       expect(answerLaunch).toHaveBeenCalledWith('b1', card.launch, 'allow_once')
-      // One the computer no longer keeps (answered elsewhere, dropped) shows no buttons.
+      expect(screen.queryByText('npm run test')).not.toBeInTheDocument()
+      // One the computer no longer keeps (answered elsewhere, dropped) shows no Allow once.
       view.unmount()
       render(<BotCards cards={[card]} bots={bots} botId="b1" messageId="m1" />)
-      await waitFor(() => expect(bots.keptLaunches).toHaveBeenCalledTimes(2))
-      expect(screen.queryByRole('group', { name: 'Kept command' })).not.toBeInTheDocument()
+      await waitFor(() => expect(bots.sandbox).toHaveBeenCalledTimes(2))
+      expect(within(await screen.findByRole('group', { name: 'Command sandbox' })).getAllByRole('button').map((button) => button.textContent)).toEqual(['Repair', 'Turn off this limit'])
     })
   })
 
@@ -389,8 +402,8 @@ describe('a person’s answers from the phone', () => {
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Juno wants to save its memory to a folder' })).not.toBeInTheDocument())
       expect(answer).not.toHaveBeenCalled()
 
-      fireEvent.click(within(await screen.findByRole('group', { name: 'Kept command' })).getByRole('button', { name: 'Keep allowing' }))
-      await waitFor(() => expect(screen.queryByRole('group', { name: 'Kept command' })).not.toBeInTheDocument())
+      fireEvent.click(within(await screen.findByRole('group', { name: 'Command sandbox' })).getByRole('button', { name: 'Keep allowing' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep allowing' })).not.toBeInTheDocument())
 
       const hold = screen.getByRole('status', { name: 'Bot messages held' })
       expect(hold).toHaveTextContent('Bots paused · 3 waiting')

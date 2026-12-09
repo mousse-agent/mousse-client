@@ -1,7 +1,7 @@
 // The parts of a bot's page (BotPage.tsx) ported from mousse/src/renderer/components/bots/BotAboutPanel.tsx: its
 // face, name and doing line with quick Rename / Change look, Context & cache, Usage left, Can use with per-permission
 // switches (#1140, #1637), Automations, Reminders with wake labels and the Memory row; and the reads they show.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   isBotsUnsupported,
   type BotContextSummary,
@@ -56,6 +56,7 @@ import {
 } from '../components/icons'
 import { Button, Spinner } from '../components/primitives'
 import { BotFace } from './face/BotFace'
+import { BotSandboxRow } from './BotSandboxSettings'
 import { useBotPose } from './BotHeader'
 import { memorySplitText } from './BotMemorySheet'
 import { threadAge } from '../sidebar/model'
@@ -340,7 +341,7 @@ export function useBotAbout(bot: ListBot, bots: ComputerBots, onError: (message:
 export type BotAbout = ReturnType<typeof useBotAbout>
 
 /** The bot's face, name and what it does now, with quick Rename and Change look. */
-export function BotHero({ bot, status, now, canEdit, onRename, onLook }: {
+export function BotHero({ bot, status, now, canEdit, onRename, onLook, children }: {
   bot: ListBot
   /** The chat header's status: anything but Free says the same here. */
   status?: { kind: BotHeaderStatusKind; label: string }
@@ -348,6 +349,8 @@ export function BotHero({ bot, status, now, canEdit, onRename, onLook }: {
   canEdit: boolean
   onRename?(): void
   onLook?(): void
+  /** Under its prompt: the System instructions line. */
+  children?: ReactNode
 }) {
   const pose = useBotPose(bot)
   return (
@@ -357,6 +360,7 @@ export function BotHero({ bot, status, now, canEdit, onRename, onLook }: {
       <h2>{bot.name}</h2>
       <p className="bot-about__doing">{status && status.kind !== 'free' ? status.label : doingText(bot, now)}</p>
       {bot.description && <p className="bot-about__desc">{bot.description}</p>}
+      {children}
       {canEdit && (onRename || onLook) && (
         <div className="bot-about__quick">
           {onRename && <button type="button" onClick={onRename}><Pencil size={13} aria-hidden />Rename</button>}
@@ -412,49 +416,61 @@ export function BotPermissionsSection({ bot, bots, about, onError }: { bot: List
       setSwitching(undefined)
     }
   }
+  // The Sandbox row, under Run commands (at the end without one), as on the desktop.
+  const sandbox = <BotSandboxRow bot={bot} bots={bots} refresh={detail} />
+  const commandsAt = detail ? detail.permissions.reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1) : -1
   return (
     <PageSection icon={ShieldCheck} title="Can use" summary={permissionsSummary(detail)}>
       {!detail ? (
         <Spinner size={16} label="Loading" />
       ) : detail.permissions.length === 0 ? (
-        <p className="bot-about__empty">Nothing yet. It asks in the chat the first time it needs something.</p>
+        <>
+          <p className="bot-about__empty">Nothing yet. It asks in the chat the first time it needs something.</p>
+          <div className="bot-about-surface">{sandbox}</div>
+        </>
       ) : (
         <div className="bot-about-surface">
-          {detail.permissions.map((item) => {
+          {detail.permissions.map((item, index) => {
             const Icon = permissionIcon(item)
             const off = item.mark ?? (item.gone ? 'Gone from Mousse' : undefined)
             return (
-              <div
-                key={item.id}
-                className={`bot-about__row${item.enabled === false ? ' is-off' : ''}${item.under ? ' is-indent' : ''}`}
-                data-testid="bot-about-permission"
-              >
-                <Icon size={15} aria-hidden />
-                <span>
-                  <span className="bot-about__title-line">
-                    {capital(item.title)}
-                    {off && <span className="bot-about__badge">{off}</span>}
+              <Fragment key={item.id}>
+                <div
+                  className={`bot-about__row${item.enabled === false ? ' is-off' : ''}${item.under ? ' is-indent' : ''}`}
+                  data-testid="bot-about-permission"
+                >
+                  <Icon size={15} aria-hidden />
+                  <span>
+                    <span className="bot-about__title-line">
+                      {capital(item.title)}
+                      {off && <span className="bot-about__badge">{off}</span>}
+                    </span>
+                    {item.note && <small>{item.note}</small>}
                   </span>
-                  {item.note && <small>{item.note}</small>}
-                </span>
-                <div className="bot-about__controls">
-                  {item.enabled !== undefined && (
-                    <PermissionSwitch label={item.title} checked={item.enabled} disabled={switching === item.id} onChange={(enabled) => void toggle(item, enabled)} />
-                  )}
-                  {!item.builtIn && (
-                    <button type="button" aria-label={`Remove ${item.title}`} onClick={() => void about.change(() => bots.revokePermission(bot.id, item.id), 'Remove this permission')}>
-                      Remove
-                    </button>
-                  )}
+                  <div className="bot-about__controls">
+                    {item.enabled !== undefined && (
+                      <PermissionSwitch label={item.title} checked={item.enabled} disabled={switching === item.id} onChange={(enabled) => void toggle(item, enabled)} />
+                    )}
+                    {!item.builtIn && (
+                      <button type="button" aria-label={`Remove ${item.title}`} onClick={() => void about.change(() => bots.revokePermission(bot.id, item.id), 'Remove this permission')}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+                {index === commandsAt && sandbox}
+              </Fragment>
             )
           })}
+          {commandsAt < 0 && sandbox}
         </div>
       )}
     </PageSection>
   )
 }
+
+/** The permission row the Sandbox row goes under: Run commands. */
+const COMMANDS_ROW = /^run commands$/i
 
 /** What a card on the Now tab is: an automation on a schedule, or a reminder that says, follows up or starts work. */
 export type OwnedKind = 'automation' | 'reminder' | 'follow-up' | 'start'

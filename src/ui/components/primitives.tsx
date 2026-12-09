@@ -141,14 +141,15 @@ export function SearchField({ value, onChange, placeholder = 'Search', ...props 
 
 export interface SegmentedOption<T extends string> { value: T; label: ReactNode }
 
-export function Segmented<T extends string>({ options, value, onChange, label }: {
+export function Segmented<T extends string>({ options, value, onChange, label, disabled = false }: {
   options: SegmentedOption<T>[]
   value: T
   onChange(value: T): void
   label: string
+  disabled?: boolean
 }) {
   return (
-    <div className="m-segmented" role="tablist" aria-label={label}>
+    <div className="m-segmented" role="tablist" aria-label={label} aria-disabled={disabled || undefined}>
       {options.map((option) => (
         <button
           key={option.value}
@@ -156,6 +157,7 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
           role="tab"
           aria-selected={option.value === value}
           className="m-segmented__option"
+          disabled={disabled}
           onClick={() => onChange(option.value)}
         >
           {option.label}

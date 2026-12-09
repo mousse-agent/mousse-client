@@ -2,7 +2,7 @@
  * buttons are at least 36px, a long press selects a message, and side panels / dialogs open as bottom sheets. */
 
 /* Bot buttons draw their own look: no browser border or fill. */
-:where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner) button:where(:not(.m-button):not(.m-icon-button)) {
+:where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner, .bot-sandbox-sheet, .bot-sysinstr-sheet) button:where(:not(.m-button):not(.m-icon-button)) {
   border: 0;
   background: none;
   -webkit-tap-highlight-color: transparent;
@@ -803,6 +803,75 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-about__empty { font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.5; }
 .bot-about__foot { display: flex; gap: 8px; }
 .bot-about__foot > * { flex: 1; }
+
+/* About → System instructions (BotSystemInstructions.tsx): a quiet line under the prompt, and its sheet. */
+.bot-sysinstr-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-top: 2px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.bot-sysinstr-entry:active:not(:disabled) { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
+.bot-sysinstr-entry:disabled { opacity: 0.6; }
+.bot-sysinstr-mark { font-size: 11px; font-weight: 550; padding: 1px 6px; border-radius: 6px; color: var(--accent-text); background: var(--accent-tint); }
+.bot-sysinstr-note { margin: 0; max-width: 32ch; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
+.bot-sysinstr-sheet { display: flex; flex-direction: column; gap: 10px; }
+.bot-sysinstr-warning { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--status-waiting, #e5a94c); }
+.bot-sysinstr-field {
+  width: 100%;
+  min-height: 46vh;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: var(--ui-fill);
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.bot-sysinstr-field[aria-invalid='true'] { border-color: var(--danger, #e5484d); }
+.bot-sysinstr-footer { display: flex; align-items: center; gap: 8px; }
+.bot-sysinstr-footer__spacer { flex: 1; }
+
+/* About → Can use → Sandbox (BotSandboxSettings.tsx): the row, its settings sheet, and the Files part. */
+.bot-sandbox-entry { width: 100%; align-items: center; text-align: left; color: var(--text-primary); }
+.bot-sandbox-entry > svg { margin-top: 0; }
+.bot-sandbox-entry.is-locked { align-items: flex-start; }
+.bot-sandbox-entry.is-locked > svg { margin-top: 2px; }
+.bot-sandbox-entry .bot-sandbox-entry__value { flex: none; font-size: 13px; color: var(--text-secondary); }
+.bot-sandbox-entry__value.is-warn { color: var(--status-waiting, #e5a94c); }
+.bot-sandbox-entry:active:not(.is-locked) { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
+.bot-sandbox-sheet { display: flex; flex-direction: column; gap: 10px; }
+.bot-sandbox-where { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.bot-sandbox-section { display: flex; flex-direction: column; }
+.bot-sandbox-section > .bot-sandbox-item + .bot-sandbox-item, .bot-sandbox-section > * + .bot-sandbox-item, .bot-file-access > .bot-sandbox-item + .bot-sandbox-item { border-top: 1px solid var(--ui-line); }
+.bot-sandbox-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; }
+.bot-sandbox-item.is-dimmed .bot-sandbox-item__title, .bot-sandbox-item.is-dimmed .bot-sandbox-item__value { opacity: 0.6; }
+.bot-sandbox-item__line { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.bot-sandbox-item__title { flex: 1; min-width: 0; font-size: 14px; font-weight: 550; }
+.bot-sandbox-item__value { flex: none; max-width: 60%; text-align: right; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-sandbox-item__value.is-warn { color: var(--status-waiting, #e5a94c); }
+.bot-sandbox-item__lines { white-space: pre-line; }
+.bot-sandbox-item__note { display: block; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
+.bot-sandbox-heading { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-sandbox-problem { margin: 0; font-size: 13px; line-height: 1.45; color: var(--status-waiting, #e5a94c); }
+.bot-sandbox-remove { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--text-secondary); }
+.bot-sandbox-remove:active:not(:disabled) { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
+.bot-sandbox-remove:disabled { opacity: 0.5; }
+.bot-sandbox-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.bot-sandbox-install { display: flex; flex-direction: column; gap: 6px; }
+.bot-file-access { display: flex; flex-direction: column; padding-left: 12px; border-left: 2px solid var(--ui-line); }
+.bot-file-access__name { font-weight: 500; overflow-wrap: anywhere; }
+.bot-file-access__row.is-unavailable .bot-file-access__name { opacity: 0.6; }
+.bot-file-access__add { padding: 8px 0 4px; }
+.bot-file-access__button { display: inline-flex; align-items: center; gap: 6px; }
+.bot-file-access__commands p, .bot-file-access__note { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-secondary); }
 
 /* Per-permission switch (#1140). */
 .bot-switch {

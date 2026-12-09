@@ -247,6 +247,12 @@ export interface BotSandboxCard {
   detail?: string
   /** A background command it keeps: Allow once or Keep allowing (`bots.sandbox.launch`) while the computer still keeps it. */
   launch?: BotKeptLaunch
+  /** Why it can't start, and whether installing a package fixes it (Repair); absent on cards from older computers. */
+  reason?: BotSandboxReason
+  repair?: 'install' | 'none'
+  /** The launcher that couldn't start (`BotSandboxUnavailable.provider`), and its key in the view (`BotSandboxView.entries`). */
+  provider?: string
+  entry?: string
 }
 
 /** A kept command's answer: run it once outside the sandbox, or let background commands through from now on. */
@@ -280,6 +286,150 @@ export interface BotOpenedServer {
   /** Opened for the owner's browser: it has a name of its own under `localhost`. */
   browser: boolean
 }
+
+// ---- A bot's system instructions, command sandbox and file access, as About → Settings shows them (issue #81), after
+// the desktop's shared/bots/personal/sandbox.ts, localServers.ts and fileAccess.ts. Kept on the bot's computer; only a
+// person changes them, and only at Full access.
+
+/** Mousse's own text of the bot's chat turns (`bots.systemInstructions.get`): the owner's edit while one stands. */
+export interface BotSystemInstructions {
+  text: string
+  /** The owner's edit stands in for Mousse's text. */
+  edited: boolean
+  /** Mousse's text changed since that edit. */
+  behind: boolean
+  /** The most an edit holds, in bytes (`botSystemTextSize`). */
+  maxBytes: number
+}
+
+/** The size `maxBytes` limits: the text's bytes as a JSON string in UTF-8 (desktop `botSystemTextSize`). */
+export const botSystemTextSize = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).length
+
+/** What sandboxed commands get of the network: none, the public web only through Mousse's proxy, or this computer's. */
+export type BotSandboxNetworkKind = 'blocked' | 'public' | 'direct'
+/** The owner's network choice; `open` is one saved before Public web and Direct were split, never a new choice. */
+export interface BotSandboxNetwork { kind: BotSandboxNetworkKind | 'open' }
+/** Local servers: kept inside the sandbox, or the bot may ask to open one. */
+export type BotSandboxServers = 'inside' | 'ask'
+/** Why the sandbox can't start (desktop `BotSandboxReason`). */
+export type BotSandboxReason = 'missing_packages' | 'wsl1' | 'userns_blocked' | 'unsupported_os' | 'network_mode' | 'command_rules' | 'unsandboxed_retry' | 'start_failed'
+
+/** Why a launcher's sandbox can't start, with what the owner can do about it. */
+export interface BotSandboxUnavailable {
+  reason: BotSandboxReason
+  /** The launcher, in the owner's words ("Claude Code", "Mousse"). */
+  provider: string
+  os?: string
+  missing?: string[]
+  network?: BotSandboxNetworkKind
+  /** `install`: a package fixes it, and Repair asks the bot's computer for the command that adds it. */
+  repair: 'install' | 'none'
+}
+
+/** What one launcher's commands run with now: no sandbox, held in it, or not at all (it can't start). */
+export type BotSandboxPolicy =
+  | { kind: 'open' }
+  | { kind: 'held'; network: BotSandboxNetworkKind; readsAll?: true }
+  | ({ kind: 'unavailable' } & BotSandboxUnavailable)
+
+/** What the owner keeps allowing past the sandbox from a card's Keep allowing, removable in the Sandbox settings. */
+export interface BotSandboxAllowance {
+  id: string
+  access: 'direct' | 'outside'
+  reason: BotSandboxReason
+  network?: BotSandboxNetworkKind
+}
+
+/** The owner's sandbox setting for one bot. `revision` goes up with every change; a change is sent under the one shown. */
+export interface BotSandboxSetting {
+  sandbox: 'on' | 'off'
+  network: BotSandboxNetwork
+  servers?: BotSandboxServers
+  revision: number
+  allowances: BotSandboxAllowance[]
+}
+
+/** A server of the bot's sandbox the owner opened: `port` inside, reached at `127.0.0.1:hostPort` on its computer. */
+export interface BotLocalForward {
+  id: string
+  port: number
+  hostPort: number
+  browser: boolean
+}
+
+/** How the bot's computer holds a server its commands start (desktop `BotServersHold`). */
+export type BotServersHold = 'inside' | 'each' | 'host' | 'none' | 'open' | 'unavailable'
+
+/** The Sandbox settings' Local servers, read on the bot's computer. */
+export interface BotLocalServersView {
+  hold: BotServersHold
+  /** Why a choice can't be held there, in its own words. */
+  note?: string
+  forwards: BotLocalForward[]
+  /** The provider whose own commands keep a sandbox network of their own. */
+  apart?: string
+}
+
+/** How far a launcher's held commands reach: what they read, and whether servers they start are reachable. */
+export interface BotSandboxReach { reads: 0 | 1 | 2 | 3; servers: boolean }
+
+/** How Mousse's runner owns a background command's lifetime there (desktop `BotRunnerLifetime`). */
+export type BotRunnerLifetime = 'job_object' | 'pid_namespace' | 'process_group' | 'process_tree'
+
+/** The Sandbox settings as the bot's computer reads them (`bots.sandbox.get`), the same result its launches use. */
+export interface BotSandboxView {
+  setting: BotSandboxSetting
+  /** The bot's computer, by name. */
+  computer: string
+  /** The bot's work's launcher, in the owner's words. */
+  provider: string
+  /** What its work's commands run with now. */
+  policy: BotSandboxPolicy
+  /** What Mousse's own runner (background and secret commands) runs with, where the work's commands run elsewhere. */
+  runner?: BotSandboxPolicy
+  /** What each launcher a card names runs with now, by its key (`BotSandboxCard.entry`). */
+  entries?: Record<string, BotSandboxPolicy>
+  reach?: { work?: BotSandboxReach; runner?: BotSandboxReach }
+  /** The background commands kept for the owner because the sandbox can't start: a card whose command is not here has settled. */
+  launches: string[]
+  runnerLifetime?: BotRunnerLifetime
+  servers?: BotLocalServersView
+}
+
+/** One change to the sandbox setting (`bots.sandbox.set`). */
+export interface BotSandboxChange {
+  sandbox?: 'on' | 'off'
+  network?: { kind: BotSandboxNetworkKind }
+  servers?: BotSandboxServers
+  removeAllowance?: string
+}
+
+/** One place the bot reaches on its computer: its files and working folders, a granted folder, or the whole computer. */
+export interface BotFileAccessEntry {
+  kind: 'files' | 'scratch' | 'folder' | 'wholeComputer'
+  path: string
+  access: BotFileAccessLevel
+  /** A granted folder not there now, or not the folder that was granted. */
+  unavailable?: true
+}
+
+/** The Files section (`bots.fileAccess.get`), read on the bot's computer. */
+export interface BotFileAccessView {
+  computer: string
+  revision: number
+  /** The whole computer is granted, not single folders. */
+  wholeComputer: boolean
+  entries: BotFileAccessEntry[]
+  /** What commands reach, one line per kind of launch that differs. */
+  commandLines: string[]
+  platform: 'win32' | 'posix'
+}
+
+/** The owner's change to file access (`bots.fileAccess.set`): add a folder, remove one, or change its access. */
+export type BotFileAccessChange =
+  | { add: { path: string; scope?: BotFileAskScope; access: BotFileAccessLevel } }
+  | { remove: string }
+  | { access: { path: string; access: BotFileAccessLevel } }
 
 export type RemoteBotCard =
   | BotOfferCard
@@ -394,6 +544,8 @@ export interface ListBot {
   name: string
   description: string
   promptEdited?: true
+  /** The owner's edit stands in for Mousse's system instructions; `behind` when Mousse's text changed since. */
+  systemEdited?: true | 'behind'
   look: BotLook
   state: BotState
   needsOwner?: true
@@ -576,6 +728,24 @@ export class BotGoneError extends Error {
   }
 }
 
+/** A row that needs Full access to bots, refused to a phone at Use (`bots_full_needed`). */
+export class BotsFullNeededError extends Error {
+  constructor() {
+    super(BOTS_FULL_NEEDED)
+    this.name = 'BotsFullNeededError'
+  }
+}
+
+export const isBotsFullNeeded = (error: unknown): boolean => error instanceof BotsFullNeededError
+
+/** A change sent under a revision the bot's computer has moved past (`stale`): it changed elsewhere, and nothing changed. */
+export class BotStaleError extends Error {
+  constructor() {
+    super(BOT_FILE_ACCESS_STALE)
+    this.name = 'BotStaleError'
+  }
+}
+
 /** The bot methods of one computer. Every call fails with a plain message when the computer is older and has none. */
 export interface ComputerBots {
   /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
@@ -607,12 +777,32 @@ export interface ComputerBots {
   answerFileAsk?(botId: string, askId: string, folder: string, scope: BotFileAskScope, access: BotFileAccessLevel): Promise<string | undefined>
   /** A server ask's Open in browser or Open on port N (`bots.sandbox.get`, then `bots.sandbox.forward` with the ask's id). */
   answerServerAsk?(botId: string, askId: string, port: number, to: 'browser' | number): Promise<{ opened?: BotOpenedServer; refused?: string }>
-  /** The ids of the background commands the bot's sandbox keeps now (`bots.sandbox.get`). */
-  keptLaunches?(botId: string): Promise<string[]>
-  /** A kept command's Allow once or Keep allowing (`bots.sandbox.launch`); resolves to the ids kept after it. */
-  answerLaunch?(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<string[]>
+  /** A kept command's Allow once or Keep allowing (`bots.sandbox.launch`); resolves to the sandbox as it is after it. */
+  answerLaunch?(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<BotSandboxView>
   /** A held chain's Continue or Stop (`bots.chainHold.answer`). */
   answerChainHold?(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
+  /** About → System instructions: Mousse's text of the bot's chat turns (`bots.systemInstructions.get`). */
+  systemInstructions?(botId: string): Promise<BotSystemInstructions>
+  /** Saves an edit of them, or with null puts back Mousse's text (`bots.systemInstructions.set`). */
+  setSystemInstructions?(botId: string, text: string | null): Promise<BotSystemInstructions>
+  /**
+   * The bot's command sandbox as its computer reads it now (`bots.sandbox.get`); `recheck` starts it again first. Throws
+   * `BotsFullNeededError` on a phone at Use.
+   */
+  sandbox?(botId: string, recheck?: boolean): Promise<BotSandboxView>
+  /**
+   * One change of the sandbox setting (`bots.sandbox.set`), under `expectedRevision` when given. Throws `BotStaleError`
+   * when the setting changed elsewhere since that revision; nothing changed then.
+   */
+  setSandbox?(botId: string, change: BotSandboxChange, expectedRevision?: number): Promise<BotSandboxView>
+  /** Repair: the command that installs what the sandbox needs on the bot's computer, if any (`bots.sandbox.install`). */
+  installSandbox?(botId: string, entry?: string): Promise<{ command?: string }>
+  /** Closes a server the owner opened (`bots.sandbox.forward` with `close`), under the revision shown. */
+  closeServer?(botId: string, forwardId: string, expectedRevision: number): Promise<BotSandboxView>
+  /** The Sandbox settings' Files: what the bot reaches of the owner's files on its computer (`bots.fileAccess.get`). */
+  fileAccess?(botId: string): Promise<BotFileAccessView>
+  /** The owner's change of them (`bots.fileAccess.set`), under the revision shown; `BotStaleError` when it moved. */
+  setFileAccess?(botId: string, change: BotFileAccessChange, expectedRevision: number): Promise<BotFileAccessView>
   answerQuestion?(botId: string, questionId: string, choice: string, clientRequestId?: string): Promise<{ message: BotChatMessage; question?: BotChatMessage }>
   snoozeReminder?(botId: string, messageId: string, choice: BotSnoozeChoice): Promise<BotChatMessage>
   get(botId: string): Promise<BotDetail>
@@ -1065,6 +1255,10 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
       ...(str(value.computer) ? { computer: value.computer as string } : {}),
       ...(str(value.detail) ? { detail: value.detail as string } : {}),
       ...(launch ? { launch } : {}),
+      ...(isSandboxReason(value.reason) ? { reason: value.reason } : {}),
+      ...(value.repair === 'install' || value.repair === 'none' ? { repair: value.repair } : {}),
+      ...(str(value.provider) ? { provider: value.provider as string } : {}),
+      ...(str(value.entry) ? { entry: value.entry as string } : {}),
     }
   }
   if (value.type === 'watcher' && str(value.watcherId) && str(value.title) && typeof value.command === 'string') {
@@ -1266,6 +1460,7 @@ export function parseBot(value: unknown): ListBot | undefined {
     name: str(value.name) ?? 'Bot',
     description: typeof value.description === 'string' ? value.description : '',
     ...(value.promptEdited === true ? { promptEdited: true as const } : {}),
+    ...(value.systemEdited === true || value.systemEdited === 'behind' ? { systemEdited: value.systemEdited } : {}),
     look: parseLook(value.look),
     state: BOT_STATES.has(value.state as BotState) ? (value.state as BotState) : 'idle',
     ...(value.needsOwner === true ? { needsOwner: true as const } : {}),
@@ -1541,6 +1736,122 @@ function openedServer(value: unknown): BotOpenedServer | undefined {
   return { id: value.id as string, hostPort: value.hostPort, browser: value.browser === true }
 }
 
+const SANDBOX_REASONS: ReadonlySet<string> = new Set<BotSandboxReason>(['missing_packages', 'wsl1', 'userns_blocked', 'unsupported_os', 'network_mode', 'command_rules', 'unsandboxed_retry', 'start_failed'])
+const isSandboxReason = (value: unknown): value is BotSandboxReason => typeof value === 'string' && SANDBOX_REASONS.has(value)
+const NETWORK_KINDS: ReadonlySet<string> = new Set<BotSandboxNetworkKind>(['blocked', 'public', 'direct'])
+const isNetworkKind = (value: unknown): value is BotSandboxNetworkKind => typeof value === 'string' && NETWORK_KINDS.has(value)
+const SERVERS_HOLDS: ReadonlySet<string> = new Set<BotServersHold>(['inside', 'each', 'host', 'none', 'open', 'unavailable'])
+const LIFETIMES: ReadonlySet<string> = new Set<BotRunnerLifetime>(['job_object', 'pid_namespace', 'process_group', 'process_tree'])
+const isRevision = (value: unknown, min: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= min
+
+/** `bots.systemInstructions.get`'s and `.set`'s answer; undefined when it is not one. */
+export function parseSystemInstructions(value: unknown): BotSystemInstructions | undefined {
+  if (!isObject(value) || typeof value.text !== 'string' || !isRevision(value.maxBytes, 1)) return undefined
+  return { text: value.text, edited: value.edited === true, behind: value.behind === true, maxBytes: value.maxBytes }
+}
+
+function parsePolicy(value: unknown): BotSandboxPolicy | undefined {
+  if (!isObject(value)) return undefined
+  if (value.kind === 'open') return { kind: 'open' }
+  if (value.kind === 'held') {
+    const network = isObject(value.network) ? value.network.kind : undefined
+    if (!isNetworkKind(network)) return undefined
+    return { kind: 'held', network, ...(value.readsAll === true ? { readsAll: true as const } : {}) }
+  }
+  if (value.kind !== 'unavailable' || !isSandboxReason(value.reason)) return undefined
+  return {
+    kind: 'unavailable',
+    reason: value.reason,
+    provider: str(value.provider) ?? 'Mousse',
+    repair: value.repair === 'install' ? 'install' : 'none',
+    ...(str(value.os) ? { os: value.os as string } : {}),
+    ...(Array.isArray(value.missing) ? { missing: value.missing.filter((name): name is string => typeof name === 'string' && name !== '') } : {}),
+    ...(isNetworkKind(value.network) ? { network: value.network } : {}),
+  }
+}
+
+function parseReach(value: unknown): BotSandboxReach | undefined {
+  if (!isObject(value) || ![0, 1, 2, 3].includes(value.reads as number)) return undefined
+  return { reads: value.reads as BotSandboxReach['reads'], servers: value.servers === true }
+}
+
+function parseServersView(value: unknown): BotLocalServersView | undefined {
+  if (!isObject(value) || typeof value.hold !== 'string' || !SERVERS_HOLDS.has(value.hold)) return undefined
+  const forwards = Array.isArray(value.forwards)
+    ? listOf(value.forwards, (entry) => (isObject(entry) && str(entry.id) && isPort(entry.port) && isPort(entry.hostPort)
+      ? { id: entry.id as string, port: entry.port, hostPort: entry.hostPort, browser: entry.browser === true }
+      : undefined))
+    : []
+  return {
+    hold: value.hold as BotServersHold,
+    forwards,
+    ...(str(value.note) ? { note: value.note as string } : {}),
+    ...(str(value.apart) ? { apart: value.apart as string } : {}),
+  }
+}
+
+/** `bots.sandbox.get`'s answer (and `.set`'s, `.launch`'s and `.forward`'s); undefined when it is not one. */
+export function parseSandboxView(value: unknown): BotSandboxView | undefined {
+  if (!isObject(value) || !isObject(value.setting)) return undefined
+  const setting = value.setting
+  const network = isObject(setting.network) ? setting.network.kind : undefined
+  if ((setting.sandbox !== 'on' && setting.sandbox !== 'off') || !(isNetworkKind(network) || network === 'open') || !isRevision(setting.revision, 1)) return undefined
+  const policy = parsePolicy(value.policy)
+  if (!policy) return undefined
+  const runner = parsePolicy(value.runner)
+  const entries = isObject(value.entries)
+    ? Object.fromEntries(Object.entries(value.entries).flatMap(([key, entry]) => {
+      const parsed = parsePolicy(entry)
+      return parsed ? [[key, parsed] as const] : []
+    }))
+    : undefined
+  const allowances = Array.isArray(setting.allowances)
+    ? listOf(setting.allowances, (entry) => (isObject(entry) && str(entry.id) && (entry.access === 'direct' || entry.access === 'outside') && isSandboxReason(entry.reason)
+      ? { id: entry.id as string, access: entry.access as BotSandboxAllowance['access'], reason: entry.reason, ...(isNetworkKind(entry.network) ? { network: entry.network } : {}) }
+      : undefined))
+    : []
+  const work = isObject(value.reach) ? parseReach(value.reach.work) : undefined
+  const runnerReach = isObject(value.reach) ? parseReach(value.reach.runner) : undefined
+  const servers = parseServersView(value.servers)
+  return {
+    setting: {
+      sandbox: setting.sandbox,
+      network: { kind: network },
+      ...(setting.servers === 'inside' || setting.servers === 'ask' ? { servers: setting.servers } : {}),
+      revision: setting.revision,
+      allowances,
+    },
+    computer: str(value.computer) ?? 'the computer',
+    provider: str(value.provider) ?? '',
+    policy,
+    ...(runner ? { runner } : {}),
+    ...(entries ? { entries } : {}),
+    ...(work || runnerReach ? { reach: { ...(work ? { work } : {}), ...(runnerReach ? { runner: runnerReach } : {}) } } : {}),
+    launches: launchesOf(value),
+    ...(typeof value.runnerLifetime === 'string' && LIFETIMES.has(value.runnerLifetime) ? { runnerLifetime: value.runnerLifetime as BotRunnerLifetime } : {}),
+    ...(servers ? { servers } : {}),
+  }
+}
+
+/** `bots.fileAccess.get`'s answer (and `.set`'s); undefined when it is not one. */
+export function parseFileAccessView(value: unknown): BotFileAccessView | undefined {
+  if (!isObject(value) || !isObject(value.setting) || !isRevision(value.setting.revision, 0) || !Array.isArray(value.entries)) return undefined
+  const scope = isObject(value.setting.scope) ? value.setting.scope.kind : undefined
+  const access = (level: unknown): level is BotFileAccessLevel => level === 'read' || level === 'readWrite'
+  const kinds = new Set(['files', 'scratch', 'folder', 'wholeComputer'])
+  const entries = listOf(value.entries, (entry) => (isObject(entry) && typeof entry.kind === 'string' && kinds.has(entry.kind) && str(entry.path) && access(entry.access)
+    ? { kind: entry.kind as BotFileAccessEntry['kind'], path: entry.path as string, access: entry.access, ...(entry.unavailable === true ? { unavailable: true as const } : {}) }
+    : undefined))
+  return {
+    computer: str(value.computer) ?? 'the computer',
+    revision: value.setting.revision,
+    wholeComputer: scope === 'wholeComputer',
+    entries,
+    commandLines: Array.isArray(value.commandLines) ? value.commandLines.filter((line): line is string => typeof line === 'string' && line !== '') : [],
+    platform: value.platform === 'win32' ? 'win32' : 'posix',
+  }
+}
+
 /**
  * Where an opened server is reached on the bot's computer (desktop `forwardUrl`): one opened for the browser has a name
  * of its own under `localhost`, so its pages share no cookies with other local apps.
@@ -1615,7 +1926,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     // `bots_off`: this phone may not use bots at all (its device setting on the computer).
     if (reason === 'setting_off' || reason === 'bots_off') return new BotsNotSharedError()
     // A Full row at Use.
-    if (reason === 'bots_full_needed') return new Error(BOTS_FULL_NEEDED)
+    if (reason === 'bots_full_needed') return new BotsFullNeededError()
     // An ask only the bot's computer answers: one from before it took a let-alone or memory export answer from a phone.
     if (reason === 'answer_on_computer') return new Error('Answer this on the computer.')
     // A grant that would let the bot use threads with full access needs Full access there.
@@ -1627,6 +1938,8 @@ export function plainBotError(method: string, error: unknown): unknown {
   if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
   // An ask another device's memory export is answering now: nothing changed.
   if (code === 'conflict' && reason === 'ask_busy') return new Error('This is being answered on another device.')
+  // A setting changed on another device since the revision this change was made on: what holds there now shows.
+  if (code === 'conflict' && reason === 'stale' && (method === 'bots.sandbox.set' || method === 'bots.fileAccess.set')) return new BotStaleError()
   // A folder, server or memory export ask's refusal names its reason; a held chain or kept command already answered names none.
   if (code === 'conflict' && (method === 'bots.fileAccess.set' || method === 'bots.sandbox.forward' || method === 'bots.memory.export') && typeof reason === 'string' && BOT_FILE_ACCESS_REFUSALS[reason])
     return new Error(method === 'bots.sandbox.forward' && reason === 'stale' ? 'This changed meanwhile. Look again, then answer.' : BOT_FILE_ACCESS_REFUSALS[reason])
@@ -1870,16 +2183,72 @@ export class SessionBots implements ComputerBots {
     }
   }
 
-  async keptLaunches(botId: string): Promise<string[]> {
-    return launchesOf(await this.call('bots.sandbox.get', { botId }, false))
-  }
-
-  async answerLaunch(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<string[]> {
-    return launchesOf(await this.call('bots.sandbox.launch', { botId, launchId: launch.id, answer, expectedRevision: launch.revision, ...BOT_PERSON }, true))
+  async answerLaunch(botId: string, launch: BotKeptLaunch, answer: BotLaunchAnswer): Promise<BotSandboxView> {
+    return this.sandboxView('bots.sandbox.launch', await this.call('bots.sandbox.launch', { botId, launchId: launch.id, answer, expectedRevision: launch.revision, ...BOT_PERSON }, true))
   }
 
   async answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void> {
     await this.call('bots.chainHold.answer', { botId, holdId, answer, ...BOT_PERSON }, true)
+  }
+
+  // ---- About → Settings: the bot's system instructions, command sandbox and file access (issue #81). Reads and changes
+  // need Full access; the rows only a person changes carry the person's mark, the reads of sandbox and files don't.
+
+  async systemInstructions(botId: string): Promise<BotSystemInstructions> {
+    const value = parseSystemInstructions(await this.call('bots.systemInstructions.get', { botId, ...BOT_PERSON }, false))
+    if (!value) throw new Error('The computer sent an unexpected answer to bots.systemInstructions.get.')
+    return value
+  }
+
+  async setSystemInstructions(botId: string, text: string | null): Promise<BotSystemInstructions> {
+    const value = parseSystemInstructions(await this.call('bots.systemInstructions.set', { botId, text, ...BOT_PERSON }, true))
+    if (!value) throw new Error('The computer sent an unexpected answer to bots.systemInstructions.set.')
+    return value
+  }
+
+  private sandboxView(method: string, value: unknown): BotSandboxView {
+    const view = parseSandboxView(value)
+    if (!view) throw new Error(`The computer sent an unexpected answer to ${method}.`)
+    return view
+  }
+
+  async sandbox(botId: string, recheck = false): Promise<BotSandboxView> {
+    return this.sandboxView('bots.sandbox.get', await this.call('bots.sandbox.get', { botId, ...(recheck ? { recheck: true } : {}) }, false))
+  }
+
+  async setSandbox(botId: string, change: BotSandboxChange, expectedRevision?: number): Promise<BotSandboxView> {
+    // Only the keys the computer takes, one change at a time as the settings make them.
+    const params = {
+      botId,
+      ...BOT_PERSON,
+      ...(change.sandbox ? { sandbox: change.sandbox } : {}),
+      ...(change.network ? { network: { kind: change.network.kind } } : {}),
+      ...(change.servers ? { servers: change.servers } : {}),
+      ...(change.removeAllowance ? { removeAllowance: change.removeAllowance } : {}),
+      ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    }
+    return this.sandboxView('bots.sandbox.set', await this.call('bots.sandbox.set', params, true))
+  }
+
+  async installSandbox(botId: string, entry?: string): Promise<{ command?: string }> {
+    const value = await this.call('bots.sandbox.install', { botId, ...BOT_PERSON, ...(entry !== undefined ? { entry } : {}) }, false)
+    return isObject(value) && str(value.command) ? { command: value.command as string } : {}
+  }
+
+  async closeServer(botId: string, forwardId: string, expectedRevision: number): Promise<BotSandboxView> {
+    return this.sandboxView('bots.sandbox.forward', await this.call('bots.sandbox.forward', { botId, ...BOT_PERSON, change: { close: forwardId }, expectedRevision }, true))
+  }
+
+  async fileAccess(botId: string): Promise<BotFileAccessView> {
+    const view = parseFileAccessView(await this.call('bots.fileAccess.get', { botId }, false))
+    if (!view) throw new Error('The computer sent an unexpected answer to bots.fileAccess.get.')
+    return view
+  }
+
+  async setFileAccess(botId: string, change: BotFileAccessChange, expectedRevision: number): Promise<BotFileAccessView> {
+    const view = parseFileAccessView(await this.call('bots.fileAccess.set', { botId, ...BOT_PERSON, change, expectedRevision }, true))
+    if (!view) throw new Error('The computer sent an unexpected answer to bots.fileAccess.set.')
+    return view
   }
 
   async answerQuestion(

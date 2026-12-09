@@ -523,6 +523,7 @@ h1, h2, h3, p { margin: 0; }
   color: var(--text-primary);
 }
 .m-segmented__option[aria-selected='true']:focus-visible { background-image: var(--ui-focus-layer), var(--ui-sheen); }
+.m-segmented[aria-disabled='true'] { opacity: 0.55; }
 
 /* ---------- Chips ---------- */
 .m-chips {
