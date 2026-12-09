@@ -196,6 +196,12 @@ mod enabled {
             }
         }
 
+        /// Tests: how many tokens wait for the foreground.
+        #[cfg(test)]
+        pub(crate) fn pending_tokens(&self) -> usize {
+            self.pending.lock().unwrap().len()
+        }
+
         /// Whether direct QUIC is on.
         pub fn on(&self) -> bool {
             self.on.load(Ordering::SeqCst)
@@ -274,7 +280,11 @@ mod enabled {
         /// closes.
         /// In the background it is kept, and handed over on return.
         pub fn set_token(&self, conn: &Arc<Connection>, token: Option<ObserveToken>) {
-            let (Some(puncher), Some(token)) = (self.puncher(), token) else {
+            // Under the lifecycle lock: a return to the foreground either sees this
+            // token queued or comes before it, which then registers it here.
+            let puncher = self.puncher.lock().unwrap();
+            let (Some(puncher), Some(token)) = (puncher.as_ref().filter(|_| self.on()), token)
+            else {
                 return;
             };
             if !self.foreground.load(Ordering::SeqCst) {
@@ -283,11 +293,17 @@ mod enabled {
                 pending.push((Arc::downgrade(conn), token));
                 return;
             }
-            Self::register(&puncher, conn, token);
+            Self::register(puncher, conn, token);
         }
 
         /// Give `token` of the relayed `conn` to the puncher, until `conn` closes.
+        /// Runs inside the engine's runtime: the puncher and this spawn tasks, and
+        /// the app's lifecycle calls come from outside it.
         fn register(puncher: &Arc<Puncher>, conn: &Arc<Connection>, token: ObserveToken) {
+            let Ok(runtime) = crate::pairing::runtime() else {
+                return;
+            };
+            let _entered = runtime.enter();
             let id: ConnectionId = conn.id();
             puncher.set_token(Leg::Caller, id, token);
             let (conn, puncher) = (conn.clone(), Arc::downgrade(puncher));
@@ -854,6 +870,38 @@ mod loopback_tests {
         .await
         .unwrap();
         assert_eq!(quic.socket_state(), (true, true));
+        quic.set_on(false);
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// A relayed connection's observe token that came in the background is handed
+    /// over on return, even when the app's call comes from outside the runtime.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_from_the_background_is_handed_over_on_return() {
+        let c = computer().await;
+        let quic = Arc::new(DirectQuic::with_view(loopback_view()));
+        quic.set_on(true);
+        quic.set_foreground(false);
+        let token = mousse_net_io::relay::ObserveToken::new(
+            mousse_net_core::relay::ObserveSecret::from_bytes([7; 32]),
+            "127.0.0.1:9".parse().unwrap(),
+        );
+        let relayed = Arc::new(
+            c.caller
+                .dial(
+                    tokio::net::TcpStream::connect(c.relay).await.unwrap(),
+                    c.pin(),
+                )
+                .await
+                .unwrap(),
+        );
+        quic.set_token(&relayed, Some(token));
+        assert_eq!(quic.pending_tokens(), 1);
+        let back = quic.clone();
+        std::thread::spawn(move || back.set_foreground(true))
+            .join()
+            .expect("the return panicked outside the runtime");
+        assert_eq!(quic.pending_tokens(), 0);
         quic.set_on(false);
         c.host.close_all(ErrorCode::NoError);
     }
