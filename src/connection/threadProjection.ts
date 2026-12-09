@@ -31,6 +31,8 @@ export interface DesktopMessage {
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
+  /** On a user message: the model its turn ran (`{ provider, model, effort, name }`). */
+  modelSelection?: unknown
   responseMetadata?: unknown
   presentationParts?: unknown
   /** On the line a Stop, a restart or a crash wrote as it cut a turn off: why it ended. */

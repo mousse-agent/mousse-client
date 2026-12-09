@@ -20,6 +20,7 @@ import { DismissibleNotice } from '../components/DismissibleNotice'
 import { ShowQuotedContext } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
+import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
 
 export interface ThreadViewProps {
   session: ComputerSession
@@ -60,6 +61,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
   const settings = useThreadSettings(session, threadId, computerName, wide && !!header, thread.active)
+  // The thread's provider, for the logo of a subagent that inherited it, and the computer's providers, to name an account's.
+  const providers = settings.options?.providers
+  const subagentProviders = useMemo<SubagentProviders>(
+    () => ({ ...(settings.providerId ? { inherited: settings.providerId } : {}), ...(providers ? { providers } : {}) }),
+    [settings.providerId, providers],
+  )
   // The title bar's state: a running reply; else a question or approval waiting (here, or in the computer's lists); else
   // a failed last turn as the lists say it.
   const liveState = useMemo((): ThreadLiveState | undefined => {
@@ -207,6 +214,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   return (
     <SpeechProvider speech={session.speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
+    <SubagentProvidersContext.Provider value={subagentProviders}>
     <div className="m-thread m-thread--timeline">
       {header && <ThreadTitleBar header={header} settings={settings} state={liveState} wide={wide} />}
       <div
@@ -265,6 +273,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={toEnd} />
       </div>
     </div>
+    </SubagentProvidersContext.Provider>
     </ShowQuotedContext.Provider>
     </SpeechProvider>
   )

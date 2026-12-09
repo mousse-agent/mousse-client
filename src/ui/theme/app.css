@@ -579,10 +579,13 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  min-width: 0;
   padding: 10px 12px;
   border-radius: 10px;
   font-size: 14px;
   line-height: 1.4;
+  /* A long unbroken word (an ID, a path, a URL) wraps inside the box instead of running past its edge. */
+  overflow-wrap: anywhere;
 }
 .m-notice--error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: color-mix(in srgb, var(--danger) 70%, var(--text-primary)); }
 .m-notice--info { background: color-mix(in srgb, var(--status-running) 12%, transparent); color: var(--text-primary); }
@@ -590,7 +593,7 @@ h1, h2, h3, p { margin: 0; }
 .m-notice > .mousse-icon { flex: none; margin-top: 1px; }
 /* An error that can be put away (DismissibleNotice): its text, then a 48 close button at its end. */
 .m-notice--dismissible { align-items: center; padding-right: 0; cursor: pointer; }
-.m-notice__text { flex: 1; min-width: 0; }
+.m-notice__text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .m-notice__close { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin: -10px 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; -webkit-tap-highlight-color: transparent; }
 .m-notice__close:active { background: color-mix(in srgb, currentColor 12%, transparent); }
 
@@ -1079,6 +1082,44 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 /* A file with no thumbnail (a bot message's PDF, text or archive): its icon, then its name. */
 .m-attachment--file { padding-left: 10px; }
 .m-attachment--file > svg { flex: none; }
+/* A picture: a large rounded thumbnail with no name, and Remove as a small accent circle on its top-right corner (its
+   tap area reaches 48 through the field's ::after rule above). Chips (a skill, a file) line up with its top. */
+/* With pictures the row never wraps: it scrolls sideways, so many pictures never push the text box and Send off a short
+   screen with the keyboard up. Its height stays one tile. */
+.m-composer__attachments:has(.m-attachment--picture) {
+  flex-wrap: nowrap;
+  /* Chips sit in the middle of the tiles' height. The 8px padding above and to the right keeps the scroll edge clear of
+     each Remove's 48px tap area: a corner button's reaches 8px past its tile, a chip's 11px past its chip. */
+  align-items: center;
+  padding: 8px 10px 0 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.m-composer__attachments:has(.m-attachment--picture)::-webkit-scrollbar { display: none; }
+.m-composer__attachments:has(.m-attachment--picture) > .m-attachment { flex: none; }
+.m-attachment--picture {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--ui-fill);
+}
+.m-attachment--picture img { width: 100%; height: 100%; border-radius: 14px; object-fit: cover; }
+.m-attachment--picture button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.m-composer__field .m-attachment--picture button { position: absolute; }
+/* The 24 circle's hit area reaches 48 (12 on each side). */
+.m-composer__field .m-attachment--picture button::after { inset: -12px; }
 
 /* Slash commands above the composer (composer-command-suggestions). */
 .m-command-suggestions {
@@ -2023,6 +2064,8 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
   color: var(--text-primary);
   font-size: 13px;
 }
+/* A subagent's pill leads with its provider's logo in a larger ring, 4 in from the pill's round end. */
+.m-bg-pill__face[data-logo] { padding-left: 4px; }
 .m-bg-pill:active .m-bg-pill__face { background: color-mix(in srgb, var(--bg-tone) 22%, var(--surface-strong, var(--app-window-bg))); }
 .m-bg-pill:focus-visible { outline: none; }
 .m-bg-pill:focus-visible .m-bg-pill__face { box-shadow: 0 0 0 2px var(--accent); }

@@ -57,6 +57,7 @@ import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
 import { Collapse } from '../components/Collapse'
+import { TurnProvider, turnProviders } from '../lib/subagentProvider'
 
 // ---- Message actions ----
 
@@ -951,6 +952,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     [onApprovePlan, active, approvedPlans, onAddToDraft],
   )
   const images = useStable(useMemo(() => threadImages(items, safeHref), [items]), sameImages)
+  // The provider each turn ran on, so its subagent rows keep that logo after the thread switches model.
+  const ranOn = useMemo(() => turnProviders(turns), [turns])
   const eligible = useStable<ReadonlySet<string>>(useMemo(() => new Set(items.filter(selectableItem).map((item) => item.id)), [items]), sameSet)
   const selection = useMessageSelection(selectionKey, eligible)
   // Read through a ref so the reply callback, and with it the selection context, keeps its identity while a reply streams.
@@ -1039,16 +1042,17 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           if (index < firstShown && !keepMounted.has(index)) return null
           const last = index === turns.length - 1
           return (
-            <TurnView
-              key={turn.key}
-              turn={turn}
-              live={last && active}
-              startedAt={last && active ? display.turnStartedAt : undefined}
-              endedBadly={last && (display.phase === 'failed' || display.phase === 'stopped')}
-              phase={last && active ? display.phase : undefined}
-              waiting={last && active && waiting}
-              hideEnd={last && stoppedAfterLast}
-            />
+            <TurnProvider key={turn.key} provider={ranOn[index]}>
+              <TurnView
+                turn={turn}
+                live={last && active}
+                startedAt={last && active ? display.turnStartedAt : undefined}
+                endedBadly={last && (display.phase === 'failed' || display.phase === 'stopped')}
+                phase={last && active ? display.phase : undefined}
+                waiting={last && active && waiting}
+                hideEnd={last && stoppedAfterLast}
+              />
+            </TurnProvider>
           )
         })}
         {stoppedAfterLast && (

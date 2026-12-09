@@ -58,6 +58,8 @@ export interface LongPressHandlers {
   onPointerLeave(): void
   onContextMenu(event: MouseEvent<HTMLElement>): void
   onKeyDown(event: KeyboardEvent<HTMLElement>): void
+  /** Only with `ownLift`: drops the click of the lift that ended a hold, on this element alone. */
+  onClickCapture?(event: MouseEvent<HTMLElement>): void
 }
 
 export interface LongPressOptions {
@@ -68,6 +70,12 @@ export interface LongPressOptions {
    * thread row starts selection, while those open its options). `onHold` by default.
    */
   onMenu?: () => void
+  /**
+   * The click of the lift that ends a hold is dropped only on this element, for a hold that leaves it where it was (a
+   * button that shows its name): a tap elsewhere right after still works. By default it is dropped wherever it lands,
+   * since a hold that opens a sheet puts the sheet under the finger.
+   */
+  ownLift?: boolean
 }
 
 /**
@@ -76,7 +84,7 @@ export interface LongPressOptions {
  * same `onHold`), and the system's own long-press menu (text selection, link preview) never shows. Without `onHold`
  * the handlers do nothing, so a row can spread them unconditionally.
  */
-export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS_MS, onMenu }: LongPressOptions = {}): LongPressHandlers {
+export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS_MS, onMenu, ownLift = false }: LongPressOptions = {}): LongPressHandlers {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const start = useRef<{ x: number; y: number }>(undefined)
   /** This press already ran its hold. */
@@ -85,13 +93,27 @@ export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS
   hold.current = onHold
   const menu = useRef(onMenu)
   menu.current = onMenu
+  /** `ownLift`: a hold ended in a lift whose click this element still drops, until `LIFT_CLICK_MS` after the lift. */
+  const dropClick = useRef(false)
+  const dropTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const keepClick = useCallback(() => {
+    clearTimeout(dropTimer.current)
+    dropClick.current = false
+  }, [])
 
   const cancel = useCallback(() => {
     clearTimeout(timer.current)
     timer.current = undefined
     start.current = undefined
   }, [])
-  useEffect(() => cancel, [cancel])
+  useEffect(() => () => { cancel(); keepClick() }, [cancel, keepClick])
+  /** The press ended: a hold's lift click may still come, for a moment. */
+  const lift = useCallback(() => {
+    cancel()
+    if (!dropClick.current) return
+    clearTimeout(dropTimer.current)
+    dropTimer.current = setTimeout(keepClick, LIFT_CLICK_MS)
+  }, [cancel, keepClick])
 
   const fire = useCallback(() => {
     // Only a press still down has a lift to come; a right-click has none.
@@ -99,14 +121,16 @@ export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS
     cancel()
     if (!hold.current) return
     held.current = true
-    if (pressing) swallowLiftClick()
+    if (pressing && ownLift) dropClick.current = true
+    else if (pressing) swallowLiftClick()
     tick()
     hold.current()
-  }, [cancel])
+  }, [cancel, ownLift])
 
   return {
     onPointerDown(event) {
       held.current = false
+      keepClick()
       if (!hold.current || event.isPrimary === false || (event.pointerType === 'mouse' && event.button !== 0)) return
       cancel()
       start.current = { x: event.clientX, y: event.clientY }
@@ -116,10 +140,10 @@ export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS
       const from = start.current
       if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) > LONG_PRESS_SLOP_PX) cancel()
     },
-    onPointerUp: cancel,
+    onPointerUp: lift,
     // The browser took the touch for a scroll.
-    onPointerCancel: cancel,
-    onPointerLeave: cancel,
+    onPointerCancel: lift,
+    onPointerLeave: lift,
     onContextMenu(event) {
       if (!hold.current) return
       event.preventDefault()
@@ -140,5 +164,13 @@ export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS
         ;(menu.current ?? hold.current)()
       }
     },
+    ...(ownLift ? {
+      onClickCapture(event: MouseEvent<HTMLElement>) {
+        if (!dropClick.current) return
+        event.preventDefault()
+        event.stopPropagation()
+        keepClick()
+      },
+    } : {}),
   }
 }

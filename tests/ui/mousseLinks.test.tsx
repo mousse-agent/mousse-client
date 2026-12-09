@@ -107,6 +107,7 @@ function renderMarkdown(text: string) {
   const value: LinksValue = {
     target: (link, label) => ({ label: label ?? link.id, tone: 'neutral', icon: link.kind === 'bot' ? 'bot' : 'thread', open: { notice: { title: '', text: '' } } }),
     open: (link) => { opened.push(link.href) },
+    openOn: (_computer, _threadId, href) => { opened.push(href) },
   }
   const utils = render(<LinksContext.Provider value={value}><Markdown text={text} /></LinksContext.Provider>)
   return { ...utils, opened }

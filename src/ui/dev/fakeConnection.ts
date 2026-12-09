@@ -32,6 +32,7 @@ import type {
   ThreadDisplayState,
   ThreadSummary
 } from '../../connection/types'
+import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_TURNS, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
@@ -122,6 +123,7 @@ function initialChats(): ListChat[] {
 
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
+  if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
   if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
   if (threadId === 't-redesign') {

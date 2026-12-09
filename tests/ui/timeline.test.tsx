@@ -7,6 +7,7 @@ import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
+import { SubagentProvidersContext } from '../../src/ui/lib/subagentProvider'
 
 afterEach(() => cleanup())
 // The highlighter is a lazy chunk; load it up front so its first compile does not eat the waitFor timeout.
@@ -572,6 +573,93 @@ describe('timeline', () => {
     expect(screen.getByText('Pushed. Waiting for the checks.')).toBeInTheDocument()
   })
 
+  it('shows a run of subagent results as rows in one turn, with the replies after them in place once the work opens', async () => {
+    const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
+    const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+    // One turn: the results are no prompts. As on the desktop, they stay in view and the replies between them fold
+    // with the work, counted on the Worked line; the last reply is the answer.
+    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /Worked for/ })).toHaveTextContent('3 replies inside')
+    const rows = () => [...container.querySelectorAll('[data-role="notice"] .m-notice__name')].map((row) => row.textContent)
+    expect(rows()).toEqual(['Actions reviewer', 'Speech model fixer', 'Scroll fixer', 'Actions panel builder', 'Subagent logo builder'])
+    expect(screen.queryByText(/The Actions review is back/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Scrolling is fixed/)).toBeInTheDocument()
+    // Opened, each reply follows the result it answers.
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    const order = [...container.querySelectorAll('[data-role="notice"] .m-notice__name, .m-tl-assistant__text')].map((node) => node.textContent!.slice(0, 24))
+    expect(order).toEqual([
+      'Three helpers are on it:',
+      'Actions reviewer',
+      'The Actions review is ba',
+      'Speech model fixer',
+      'Speech uses your compute',
+      'Scroll fixer',
+      'Actions panel builder',
+      'Subagent logo builder',
+      'Scrolling is fixed (PR #',
+    ])
+  })
+
+  it('sets results from separate messages 1px apart, like rows of one notice, and leaves other rows their gap', async () => {
+    const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
+    const style = document.createElement('style')
+    style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
+    document.head.appendChild(style)
+    try {
+      const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+      const blocks = () => [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')]
+      const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
+      // Folded, the four result messages follow one another: each block after the first starts 1px under the last,
+      // and the rows of one block are 1px apart.
+      expect(blocks()).toHaveLength(4)
+      expect(blocks().map((block) => getComputedStyle(block).marginTop)).toEqual(['0px', tight, tight, tight])
+      expect(getComputedStyle(blocks()[3]!).gap).toBe('1px')
+      // Opened, a reply sits between most of them: a result after a reply keeps the column's gap.
+      fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+      const margins = blocks().map((block) => [block.textContent!.split(' ')[0], getComputedStyle(block).marginTop])
+      expect(margins).toEqual([['Actions', '0px'], ['Speech', '0px'], ['Scroll', '0px'], ['Actions', tight]])
+    } finally {
+      style.remove()
+    }
+  })
+
+  it('keeps the column gap around other notices: only subagent results that follow one another sit 1px apart', () => {
+    const style = document.createElement('style')
+    style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
+    document.head.appendChild(style)
+    try {
+      const notice = (id: string, minutes: number, notice: NonNullable<ChatItem['notice']>): ChatItem => ({
+        id,
+        role: 'user',
+        kind: 'message',
+        text: `<mousse_notice kind="notice">${id}</mousse_notice>`,
+        createdAt: at + minutes * 60_000,
+        status: 'done',
+        notice,
+      })
+      const result = (id: string, minutes: number, title: string) =>
+        notice(id, minutes, { subagent: [{ delegationId: `d-${id}`, childThreadId: `t-${id}`, title, runStatus: 'completed', fullyShown: true }] })
+      const thread: ChatItem[] = [
+        items[0],
+        result('r1', 1, 'Scroll fixer'),
+        notice('w1', 2, { subagent: [{ delegationId: 'wake-1', childThreadId: 't', title: 'Following up · acme/app#12 · checks', runStatus: 'wake', fullyShown: true, event: 'wake', wake: { brief: 'Check CI' } }] }),
+        result('r2', 3, 'Speech model fixer'),
+        result('r3', 4, 'Actions reviewer'),
+        notice('n1', 5, { subagent: [{ delegationId: '', childThreadId: 'p', title: 'Port app', runStatus: 'note', fullyShown: true, event: 'note', note: { from: 'parent', text: 'Also check X' } }] }),
+        notice('s1', 6, { settle: [{ watchId: 'w', threadId: 't9', title: 'Release', event: 'ended', status: 'completed' }] }),
+        { id: 'a', role: 'assistant', kind: 'message', text: 'All done.', createdAt: at + 7 * 60_000, status: 'done' },
+      ]
+      const { container } = render(<Timeline items={thread} display={idle} active={false} />)
+      const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
+      const margins = [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')].map((block) => [block.dataset.itemId, getComputedStyle(block).marginTop])
+      // The wake-up, the note and the watched thread keep the column's gap on both sides; the result after the wake-up
+      // does too. Only the result that follows a result is pulled up.
+      expect(margins).toEqual([['r1', '0px'], ['w1', '0px'], ['r2', '0px'], ['r3', tight], ['n1', '0px'], ['s1', '0px']])
+    } finally {
+      style.remove()
+    }
+  })
+
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
     const tool = (id: string, name: string, input: Record<string, unknown>, createdAt: number): ChatItem => ({
       id,
@@ -628,6 +716,93 @@ describe('timeline', () => {
     const failedRow = screen.getByRole('button', { name: 'Measure on Android, Failed' })
     expect(failedRow).toHaveTextContent('No device.')
     expect(failedRow).not.toHaveTextContent('Failed')
+  })
+
+  it('shows a runtime’s own subagents with the provider their turn ran on, and the generic mark where none is recorded', () => {
+    const task: ChatItem = {
+      id: 'k1',
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt: at + 1000,
+      status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: 'Survey reconnect UX' }, output: 'A pill.' },
+    }
+    const turn = [items[0], task, { ...task, id: 'k2' }]
+    const marks = (container: HTMLElement) => [...container.querySelectorAll('.m-tl-sub__avatar [data-mark]')].map((mark) => mark.getAttribute('data-mark'))
+    const { container, rerender } = render(
+      <SubagentProvidersContext.Provider value={{}}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    fireEvent.click(within(screen.getByRole('group', { name: /^2 subagents/ })).getByRole('button', { expanded: false }))
+    // The group's stack and each row.
+    expect(marks(container)).toEqual(['mousse', 'mousse', 'mousse', 'mousse'])
+    // The thread runs on OpenAI now, but nothing says this turn did: still the generic mark.
+    rerender(
+      <SubagentProvidersContext.Provider value={{ inherited: 'openai' }}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(marks(container)).toEqual(['mousse', 'mousse', 'mousse', 'mousse'])
+    // The computer recorded the turn's provider.
+    rerender(
+      <SubagentProvidersContext.Provider value={{ inherited: 'openai' }}>
+        <Timeline items={[{ ...items[0], modelProvider: 'claude' }, task, { ...task, id: 'k2' }]} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(marks(container)).toEqual(['claude', 'claude', 'claude', 'claude'])
+  })
+
+  it('shows the generic mark on an old turn before any record, not the thread’s provider now', () => {
+    const task = (id: string, createdAt: number): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: `Survey ${id}` }, output: 'A pill.' },
+    })
+    const user = (id: string, createdAt: number): ChatItem => ({ id, role: 'user', kind: 'message', text: 'Again', createdAt, status: 'done' })
+    const marker = (id: string, createdAt: number, from: string, to: string, transfer?: 'merge_back'): ChatItem => ({
+      id, role: 'system', kind: 'handoff', text: '', createdAt, status: 'done', handoff: { status: transfer ? 'Merged back' : 'Model changed', to, ...(transfer ? { transfer } : {}) }, modelProvider: to, switchedFrom: from,
+    })
+    // An older transcript: a merge back is its first record, and a later switch went from Claude to Codex.
+    const old: ChatItem[] = [
+      user('q1', at), task('k1', at + 1000),
+      user('q2', at + 5000), marker('mb', at + 5001, 'antigravity', 'claude', 'merge_back'), task('k2', at + 6000),
+      user('q3', at + 9000), marker('sw', at + 9001, 'claude', 'codex'), task('k3', at + 10_000),
+    ]
+    render(
+      <SubagentProvidersContext.Provider value={{ inherited: 'codex' }}>
+        <Timeline items={old} display={{ questions: [], phase: 'idle' }} active={false} />
+      </SubagentProvidersContext.Provider>,
+    )
+    for (const fold of screen.queryAllByRole('button', { name: /Worked for/ })) fireEvent.click(fold)
+    const markOf = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-tl-sub__avatar [data-mark]')?.getAttribute('data-mark')
+    expect(markOf(/^Survey k1/)).toBe('mousse')
+    expect(markOf(/^Survey k2/)).toBe('mousse')
+    expect(markOf(/^Survey k3/)).toBe('openai')
+  })
+
+  it('keeps an earlier turn’s subagent rows on the provider that turn ran on after the thread switches', () => {
+    const task = (id: string, createdAt: number): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: `Survey ${id}` }, output: 'A pill.' },
+    })
+    const turn: ChatItem[] = [
+      { ...items[0], id: 'q1', modelProvider: 'claude' },
+      task('k1', at + 1000),
+      { id: 'q2', role: 'user', kind: 'message', text: 'Again', createdAt: at + 5000, status: 'done', modelProvider: 'codex' },
+      { id: 'sw', role: 'system', kind: 'handoff', text: '', createdAt: at + 5001, status: 'done', handoff: { status: 'Model changed', from: 'Claude', to: 'GPT' }, modelProvider: 'codex', switchedFrom: 'claude' },
+      task('k2', at + 6000),
+    ]
+    const { container } = render(
+      <SubagentProvidersContext.Provider value={{ inherited: 'codex' }}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    for (const fold of screen.queryAllByRole('button', { name: /Worked for/ })) fireEvent.click(fold)
+    const markOf = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-tl-sub__avatar [data-mark]')?.getAttribute('data-mark')
+    expect(markOf(/^Survey k1/)).toBe('claude')
+    expect(markOf(/^Survey k2/)).toBe('openai')
+    expect(container.querySelectorAll('.m-tl-sub__avatar')).toHaveLength(2)
   })
 
   it('shows backslashes and code as written, and wraps code until Wrap is turned off', () => {
