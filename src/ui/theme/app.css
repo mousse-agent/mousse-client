@@ -1085,8 +1085,10 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
    screen with the keyboard up. Its height stays one tile. */
 .m-composer__attachments:has(.m-attachment--picture) {
   flex-wrap: nowrap;
-  align-items: flex-start;
-  padding-top: 4px;
+  /* Chips sit in the middle of the tiles' height. The 8px padding above and to the right keeps the scroll edge clear of
+     each Remove's 48px tap area: a corner button's reaches 8px past its tile, a chip's 11px past its chip. */
+  align-items: center;
+  padding: 8px 10px 0 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
