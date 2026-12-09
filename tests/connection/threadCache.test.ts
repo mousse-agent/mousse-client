@@ -356,14 +356,14 @@ function scriptedLink(path: 'relay' | 'direct' | '', threads: Array<{ id: string
 describe('reading recent threads ahead', () => {
   const threads = [1, 5, 3, 4, 2].map((n) => ({ id: `t${n}`, updatedAt: Date.now() - (10 - n) * 60_000 }))
 
-  it('opens no thread over the network at startup, and still draws saved copies at once', async () => {
+  it('opens no thread over the network at startup on its own streams, and still draws saved copies at once', async () => {
     const backend = memoryThreadCacheBackend()
     const earlier = new ThreadCache(backend)
     earlier.scope('acct', 'studio').write('t4', entry(['Saved t4'], { epoch: 1, seq: 3 }, { stream: 'str_t4' }))
     await earlier.settle()
     const scope = new ThreadCache(backend).scope('acct', 'studio')
     const { link, snapshots, opens } = scriptedLink('direct', threads)
-    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: scope })
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: scope, privateThreadStreams: true })
     const stop = session.watchLists({ lists: () => undefined })
     // The saved copies of recent threads are read from storage into memory.
     await until(() => !!scope.peek('t4'), 200)
@@ -376,6 +376,39 @@ describe('reading recent threads ahead', () => {
     expect(texts(seen)).toEqual(['Saved t4'])
     ;(await opening)()
     expect(opens).toEqual(['t4'])
+    stop()
+    session.close()
+  })
+})
+
+describe('prefetching recent threads on shared streams', () => {
+  const threads = [1, 5, 3, 4, 2].map((n) => ({ id: `t${n}`, updatedAt: Date.now() - (10 - n) * 60_000 }))
+
+  it('brings the three most recent threads up to date on a direct path', async () => {
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    const scope = cache.scope('acct', 'studio')
+    const { link, snapshots } = scriptedLink('direct', threads)
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: scope })
+    const stop = session.watchLists({ lists: () => undefined })
+    await until(() => snapshots.length === 3 && !!scope.peek('t3'), 200)
+    expect(snapshots).toEqual(['str_t5', 'str_t4', 'str_t3'])
+    expect(scope.peek('t5')?.state.messages[0].content).toBe('Hi from t5')
+    expect(scope.peek('t1')).toBeUndefined()
+    // Opening a prefetched thread draws it at once.
+    const seen: Seen = []
+    void session.openThread('t4', (items) => seen.push({ items }))
+    expect(texts(seen)).toEqual(['Hi from t4'])
+    stop()
+    session.close()
+  })
+
+  it('leaves threads alone on the relay', async () => {
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    const { link, snapshots } = scriptedLink('relay', threads)
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: cache.scope('acct', 'studio') })
+    const stop = session.watchLists({ lists: () => undefined })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(snapshots).toEqual([])
     stop()
     session.close()
   })
