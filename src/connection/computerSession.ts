@@ -338,6 +338,13 @@ class ThreadWatch {
   private loadingEarlier?: Promise<void>
   private dirty = false
   private closed = false
+  /** Streams lost with their path lately, the last one when, and the wait before following on again. */
+  private losses = 0
+  private lastLossAt = 0
+  private refollowTimer?: ReturnType<typeof setTimeout>
+  /** Question lists the stream sent (a delta or a snapshot), and pending-question reads started. */
+  private questionRevision = 0
+  private questionReads = 0
 
   constructor(
     private readonly leaf: SessionLink,
@@ -427,6 +434,8 @@ class ThreadWatch {
     if (this.closed) return
     this.save()
     this.closed = true
+    clearTimeout(this.refollowTimer)
+    this.refollowTimer = undefined
     this.markReady()
     this.unsubscribe?.()
     this.unsubscribe = undefined
@@ -442,6 +451,7 @@ class ThreadWatch {
     // A saved copy on screen is replaced in one step: the snapshot's end record swaps every message.
     markThreadOpen(this.threadId, 'firstRecord', 'computer')
     const changed = this.projection.apply(snapshot.records)
+    this.questionRevision += 1
     markThreadOpen(this.threadId, 'caughtUp')
     this.head = { epoch: snapshot.target.epoch, seq: snapshot.target.seq }
     this.changed()
@@ -458,6 +468,7 @@ class ThreadWatch {
     this.unsubscribe = this.leaf.subscribe(stream, after, {
       records: (records) => this.receive(records),
       delta: (data) => {
+        if (isObject(data) && data.type === 'questions.updated') this.questionRevision += 1
         if (this.projection.applyDelta(data)) this.emit()
         else if (this.onNote && isObject(data) && data.threadId === this.threadId && typeof data.type === 'string') this.onNote({ type: data.type, data: data.data })
       },
@@ -469,11 +480,52 @@ class ThreadWatch {
         if (resumed) this.markReady()
       },
       snapshotRequired: () => this.resync(),
-      ended: () => {
+      ended: (error) => {
         this.unsubscribe = undefined
-        if (this.leaf.state === 'open') this.resync()
+        if (this.closed || this.leaf.state !== 'open') return
+        // Only this stream's path went away (for example the relay leg retired after a direct path took over) while
+        // the computer is still connected: follow on from the last record on the current path, with nothing shown.
+        if (this.head && isPathLoss(error)) return this.pathLost(error)
+        this.resync()
       },
     })
+  }
+
+  /**
+   * A stream lost with its path follows on at once a few times, then after a growing wait; a stream that keeps
+   * being lost says the thread stopped updating. The count starts again once the stream ran for a while.
+   */
+  private pathLost(error: Error): void {
+    const now = Date.now()
+    if (now - this.lastLossAt > PATH_HEALTHY_MS) this.losses = 0
+    this.lastLossAt = now
+    this.losses += 1
+    if (this.losses <= PATH_QUICK_FOLLOWS) return this.refollow()
+    const slow = this.losses - PATH_QUICK_FOLLOWS
+    if (slow > PATH_SLOW_FOLLOWS) {
+      this.markReady()
+      return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
+    }
+    clearTimeout(this.refollowTimer)
+    this.refollowTimer = setTimeout(() => {
+      this.refollowTimer = undefined
+      this.refollow()
+    }, PATH_RETRY_MS * 2 ** (slow - 1))
+  }
+
+  /** Follows the stream again from the last applied record; a stream that cannot be followed reads the thread again. */
+  private refollow(): void {
+    if (this.closed || this.resyncing || this.unsubscribe || this.leaf.state !== 'open') return
+    try {
+      // Resumed: a watch still waiting to be ready (a restored copy lost before it caught up) gets ready on catch-up.
+      this.follow(this.head!, true)
+      // What the stream carries changed meanwhile unseen (background work, for one): whoever follows reads it again.
+      this.onNote?.({ type: STREAM_OPENED })
+      // A question asked meanwhile came only as a live delta on the lost stream: read the pending ones again.
+      void this.readQuestions()
+    } catch {
+      this.resync()
+    }
   }
 
   /** Applies records in stream order, exactly once; a record the stream skipped reads the thread again. */
@@ -498,6 +550,8 @@ class ThreadWatch {
       }
     }
     if (ready.length) {
+      // A snapshot the stream sends carries the question list too.
+      if (ready.some((record) => record.envelope.type === 'thread.snapshot.end')) this.questionRevision += 1
       const changed = this.projection.apply(ready)
       this.head = head
       this.changed()
@@ -506,12 +560,23 @@ class ThreadWatch {
     if (this.early.size && (this.caught || this.early.size > EARLY_MAX_RECORDS)) this.resync()
   }
 
-  /** A resumed thread missed the snapshot that carries pending questions; ask for them. */
-  private async readQuestions(): Promise<void> {
+  /** Drops an answered request at once: a read that began before cannot bring it back. */
+  settle(requestId: string): void {
+    this.questionReads += 1
+    this.projection.setQuestions(this.projection.questions.filter((entry) => entry.requestId !== requestId))
+    this.emit()
+  }
+
+  /** Reads the pending questions again (a resumed thread missed the snapshot that carries them); the latest read wins. */
+  async readQuestions(): Promise<void> {
+    // The answer must not undo a newer list: one the stream sent while the read was on its way wins, and so does a
+    // read started later.
+    const revision = this.questionRevision
+    const read = ++this.questionReads
     try {
       const value = await this.leaf.rpc('orchestrator.pendingQuestions', { threadId: this.threadId })
       const pending = isObject(value) ? pendingQuestionsOf(value.pending, this.threadId) : undefined
-      if (!pending || this.closed) return
+      if (!pending || this.closed || this.questionRevision !== revision || this.questionReads !== read) return
       this.projection.setQuestions(pending)
       this.emit()
     } catch {
@@ -519,19 +584,26 @@ class ThreadWatch {
     }
   }
 
-  private resync(): void {
+  private resync(attempt = 0): void {
     if (this.closed || this.resyncing) return
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.early.clear()
+    let retry = false
     this.resyncing = this.load()
       .catch((error: unknown) => {
         if (this.closed) return
+        // A read lost with its path while the computer stays connected is read again on the current path.
+        if (isPathLoss(error) && this.leaf.state === 'open' && attempt < PATH_LOSS_RETRIES) {
+          retry = true
+          return
+        }
         this.markReady()
         this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
       })
       .finally(() => {
         this.resyncing = undefined
+        if (retry) this.resync(attempt + 1)
       })
   }
 
@@ -582,6 +654,20 @@ class ThreadWatch {
     this.dirty = false
     this.cache.write(this.threadId, { stream: this.stream, head: { ...this.head }, state: this.projection.settled(), savedAt: Date.now() })
   }
+}
+
+/** Times a thread read lost with its path is tried again before the thread says it stopped updating. */
+const PATH_LOSS_RETRIES = 2
+/** Streams lost with their path that follow on at once, then after a wait doubling from `PATH_RETRY_MS`. */
+const PATH_QUICK_FOLLOWS = 2
+const PATH_SLOW_FOLLOWS = 3
+export const PATH_RETRY_MS = 1_000
+/** A stream that ran this long since its last loss starts the count again. */
+export const PATH_HEALTHY_MS = 30_000
+
+/** The stream or read was lost with the path it ran on (`peer_offline`), not refused by the computer. */
+function isPathLoss(error: unknown): boolean {
+  return error instanceof NetError && error.code === 'peer_offline'
 }
 
 interface WatchEntry {
@@ -1401,18 +1487,8 @@ export class RealComputerSession implements ComputerSession {
     await entry?.opening?.catch(() => undefined)
     const watch = entry?.watch
     if (!watch || this.watches.get(threadId) !== entry) return
-    watch.projection.setQuestions(watch.projection.questions.filter((entry) => entry.requestId !== requestId))
-    watch.emit()
-    try {
-      const value = await this.leaf.rpc('orchestrator.pendingQuestions', { threadId })
-      const pending = isObject(value) ? pendingQuestionsOf(value.pending, threadId) : undefined
-      if (pending) {
-        watch.projection.setQuestions(pending)
-        watch.emit()
-      }
-    } catch {
-      // The live questions delta keeps the list current.
-    }
+    watch.settle(requestId)
+    await watch.readQuestions()
   }
 
   /** A send that failed after the phone stopped waiting: show it in the thread instead of dropping it. */

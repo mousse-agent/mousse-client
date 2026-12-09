@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
+import { PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
@@ -273,6 +273,122 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('follows on silently on the current path when a retired path ends the thread’s stream', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    await remote.send({ t: 'caughtUp', stream: 'str_t1' })
+    const head = remote.seq
+
+    // The relay leg retires after a direct path took over; the computer itself stays connected.
+    const retired = { code: 'peer_offline', message: 'peer_offline (stream ended: connection closed: closed here (path_replaced))' }
+    await remote.send({ t: 'error', re: 'str_t1', error: retired } as never)
+
+    // The stream follows on from the last record, with no second read of the thread and no error line.
+    expect(await remote.next('subscribe')).toEqual({ t: 'subscribe', stream: 'str_t1', after: { epoch: 1, seq: head } })
+    await remote.events('str_t1', [
+      remote.record('str_t1', 'thread.event', { threadId: 't1', type: 'thread.message', data: { threadId: 't1', message: message('m2', 'assistant', 'Hello', 2_000) } }),
+    ])
+    await until(() => seen.at(-1)?.length === 2)
+    expect(remote.has('snapshot.get')).toBe(false)
+    expect(seen.flat().some((item) => item.status === 'error' || /stopped updating/.test(item.text ?? ''))).toBe(false)
+    expect(session.state()).toBe('open')
+    session.close()
+  })
+
+  it('follows on at once only twice, then after a growing wait, then says the thread stopped updating', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const lose = () => remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+      const errorShown = () => seen.flat().some((item) => item.status === 'error')
+      for (let i = 0; i < 2; i++) {
+        await lose()
+        await remote.next('subscribe')
+      }
+      for (const wait of [PATH_RETRY_MS, 2 * PATH_RETRY_MS, 4 * PATH_RETRY_MS]) {
+        await lose()
+        await vi.advanceTimersByTimeAsync(wait - 1)
+        expect(remote.has('subscribe')).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        await remote.next('subscribe')
+      }
+      expect(errorShown()).toBe(false)
+      await lose()
+      await until(errorShown)
+      expect(seen.at(-1)?.at(-1)?.text).toMatch(/This thread stopped updating/)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(remote.has('subscribe')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('drops a waiting follow-on when the thread is closed, with no error and no new subscription', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    const unsubscribe = await opening
+    await remote.next('subscribe')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (let i = 0; i < 3; i++) {
+        await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+        if (i < 2) await remote.next('subscribe')
+      }
+      // The third waits; the thread is left meanwhile.
+      unsubscribe()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(remote.has('subscribe')).toBe(false)
+      expect(seen.flat().some((item) => item.status === 'error')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('reads the thread again on the current path when that read is also lost with the retired path', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    const bodies = () => snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body))
+    await remote.snapshotChunk('str_t1', bodies())
+    await opening
+    await remote.next('subscribe')
+    await remote.send({ t: 'caughtUp', stream: 'str_t1' })
+
+    // The computer asks for a fresh read, and that read is cut off when the old path retires.
+    await remote.snapshotRequired('str_t1', 'gap')
+    await remote.next('snapshot.get')
+    const retired = { code: 'peer_offline', message: 'peer_offline (stream ended: connection closed: closed here (path_replaced))' }
+    await remote.send({ t: 'error', re: 'str_t1', error: retired } as never)
+
+    // It is read again, and nothing says the thread stopped updating.
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', bodies())
+    await remote.next('subscribe')
+    expect(seen.flat().some((item) => item.status === 'error' || /stopped updating/.test(item.text ?? ''))).toBe(false)
+    session.close()
+  })
+
   it('holds live records that overtake the replay until the replay fills the gap', async () => {
     const { session, remote } = await setup()
     const seen: ChatItem[][] = []
@@ -296,6 +412,118 @@ describe('computer session', () => {
     await until(() => seen.at(-1)?.length === 3)
     expect(seen.at(-1)?.map((item) => item.id)).toEqual(['m1', 'm2', 'm3'])
     expect(remote.has('snapshot.get')).toBe(false)
+    session.close()
+  })
+
+  it('reads the pending questions again when the stream follows on after a lost path', async () => {
+    const { session, remote } = await setup()
+    const states: Array<ThreadDisplayState | undefined> = []
+    const opening = session.openThread('t1', (_items, state) => states.push(state))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    // A question asked while the stream was lost shows from the read after it follows on.
+    const pending = [{ requestId: 'q1', threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] }]
+    await remote.answer('orchestrator.pendingQuestions', { pending })
+    await until(() => states.at(-1)?.questions.length === 1)
+    session.close()
+  })
+
+  it('never lets an older pending-questions answer undo a newer list after a lost path', async () => {
+    const { session, remote } = await setup()
+    const states: Array<ThreadDisplayState | undefined> = []
+    const opening = session.openThread('t1', (_items, state) => states.push(state))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    const ask = await remote.next('rpc.request')
+    expect(ask).toMatchObject({ method: 'orchestrator.pendingQuestions' })
+    const question = (requestId: string) => ({ requestId, threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] })
+    // The stream sends an empty list, the same as shown: the older answer still does not undo it.
+    await remote.delta('str_t1', { threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [] } })
+    await remote.send({ t: 'rpc.result', id: ask.id, result: { pending: [question('q1')] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions ?? []).toEqual([])
+
+    // A snapshot the stream sends with no questions also wins over a read that began before it.
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    const beforeSnapshot = await remote.next('rpc.request')
+    await remote.events('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')], pendingQuestions: [] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await remote.send({ t: 'rpc.result', id: beforeSnapshot.id, result: { pending: [question('q1')] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions ?? []).toEqual([])
+
+    // Two reads overlap: the later one's answer wins, whichever comes first, and one read never blocks another.
+    for (let i = 0; i < 2; i++) {
+      await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+      await remote.next('subscribe')
+    }
+    const first = await remote.next('rpc.request')
+    const second = await remote.next('rpc.request')
+    await remote.send({ t: 'rpc.result', id: second.id, result: { pending: [question('q2')] } })
+    await until(() => states.at(-1)?.questions[0]?.requestId === 'q2')
+    await remote.send({ t: 'rpc.result', id: first.id, result: { pending: [question('q1')] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions.map((entry) => entry.requestId)).toEqual(['q2'])
+    session.close()
+  })
+
+  it('does not bring back an answered question from a read that began before the answer', async () => {
+    const { session, remote } = await setup()
+    const states: Array<ThreadDisplayState | undefined> = []
+    const opening = session.openThread('t1', (_items, state) => states.push(state))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    const q1 = { requestId: 'q1', threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] }
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')], pendingQuestions: [q1] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    const early = await remote.next('rpc.request')
+    expect(early).toMatchObject({ method: 'orchestrator.pendingQuestions' })
+    const answering = session.answerQuestions('t1', 'q1', { a: 'y' })
+    await remote.answer('orchestrator.answerQuestions', { ok: true })
+    await remote.answer('orchestrator.pendingQuestions', { pending: [] })
+    expect(await answering).toBe(true)
+    await remote.send({ t: 'rpc.result', id: early.id, result: { pending: [q1] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions).toEqual([])
+    session.close()
+  })
+
+  it('has the background work read again when the stream follows on after a lost path', async () => {
+    const { session, remote } = await setup({ privateThreadStreams: true })
+    const opening = session.openThread('t1', () => undefined)
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    const seen: string[][] = []
+    const stop = session.background.watch('t1', (jobs) => seen.push(jobs.map((job) => job.key)))
+    await remote.answer('routed.threads.backgroundWork', { ok: true, result: { threadId: 't1', providerWork: false, items: [] } })
+    await remote.answer('routed.subagents.list', { ok: true, result: { threadId: 't1', subagents: [] } })
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    // A job that started while the stream was lost shows from the read after it follows on.
+    const item = { id: 'b1', kind: 'background', description: 'npm test', startedAt: '2026-12-08T10:00:00Z', until: '2026-12-08T11:00:00Z' }
+    await remote.answer('routed.threads.backgroundWork', { ok: true, result: { threadId: 't1', providerWork: false, items: [item] } })
+    await until(() => seen.at(-1)?.[0] === 'b1')
+    stop()
     session.close()
   })
 

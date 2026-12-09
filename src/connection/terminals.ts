@@ -29,6 +29,8 @@ export type TerminalEvent =
   | { type: 'output'; text: string; reset: boolean }
   /** Attached and caught up: input and resizes for this generation go through. */
   | { type: 'ready'; generation: number }
+  /** Attaching again at once, with nothing to say: input waits for the next `ready`. */
+  | { type: 'connecting' }
   /** Not attached now. `final`: it will not try again (no access, or the computer's Mousse is too old). */
   | { type: 'paused'; message: string; final: boolean }
   /** The terminal's shell ended, or the terminal is gone. */
@@ -277,6 +279,9 @@ export interface AttachOptions {
 }
 
 /** One attach of one terminal, reopened on each new generation until it exits, fails for good or is stopped. */
+/** An attach made again at once after its path went away allows the next only this long after. */
+export const REATTACH_HEALTHY_MS = 30_000
+
 export class AttachedTerminal implements TerminalAttachment {
   private generation = 0
   private ready = false
@@ -397,6 +402,9 @@ export class AttachedTerminal implements TerminalAttachment {
     )
   }
 
+  /** When the terminal last attached again at once after its path went away. */
+  private reattachedAt = -Infinity
+
   private async open(): Promise<void> {
     if (this.stopped) return
     this.waiting = false
@@ -487,6 +495,18 @@ export class AttachedTerminal implements TerminalAttachment {
       ended: (error) => {
         if (!live()) return
         this.unsubscribe = undefined
+        // Only the path this stream ran on went away (a relay leg retired after a direct path took over) while the
+        // computer stays connected: attach again at once, with no paused line. Once per `REATTACH_HEALTHY_MS`; a loss
+        // sooner after that takes the paused line and the usual delay.
+        const now = Date.now()
+        // Input sent or waiting would be dropped by the new attach: that pauses, so it is not lost unseen.
+        const quiet = this.inFlight.size === 0 && this.actions.length === 0
+        if (quiet && this.ready && now - this.reattachedAt >= REATTACH_HEALTHY_MS && this.link.state === 'open' && error instanceof NetError && error.code === 'peer_offline') {
+          this.reattachedAt = now
+          this.emit({ type: 'connecting' })
+          void this.open()
+          return
+        }
         this.fail(error)
       },
     })
