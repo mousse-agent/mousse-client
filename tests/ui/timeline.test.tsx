@@ -188,7 +188,7 @@ describe('timeline', () => {
     expect(open).toHaveFocus()
   })
 
-  it('pulses the thinking brain only while the model thinks', () => {
+  it('pulses the thinking brain and shimmers its label only while the model thinks', () => {
     const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
     const { container, rerender } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
     const icon = () => container.querySelector('.m-thinking-icon')!
@@ -199,10 +199,14 @@ describe('timeline', () => {
     // Written so far, the thought follows the label; nothing else says Thinking.
     expect(screen.getByTestId('tool-thinking')).toHaveTextContent('ThinkingWeighing options')
     expect(screen.queryByTestId('turn-progress')).not.toBeInTheDocument()
+    // The label shimmers as the desktop's live thinking headline does.
+    const label = () => screen.getByTestId('tool-thinking').querySelector('.m-tl-row__label')!
+    expect(label()).toHaveClass('m-tl-shimmer--active')
     rerender(<Timeline items={[items[0], { ...thought, status: 'done' }]} display={idle} active={false} />)
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(icon()).toHaveAttribute('data-thinking', 'done')
     expect(icon()).not.toHaveClass('is-thinking')
+    expect(label()).not.toHaveClass('m-tl-shimmer--active')
   })
 
   it('shows a command as one quiet row that opens to its output and exit line', () => {
