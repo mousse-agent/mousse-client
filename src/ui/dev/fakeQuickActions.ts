@@ -1,19 +1,28 @@
-// A computer's project quick actions for the fake connection: the dev preview and UI tests show the Actions panel
-// without a desktop. The phone app's project has one action of each kind; the others have none.
+// A computer's quick actions for the fake connection: the dev preview and UI tests show the Actions panel without a
+// desktop. The actions for every project hold the built-in "Commit and push", for every thread; the phone app's project
+// adds one action of each other kind. `older` plays a computer from before `quickActions.list`, with project actions
+// only.
 import type { PanelOffer } from '../../connection/threadPanels'
 import type { QuickAction, QuickActionsApi, ThreadQuickActions } from '../../connection/quickActions'
 
+const EVERY_PROJECT: QuickAction[] = [
+  { id: 'built-in-commit-push', label: 'Commit and push', kind: 'send-current', payload: 'Commit and push your changes feature wise', isBuiltIn: true },
+]
+
 const PROJECTS: Record<string, QuickAction[]> = {
   'p-client': [
-    { id: 'qa-commit-push', label: 'Commit and push', kind: 'send-current', payload: 'Commit and push your changes feature wise', projectId: 'p-client' },
     { id: 'qa-review', label: 'Review the branch', kind: 'send-new-chat', payload: 'Review the changes on this branch for bugs and missing tests.', projectId: 'p-client' },
     { id: 'qa-status', label: 'Git status', kind: 'bash', payload: 'git status', projectId: 'p-client' },
   ],
 }
 
 export class FakeQuickActions implements QuickActionsApi {
+  /** What each new fake computer plays (tests set it before the app connects). */
+  static readonly defaults = { older: false }
   /** Every read, by thread, for tests. */
   readonly reads: string[] = []
+  /** A computer from before `quickActions.list`. */
+  older = FakeQuickActions.defaults.older
   /** Changes made on the computer since the list was read, for tests: by action id, a new payload, or null once removed. */
   readonly changed = new Map<string, string | null>()
 
@@ -31,13 +40,13 @@ export class FakeQuickActions implements QuickActionsApi {
   async list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions> {
     this.reads.push(thread.threadId)
     await this.wait()
-    const project = thread.projectId ? PROJECTS[thread.projectId] ?? [] : []
-    return {
-      actions: project.flatMap((action) => {
-        const change = this.changed.get(action.id)
-        if (change === null) return []
-        return [{ ...action, ...(change !== undefined ? { payload: change } : {}) }]
-      }),
-    }
+    const now = (actions: QuickAction[]) => actions.flatMap((action) => {
+      const change = this.changed.get(action.id)
+      if (change === null) return []
+      return [{ ...action, ...(change !== undefined ? { payload: change } : {}) }]
+    })
+    const project = now(thread.projectId ? PROJECTS[thread.projectId] ?? [] : [])
+    if (this.older) return { actions: project, missing: 'outdated' }
+    return { actions: [...now(EVERY_PROJECT), ...project] }
   }
 }

@@ -632,7 +632,8 @@ export class RealComputerSession implements ComputerSession {
     this.terminals = new SessionTerminals(this.leaf)
     this.files = new SessionFiles(this.leaf)
     this.panels = new SessionThreadPanels(this.leaf)
-    this.quickActions = new SessionQuickActions(this.leaf)
+    // The phone method's reply may come in pages, put together here.
+    this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
     this.background = new SessionBackground(this.leaf, {
       live: options.privateThreadStreams === true,
       notes: (threadId, listener) => {

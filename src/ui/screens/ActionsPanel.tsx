@@ -70,6 +70,9 @@ function firstMessageTaken(session: ComputerSession, threadId: string, ms: numbe
   })
 }
 
+/** Why the computer's actions for every project are not in the list: its Mousse predates the read that brings them. */
+const OUTDATED = 'Update Mousse on the computer to see its actions for every project here too, such as Commit and push.'
+
 /** Why a command cannot run from this phone: it opens a terminal, and terminals are not open to it. */
 export const NO_TERMINALS = 'Terminals aren’t open to this phone'
 
@@ -220,6 +223,8 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   }
 
   const actions = listed?.actions
+  // An older computer answers its projects' actions only.
+  const outdated = listed?.missing === 'outdated'
   // A run's error shows under its row, each failed run's apart; one whose action is no longer listed (removed on the
   // computer) shows above, with what the run left open still offered.
   const listedKeys = actions ? new Set(actions.map(runKey)) : undefined
@@ -239,7 +244,8 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   else if (!actions.length) {
     body = (
       <>
-        <Empty>{!projectId ? 'This thread isn’t in a project, so it has no project actions.' : 'This project has no actions yet. Add them in Mousse on the computer.'}</Empty>
+        <Empty>{outdated && !projectId ? 'This thread isn’t in a project, so it has no project actions.' : 'No actions for this thread yet. Add them in Mousse on the computer.'}</Empty>
+        {outdated && <p className="m-actions__hint">{OUTDATED}</p>}
       </>
     )
   } else {
@@ -294,7 +300,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
             )
           })}
         </ul>
-        <p className="m-actions__hint">Only project actions show here for now. Add or change them in Mousse on the computer.</p>
+        <p className="m-actions__hint">{outdated ? OUTDATED : 'Add or change actions in Mousse on the computer.'}</p>
       </>
     )
   }

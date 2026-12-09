@@ -9,6 +9,7 @@ import { installMatchMedia, renderApp } from './helpers'
 import { NetError } from '../../src/net/errors'
 import { saveSendMode } from '../../src/ui/lib/composerPrefs'
 import { NEW_THREAD_SEND_WAIT_MS } from '../../src/ui/screens/ActionsPanel'
+import { FakeQuickActions } from '../../src/ui/dev/fakeQuickActions'
 
 beforeEach(() => {
   forgetPanels()
@@ -16,6 +17,7 @@ beforeEach(() => {
   installMatchMedia()
 })
 afterEach(() => {
+  FakeQuickActions.defaults.older = false
   vi.restoreAllMocks()
 })
 
@@ -305,15 +307,37 @@ describe('the Actions panel', () => {
     expect(back()).toBe(sideChats)
   })
 
-  it('says only project actions show for now, and when a thread or its project has none', async () => {
-    const { unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
-    await screen.findByRole('list', { name: 'Actions' })
-    expect(screen.getByText('Only project actions show here for now. Add or change them in Mousse on the computer.')).toBeInTheDocument()
+  it('lists the actions for every project too, in a thread with no project as well', async () => {
+    const { unmount } = renderApp({ signedIn: true, routes: pageAt('t-relay', 'actions') })
+    const actions = await screen.findByRole('list', { name: 'Actions' })
+    expect(within(actions).getAllByRole('button').map((entry) => entry.textContent)).toEqual(['Commit and pushSend here · Commit and push your changes feature wise'])
+    expect(screen.getByText('Add or change actions in Mousse on the computer.')).toBeInTheDocument()
     unmount()
-    const second = renderApp({ signedIn: true, routes: pageAt('t-relay', 'actions') })
-    expect(await screen.findByText('This project has no actions yet. Add them in Mousse on the computer.')).toBeInTheDocument()
-    second.unmount()
+    renderApp({ signedIn: true, routes: pageAt('t-scratch', 'actions') })
+    expect(within(await screen.findByRole('list', { name: 'Actions' })).getAllByRole('button').map((entry) => entry.textContent?.split('·')[0])).toEqual(['Commit and pushSend here '])
+  })
+
+  it('shows a project’s own actions from an older computer, and says what updating it adds', async () => {
+    FakeQuickActions.defaults.older = true
+    const { unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    const actions = await screen.findByRole('list', { name: 'Actions' })
+    expect(within(actions).getAllByRole('button').map((entry) => entry.textContent?.split('·')[0])).toEqual(['Review the branchNew thread + send ', 'Git statusRun command '])
+    expect(screen.getByText(/^Update Mousse on the computer to see its actions for every project here too/)).toBeInTheDocument()
+    unmount()
     renderApp({ signedIn: true, routes: pageAt('t-scratch', 'actions') })
     expect(await screen.findByText('This thread isn’t in a project, so it has no project actions.')).toBeInTheDocument()
+    expect(screen.getByText(/^Update Mousse on the computer to see its actions for every project here too/)).toBeInTheDocument()
+  })
+
+  it('starts the thread of a “New thread + send” action for every project in no project, as the desktop', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    const everywhere = { id: 'qa-everywhere', label: 'Plan the week', kind: 'send-new-chat' as const, payload: 'Plan this week.' }
+    vi.spyOn(session.quickActions, 'list').mockResolvedValue({ actions: [everywhere] })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh actions' }))
+    await waitFor(() => expect(row('Plan the week')).toBeInTheDocument())
+    fireEvent.click(row('Plan the week'))
+    await waitFor(() => expect(session.created).toContainEqual({ projectId: '', title: 'Plan the week' }))
   })
 })
