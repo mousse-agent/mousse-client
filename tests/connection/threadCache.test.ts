@@ -319,6 +319,7 @@ describe('opening threads from the cache', () => {
 /** A computer link with no wire: lists from the old polling methods, and one snapshot per thread. */
 function scriptedLink(path: 'relay' | 'direct' | '', threads: Array<{ id: string; updatedAt: number }>) {
   const snapshots: string[] = []
+  const opens: string[] = []
   const record = (stream: string, seq: number, type: string, body: unknown): StreamRecord => {
     const envelope = { v: 1, minor: 0, id: `e${seq}`, stream, type, crit: false, author: { user: 'u', node: 'n', keyEpoch: 1 }, ts: 0, body }
     return { seq, epoch: 1, recvTs: 0, bytes: utf8(JSON.stringify(envelope)), envelope }
@@ -334,6 +335,7 @@ function scriptedLink(path: 'relay' | 'direct' | '', threads: Array<{ id: string
       if (method === 'bridge.lists.open') throw new NetError('forbidden', 'Old desktop.')
       if (method === 'projects.list') return { projects: [] }
       if (method === 'threads.list') return { threads: threads.map((thread) => ({ id: thread.id, name: `Thread ${thread.id}`, updatedAt: new Date(thread.updatedAt).toISOString() })) }
+      if (method === 'bridge.thread.open') opens.push(params.threadId!)
       if (method === 'bridge.thread.open') return { descriptor: { id: `str_${params.threadId}` }, head: { epoch: 1, seq: 3 } }
       return {}
     },
@@ -348,10 +350,38 @@ function scriptedLink(path: 'relay' | 'direct' | '', threads: Array<{ id: string
       return () => undefined
     },
   }
-  return { link: link as unknown as SessionLink, snapshots }
+  return { link: link as unknown as SessionLink, snapshots, opens }
 }
 
-describe('prefetching recent threads', () => {
+describe('reading recent threads ahead', () => {
+  const threads = [1, 5, 3, 4, 2].map((n) => ({ id: `t${n}`, updatedAt: Date.now() - (10 - n) * 60_000 }))
+
+  it('opens no thread over the network at startup on its own streams, and still draws saved copies at once', async () => {
+    const backend = memoryThreadCacheBackend()
+    const earlier = new ThreadCache(backend)
+    earlier.scope('acct', 'studio').write('t4', entry(['Saved t4'], { epoch: 1, seq: 3 }, { stream: 'str_t4' }))
+    await earlier.settle()
+    const scope = new ThreadCache(backend).scope('acct', 'studio')
+    const { link, snapshots, opens } = scriptedLink('direct', threads)
+    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: scope, privateThreadStreams: true })
+    const stop = session.watchLists({ lists: () => undefined })
+    // The saved copies of recent threads are read from storage into memory.
+    await until(() => !!scope.peek('t4'), 200)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(opens).toEqual([])
+    expect(snapshots).toEqual([])
+    // Opening a thread with a saved copy draws it on the first call, then opens it.
+    const seen: Seen = []
+    const opening = session.openThread('t4', (items) => seen.push({ items }))
+    expect(texts(seen)).toEqual(['Saved t4'])
+    ;(await opening)()
+    expect(opens).toEqual(['t4'])
+    stop()
+    session.close()
+  })
+})
+
+describe('prefetching recent threads on shared streams', () => {
   const threads = [1, 5, 3, 4, 2].map((n) => ({ id: `t${n}`, updatedAt: Date.now() - (10 - n) * 60_000 }))
 
   it('brings the three most recent threads up to date on a direct path', async () => {
@@ -368,25 +398,6 @@ describe('prefetching recent threads', () => {
     const seen: Seen = []
     void session.openThread('t4', (items) => seen.push({ items }))
     expect(texts(seen)).toEqual(['Hi from t4'])
-    stop()
-    session.close()
-  })
-
-  it('asks an engine link for its path, and reads ahead once it is direct', async () => {
-    const cache = new ThreadCache(memoryThreadCacheBackend())
-    const scope = cache.scope('acct', 'studio')
-    // An engine link does not say its path itself.
-    const { link, snapshots } = scriptedLink('', threads)
-    let path = 'relay'
-    const session = new RealComputerSession({ nodeId: 'studio', leaf: link, threadCache: scope, pathOf: async () => path })
-    const stop = session.watchLists({ lists: () => undefined })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(snapshots).toEqual([])
-    path = 'direct'
-    // A later list (the next check) reads ahead now.
-    ;(session as unknown as { prefetch(lists: unknown): void }).prefetch({ threads: threads.map((thread) => ({ ...thread, started: true })) })
-    await until(() => snapshots.length === 3 && !!scope.peek('t3'), 200)
-    expect(snapshots).toEqual(['str_t5', 'str_t4', 'str_t3'])
     stop()
     session.close()
   })

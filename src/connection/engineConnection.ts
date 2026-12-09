@@ -316,7 +316,6 @@ export class EngineMousseConnection implements MousseConnection {
         endReason: (error) =>
           error instanceof NetError && REMOVED_CODES.has(error.code) ? 'removed' : isUnreachable(error) ? 'lost' : 'ended',
         onClose: () => this.sessions.delete(nodeId),
-        pathOf: async () => (await this.plugin.connectionInfo({ identity: nodeId })).path,
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
       }) as ComputerSession
     })

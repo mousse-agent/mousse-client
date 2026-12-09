@@ -32,6 +32,7 @@ import type {
   QuestionAnswers,
   SessionState,
   ThreadDisplayState,
+  ThreadOpening,
   ThreadSummary
 } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
@@ -47,6 +48,7 @@ import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
+import { withRelease } from '../../connection/threadOpening'
 
 export interface FakeConnectionOptions {
   /** Start signed in as demo@mousse.dev. */
@@ -393,19 +395,27 @@ export class FakeSession implements ComputerSession {
     return { ok: true, project: { ...project } }
   }
 
-  async openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): Promise<() => void> {
+  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening {
+    let set: Set<(items: ChatItem[], state?: ThreadDisplayState) => void> | undefined
+    let left = false
+    const release = () => { left = true; set?.delete(onItems) }
+    return withRelease(this.showThread(threadId, onItems, () => left, (watchers) => (set = watchers)).then(() => release), release)
+  }
+
+  private async showThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void, left: () => boolean, held: (set: Set<(items: ChatItem[], state?: ThreadDisplayState) => void>) => void): Promise<void> {
     await sleep(this.opts.latencyMs)
+    if (left()) return
     const list = this.itemsFor(threadId)
     let set = this.watchers.get(threadId)
     if (!set) this.watchers.set(threadId, (set = new Set()))
     set.add(onItems)
+    held(set)
     onItems(list.map((item) => ({ ...item })), this.displayFor(threadId))
     // The demo thread is mid-turn when first opened.
     const last = list[list.length - 1]
     if (last?.status === 'streaming' && !this.streams.has(threadId) && threadId !== SHOWCASE_LIVE_THREAD_ID) {
       this.stream(threadId, last.id, `${last.text}. The thread list moves to the left at 768px and wider, and the open thread fills the rest.`)
     }
-    return () => { set?.delete(onItems) }
   }
 
   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {

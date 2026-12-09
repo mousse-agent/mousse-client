@@ -1,3 +1,4 @@
+import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
@@ -38,7 +39,7 @@ describe('threadCache', () => {
       // A session that holds the thread in memory answers before openThread returns.
       session.openThread = (_threadId, onItems) => {
         onItems(SAVED, { questions: [] })
-        return Promise.resolve(() => undefined)
+        return withRelease(Promise.resolve(() => undefined), () => undefined)
       }
       host = document.body.appendChild(document.createElement('div'))
       // Outside act, so the DOM shows what the first commit drew, before passive effects run.
@@ -89,7 +90,7 @@ describe('threadEarlier', () => {
       session.openThread = (_threadId, onItems) => {
         notify = onItems
         publish()
-        return Promise.resolve(() => undefined)
+        return withRelease(Promise.resolve(() => undefined), () => undefined)
       }
       session.loadEarlier = async () => {
         reads.push(shown[0]!)
@@ -140,9 +141,9 @@ describe('threadOpenFailed', () => {
       session.openThread = (_threadId, onItems) => {
         opens++
         // An older computer answers a read it could not do with "may have partly happened".
-        if (opens === 1) return Promise.reject(new NetError('outcome_uncertain'))
+        if (opens === 1) return withRelease(Promise.reject(new NetError("outcome_uncertain")), () => undefined)
         onItems([answer], { questions: [] })
-        return Promise.resolve(() => undefined)
+        return withRelease(Promise.resolve(() => undefined), () => undefined)
       }
       host = document.body.appendChild(document.createElement('div'))
       root = createRoot(host)
@@ -194,9 +195,9 @@ describe('threadAnswers', () => {
   function sessionWith(display: ThreadDisplayState) {
     const answerQuestions = vi.fn(async () => true)
     const session = {
-      openThread: async (_threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void) => {
+      openThread: (_threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void) => {
         onItems([], display)
-        return () => undefined
+        return withRelease(Promise.resolve(() => undefined), () => undefined)
       },
       isTurnActive: async () => false,
       answerQuestions,
