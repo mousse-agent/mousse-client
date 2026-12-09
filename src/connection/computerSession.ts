@@ -467,11 +467,25 @@ class ThreadWatch {
         if (resumed) this.markReady()
       },
       snapshotRequired: () => this.resync(),
-      ended: () => {
+      ended: (error) => {
         this.unsubscribe = undefined
-        if (this.leaf.state === 'open') this.resync()
+        if (this.closed || this.leaf.state !== 'open') return
+        // Only this stream's path went away (for example the relay leg retired after a direct path took over) while
+        // the computer is still connected: follow on from the last record on the current path, with nothing shown.
+        if (this.head && isPathLoss(error)) return this.refollow()
+        this.resync()
       },
     })
+  }
+
+  /** Follows the stream again from the last applied record; a stream that cannot be followed reads the thread again. */
+  private refollow(): void {
+    if (this.closed || this.resyncing) return
+    try {
+      this.follow(this.head!, false)
+    } catch {
+      this.resync()
+    }
   }
 
   /** Applies records in stream order, exactly once; a record the stream skipped reads the thread again. */
@@ -517,19 +531,26 @@ class ThreadWatch {
     }
   }
 
-  private resync(): void {
+  private resync(attempt = 0): void {
     if (this.closed || this.resyncing) return
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.early.clear()
+    let retry = false
     this.resyncing = this.load()
       .catch((error: unknown) => {
         if (this.closed) return
+        // A read lost with its path while the computer stays connected is read again on the current path.
+        if (isPathLoss(error) && this.leaf.state === 'open' && attempt < PATH_LOSS_RETRIES) {
+          retry = true
+          return
+        }
         this.markReady()
         this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
       })
       .finally(() => {
         this.resyncing = undefined
+        if (retry) this.resync(attempt + 1)
       })
   }
 
@@ -580,6 +601,14 @@ class ThreadWatch {
     this.dirty = false
     this.cache.write(this.threadId, { stream: this.stream, head: { ...this.head }, state: this.projection.settled(), savedAt: Date.now() })
   }
+}
+
+/** Times a thread read lost with its path is tried again before the thread says it stopped updating. */
+const PATH_LOSS_RETRIES = 2
+
+/** The stream or read was lost with the path it ran on (`peer_offline`), not refused by the computer. */
+function isPathLoss(error: unknown): boolean {
+  return error instanceof NetError && error.code === 'peer_offline'
 }
 
 interface WatchEntry {

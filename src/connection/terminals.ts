@@ -397,6 +397,9 @@ export class AttachedTerminal implements TerminalAttachment {
     )
   }
 
+  /** The last attach was made again at once after its path went away; a second loss before it is ready pauses. */
+  private reattached = false
+
   private async open(): Promise<void> {
     if (this.stopped) return
     this.waiting = false
@@ -478,6 +481,7 @@ export class AttachedTerminal implements TerminalAttachment {
         if (!live() || this.ready) return
         clearTimeout(this.catchUp)
         this.ready = true
+        this.reattached = false
         this.emit({ type: 'ready', generation })
       },
       // Read again through the delayed retry, so a computer that keeps asking cannot make it spin.
@@ -487,6 +491,13 @@ export class AttachedTerminal implements TerminalAttachment {
       ended: (error) => {
         if (!live()) return
         this.unsubscribe = undefined
+        // Only the path this stream ran on went away (a relay leg retired after a direct path took over) while the
+        // computer stays connected: attach again at once, with no paused line. Once per attach that got ready.
+        if (this.ready && !this.reattached && this.link.state === 'open' && error instanceof NetError && error.code === 'peer_offline') {
+          this.reattached = true
+          void this.open()
+          return
+        }
         this.fail(error)
       },
     })

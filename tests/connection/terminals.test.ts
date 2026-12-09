@@ -113,6 +113,24 @@ describe('a thread’s terminals', () => {
     await vi.waitFor(() => expect(events).toEqual([{ type: 'paused', final: true, message: expect.stringMatching(/Phones don’t have it/) }]))
   })
 
+  it('attaches again at once, with no paused line, when a retired path ends its stream', async () => {
+    const { link, subs } = fakeLink(attachHandlers(), () => terminalSnapshot('$ ', 0))
+    const events: TerminalEvent[] = []
+    new SessionTerminals(link).attach('t1', PTY, (event) => events.push(event))
+    await until(() => subs.length === 1)
+    subs[0].caughtUp!()
+    subs[0].ended!(new NetError('peer_offline', 'peer_offline (stream ended: connection closed: closed here (path_replaced))'))
+    await until(() => subs.length === 2)
+    subs[1].caughtUp!()
+    expect(events.at(-1)).toEqual({ type: 'ready', generation: 2 })
+    expect(events.some((event) => event.type === 'paused')).toBe(false)
+    // A second loss before the new attach is ready pauses as before, so a path that keeps failing cannot spin.
+    subs[1].ended!(new NetError('peer_offline'))
+    await until(() => subs.length === 3)
+    subs[2].ended!(new NetError('peer_offline'))
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false }))
+  })
+
   it('is not offered by a computer without terminal rows, and reports refusals', async () => {
     const { link } = fakeLink({
       'net.info': () => ({ routed: { 'threads.list': 1 } }),

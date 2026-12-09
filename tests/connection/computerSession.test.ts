@@ -273,6 +273,60 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('follows on silently on the current path when a retired path ends the thread’s stream', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    await remote.send({ t: 'caughtUp', stream: 'str_t1' })
+    const head = remote.seq
+
+    // The relay leg retires after a direct path took over; the computer itself stays connected.
+    const retired = { code: 'peer_offline', message: 'peer_offline (stream ended: connection closed: closed here (path_replaced))' }
+    await remote.send({ t: 'error', re: 'str_t1', error: retired } as never)
+
+    // The stream follows on from the last record, with no second read of the thread and no error line.
+    expect(await remote.next('subscribe')).toEqual({ t: 'subscribe', stream: 'str_t1', after: { epoch: 1, seq: head } })
+    await remote.events('str_t1', [
+      remote.record('str_t1', 'thread.event', { threadId: 't1', type: 'thread.message', data: { threadId: 't1', message: message('m2', 'assistant', 'Hello', 2_000) } }),
+    ])
+    await until(() => seen.at(-1)?.length === 2)
+    expect(remote.has('snapshot.get')).toBe(false)
+    expect(seen.flat().some((item) => item.status === 'error' || /stopped updating/.test(item.text ?? ''))).toBe(false)
+    expect(session.state()).toBe('open')
+    session.close()
+  })
+
+  it('reads the thread again on the current path when that read is also lost with the retired path', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    const bodies = () => snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body))
+    await remote.snapshotChunk('str_t1', bodies())
+    await opening
+    await remote.next('subscribe')
+    await remote.send({ t: 'caughtUp', stream: 'str_t1' })
+
+    // The computer asks for a fresh read, and that read is cut off when the old path retires.
+    await remote.snapshotRequired('str_t1', 'gap')
+    await remote.next('snapshot.get')
+    const retired = { code: 'peer_offline', message: 'peer_offline (stream ended: connection closed: closed here (path_replaced))' }
+    await remote.send({ t: 'error', re: 'str_t1', error: retired } as never)
+
+    // It is read again, and nothing says the thread stopped updating.
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', bodies())
+    await remote.next('subscribe')
+    expect(seen.flat().some((item) => item.status === 'error' || /stopped updating/.test(item.text ?? ''))).toBe(false)
+    session.close()
+  })
+
   it('holds live records that overtake the replay until the replay fills the gap', async () => {
     const { session, remote } = await setup()
     const seen: ChatItem[][] = []
