@@ -346,6 +346,22 @@ describe('composer controls', () => {
     await waitFor(() => expect(scroller.scrollTop).toBe(2600))
   })
 
+  it('brings a reader who scrolled up to the end when they steer a running turn', async () => {
+    await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
+    const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 3000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    scroller.scrollTop = 400
+    fireEvent.scroll(scroller)
+    type('Use the cached icons')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    expect(scroller.scrollTop).toBe(3000)
+  })
+
   it('shows the context ring beside the model button on a wide screen', async () => {
     installMatchMedia((query) => query.includes('min-width: 768px'))
     await open()

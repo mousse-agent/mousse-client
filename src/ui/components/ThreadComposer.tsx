@@ -88,7 +88,10 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
         onSend={send}
         onVoiceChat={voice.available ? voice.start : undefined}
         onStop={() => void thread.stop()}
-        onSteer={(text) => attempt(() => session.steer(threadId, text))}
+        onSteer={(text) => {
+          onSend?.()
+          return attempt(() => session.steer(threadId, text))
+        }}
         sendMode={options ? { mode: sendMode, onSwitch: () => { const next = sendMode === 'steer' ? 'queue' : 'steer'; setSendMode(next); saveSendMode(sendModeKey, next) } } : undefined}
         onNewThread={newThread}
         onDraftLength={onDraftLength}
