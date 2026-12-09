@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerSession, SendOptions } from '../../connection/types'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
@@ -6,6 +6,7 @@ import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { errorMessage } from '../hooks/useAsync'
 import { useRouter } from '../state/router'
 import { loadSendMode, saveSendMode, type SendMode } from '../lib/composerPrefs'
+import { offerComposerSend } from '../lib/composerSend'
 import { Composer, type ComposerControls } from './Composer'
 import { Notice } from './primitives'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
@@ -56,6 +57,20 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
     }
     return thread.send(text, extras)
   }
+
+  // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
+  // the same handlers the composer has. During a reply the send mode decides, as in the composer: Steer sends them into
+  // it, Queue queues them.
+  const sendTyped = (text: string): Promise<boolean> => {
+    if (active && options && sendMode === 'steer') {
+      onSend?.()
+      return attempt(() => session.steer(threadId, text))
+    }
+    return send(text, {})
+  }
+  const latestSendTyped = useRef(sendTyped)
+  latestSendTyped.current = sendTyped
+  useEffect(() => offerComposerSend(session.nodeId, threadId, (text) => latestSendTyped.current(text)), [session.nodeId, threadId])
 
   // Voice chat speaks the replies to its message: the assistant's messages, not thinking or tool rows.
   const voiceMessages = useMemo<VoiceMessage[]>(() => thread.items.flatMap((item): VoiceMessage[] => {

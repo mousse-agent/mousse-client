@@ -1,0 +1,127 @@
+// A project's quick actions, as the desktop's thread side card lists them in its Actions section: the actions the
+// project shares with every device, read with the routed row `projects.quickActions` (mousse/src/shared/bridge/
+// routed.ts, access class `view`). The routed rows need the grant the computer gives its other computers; a phone
+// without it is told why. The desktop's own actions for every project (the built-in "Commit and push" among them) live
+// in its windows for now, so a phone does not see them yet. Each action is one of three kinds, run as the desktop runs
+// it (ActionsPanel.tsx): a message sent to the thread, a new thread in the project with a first message, or a command
+// typed into a new terminal of the thread.
+import { NetError } from '../net/errors'
+import type { SessionLink } from '../net/session'
+import { panelRefusal, type PanelOffer } from './threadPanels'
+import { routedRead } from './workspaceFiles'
+
+type Link = Pick<SessionLink, 'rpc'>
+
+export type QuickActionKind = 'send-current' | 'send-new-chat' | 'bash'
+
+export interface QuickAction {
+  id: string
+  label: string
+  kind: QuickActionKind
+  /** The message to send, or the command to type. */
+  payload: string
+  /** The project the action belongs to. */
+  projectId?: string
+  /** One Mousse comes with, such as "Commit and push". */
+  isBuiltIn?: boolean
+}
+
+/** A thread's actions: its project's (none for a thread with no project). */
+export interface ThreadQuickActions {
+  actions: QuickAction[]
+}
+
+export interface QuickActionsApi {
+  /**
+   * Whether this computer lets this phone read a thread's actions: `true`, the short reason it refuses, or undefined
+   * when it has no such read. One read tells whether this phone may make it.
+   */
+  offer(thread: { threadId: string; projectId?: string }): Promise<PanelOffer>
+  /** The thread's actions, in the order its side card on the computer lists them. */
+  list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions>
+}
+
+/** The routed row with a project's own actions. */
+export const PROJECT_ACTIONS_ROW = 'projects.quickActions'
+
+/** What each kind does, in the desktop's words (`quickActionKindLabel`). */
+export function quickActionKindLabel(kind: QuickActionKind): string {
+  if (kind === 'send-new-chat') return 'New thread + send'
+  if (kind === 'bash') return 'Run command'
+  return 'Send here'
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isKind = (value: unknown): value is QuickActionKind => value === 'send-current' || value === 'send-new-chat' || value === 'bash'
+
+/** An action as the computer lists it, held to the desktop's rules (`readWindowQuickAction`); undefined when it breaks one. */
+export function readQuickAction(raw: unknown): QuickAction | undefined {
+  if (!isObject(raw)) return undefined
+  const { id, label, kind, payload, projectId, isBuiltIn } = raw
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,110}$/.test(id) || !isKind(kind)) return undefined
+  if (typeof label !== 'string' || !label.trim() || label.trim().length > 60) return undefined
+  if (typeof payload !== 'string' || !payload.trim() || payload.length > 4000) return undefined
+  if (projectId !== undefined && (typeof projectId !== 'string' || !projectId)) return undefined
+  return { id, label: label.trim(), kind, payload, ...(projectId ? { projectId } : {}), ...(isBuiltIn === true ? { isBuiltIn: true } : {}) }
+}
+
+export class SessionQuickActions implements QuickActionsApi {
+  private routes?: Promise<Record<string, unknown>>
+  private readonly offers = new Map<string, Promise<PanelOffer>>()
+
+  constructor(private readonly link: Link) {}
+
+  /** The routed rows this computer answers (`net.info`'s `routed`); none from a Mousse that does not say. */
+  private routed(): Promise<Record<string, unknown>> {
+    this.routes ??= this.link.rpc('net.info', {}).then(
+      (info) => (isObject(info) && isObject(info.routed) ? info.routed : {}),
+      (error: unknown) => {
+        this.routes = undefined
+        throw error
+      },
+    )
+    return this.routes
+  }
+
+  offer(thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
+    const key = thread.projectId ?? ''
+    let offered = this.offers.get(key)
+    if (!offered) {
+      offered = this.ask(thread)
+      // A failure that is not a refusal (the computer didn't answer) is asked again next time.
+      offered.catch(() => this.offers.delete(key))
+      this.offers.set(key, offered)
+    }
+    return offered
+  }
+
+  private async ask(thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
+    if (!(PROJECT_ACTIONS_ROW in (await this.routed()))) return undefined
+    // A thread with no project has no actions to read: its panel says so.
+    if (!thread.projectId) return true
+    // `net.info` lists the row whether or not this phone may call it: one read tells, and a refusal says why.
+    try {
+      await this.list(thread)
+      return true
+    } catch (error) {
+      const refused = panelRefusal(error)
+      if (refused) return refused
+      if (error instanceof NetError && error.code === 'forbidden') return 'This computer does not share its actions with this phone'
+      throw error
+    }
+  }
+
+  async list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions> {
+    if (!thread.projectId) return { actions: [] }
+    const result = await routedRead(this.link, PROJECT_ACTIONS_ROW, { projectId: thread.projectId })
+    if (!Array.isArray(result.actions)) throw new NetError('bad_request', `The computer sent an unexpected answer to ${PROJECT_ACTIONS_ROW}.`)
+    // A project's own actions all belong to it.
+    return {
+      actions: result.actions.flatMap((raw) => {
+        const action = readQuickAction(raw)
+        return action ? [{ ...action, projectId: thread.projectId }] : []
+      }),
+    }
+  }
+}

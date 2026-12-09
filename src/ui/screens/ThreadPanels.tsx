@@ -5,12 +5,13 @@
 // panel last used in this thread. A panel's Back goes to the list, and the list's Back to the thread.
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { LinkedPullRequest, ThreadPanelKind, ThreadPanelView } from '../state/router'
-import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Terminal, type IconComponent } from '../components/icons'
+import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Terminal, Zap, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
 import type { ThreadPanelsApi } from '../../connection/threadPanels'
 import { TerminalPanel } from './TerminalPanel'
 import { FilesPanel } from './FilesPanel'
 import { BrowserPanel, ChangesPanel, PullRequestPanel, SideChatsPanel } from './ThreadPanelViews'
+import { ActionsPanel } from './ActionsPanel'
 
 export type { ThreadPanelKind, ThreadPanelView }
 
@@ -21,6 +22,8 @@ export const THREAD_PANELS: ReadonlyArray<{ kind: ThreadPanelKind; label: string
   { kind: 'changes', label: 'Changes', icon: GitCompare },
   { kind: 'pullRequest', label: 'Pull request', icon: GitPullRequest },
   { kind: 'sideChats', label: 'Side chats', icon: MessagesSquare },
+  // The project's quick actions, which the desktop lists in its thread side card rather than as a panel.
+  { kind: 'actions', label: 'Actions', icon: Zap },
 ]
 
 export const panelLabel = (kind: ThreadPanelKind) => THREAD_PANELS.find((entry) => entry.kind === kind)!.label
@@ -115,9 +118,11 @@ export interface ThreadPanelPageProps {
   onOpenThread(threadId: string): void
   /** Closes the page and opens a linked pull request the computer can't show in the browser. */
   onOpenInBrowser(url: string): void
+  /** The page is on its way out: its route closed, and it slides out. */
+  closing?: boolean
 }
 
-export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser }: ThreadPanelPageProps) {
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, closing }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
   // A panel's Back goes to the list of panels, as Android's back does; the list's Back goes to the thread.
   const toPanels = <IconButton label="Back to panels" onClick={() => onShow('choose')}><ChevronLeft size={22} /></IconButton>
@@ -139,6 +144,8 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
     content = <FilesPanel nodeId={nodeId} threadId={threadId} path={path} file={file} leading={stepBack} trailing={choose} onOpen={(folder, opened) => onStep({ path: folder, ...(opened ? { file: opened } : {}) })} />
   } else if (view === 'sideChats') {
     content = <SideChatsPanel nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} bar={bar} onOpenThread={onOpenThread} />
+  } else if (view === 'actions' && typeof offers.actions !== 'string') {
+    content = <ActionsPanel nodeId={nodeId} threadId={threadId} threadTitle={threadTitle} bar={bar} closing={closing} terminals={offers.terminal === true} onOpenTerminal={() => onShow('terminal')} onOpenThread={onOpenThread} />
   } else if (panels && view === 'changes') {
     content = <ChangesPanel panels={panels} threadId={threadId} file={file} bar={bar} onOpen={(opened) => onStep({ file: opened })} />
   } else if (panels && view === 'pullRequest') {

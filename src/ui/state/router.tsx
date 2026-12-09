@@ -11,7 +11,7 @@ import type { PullRequestIdentity } from '../../connection/threadPanels'
 export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
 
 /** A panel of a thread's page (ThreadPanels.tsx), as the desktop's Add a panel. */
-export type ThreadPanelKind = 'browser' | 'terminal' | 'files' | 'changes' | 'pullRequest' | 'sideChats'
+export type ThreadPanelKind = 'browser' | 'terminal' | 'files' | 'changes' | 'pullRequest' | 'sideChats' | 'actions'
 /** What a thread's page shows: the list of panels to pick from, or one panel. */
 export type ThreadPanelView = 'choose' | ThreadPanelKind
 /** A pull request a link in the thread names, shown in its Pull request panel in place of the thread's own. */

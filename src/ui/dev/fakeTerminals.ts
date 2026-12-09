@@ -28,6 +28,8 @@ export class FakeTerminals implements ThreadTerminals {
   private next = 1
   /** Every resize the screen sent, for tests. */
   readonly resizes: Array<{ id: string; cols: number; rows: number }> = []
+  /** What was typed without a screen (a quick action's command), for tests. */
+  readonly typed: Array<{ id: string; text: string }> = []
 
   constructor(private readonly latencyMs = 0, seed: Array<{ threadId: string; history?: string }> = []) {
     for (const entry of seed) this.add(entry.threadId, entry.history)
@@ -65,6 +67,36 @@ export class FakeTerminals implements ThreadTerminals {
     for (const listener of terminal?.listeners ?? []) listener({ type: 'exited' })
   }
 
+  async type(_threadId: string, ptyId: string, text: string): Promise<void> {
+    await this.wait()
+    const terminal = this.terminals.get(ptyId)
+    if (!terminal) throw new Error('The terminal closed.')
+    this.typed.push({ id: ptyId, text })
+    this.input(terminal, text)
+  }
+
+  /** The shell's answer to what was typed: echoed, and each line run. */
+  private input(terminal: FakeTerminal, data: string): void {
+    let output = ''
+    for (const char of data) {
+      if (char === '\r') {
+        output += `\r\n${answer(terminal.line)}${PROMPT}`
+        terminal.line = ''
+      } else if (char === '\x7f') {
+        if (terminal.line) output += '\b\x1b[K'
+        terminal.line = terminal.line.slice(0, -1)
+      } else if (char === '\x03') {
+        output += `^C\r\n${PROMPT}`
+        terminal.line = ''
+      } else if (char >= ' ') {
+        terminal.line += char
+        output += char
+      }
+    }
+    terminal.scrollback += output
+    for (const listener of terminal.listeners) listener({ type: 'output', text: output, reset: false })
+  }
+
   attach(_threadId: string, ptyId: string, onEvent: (event: TerminalEvent) => void): TerminalAttachment {
     const terminal = this.terminals.get(ptyId)
     let stopped = false
@@ -79,24 +111,7 @@ export class FakeTerminals implements ThreadTerminals {
     return {
       write: (generation, data) => {
         if (!live(generation) || !terminal) return false
-        let output = ''
-        for (const char of data) {
-          if (char === '\r') {
-            output += `\r\n${answer(terminal.line)}${PROMPT}`
-            terminal.line = ''
-          } else if (char === '\x7f') {
-            if (terminal.line) output += '\b\x1b[K'
-            terminal.line = terminal.line.slice(0, -1)
-          } else if (char === '\x03') {
-            output += `^C\r\n${PROMPT}`
-            terminal.line = ''
-          } else if (char >= ' ') {
-            terminal.line += char
-            output += char
-          }
-        }
-        terminal.scrollback += output
-        for (const listener of terminal.listeners) listener({ type: 'output', text: output, reset: false })
+        this.input(terminal, data)
         return true
       },
       resize: (generation, cols, rows) => {

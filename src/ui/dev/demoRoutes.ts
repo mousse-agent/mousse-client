@@ -1,6 +1,6 @@
 import type { Route, ThreadPanelView } from '../state/router'
 
-const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pullRequest', 'sideChats'])
+const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pullRequest', 'sideChats', 'actions'])
 
 /**
  * Dev-only deep links for the fake connection, used for screenshots:

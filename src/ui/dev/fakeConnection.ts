@@ -42,6 +42,7 @@ import { SessionThreadActions, type ThreadActionSupport } from '../../connection
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
 import { FakeThreadPanels } from './fakePanels'
+import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
 
 export interface FakeConnectionOptions {
@@ -252,12 +253,19 @@ export class FakeSession implements ComputerSession {
   readonly files: FakeFiles
   /** The threads' changes, pull request and browser. */
   readonly panels: FakeThreadPanels
+  /** The projects' quick actions: the phone app's project has one of each kind. */
+  readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
   readonly background: FakeBackground
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
+  /**
+   * Threads made here under the default name that nothing was sent to yet: listed as not started, as the computer lists
+   * an empty draft. One made with its own title is listed as started at once, as there.
+   */
+  private readonly unstarted = new Set<string>()
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
@@ -265,6 +273,7 @@ export class FakeSession implements ComputerSession {
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
+    this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
   }
@@ -301,7 +310,7 @@ export class FakeSession implements ComputerSession {
         order,
         pinned: !!thread.pinned,
         settled: !!thread.settled,
-        started: true,
+        started: !this.unstarted.has(thread.id),
         ...this.threadMenu.expiryOf(thread.id)
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
@@ -362,6 +371,7 @@ export class FakeSession implements ComputerSession {
     }
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
+    if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
     return { ...thread }
   }
@@ -398,6 +408,7 @@ export class FakeSession implements ComputerSession {
     await sleep(this.opts.latencyMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
+    this.unstarted.delete(threadId)
     const now = Date.now()
     const list = this.itemsFor(threadId)
     list.push({ id: `u${this.nextId++}`, role: 'user', text, createdAt: now, status: 'done' })
@@ -462,6 +473,7 @@ export class FakeSession implements ComputerSession {
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<void> {
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })
+    this.unstarted.delete(threadId)
     const queue = this.queues.get(threadId) ?? []
     queue.push({
       id: `q${this.nextId++}`,
