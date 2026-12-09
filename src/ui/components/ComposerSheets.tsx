@@ -170,7 +170,8 @@ export function ModelSheet({ open, onClose, providers, providerId, instanceId, m
 
   const favorite = (entry: FlatEntry) => isFavorite(favorites, { id: entry.providerId, instanceId: entry.instanceId }, entry.family.familyId)
   const toggleFavorite = (entry: FlatEntry) => {
-    for (const key of favoriteToggles(favorites, { id: entry.providerId, instanceId: entry.instanceId }, entry.family.familyId, listings)) onToggleFavorite(key)
+    // Every account of the provider keeps an older shared star, also one whose models are not listed right now.
+    for (const key of favoriteToggles(favorites, { id: entry.providerId, instanceId: entry.instanceId }, entry.family.familyId, providers)) onToggleFavorite(key)
   }
 
   const preferredEffort = modelId ? parseThinkingSuffixFromModelId(modelId).effort : undefined

@@ -5,6 +5,7 @@ import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/de
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
 import { useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
 import { ModelSheet } from '../../src/ui/components/ComposerSheets'
+import { listingFor } from '../../src/ui/lib/providerListings'
 import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
 
 describe('composerSwitch', () => {
@@ -137,6 +138,27 @@ describe('modelAccounts', () => {
       expect(starred).toHaveLength(2)
       fireEvent.click(star())
       expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:claude:claude:Claude Opus 4.8'])
+    })
+
+    it('keeps an older shared star on an account whose models are not listed right now', () => {
+      const onToggleFavorite = vi.fn()
+      const resting = [providers[1]!, { ...providers[2]!, models: [] }]
+      render(<ModelSheet open onClose={() => undefined} providers={resting} favorites={new Set(['claude:claude:Claude Opus 4.8'])} onToggleFavorite={onToggleFavorite} onSelect={() => undefined} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' }))
+      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:claude:work:claude:Claude Opus 4.8'])
+    })
+
+    it('finds the named account before a listing of its provider that names none', () => {
+      const mixed = [
+        { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'] }] },
+        { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'max'] }] },
+      ]
+      expect(listingFor(mixed, 'claude', 'claude:work')).toBe(mixed[1])
+      expect(listingFor(mixed, 'claude')).toBe(mixed[0])
+      render(<ModelSheet open onClose={() => undefined} providers={mixed} providerId="claude" instanceId="claude:work" modelId="claude-opus-4-8:high" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
+      expect(checked()).toEqual(['Claude Opus 4.8, Claude Code 2'])
+      // The reasoning levels are the named account's.
+      expect(within(screen.getByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Off', 'Low', 'Medium', 'High', 'Max'])
     })
   })
 })

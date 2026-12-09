@@ -21,7 +21,10 @@ export function listingServes(listing: Listing, selection: { instanceId?: string
  */
 export function listingFor<T extends Listing>(providers: readonly T[], providerId?: string, instanceId?: string): T | undefined {
   if (!providerId && !instanceId) return undefined
-  return providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
+  // The account itself first: a listing of the provider that names no account, listed earlier, does not stand in for it.
+  const instance = instanceId?.trim()
+  return (instance ? providers.find((provider) => provider.instanceId === instance) : undefined)
+    ?? providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
     ?? (providerId ? providers.find((provider) => provider.id === providerId) : undefined)
 }
 
