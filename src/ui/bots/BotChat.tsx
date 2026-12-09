@@ -27,6 +27,7 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
+import type { SecretShareView } from '../../connection/botSecrets'
 import type { ComposerCommand } from '../../connection/types'
 import { isUnreachable } from '../../connection/types'
 import type { ComputerSpeech } from '../../connection/speech'
@@ -93,6 +94,9 @@ import {
   type OwnerMarks,
 } from './botChatShape'
 import { parseBotCommand, statusText } from './botCommands'
+import { SecformCard, type SecformSave } from './SecformCard'
+import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
+import type { SecformField } from './secform'
 import { botMessageFrom, type BotMessageFrom } from './botMessages'
 import { botRetryOf } from './botRetry'
 import { BotFace, type BotFaceState } from './face/BotFace'
@@ -139,7 +143,11 @@ const BOT_COMPOSER_COMMANDS: ComposerCommand[] = [
   { name: 'pause', description: 'Turn off schedules and wake-ups' },
   { name: 'resume', description: 'Turn them back on' },
   { name: 'memory', description: 'Open saved memory' },
+  { name: 'secform', description: 'Share secrets securely', argsHint: '[n]' },
 ]
+
+/** A computer from before `/secform` for bots on other devices. */
+const SHARE_UPDATE = 'Update Mousse on the computer to share secrets from this phone.'
 
 /** A message's time: the time today, "Yesterday", or the date. */
 export function botMessageTime(at: string, now = new Date()): string {
@@ -752,7 +760,7 @@ export interface BotChatProps {
   onOpenTasks?(): void
   /** The computer's speech models: the composer's microphone types a transcript, as in a thread. */
   speech?: ComputerSpeech
-  /** The bot's computer, by name: where a folder ask's folder is, and where a memory export is saved. */
+  /** The bot's computer, by name: where a folder ask's folder is, where a memory export is saved, and where `/secform` stores the secrets. */
   computerName?: string
 }
 
@@ -793,6 +801,11 @@ export function BotChat({
   const [pending, setPending] = useState<BotChatMessage[]>([])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
+  /**
+   * `/secform`'s open form: the fields it opened with, and when, so a second `/secform` opens a fresh form. Its values
+   * live in the form alone (SecformCard).
+   */
+  const [secform, setSecform] = useState<{ fields: SecformField[]; opened: number } | null>(null)
   // Toasts sit just above the composer (and Go to latest and the checklist pill rise above them).
   const composerArea = useRef<HTMLDivElement>(null)
   useToastFloor(composerArea)
@@ -1032,7 +1045,7 @@ export function BotChat({
   }, [revealMessage])
 
   useEffect(() => {
-    setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined)
+    setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined); setSecform(null)
     failedSend.current = undefined
     older.current = undefined
     // After the app restarts the saved copy is on the phone's storage: show it while the computer answers.
@@ -1088,6 +1101,17 @@ export function BotChat({
     () => (pending.length ? [...rows, ...pending.map((message) => ({ kind: 'message' as const, message }))] : rows),
     [rows, pending],
   )
+
+  // `/secform`'s chips: what was shared with the bot, read again when a chip's line arrives (shared here or elsewhere).
+  const shareLines = useMemo(() => rows.flatMap((row) => (row.kind === 'system' && row.secretShare ? [row.secretShare] : [])).join(' '), [rows])
+  const secretShares = useBotSecretShares(bots, bot.id, shareLines)
+  const revokeShare = useCallback(async (shareId: string) => {
+    try {
+      await secretShares.revoke(shareId)
+    } catch (failure) {
+      botFailure(errorText(failure))
+    }
+  }, [secretShares])
   const places = useMemo(
     () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],
@@ -1230,6 +1254,10 @@ export function BotChat({
           if (onOpenMemory) onOpenMemory()
           else addNote('Open About to see saved memory.')
           return true
+        case 'secform':
+          if (bots.shareSecrets) setSecform((open) => ({ fields: command.fields, opened: (open?.opened ?? 0) + 1 }))
+          else addNote(SHARE_UPDATE, true)
+          return true
         case 'stop': {
           const ids = [...(bot.work ?? []).map((item) => item.id), ...(bot.watchers ?? []).map((item) => item.id)]
           const stops: Array<Promise<unknown>> = ids.map((id) => bots.stopWork(bot.id, id))
@@ -1270,6 +1298,21 @@ export function BotChat({
     }
     return sendDirect(content, replying, files)
   }, [replying, runCommand, sendDirect])
+
+  // Save securely: the values go once to the bot's computer, and nothing here keeps them (not `save`, nor an error).
+  const shareSecrets = useCallback(async (save: SecformSave) => {
+    if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
+    let share: SecretShareView
+    try {
+      share = await bots.shareSecrets(bot.id, save)
+    } catch (failure) {
+      throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
+    }
+    secretShares.put(share)
+    setSecform(null)
+    // The chip's line: the computer posts it to the chat with the names.
+    void loadLatest()
+  }, [bot.id, bots, secretShares, loadLatest])
 
   const retryFailed = useCallback(() => {
     if (!retryOn) return
@@ -1503,6 +1546,8 @@ export function BotChat({
                             />
                           ))}
                         </details>
+                      ) : row.secretShare ? (
+                        <SecretShareChip share={secretShares.get(row.secretShare)} onRevoke={revokeShare} />
                       ) : (
                         <SystemLine row={row} />
                       )}
@@ -1607,6 +1652,17 @@ export function BotChat({
                 <QuoteLine quote={replying} botName={bot.name} />
                 <button type="button" aria-label="Don't reply to this message" onClick={() => setReplying(undefined)}><X size={14} aria-hidden /></button>
               </div>
+            )}
+            {/* /secform: the values go once to the bot's computer, for the bot, never into the chat or the composer. */}
+            {secform && (
+              <SecformCard
+                key={secform.opened}
+                fields={secform.fields}
+                botName={bot.name}
+                {...(computerName ? { storedOn: computerName } : {})}
+                onCancel={() => setSecform(null)}
+                onSave={shareSecrets}
+              />
             )}
             <ReadAloudBar />
             <SelectionActions source={scroller} />

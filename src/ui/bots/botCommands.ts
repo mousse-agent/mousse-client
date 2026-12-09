@@ -1,10 +1,13 @@
 // Slash commands in a bot's chat (#1266), ported from mousse/src/renderer/components/bots/botCommands.ts
 // and runBotCommand.ts, scoped to the commands the computer's remote bot API supports (/stop, /status,
-// /pause, /resume, /memory). Commands that stay on the computer (/clear, /forget, /reset, /model) say so plainly.
+// /pause, /resume, /memory, /secform). Commands that stay on the computer (/clear, /forget, /reset, /model) say so plainly.
 import type { BotDetail, BotLaunchedThread, BotWorkItem, ListBot } from '../../connection/bots'
+import { parseSecform, type SecformField } from './secform'
 
 export type BotCommand =
   | { kind: 'stop' | 'status' | 'pause' | 'resume' | 'memory' }
+  /** `/secform`: the form of secrets for the bot, with the fields read from what was typed. */
+  | { kind: 'secform'; fields: SecformField[] }
   | { kind: 'desktop_only'; name: string }
   | { kind: 'unknown'; name: string }
   | { kind: 'invalid'; text: string }
@@ -16,12 +19,13 @@ export interface BotCommandSuggestion {
   fill: string
 }
 
-const COMMANDS: readonly { usage: string; action: string }[] = [
+const COMMANDS: readonly { usage: string; action: string; fill?: string }[] = [
   { usage: '/stop', action: 'Stop all running work' },
   { usage: '/status', action: 'Show work, threads and schedules' },
   { usage: '/pause', action: 'Turn off schedules and wake-ups' },
   { usage: '/resume', action: 'Turn them back on' },
   { usage: '/memory', action: 'Open saved memory' },
+  { usage: '/secform [n]', action: 'Share secrets securely', fill: '/secform' },
 ]
 
 const PHONE_COMMANDS = new Set(['stop', 'status', 'pause', 'resume', 'memory'])
@@ -38,6 +42,7 @@ export function parseBotCommand(text: string): BotCommand | null {
   if (PHONE_COMMANDS.has(name)) {
     return rest ? { kind: 'invalid', text: `/${name} takes nothing after it.` } : { kind: name as 'stop' | 'status' | 'pause' | 'resume' | 'memory' }
   }
+  if (name === 'secform') return { kind: 'secform', fields: parseSecform(trimmed) ?? [] }
   if (DESKTOP_ONLY.has(name)) return { kind: 'desktop_only', name }
   return { kind: 'unknown', name }
 }
@@ -50,7 +55,7 @@ export function botCommandSuggestions(input: string): BotCommandSuggestion[] {
     key: row.usage,
     label: row.usage,
     description: row.action,
-    fill: row.usage,
+    fill: row.fill ?? row.usage,
   }))
 }
 

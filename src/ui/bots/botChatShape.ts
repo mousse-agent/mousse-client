@@ -110,7 +110,7 @@ export function backgroundOnly(message: BotChatMessage): boolean {
 
 export type BotChatRow =
   | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[] }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; copy?: string; expiredReviews?: BotChatMessage[]; secretShare?: string }
 
 /** A line this view adds to the transcript (a command's result, an address opened); `copy`: words it offers to copy. */
 export interface BotWindowLine {
@@ -211,7 +211,8 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string): 
       continue
     }
     if (message.systemLine) {
-      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}) })
+      // A `/secform` line shows as the form's chip (`secretShare`, its share id), never as the words the bot is told.
+      rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
       continue
     }
     // A reply that only started background commands has nothing to show: a running one is listed above the

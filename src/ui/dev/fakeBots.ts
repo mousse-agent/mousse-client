@@ -41,6 +41,7 @@ import type {
   BotSandboxView,
   BotSystemInstructions,
 } from '../../connection/bots'
+import type { BotSecretShare, SecretShareView } from '../../connection/botSecrets'
 
 /** A message's reply quotes (each a paragraph in double quotes, as the desktop and the phone send them) and its other words. */
 export function demoQuotesOf(text: string): { quotes: string[]; words: string } {
@@ -658,6 +659,42 @@ export class FakeBots implements ComputerBots {
   async talkUsage(botId: string): Promise<BotTalkUsage | undefined> {
     this.find(botId)
     return parseTalkUsage(DEMO_TALK_USAGE[botId])
+  }
+
+  // `/secform`: as the computer keeps them, the names only. A value is dropped here as soon as the call ends.
+  private readonly shares = new Map<string, SecretShareView[]>()
+
+  async shareSecrets(botId: string, share: BotSecretShare): Promise<SecretShareView> {
+    const entry = this.find(botId)
+    const shareId = `share-${++this.seq}`
+    const hours = share.expiry === '1h' ? 1 : share.expiry === '1d' ? 24 : share.expiry === '7d' ? 168 : 0
+    const view: SecretShareView = {
+      shareId,
+      names: share.fields.map((field) => field.name),
+      createdAt: new Date().toISOString(),
+      ...(hours ? { expiresAt: hoursFromNow(hours) } : {}),
+      ...(share.singleUse ? { singleUse: true as const } : {}),
+      state: 'saved',
+    }
+    this.shares.set(botId, [...(this.shares.get(botId) ?? []), view])
+    const names = view.names.map((name) => `\`${name}\``).join(', ')
+    this.push(entry, { author: 'bot', kind: 'notice', systemLine: true, secretShare: { shareId }, text: `The user shared secrets with you. Names: ${names}.`, chips: [] })
+    this.changed()
+    return view
+  }
+
+  async secretShares(botId: string): Promise<SecretShareView[]> {
+    this.find(botId)
+    return [...(this.shares.get(botId) ?? [])]
+  }
+
+  async revokeSecretShare(botId: string, shareId: string): Promise<SecretShareView> {
+    const list = this.shares.get(botId) ?? []
+    const found = list.find((share) => share.shareId === shareId)
+    if (!found) throw new Error('The computer couldn’t do this now. It may have changed meanwhile.')
+    const revoked: SecretShareView = { ...found, state: 'revoked' }
+    this.shares.set(botId, list.map((share) => (share.shareId === shareId ? revoked : share)))
+    return revoked
   }
 }
 

@@ -15,6 +15,7 @@ import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 
 import type { BotChatCacheScope } from './botChatCache'
+import { BOT_PERSON, BOT_PERSON_KEY, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
@@ -469,6 +470,8 @@ export interface BotChatMessage {
   kind: BotMessageKind
   systemLine?: true
   systemTitle?: string
+  /** A quiet line for secrets the owner shared with `/secform`: the chat shows the form's chip (`bots.secrets.list`). */
+  secretShare?: { shareId: string }
   text: string
   chips: BotChip[]
   ask?: BotAskCard
@@ -855,6 +858,14 @@ export interface ComputerBots {
    * subscription is left open. Undefined when the computer tells none (an older computer, or this phone can't reach it).
    */
   talkUsage?(botId: string): Promise<BotTalkUsage | undefined>
+
+  // `/secform` (botSecrets.ts): secrets shared with the bot by the person, never kept on the phone.
+  /** Save securely: the values go once to the computer (`bots.secrets.share`). */
+  shareSecrets?(botId: string, share: BotSecretShare): Promise<SecretShareView>
+  /** The chips of what was shared with the bot (`bots.secrets.list`): names, times and states only. */
+  secretShares?(botId: string): Promise<SecretShareView[]>
+  /** Revoke on a chip (`bots.secrets.revoke`). */
+  revokeSecretShare?(botId: string, shareId: string): Promise<SecretShareView>
 }
 
 /** One level of a bot's models, as Runs on names it: the model by its picker label, and where it comes from. */
@@ -1355,6 +1366,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     kind: MESSAGE_KINDS.has(value.kind as BotMessageKind) ? (value.kind as BotMessageKind) : 'text',
     ...(value.systemLine === true ? { systemLine: true as const } : {}),
     ...(str(value.systemTitle) ? { systemTitle: value.systemTitle as string } : {}),
+    ...(isObject(value.secretShare) && str(value.secretShare.shareId) ? { secretShare: { shareId: value.secretShare.shareId as string } } : {}),
     text: typeof value.text === 'string' ? value.text : '',
     chips: listOf(value.chips, parseChip),
     ...(asked ? { ask: asked } : {}),
@@ -2494,6 +2506,23 @@ export class SessionBots implements ComputerBots {
       usage = talkUsageOf((await this.snapshot(stream)).records, subject, botId)
     }
     return usage
+  }
+
+  // `/secform` (botSecrets.ts): each call carries `window: 'person'`, and no error repeats a value that was sent.
+  async shareSecrets(botId: string, share: BotSecretShare): Promise<SecretShareView> {
+    try {
+      return secretShareOf('bots.secrets.share', await this.call('bots.secrets.share', secretShareParams(botId, share), true))
+    } catch (error) {
+      throw withoutValues(error, share.fields.map((field) => field.value))
+    }
+  }
+
+  async secretShares(botId: string): Promise<SecretShareView[]> {
+    return secretSharesOf(await this.call('bots.secrets.list', { botId, [BOT_PERSON_KEY]: BOT_PERSON }, false))
+  }
+
+  async revokeSecretShare(botId: string, shareId: string): Promise<SecretShareView> {
+    return secretShareOf('bots.secrets.revoke', await this.call('bots.secrets.revoke', { botId, shareId, [BOT_PERSON_KEY]: BOT_PERSON }, true))
   }
 }
 
