@@ -478,7 +478,8 @@ function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd
  * current run of work (`run`, its thoughts and calls since the last text), which has no group line of its own while
  * it runs and takes one when text starts or the turn ends.
  *
- * - Line 1, while the run has a thought: the thinking icon and the latest thought's headline, cut at the row's width.
+ * - Line 1, while the run has a thought: the thinking icon and the latest thought's headline, shimmering, cut at the
+ *   row's width.
  * - Line 2: what the turn does now (`describeTurnProgress`), and "· 1 failed" while a call of the run failed and
  *   nothing has got past it. Thinking shows the pulsing brain; a running tool its own icon, pulsing; anything else
  *   three small dots.
@@ -512,7 +513,7 @@ function TurnProgressRow({ replies, phase, waiting, run, nested }: { replies: Ch
           {headline && (
             <div className="m-tl-live__thought">
               <span className="m-tl-icon"><ThinkingIcon size={18} /></span>
-              <span className="m-tl-live__headline">{headline}</span>
+              <Shimmer active className="m-tl-live__headline">{headline}</Shimmer>
             </div>
           )}
           {progress && (

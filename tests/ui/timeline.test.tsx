@@ -198,6 +198,8 @@ describe('timeline', () => {
     const { container, rerender } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
     // The live row: the thought's headline, then Thinking with the desktop's brain (Hugeicons Brain 03), pulsing.
     expect(screen.getByTestId('turn-live')).toHaveTextContent('Weighing options')
+    // The headline shimmers, as the desktop's live headline does.
+    expect(screen.getByTestId('turn-live').querySelector('.m-tl-live__headline')).toHaveClass('m-tl-shimmer--active')
     const progress = screen.getByTestId('turn-progress')
     expect(progress).toHaveTextContent('Thinking…')
     const pulsing = progress.querySelector('.m-thinking-icon')!
