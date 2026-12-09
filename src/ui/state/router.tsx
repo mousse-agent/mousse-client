@@ -44,6 +44,11 @@ interface RouterValue {
   reset(route?: Route): void
   /** Takes off the routes on top for which `match` holds, then shows `next` if given. */
   unwind(match: (route: Route) => boolean, next?: Route): void
+  /**
+   * As `unwind`, only when `top` holds for the route on top as the stack is then: a late answer (a browser that opened)
+   * closes the step it was for, never one shown since.
+   */
+  unwindIfTop(top: (route: Route) => boolean, match: (route: Route) => boolean): void
 }
 
 const RouterContext = createContext<RouterValue | null>(null)
@@ -84,6 +89,15 @@ export function RouterProvider({ children, initial = [ROOT] }: { children: React
     })
   }, [])
 
+  const unwindIfTop = useCallback((top: (route: Route) => boolean, match: (route: Route) => boolean) => {
+    setStack((current) => {
+      if (current.length < 2 || !top(current[current.length - 1]!)) return current
+      let end = current.length
+      while (end > 1 && match(current[end - 1]!)) end -= 1
+      return current.slice(0, end)
+    })
+  }, [])
+
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     const handle = CapacitorApp.addListener('backButton', () => {
@@ -98,7 +112,7 @@ export function RouterProvider({ children, initial = [ROOT] }: { children: React
     return () => { void handle.then((listener) => listener.remove()) }
   }, [])
 
-  const value = useMemo<RouterValue>(() => ({ route: stack[stack.length - 1], stack, push, pop, replace, reset, unwind }), [stack, push, pop, replace, reset, unwind])
+  const value = useMemo<RouterValue>(() => ({ route: stack[stack.length - 1], stack, push, pop, replace, reset, unwind, unwindIfTop }), [stack, push, pop, replace, reset, unwind, unwindIfTop])
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>
 }
 

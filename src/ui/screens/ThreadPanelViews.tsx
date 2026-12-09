@@ -246,6 +246,12 @@ function PullRequestView({ detail, stats, repo }: { detail: PullRequestDetail; s
 }
 
 /**
+ * The linked pull requests already handed to the browser on their own, by opening (the route's object): a panel
+ * mounted again for the same opening (the connection came back) does not hand it over again without a tap.
+ */
+const handedOver = new WeakSet<LinkedPullRequest>()
+
+/**
  * The thread's branch's pull request, or `linked`: one a link in the thread names, read by the thread's computer. When
  * the computer can't show a linked one (an older Mousse, a refusal, no answer), `onCantShow` hands it to the browser,
  * which closes the panel once the browser took it. Where a link can't open without a tap (the web build), or the
@@ -266,14 +272,14 @@ export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, o
   }, [panels, threadId, force, host, nameWithOwner, number])
   const { value, error, reload } = useRead(read, 'Couldn’t read the pull request.')
   const refresh = () => { if (force) reload(); else setForce(true) }
-  // A linked pull request the computer never showed goes to the browser, once; a refresh that fails later says why.
-  const handedOver = useRef(false)
+  // A linked pull request the computer never showed goes to the browser, once per opening; a refresh that fails later
+  // says why.
   const url = linked?.url
   useEffect(() => {
-    if (!url || !onCantShow || !error || value || handedOver.current || !opensLinksLater()) return
-    handedOver.current = true
-    onCantShow(url)
-  }, [url, onCantShow, error, value])
+    if (!linked || !onCantShow || !error || value || handedOver.has(linked) || !opensLinksLater()) return
+    handedOver.add(linked)
+    onCantShow(linked.url)
+  }, [linked, onCantShow, error, value])
 
   let body: ReactNode
   if (error) {

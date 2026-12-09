@@ -215,8 +215,30 @@ describe('a thread’s page', () => {
     expect(heading()).toBe('Pull request')
     expect(browser).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
-    // Opened at the tap itself, so no popup blocker stops it.
+    // Opened at the tap itself, so no popup blocker stops it. A web page can't tell whether the tab opened, so the panel
+    // stays with why.
     expect(browser).toHaveBeenCalledWith('https://github.com/mousse-agent/mousse/pull/2931', '_blank', 'noopener,noreferrer')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(heading()).toBe('Pull request')
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('on the phone, hands a linked pull request to the browser on its own once per opening, even after the connection comes back', async () => {
+    vi.spyOn(window, 'open').mockImplementation(() => { throw new Error('No browser') })
+    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValue(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    fireEvent.click(link)
+    await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
+    // The connection drops and comes back: the panel shows again and its read fails again, with no second handover.
+    act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
+    expect(heading()).toBe('Pull request')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(window.open).toHaveBeenCalledTimes(1)
   })
 
   it('reads a linked pull request afresh when its link is tapped again while the last page slides out', async () => {
