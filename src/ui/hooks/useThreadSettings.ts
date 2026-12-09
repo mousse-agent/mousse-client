@@ -76,6 +76,14 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
   /** Counts settings loads and model writes, so only the latest load ends the wait, and no read older than a write undoes it. */
   const loads = useRef(0)
   const writes = useRef(0)
+  /** Saves still in flight, per scope: a read that starts while one is in flight can answer from before it. */
+  const saving = useRef(new Map<number, number>())
+  const startSave = useCallback((at: number) => { saving.current.set(at, (saving.current.get(at) ?? 0) + 1) }, [])
+  const endSave = useCallback((at: number) => {
+    const left = (saving.current.get(at) ?? 1) - 1
+    if (left > 0) saving.current.set(at, left)
+    else saving.current.delete(at)
+  }, [])
   /** The newest load whose model list, and whose thread read, are on screen: an older answer that ends later is dropped. */
   const shownOptions = useRef(0)
   const shownDetails = useRef(0)
@@ -99,6 +107,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     const load = ++loads.current
     const at = scope.current
     const writesAt = writes.current
+    const savingAt = saving.current.has(at)
     const current = () => alive.current && scope.current === at
     markReady(false)
     const read = composerOptions(session, threadId, fresh).then((value) => {
@@ -111,8 +120,9 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
       shownDetails.current = load
       detailsRead.current = true
       setProjectId(value.projectId)
-      // A model picked since this read started is newer than its answer.
-      if (writes.current !== writesAt) return
+      // A model picked since this read started is newer than its answer, and one still being saved when it started may
+      // not be in it yet: the save decides what shows.
+      if (writes.current !== writesAt || savingAt) return
       setModel(value.model)
       setPermissionMode(value.permissionMode)
       saveThreadSettings(cacheKey, { ...(value.model ? { model: value.model } : {}), ...(value.permissionMode ? { permissionMode: value.permissionMode } : {}) })
@@ -177,11 +187,14 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     const write = ++writes.current
     setModel(next)
     setError(undefined)
+    startSave(at)
     session.setThreadModel(threadId, next).then(() => {
+      endSave(at)
       if (scope.current !== at) return
       saveThreadSettings(cacheKey, { model: next, ...(permissionMode ? { permissionMode } : {}) })
       if (trackUsage) refreshUsage()
     }, (cause) => {
+      endSave(at)
       if (!alive.current || scope.current !== at) return
       // A later pick already replaced this one on screen. The one before may not have been saved either: the thread is
       // read again for the model it really has.
@@ -191,7 +204,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
       }
       setError(errorMessage(cause))
     })
-  }, [options, model, permissionMode, session, threadId, cacheKey, trackUsage, refreshUsage, loadSettings])
+  }, [options, model, permissionMode, session, threadId, cacheKey, trackUsage, refreshUsage, loadSettings, startSave, endSave])
 
   const selectAccess = useCallback((mode: PermissionMode) => {
     if (!readyRef.current || !session.setThreadPermissionMode) return
@@ -200,14 +213,17 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     const write = ++writes.current
     setPermissionMode(mode)
     setError(undefined)
+    startSave(at)
     session.setThreadPermissionMode(threadId, mode).then(() => {
+      endSave(at)
       if (scope.current === at) saveThreadSettings(cacheKey, { ...(model ? { model } : {}), permissionMode: mode })
     }, (cause) => {
+      endSave(at)
       if (!alive.current || scope.current !== at) return
       if (writes.current === write) setPermissionMode(previous)
       setError(errorMessage(cause))
     })
-  }, [model, permissionMode, session, threadId, cacheKey])
+  }, [model, permissionMode, session, threadId, cacheKey, startSave, endSave])
 
   const limit = options?.permission?.limit
   const accessChoices = useMemo(() => session.setThreadPermissionMode && options?.permission

@@ -86,6 +86,26 @@ describe('composer controls', () => {
     await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:low' }))
   })
 
+  it('keeps a pick on screen when a read that started during its save answers from before it', async () => {
+    const { session } = await open()
+    const save = session().setThreadModel.bind(session())
+    let release: () => void = () => undefined
+    vi.spyOn(session(), 'setThreadModel').mockImplementation((id, model) => new Promise((resolve, reject) => { release = () => save(id, model).then(resolve, reject) }))
+    openModelSheet()
+    const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })
+    await waitFor(() => expect(row).toBeEnabled())
+    fireEvent.click(row)
+    // The thread settings open again while the pick is still being saved: their read answers with the old model.
+    fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Model, / }))
+    const models = await screen.findByRole('menu', { name: 'Models' })
+    await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })).toBeEnabled())
+    expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    release()
+    await waitFor(async () => expect((await session().getThread('t-voices')).model?.instanceId).toBe('claude:work'))
+    expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+  })
+
   it('reads the thread again when a picked model cannot be saved', async () => {
     const { session } = await open()
     vi.spyOn(session(), 'setThreadModel').mockRejectedValue(new Error('That model is no longer offered.'))

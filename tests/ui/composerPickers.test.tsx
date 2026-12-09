@@ -157,6 +157,14 @@ describe('modelAccounts', () => {
       expect(screen.queryByRole('radiogroup', { name: /^Reasoning/ })).not.toBeInTheDocument()
     })
 
+    it('does not mark an unnamed listing for a saved account whose models are not listed right now', () => {
+      const unnamed = { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
+      const resting = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [] }
+      render(<ModelSheet open onClose={() => undefined} providers={[unnamed, resting]} providerId="claude" instanceId="claude:work" modelId="claude-opus-4-8" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
+      expect(rows().map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code'])
+      expect(checked()).toEqual([])
+    })
+
     it('finds the named account before a listing of its provider that names none', () => {
       const mixed = [
         { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'] }] },

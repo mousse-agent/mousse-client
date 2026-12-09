@@ -96,9 +96,10 @@ export function ListingMark({ providerId, badge, size }: { providerId: string; b
 
 /** The mark of the account a selection runs on, with its badge, for the model buttons. */
 export function SelectionMark({ providers, providerId, instanceId, size }: { providers: LlmProviderOption[]; providerId: string; instanceId?: string; size: number }) {
-  const listed = providers.filter((provider) => provider.models.length)
-  const listing = listingFor(listed, providerId, instanceId)
-  const badge = listing ? instanceBadges(listed).get(listingKey(listing)) : undefined
+  // The account is found among every listing (one whose models are not listed right now is still that account); the
+  // badges are those of the listings the picker shows.
+  const listing = listingFor(providers, providerId, instanceId)
+  const badge = listing ? instanceBadges(providers.filter((provider) => provider.models.length)).get(listingKey(listing)) : undefined
   return <ListingMark providerId={providerId} badge={badge} size={size} />
 }
 
@@ -183,8 +184,10 @@ export function ModelSheet({ open, onClose, providers, providerId, instanceId, m
     return [entry.family.familyLabel, entry.family.brandLabel, entry.providerLabel, ...entry.family.variants.flatMap((variant) => [variant.id, variant.label])]
       .some((text) => text.toLowerCase().includes(needle))
   })
-  // The one account the selection runs on: only its row shows selected.
-  const selectedListing = modelId ? listingFor(listings, providerId, instanceId) : undefined
+  // The one account the selection runs on, found among every listing (one whose models are not listed right now is
+  // still that account, not an unnamed listing of its provider): only its row shows selected.
+  const selectedAccount = modelId ? listingFor(providers, providerId, instanceId) : undefined
+  const selectedListing = selectedAccount ? listings.find((listing) => listingKey(listing) === listingKey(selectedAccount)) : undefined
   const selectedFamily = selectedListing && modelId ? findModelFamily(selectedListing.id, selectedListing.models, modelId) : undefined
   const selectedContext = (() => {
     if (!selectedListing || !modelId) return undefined
