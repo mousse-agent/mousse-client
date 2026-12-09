@@ -668,9 +668,20 @@ const TurnView = memo(function TurnView({
   // the turn waits on the person (an approval, a question) there is no live row, so the work stays a group to read.
   const waitingOnPerson = waiting || phase === 'awaiting_input'
   const liveRun = useMemo(() => (waitingOnPerson ? undefined : liveRunOf(segments, live)), [segments, live, waitingOnPerson])
-  // The run whose steps were opened in the live row, by its first row: that run's group line opens the same way when
-  // the run ends, and the next run starts closed (tool-calls-group.tsx shares the open key the same way).
-  const [openRun, setOpenRun] = useState<string>()
+  // The runs whose steps are open, each by its first row, whether the live row or a group line shows them: a run keeps
+  // its state as it changes from one to the other, and a new run starts closed (tool-calls-group.tsx shares the open
+  // key the same way). Opening one run never closes another.
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set())
+  const setRunOpen = useCallback((run: string | undefined, open: boolean) => {
+    if (!run) return
+    setOpenRuns((current) => {
+      if (current.has(run) === open) return current
+      const next = new Set(current)
+      if (open) next.add(run)
+      else next.delete(run)
+      return next
+    })
+  }, [])
   const liveRunKey = liveRun?.items[0]?.id
   // A failure is loud only when nothing came after it and the turn failed or was cut off.
   const recovered = useMemo(() => recoveredFailures(replies, !live && cutOff), [replies, live, cutOff])
@@ -710,9 +721,9 @@ const TurnView = memo(function TurnView({
         count={grouped.length}
         failed={unrecovered}
         live={live}
-        initialOpen={grouped[0]?.id === openRun}
+        initialOpen={!!grouped[0] && openRuns.has(grouped[0].id)}
         // A group opened while the turn waits on the person stays open as the live row when the turn goes on.
-        onOpenChange={(open) => setOpenRun((current) => (open ? grouped[0]?.id : current === grouped[0]?.id ? undefined : current))}
+        onOpenChange={(open) => setRunOpen(grouped[0]?.id, open)}
       >
         {grouped.map((item) => (
           <ToolItem key={item.id} item={item} live={live} nested={nested.get(item.id)} />
@@ -771,8 +782,8 @@ const TurnView = memo(function TurnView({
               waiting={waiting}
               run={liveRun?.items}
               nested={nested}
-              open={!!liveRunKey && openRun === liveRunKey}
-              onOpenChange={(open) => setOpenRun(open ? liveRunKey : undefined)}
+              open={!!liveRunKey && openRuns.has(liveRunKey)}
+              onOpenChange={(open) => setRunOpen(liveRunKey, open)}
             />
           )}
         </div>

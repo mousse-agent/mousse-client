@@ -278,6 +278,26 @@ describe('timeline', () => {
     expect(screen.getAllByTestId('tool-bash')).toHaveLength(3)
   })
 
+  it('keeps the live row open when an earlier group is opened or closed', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const live: ChatItem[] = [
+      items[0],
+      call('g1', 'npm ci', at + 1000),
+      call('g2', 'npm test', at + 1100),
+      { id: 'gm', role: 'assistant', kind: 'message', text: 'Tests pass.', createdAt: at + 1200, status: 'done' },
+      call('g3', 'npm run build', at + 1300, 'streaming'),
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    const group = screen.getByRole('button', { name: /Ran 2 commands/ })
+    fireEvent.click(group)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(group)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('says an edit stopped part way was interrupted, as the desktop does', () => {
     const edit: ChatItem = { id: 'e1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Edit', title: '', summary: '', details: [], input: { file_path: '/r/src/relay.ts' }, interrupted: true } }
     render(<Timeline items={[items[0], edit]} display={idle} active={false} />)
