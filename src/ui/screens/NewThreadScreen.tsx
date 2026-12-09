@@ -2,12 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelSelection, PermissionMode, ProjectBranches } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
-import { ACCESS_ORDER } from '../hooks/useThreadSettings'
+import { ACCESS_ORDER, modelSelection } from '../hooks/useThreadSettings'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
-import { ModelSheet, PERMISSION_META, SheetOption, effortsOf, modelLabel, modelWithEffort, reasoningLevelLabel, shownPermission, type PermissionView } from '../components/ComposerSheets'
+import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption, effortsOf, modelLabel, modelWithEffort, reasoningLevelLabel, shownPermission, type PermissionView } from '../components/ComposerSheets'
 import { ACCESS_DETAIL, AccessIcon, EffortIcon, SettingRow } from '../components/ThreadTitleBar'
-import { ProviderIcon } from '../components/providerIcons'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { EmptyState } from '../components/EmptyState'
 import { Check, ChevronLeft, Folder, GitBranch, Monitor, Sparkles } from '../components/icons'
@@ -253,11 +252,11 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : undefined
 
-  const { options, providerId, modelId } = settings
+  const { options, providerId, instanceId, modelId } = settings
   const providers = options?.providers ?? []
-  const label = options ? modelLabel(providers, providerId, modelId) : undefined
+  const label = options ? modelLabel(providers, providerId, modelId, instanceId) : undefined
   const modelName = label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Default'
-  const efforts = effortsOf(providers, providerId, modelId)
+  const efforts = effortsOf(providers, providerId, modelId, instanceId)
   const access = settings.permission?.mode
   const close = () => setOpen(undefined)
 
@@ -279,7 +278,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             />
             {options && (
               <>
-                <SettingRow label="Model" value={modelName} icon={providerId ? <ProviderIcon providerId={providerId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
+                <SettingRow label="Model" value={modelName} icon={providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
                 <SettingRow label="Access" value={access ? PERMISSION_META[access].label : 'Default'} icon={<AccessIcon mode={access} />} warning={access === 'full'} onClick={() => setOpen('access')} />
               </>
             )}
@@ -320,6 +319,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             onClose={close}
             providers={providers}
             providerId={providerId}
+            instanceId={instanceId}
             modelId={modelId}
             favorites={settings.favorites}
             onToggleFavorite={settings.toggleFavorite}
@@ -365,7 +365,9 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
   picked?: ModelSelection
   /** The model the user picked on this page, to remember for the project. */
   userPick?: ModelSelection
-  selectModel(providerId: string, modelId: string): void
+  /** The account the model runs on, where the selection names one. */
+  instanceId?: string
+  selectModel(providerId: string, modelId: string, instanceId?: string): void
   permission?: PermissionView
   accessChoices: PermissionMode[]
   /** The access mode picked on this page, set on the thread once it exists. */
@@ -411,10 +413,8 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
     ...(controls ? { controls } : {}),
     ...(picked ? { picked } : {}),
     ...(userPick ? { userPick } : {}),
-    selectModel: (nextProvider, modelId) => {
-      const provider = options?.providers.find((entry) => entry.id === nextProvider)
-      setPicked({ ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId })
-    },
+    ...(selection?.instanceId ? { instanceId: selection.instanceId } : {}),
+    selectModel: (nextProvider, modelId, instanceId) => setPicked(modelSelection(nextProvider, modelId, instanceId)),
     ...(options ? { permission: shownPermission(options.permission, accessPick, computerName) } : {}),
     accessChoices,
     ...(accessPick ? { accessPick } : {}),

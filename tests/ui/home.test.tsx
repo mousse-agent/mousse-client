@@ -151,6 +151,24 @@ describe('new thread', () => {
     expect(await session.getThread(threadId)).toMatchObject({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, permissionMode: 'full' })
   })
 
+  it('starts a new thread on the account its model was picked under', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Model, Opus 4.8' }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'Claude Sonnet 4.6, Claude Code 2' }))
+    expect(await screen.findByRole('button', { name: 'Model, Sonnet 4.6' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Model, Sonnet 4.6' }))
+    expect(within(await screen.findByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio', { checked: true }).map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Sonnet 4.6, Claude Code 2'])
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    const field = screen.getByLabelText('Message')
+    await waitFor(() => expect(field).not.toBeDisabled())
+    fireEvent.change(field, { target: { value: 'On the work account' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('On the work account')).toBeInTheDocument()
+    const session = (connection as FakeMousseConnection).lastSession!
+    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-sonnet-4-6:high' })
+  })
+
   it('starts the next new thread in a project with the model and worktree last picked there', async () => {
     localStorage.setItem('mousse.newThread.choice.node-studio.p-mousse', JSON.stringify({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, worktree: true }))
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
@@ -195,6 +213,15 @@ describe('new thread', () => {
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(true)
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.4', label: 'GPT 5.4' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(false)
     expect(offersModel([{ id: 'openai', instanceId: 'pi:other', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5' })).toBe(false)
+    // A remembered account is checked on that account, wherever it is listed.
+    const unnamed = { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] }
+    const work = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
+    expect(offersModel([unnamed, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' })).toBe(true)
+    expect(offersModel([{ ...unnamed, models: work.models }, { ...work, instanceId: 'claude:other' }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
+    // A computer that lists no accounts cannot confirm a remembered one; a repeated row of the account still counts.
+    expect(offersModel([{ ...unnamed, models: work.models }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
+    expect(offersModel([{ ...work, models: unnamed.models }, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(true)
+    expect(offersModel([unnamed, work], { llmProvider: 'claude', model: 'claude-haiku-4-5' })).toBe(true)
   })
 
   it('offers the user’s computers in its computer menu', async () => {

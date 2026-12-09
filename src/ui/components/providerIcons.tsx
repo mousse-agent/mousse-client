@@ -98,6 +98,12 @@ export function normalizeProviderId(providerId: string): string {
   return id
 }
 
+/** The maker of a provider's own models, as a model brand id: Claude Code's models are Anthropic's, Antigravity's Google's. */
+export function providerMakerId(providerId: string): string {
+  const id = normalizeProviderId(providerId)
+  return id === 'claude' ? 'anthropic' : id === 'antigravity' ? 'google' : id
+}
+
 /** A local model, or a provider Mousse has no mark for, shows Mousse's own mark (the desktop's local mark). */
 function MousseMark({ size }: { size: number }) {
   return <img src={mousseMark} width={size} height={size} alt="" aria-hidden className="m-provider-icon" data-mark="mousse" />

@@ -5,6 +5,8 @@ import { loadFavorites, loadThreadSettings, saveFavorites, saveThreadSettings } 
 import { shownPermission, type PermissionView } from '../components/ComposerSheets'
 
 const USAGE_POLL_MS = 5_000
+/** The thread settings this hook saves, each tracked on its own. */
+type SavedSetting = 'model' | 'access'
 export const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 
 /** Options are per computer; reuse them across threads of one session. */
@@ -20,6 +22,14 @@ function composerOptions(session: ComputerSession, threadId: string, fresh = fal
   return pending
 }
 
+/**
+ * The selection a pick makes: the account of the row it was picked from, exactly. A row that names no account makes a
+ * selection that names none; no account is chosen in its place.
+ */
+export function modelSelection(providerId: string, modelId: string, instanceId?: string): ModelSelection {
+  return { ...(instanceId ? { instanceId } : {}), llmProvider: providerId, model: modelId }
+}
+
 /** A thread's model, effort and permission mode, as the title bar's model button and the composer read them. */
 export interface ThreadSettings {
   /** The computer's composer options (models, skills, commands); absent until read, or on an older Mousse. */
@@ -27,6 +37,8 @@ export interface ThreadSettings {
   projectId?: string
   /** The thread's model, or the computer's default: the provider the menus group by, and the model id. */
   providerId?: string
+  /** The account (provider instance) the model runs on, where the selection names one. */
+  instanceId?: string
   modelId?: string
   permission?: PermissionView
   /** Whether the latest settings read has finished; picks wait for it. */
@@ -35,7 +47,8 @@ export interface ThreadSettings {
   usage?: ContextUsage
   favorites: Set<string>
   toggleFavorite(key: string): void
-  selectModel(providerId: string, modelId: string): void
+  /** Saves a picked model on the thread, on the account (`instanceId`) of the row it was picked from. */
+  selectModel(providerId: string, modelId: string, instanceId?: string): void
   /** The access modes this phone may pick, up to the computer's limit; empty where it cannot change access. */
   accessChoices: PermissionMode[]
   selectAccess(mode: PermissionMode): void
@@ -60,9 +73,19 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
   const readyRef = useRef(false)
   /** Bumped when the hook moves to another thread or computer: older replies are then ignored. */
   const scope = useRef(0)
-  /** Counts settings loads and model writes, so only the latest load ends the wait, and no read older than a write undoes it. */
+  /**
+   * Counts settings loads, and the model and access writes apart, so only the latest load ends the wait, and no read
+   * older than a write of a setting undoes it.
+   */
   const loads = useRef(0)
-  const writes = useRef(0)
+  const writes = useRef<Record<SavedSetting, number>>({ model: 0, access: 0 })
+  /**
+   * Saves still in flight, per setting and scope: a read that starts while one is in flight can answer from before it
+   * for that setting. Such a read, and a failed save, leave the scope in `reread`: the thread is read again once every
+   * save of the scope has settled.
+   */
+  const saving = useRef<Record<SavedSetting, Map<number, number>>>({ model: new Map(), access: new Map() })
+  const reread = useRef(new Set<number>())
   /** The newest load whose model list, and whose thread read, are on screen: an older answer that ends later is dropped. */
   const shownOptions = useRef(0)
   const shownDetails = useRef(0)
@@ -85,7 +108,8 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
   const loadSettings = useCallback((fresh: boolean) => {
     const load = ++loads.current
     const at = scope.current
-    const writesAt = writes.current
+    const writesAt = { ...writes.current }
+    const savingAt = { model: saving.current.model.has(at), access: saving.current.access.has(at) }
     const current = () => alive.current && scope.current === at
     markReady(false)
     const read = composerOptions(session, threadId, fresh).then((value) => {
@@ -96,16 +120,41 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     const details = session.getThread(threadId).then((value) => {
       if (!current() || value.id !== threadId || load < shownDetails.current) return
       shownDetails.current = load
-      detailsRead.current = true
       setProjectId(value.projectId)
-      // A model picked since this read started is newer than its answer.
-      if (writes.current !== writesAt) return
-      setModel(value.model)
-      setPermissionMode(value.permissionMode)
-      saveThreadSettings(cacheKey, { ...(value.model ? { model: value.model } : {}), ...(value.permissionMode ? { permissionMode: value.permissionMode } : {}) })
+      // Each setting is taken from the answer unless it was changed here since the read started (that change is newer)
+      // or was still being saved then (the answer may be from before the save).
+      const model = writes.current.model === writesAt.model && !savingAt.model
+      const access = writes.current.access === writesAt.access && !savingAt.access
+      if (model) setModel(value.model)
+      if (access) setPermissionMode(value.permissionMode)
+      saveThreadSettings(cacheKey, { ...loadThreadSettings(cacheKey), ...(model ? { model: value.model } : {}), ...(access ? { permissionMode: value.permissionMode } : {}) })
+      // A setting left out because it was being saved is read again once the saves have settled; until that read is in,
+      // a reconnect reads again too.
+      const waited = savingAt.model || savingAt.access
+      detailsRead.current = !waited
+      if (!waited) return
+      if (saving.current.model.has(at) || saving.current.access.has(at)) reread.current.add(at)
+      else loadSettings(true)
+    }, () => {
+      // A read that could not reach the thread leaves what shows unconfirmed (it may be a recovery after a failed save):
+      // a reconnect reads again.
+      if (current()) detailsRead.current = false
     })
     void Promise.allSettled([read, details]).then(() => { if (current() && loads.current === load) markReady(true) })
   }, [session, threadId, cacheKey, markReady])
+
+  const startSave = useCallback((setting: SavedSetting, at: number) => {
+    const pending = saving.current[setting]
+    pending.set(at, (pending.get(at) ?? 0) + 1)
+  }, [])
+  const endSave = useCallback((setting: SavedSetting, at: number) => {
+    const pending = saving.current[setting]
+    const left = (pending.get(at) ?? 1) - 1
+    if (left > 0) { pending.set(at, left); return }
+    pending.delete(at)
+    if (saving.current.model.has(at) || saving.current.access.has(at) || !reread.current.delete(at)) return
+    if (alive.current && scope.current === at) loadSettings(true)
+  }, [loadSettings])
 
   useEffect(() => {
     alive.current = true
@@ -155,43 +204,57 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     return options.providers.find((provider) => selection.instanceId && provider.instanceId === selection.instanceId)?.id ?? selection.llmProvider
   }, [selection, options])
 
-  const selectModel = useCallback((nextProvider: string, modelId: string) => {
+  const selectModel = useCallback((nextProvider: string, modelId: string, instanceId?: string) => {
     // Checked again at the tap: the sheet may still be reading this thread's settings.
     if (!readyRef.current) return
-    const provider = options?.providers.find((entry) => entry.id === nextProvider)
-    const next: ModelSelection = { ...(provider?.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: nextProvider, model: modelId }
+    const next = modelSelection(nextProvider, modelId, instanceId)
     const previous = model
     const at = scope.current
-    const write = ++writes.current
+    const write = ++writes.current.model
     setModel(next)
     setError(undefined)
+    startSave('model', at)
     session.setThreadModel(threadId, next).then(() => {
+      endSave('model', at)
       if (scope.current !== at) return
-      saveThreadSettings(cacheKey, { model: next, ...(permissionMode ? { permissionMode } : {}) })
+      // Only the saved model is kept: an access mode still being saved is not known to be the thread's yet.
+      saveThreadSettings(cacheKey, { ...loadThreadSettings(cacheKey), model: next })
       if (trackUsage) refreshUsage()
     }, (cause) => {
-      if (!alive.current || scope.current !== at) return
-      // A later pick already replaced this one on screen.
-      if (writes.current === write) setModel(previous)
-      setError(errorMessage(cause))
+      // Unless a later pick already replaced this one on screen, the one before is shown again; it may not have been
+      // saved either, so the thread is read again once every save has settled.
+      const shown = alive.current && scope.current === at
+      if (shown && writes.current.model === write) {
+        setModel(previous)
+        reread.current.add(at)
+      }
+      endSave('model', at)
+      if (shown) setError(errorMessage(cause))
     })
-  }, [options, model, permissionMode, session, threadId, cacheKey, trackUsage, refreshUsage])
+  }, [model, session, threadId, cacheKey, trackUsage, refreshUsage, startSave, endSave])
 
   const selectAccess = useCallback((mode: PermissionMode) => {
     if (!readyRef.current || !session.setThreadPermissionMode) return
     const previous = permissionMode
     const at = scope.current
-    const write = ++writes.current
+    const write = ++writes.current.access
     setPermissionMode(mode)
     setError(undefined)
+    startSave('access', at)
     session.setThreadPermissionMode(threadId, mode).then(() => {
-      if (scope.current === at) saveThreadSettings(cacheKey, { ...(model ? { model } : {}), permissionMode: mode })
+      endSave('access', at)
+      // Only the saved access mode is kept: a model still being saved is not known to be the thread's yet.
+      if (scope.current === at) saveThreadSettings(cacheKey, { ...loadThreadSettings(cacheKey), permissionMode: mode })
     }, (cause) => {
-      if (!alive.current || scope.current !== at) return
-      if (writes.current === write) setPermissionMode(previous)
-      setError(errorMessage(cause))
+      const shown = alive.current && scope.current === at
+      if (shown && writes.current.access === write) {
+        setPermissionMode(previous)
+        reread.current.add(at)
+      }
+      endSave('access', at)
+      if (shown) setError(errorMessage(cause))
     })
-  }, [model, permissionMode, session, threadId, cacheKey])
+  }, [permissionMode, session, threadId, cacheKey, startSave, endSave])
 
   const limit = options?.permission?.limit
   const accessChoices = useMemo(() => session.setThreadPermissionMode && options?.permission
@@ -210,6 +273,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     ...(options ? { options } : {}),
     ...(projectId ? { projectId } : {}),
     ...(providerId ? { providerId } : {}),
+    ...(selection?.instanceId ? { instanceId: selection.instanceId } : {}),
     ...(selection?.model ? { modelId: selection.model } : {}),
     ...(options ? { permission: shownPermission(options.permission, permissionMode, computerName) } : {}),
     ready,

@@ -1,5 +1,6 @@
 import type { Computer, ListProject, LlmProviderOption, ModelSelection } from '../../connection/types'
 import { parseThinkingSuffixFromModelId } from './modelVariants'
+import { listingFor, listingKey } from './providerListings'
 
 /** Computers that can run a thread from this phone: the account's computers this phone was added to. */
 export function threadComputers(computers: readonly Computer[]): Computer[] {
@@ -32,12 +33,19 @@ export function sortedProjects(projects: readonly ListProject[]): ListProject[] 
   return [...projects].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
 }
 
-/** Whether the computer's model picker still offers `model`; a remembered model it no longer offers is not used. */
+/**
+ * Whether the computer's model picker still offers `model`; a remembered model it no longer offers is not used. One
+ * that names an account is reused only where the computer lists that account and it offers the model, in any of its
+ * rows (the picker merges them); a computer that lists no accounts cannot confirm it.
+ */
 export function offersModel(providers: readonly LlmProviderOption[], model: ModelSelection): boolean {
-  const provider = providers.find((entry) => (model.instanceId && entry.instanceId ? entry.instanceId === model.instanceId : entry.id === model.llmProvider))
-  if (!provider) return false
+  const instance = model.instanceId
+  const first = instance ? undefined : listingFor(providers, model.llmProvider)
+  const rows = instance
+    ? providers.filter((provider) => provider.instanceId === instance)
+    : first ? providers.filter((provider) => listingKey(provider) === listingKey(first)) : []
   const base = parseThinkingSuffixFromModelId(model.model).baseId
-  return provider.models.some((entry) => entry.id === model.model || parseThinkingSuffixFromModelId(entry.id).baseId === base)
+  return rows.some((row) => row.models.some((entry) => entry.id === model.model || parseThinkingSuffixFromModelId(entry.id).baseId === base))
 }
 
 /** One project as it lives on one computer. */

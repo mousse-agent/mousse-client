@@ -1032,6 +1032,29 @@ html[data-theme='light'] .m-composer.m-composer--inline .m-composer__action[data
 .m-provider-icon { display: block; flex: none; object-fit: contain; }
 .m-provider-icon--mono { filter: invert(0.72); }
 html[data-theme='light'] .m-provider-icon--mono { filter: none; }
+/* A provider's mark with the badge telling apart accounts that share its logo (the desktop's instance badge). */
+.m-listing-mark { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; }
+.m-listing-mark__badge {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--app-window-bg);
+  box-shadow: 0 0 0 1px var(--border);
+  color: var(--text-primary);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
+}
+/* The title bar's mark keeps its bottom corner for the Full access shield. */
+.m-thread-model .m-listing-mark__badge { top: -4px; bottom: auto; }
 
 /* Attachment pills (composer-attachment-pill). */
 .m-composer__attachments { display: flex; flex-wrap: wrap; gap: 6px; }
