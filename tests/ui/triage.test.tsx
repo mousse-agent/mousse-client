@@ -426,7 +426,12 @@ describe('swipe to archive', () => {
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 104 })
     fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
     fireEvent.click(row)
-    expect(await screen.findByText('Archived “Landing page copy”.')).toBeInTheDocument()
+    // A toast over the dock says so, with Undo; nothing is added under the search.
+    const archived = await screen.findByText('Archived “Landing page copy”.')
+    const toasts = screen.getByRole('region', { name: 'Notifications' })
+    expect(toasts).toContainElement(archived)
+    expect(within(toasts).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    expect(document.querySelector('.m-home .m-notice')).toBeNull()
     expect(screen.queryByLabelText('Message')).toBeNull()
     expect(session.threadMenu.calls).toEqual([{ method: 'threads.archive', threadId: 't-landing', value: true }])
   })

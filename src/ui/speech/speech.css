@@ -153,7 +153,6 @@
 .m-composer__voice-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 .m-composer__voice-consent p { flex-basis: 100%; }
 .m-composer__voice-consent button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
-.m-composer__voice-notice { padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 .m-composer__voice-preparing { display: flex; align-items: center; gap: 4px 14px; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 .m-composer__voice-preparing p { flex: 1; min-width: 0; }
 .m-composer__voice-preparing button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
@@ -178,7 +177,6 @@
 .m-read-aloud__button::after { content: ''; position: absolute; inset: -8px; }
 .m-read-aloud__button:active { transform: scale(0.97); background: var(--ui-pressed); }
 .m-read-aloud__button[data-active] { opacity: 1; color: var(--accent-text); }
-.m-read-aloud__error { font-size: 12.5px; color: var(--danger); }
 
 /* Model chooser (read-aloud-picker). */
 .m-speech-empty { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 14px; }
@@ -259,7 +257,6 @@
 .m-voice__label { font-size: 14px; font-weight: 600; }
 .m-voice__caption { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-voice__mute[aria-pressed='true'] { color: var(--danger); }
-.m-voice__notice { padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 .m-voice__error { display: flex; flex-direction: column; gap: 4px; padding: 4px; font-size: 13px; color: var(--danger); }
 .m-voice__error-actions { display: flex; gap: 14px; }
 .m-voice__error-actions button { border: 0; background: transparent; padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-primary); }

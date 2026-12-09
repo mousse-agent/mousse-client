@@ -10,6 +10,8 @@ import { useFileViewPrefs, type FileViewPrefs } from '../lib/fileViewPrefs'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 import { Markdown, MarkdownImageRenderer, MarkdownLinkOpener } from '../timeline/Markdown'
 import { copyText } from '../timeline/actions'
+import { dismissToastByKey, showToast } from '../toast/toastStore'
+import { useToastFloor } from '../toast/ToastHost'
 
 const PICTURE = /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico)$/i
 const CODE = /\.(c|cc|cpp|cs|css|go|h|hpp|html?|java|js|json|jsx|kt|kts|lua|mjs|cjs|php|py|rb|rs|scss|sh|sql|swift|toml|ts|tsx|vue|xml|ya?ml|zig)$/i
@@ -285,11 +287,15 @@ export function downloadFailureLine(reason: ReplyFileFailure, path: string, comp
   return `Couldn’t download it: ${replyFileFailureLine(reason, computer)}.`
 }
 
+/** The one toast a download's failure shows. */
+const DOWNLOAD_TOAST = 'files-download'
+
 /**
  * One download at a time from this screen: the whole file comes from the computer in pieces with its progress and a
  * Cancel, is saved to the phone (the app's storage, as a reply's files are: replyFiles.ts), then the share sheet offers
  * it (save to Downloads, open in another app). Leaving the screen stops it.
  */
+
 function useDownload(files: ThreadFiles | undefined, nodeId: string, threadId: string, computer: string) {
   // A fresh key each time the screen opens: the file may have changed on the computer since.
   const [opened] = useState(() => Date.now())
@@ -297,14 +303,25 @@ function useDownload(files: ThreadFiles | undefined, nodeId: string, threadId: s
   const keyOf = useCallback((file: string) => `files\n${nodeId}\n${threadId}\n${file}\n${opened}`, [nodeId, threadId, opened])
   const key = path ? keyOf(path) : ''
   const load = useReplyFile(key)
-  const [problem, setProblem] = useState<string>()
   const live = useRef(true)
   const running = useRef<string>()
+  // A download that failed says so in a toast, with Retry while this screen is open.
+  const startRef = useRef<(file: string) => Promise<void>>(async () => undefined)
+  const problem = useCallback((message: string, retry?: string) => {
+    showToast({
+      key: DOWNLOAD_TOAST,
+      tone: 'error',
+      message,
+      ...(retry === undefined ? {} : { action: { label: 'Retry', run: () => { if (live.current) void startRef.current(retry) } } }),
+    })
+  }, [])
   useEffect(() => {
     live.current = true
     return () => {
       live.current = false
       if (running.current) stopReplyFile(running.current)
+      // Leaving the screen stops the download, and Retry with it.
+      dismissToastByKey(DOWNLOAD_TOAST)
     }
   }, [])
   const download = files?.download?.bind(files)
@@ -314,22 +331,23 @@ function useDownload(files: ThreadFiles | undefined, nodeId: string, threadId: s
     const fileKey = keyOf(file)
     if (running.current && running.current !== fileKey) stopReplyFile(running.current)
     setPath(file)
-    setProblem(undefined)
+    dismissToastByKey(DOWNLOAD_TOAST)
     running.current = fileKey
     const end = await fetchReplyFile(fileKey, { name: nameOf(file), size: 0 }, (sink, signal) => download(threadId, file, sink, signal))
     if (running.current === fileKey) running.current = undefined
     if (!live.current) return
     if (end.step === 'failed') {
-      if (end.reason !== 'cancelled') setProblem(downloadFailureLine(end.reason, file, computer))
+      if (end.reason !== 'cancelled') problem(downloadFailureLine(end.reason, file, computer), file)
       return
     }
     if (end.step !== 'ready') return
     try {
       await shareReplyFile(nameOf(file), end)
     } catch (error) {
-      if (live.current) setProblem(error instanceof Error && error.message ? error.message : 'This file couldn’t be shared on this phone.')
+      if (live.current) problem(error instanceof Error && error.message ? error.message : 'This file couldn’t be shared on this phone.')
     }
-  }, [download, keyOf, threadId, computer])
+  }, [download, keyOf, threadId, computer, problem])
+  startRef.current = start
 
   const cancel = useCallback(() => { if (key) stopReplyFile(key) }, [key])
   const reading = load.step === 'reading' ? load : undefined
@@ -342,7 +360,7 @@ function useDownload(files: ThreadFiles | undefined, nodeId: string, threadId: s
         <span style={{ width: `${percent}%` }} />
       </span>
     </div>
-  ) : problem ? <div className="m-files__download"><Notice>{problem}</Notice></div> : null
+  ) : null
   return { offered: Boolean(download), start, cancel, reading: reading ? { path: path!, percent } : undefined, status }
 }
 
@@ -411,9 +429,11 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
   const subtitle = shown.includes('/') ? shown.slice(0, shown.lastIndexOf('/')) : undefined
   const open = (entry: WorkspaceEntry) => (entry.directory ? onOpen(entry.path) : onOpen(path, entry.path))
   const download = useDownload(files, nodeId, threadId, computerName)
+  // Toasts sit just above the bottom bar while it shows.
+  const barWrap = useRef<HTMLDivElement>(null)
+  useToastFloor(barWrap)
   const [prefs, setPrefs] = useFileViewPrefs(file ?? '')
   const [held, setHeld] = useState<WorkspaceEntry>()
-  const [copied, setCopied] = useState<string>()
 
   let body
   if (!session && link === 'removed') body = <Notice>This computer removed this phone.</Notice>
@@ -439,10 +459,9 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
     ? <IconButton label={`Cancel downloading ${nameOf(reading.path)}, ${reading.percent}%`} onClick={download.cancel}><X size={20} /></IconButton>
     : undefined
   const pills = file && files ? <ViewPills kind={fileKindOf(file)} prefs={prefs} onChange={setPrefs} /> : null
-  const bar = pills || downloadButton || download.status || copied ? (
-    <div className="m-files-bar-wrap">
+  const bar = pills || downloadButton || download.status ? (
+    <div ref={barWrap} className="m-files-bar-wrap">
       {download.status}
-      {copied && !download.status && <div className="m-files__download" role="status">{copied}</div>}
       {(pills || downloadButton) && (
         <div className="m-files-bar" role="toolbar" aria-label={file ? `${nameOf(file)} options` : 'Download'}>
           <div className="m-files-bar__pills">{pills}</div>
@@ -473,8 +492,7 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
               const entry = held!
               setHeld(undefined)
               void copyText(entry.path).then((done) => {
-                setCopied(done ? `Copied ${entry.path}` : 'Couldn’t copy the path.')
-                window.setTimeout(() => setCopied(undefined), 2500)
+                showToast(done ? { key: 'files-copy-path', message: `Copied ${entry.path}` } : { key: 'files-copy-path', tone: 'error', message: 'Couldn’t copy the path.' })
               })
             }}
           >

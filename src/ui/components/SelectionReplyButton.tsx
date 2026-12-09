@@ -4,7 +4,7 @@ import { Copy, Loader2, Reply, Stop, TextSelect, VolumeHigh } from './icons'
 import { selectAllOf } from '../lib/preselect'
 import type { ComputerSpeech } from '../../connection/speech'
 import { canSpeakOnDevice, readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
-import { showNotice } from '../lib/messageShare'
+import { showToast } from '../toast/toastStore'
 import { copyText } from '../timeline/actions'
 import '../theme/quotes.css'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
@@ -171,7 +171,7 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
   const status = reading.activeKey === speechKey ? reading.status : 'idle'
   const speaking = status !== 'idle'
   const copy = () => {
-    void copyText(spot.text).then((ok) => showNotice(ok ? 'Copied' : 'Could not copy'))
+    void copyText(spot.text).then((ok) => showToast(ok ? { key: 'copy', message: 'Copied' } : { key: 'copy', tone: 'error', message: 'Could not copy' }))
     window.getSelection()?.removeAllRanges()
     setSpot(null)
   }

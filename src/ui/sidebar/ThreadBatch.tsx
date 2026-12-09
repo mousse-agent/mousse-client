@@ -11,6 +11,7 @@ import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
+import { useToastFloor } from '../toast/ToastHost'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
 import type { RowComputer } from './Sidebar'
 import type { ThreadOptionsResult } from './ThreadOptionsSheet'
@@ -262,9 +263,12 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
   const unarchiving = unarchiveTargets(targets)
   const single = targets.length === 1 ? targets[0] : undefined
   const keysOf = (list: readonly BatchTarget[]) => list.map((target) => target.key).join('\n')
+  // Toasts ("Archived 3 threads", Undo) sit just above the bar, as they do above the dock it replaces.
+  const barRef = useRef<HTMLDivElement>(null)
+  useToastFloor(barRef, { hideWithKeyboard: true })
 
   const bar = selection ? (
-    <div className="m-dock m-select-bar" role="toolbar" aria-label={`${threadCount(targets.length)} selected`}>
+    <div ref={barRef} className="m-dock m-select-bar" role="toolbar" aria-label={`${threadCount(targets.length)} selected`}>
       <div className="m-select-bar__panel">
         <BarButton name="Done selecting" label="Done selecting" action="done" className="m-select-bar__done" onClick={stop}><X size={18} /></BarButton>
         {/* Icons first: the count alone, read as "N threads selected". */}

@@ -771,12 +771,13 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 /* ---------- Go to latest (polish.css .chat-jump) ---------- */
 /* Floats centred a few px above the composer's top edge and takes no height. A quiet pill: chevron and
    label in the secondary text colour on a subtle fill, no border. It fades out (data-hidden) while the
-   view follows the end, so it never covers the last line there. */
+   view follows the end, so it never covers the last line there. While toasts show over the composer it
+   rises above them (toast/ToastHost.tsx sets --m-toast-space to their height). */
 .m-thread__composer { position: relative; }
 .m-tl-jump {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 8px + var(--m-toast-space, 0px));
   z-index: 5;
   display: inline-flex;
   align-items: center;
@@ -794,7 +795,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
   line-height: 1;
   white-space: nowrap;
   transform: translateX(-50%);
-  transition: opacity 160ms ease, transform 160ms ease, background-color 160ms ease, color 160ms ease;
+  transition: opacity 160ms ease, transform 160ms ease, background-color 160ms ease, color 160ms ease, bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   -webkit-tap-highlight-color: transparent;
 }
 .m-tl-jump:active { background: var(--ui-float-fill-pressed); color: var(--text-primary); }

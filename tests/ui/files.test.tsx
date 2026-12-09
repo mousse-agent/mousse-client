@@ -150,9 +150,14 @@ describe('downloading a file from the files panel', () => {
   })
 
   it('says how large a file may be when it is too large', async () => {
-    vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('file_too_large', 'Preview exceeds 100MB limit'))
+    const download = vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('file_too_large', 'Preview exceeds 100MB limit'))
     renderApp({ signedIn: true, routes: FILE('assets/logo.png') })
     fireEvent.click(await screen.findByRole('button', { name: 'Download logo.png' }))
-    expect(await screen.findByText(/larger than the 100 MB .* sends to phones/)).toBeInTheDocument()
+    // A toast over the bottom bar, with Retry.
+    const note = await screen.findByText(/larger than the 100 MB .* sends to phones/)
+    const toasts = screen.getByRole('region', { name: 'Notifications' })
+    expect(within(toasts).getByRole('alert')).toContainElement(note)
+    fireEvent.click(within(toasts).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(2))
   })
 })

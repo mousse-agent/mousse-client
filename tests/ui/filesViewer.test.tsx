@@ -131,7 +131,8 @@ describe('holding a file in a folder', () => {
     expect(within(menu).getAllByRole('menuitem').map((item) => item.querySelector('.m-option__title')?.textContent)).toEqual(['Download', 'Copy path'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Copy path/ }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('package.json'))
-    expect(await screen.findByText('Copied package.json')).toBeInTheDocument()
+    // A toast, not a line in the bottom bar.
+    expect(screen.getByRole('region', { name: 'Notifications' })).toContainElement(await screen.findByText('Copied package.json'))
 
     fireEvent.contextMenu(within(list).getByRole('button', { name: 'README.md' }))
     fireEvent.click(within(await screen.findByRole('menu', { name: 'README.md actions' })).getByRole('menuitem', { name: /Download/ }))

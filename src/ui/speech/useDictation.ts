@@ -5,9 +5,9 @@ import { meterStream, type AudioLevels } from './audioLevels'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { readAloud } from './readAloud'
 import { DeviceDictationError, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
+import { dismissToastByKey, showToast } from '../toast/toastStore'
 
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
-const NOTICE_VISIBLE_MS = 4000
 /** Recordings stop on their own after this long, well inside the computer's size limit. */
 export const MAX_RECORDING_SECONDS = 5 * 60
 /** Opus at this rate keeps five minutes near 1.2 MB. */
@@ -104,14 +104,12 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   const [recordingDuration, setRecordingDuration] = useState(0)
   const [levels, setLevels] = useState<AudioLevels | null>(null)
   const [error, setError] = useState<string>()
-  const [notice, setNotice] = useState<string | null>(null)
   const [chooser, setChooser] = useState<Pending | null>(null)
   /** The first use's model download on the computer, in words, while it runs. */
   const [preparing, setPreparing] = useState<string | null>(null)
   const preparation = useRef<AbortController | null>(null)
   const capture = useRef<Capture | null>(null)
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcription = useRef<AbortController | null>(null)
   const mounted = useRef(true)
   const onTranscriptRef = useRef(onTranscript)
@@ -131,7 +129,6 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       listening.current = null
       preparation.current?.abort()
       if (timer.current) clearInterval(timer.current)
-      if (noticeTimer.current) clearTimeout(noticeTimer.current)
       transcription.current?.abort()
       const current = capture.current
       if (current) {
@@ -142,11 +139,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     }
   }, [])
 
-  const showNotice = (message: string) => {
-    if (noticeTimer.current) clearTimeout(noticeTimer.current)
-    setNotice(message)
-    noticeTimer.current = setTimeout(() => setNotice(null), NOTICE_VISIBLE_MS)
-  }
+  // A passing note ("No speech was heard") is a toast, over the composer.
+  const showNotice = (message: string) => { showToast({ key: 'dictation', message }) }
 
   const transcribe = async (upload: SpeechRecordingUpload, mimeType: string) => {
     if (!speech) return
@@ -189,7 +183,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const mine = attempt.current
     setRecordingPending(true)
     setError(undefined)
-    setNotice(null)
+    dismissToastByKey('dictation')
     let stream: MediaStream | undefined
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
@@ -275,7 +269,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const current = () => mounted.current && attempt.current === mine
     setRecordingPending(true)
     setError(undefined)
-    setNotice(null)
+    dismissToastByKey('dictation')
     setPartial('')
     let session: DeviceDictation
     try {
@@ -494,7 +488,6 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     levels,
     error,
     dismissError: () => setError(undefined),
-    notice,
     /** While the computer downloads its first dictation model: what it downloads, and how far. */
     preparing,
     cancelPreparing,

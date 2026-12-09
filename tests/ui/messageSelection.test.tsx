@@ -5,6 +5,7 @@ import { Timeline } from '../../src/ui/timeline/Timeline'
 import { joinMessages, shareText } from '../../src/ui/lib/messageShare'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { COMPOSER_QUOTE_EVENT, type ComposerQuoteDetail } from '../../src/ui/lib/composerQuotes'
+import { ToastHost } from '../../src/ui/toast/ToastHost'
 
 const at = Date.parse('2026-10-21T10:00:00Z')
 const items: ChatItem[] = [
@@ -31,6 +32,7 @@ function renderThread() {
     <div data-quote-source="">
       <Timeline items={items} display={idle} active={false} selectionKey="t1" />
       <textarea className="m-composer__input" aria-label="Message" />
+      <ToastHost />
     </div>,
   )
 }
@@ -258,8 +260,8 @@ describe('message selection: review fixes', () => {
     renderThread()
     fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
     fireEvent.click(screen.getByRole('button', { name: 'Share' }))
-    await waitFor(() => expect(document.getElementById('m-notice-toast')).toHaveAttribute('data-shown'))
-    expect(document.getElementById('m-notice-toast')).toHaveTextContent('Sharing isn’t available here, so the text was copied')
+    expect(await screen.findByRole('status')).toHaveTextContent('Sharing isn’t available here, so the text was copied')
+    expect(screen.getByRole('region', { name: 'Notifications' })).toContainElement(screen.getByRole('status'))
     expect(written).toEqual(['Done.\n\nThe relay retries now.'])
   })
 })

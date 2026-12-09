@@ -174,7 +174,7 @@ describe('notice spacing', () => {
       const { container } = render(
         <>
           <NoticeMessage item={item} />
-          <DismissibleNotice needsAction onDismiss={() => {}}>The message could not be sent because the computer is offline right now.</DismissibleNotice>
+          <DismissibleNotice onDismiss={() => {}}>The message could not be sent because the computer is offline right now.</DismissibleNotice>
         </>,
       )
       const notice = container.querySelector<HTMLElement>('[data-role="notice"]')!
@@ -206,7 +206,7 @@ describe('alert boxes', () => {
           <Notice tone="error">Could not send: {id}</Notice>
           <Notice tone="info"><span>Waiting on {id}</span></Notice>
           <Notice tone="success">Sent {id}</Notice>
-          <DismissibleNotice needsAction onDismiss={() => {}}>{`The message did not send: ${id}`}</DismissibleNotice>
+          <DismissibleNotice onDismiss={() => {}}>{`The message did not send: ${id}`}</DismissibleNotice>
         </>,
       )
       const boxes = [...container.querySelectorAll<HTMLElement>('.m-notice')]

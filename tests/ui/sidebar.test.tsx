@@ -45,7 +45,9 @@ describe('sidebar', () => {
       expect(screen.getByText('Release crew')).toBeInTheDocument()
       expect(screen.getByText('Space conversation')).toBeInTheDocument()
       fireEvent.click(screen.getByText('Team space'))
-      expect(await screen.findByText(/is a Space conversation/)).toBeInTheDocument()
+      // A note that comes and goes: a toast over the dock, not a line under the search.
+      const note = await screen.findByText(/is a Space conversation/)
+      expect(screen.getByRole('region', { name: 'Notifications' })).toContainElement(note)
       fireEvent.click(screen.getByText('Reviewer'))
       expect(await screen.findByRole('heading', { name: 'Reviewer' })).toBeInTheDocument()
       expect(screen.getByText('Chat · Studio Mac')).toBeInTheDocument()

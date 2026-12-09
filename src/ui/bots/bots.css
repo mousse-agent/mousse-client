@@ -627,12 +627,13 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-pinned:not(:disabled):active { background: var(--accent-tint-strong); }
 .bot-pinned[data-kind='error'] { color: var(--danger-text); background: var(--danger-tint); }
 .bot-pinned[data-kind='error'] > svg { color: inherit; }
-.bot-jump { position: absolute; z-index: 2; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+/* Above the toasts, when they show over the composer (toast/ToastHost.tsx sets --m-toast-space to their height). */
+.bot-jump { position: absolute; z-index: 2; bottom: calc(100% + 8px + var(--m-toast-space, 0px)); transition: bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1); left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .bot-chat .bot-jump { color: var(--text-primary); background: var(--ui-raised); border: 1px solid var(--ui-line-strong); box-shadow: var(--ui-raised-shadow); }
 .bot-jump > svg { color: var(--accent-text); }
 /* The checklist pill (BotTasksSheet.tsx) floats at the composer's top-right edge, beside the centered
    jump pill, so the header stays symmetrical; it wears the header's glass (see the BotHeader section). */
-.bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 8px); right: 12px; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
+.bot-tasks-pill { position: absolute; z-index: 2; bottom: calc(100% + 8px + var(--m-toast-space, 0px)); transition: bottom 0.42s cubic-bezier(0.22, 1, 0.36, 1); right: 12px; display: inline-flex; align-items: center; gap: 4px; height: 36px; padding: 0 12px 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-primary); }
 .bot-tasks-pill > svg { color: var(--accent-text); }
 .bot-tasks-pill:active { background-color: var(--ui-pressed); }
 /* At the end of the chat the last message stays clear of the pill (36px tall, 8px above the composer);
@@ -923,30 +924,16 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-header button { pointer-events: auto; }
 .bot-screen__chat > .m-scroll,
 .bot-screen .m-thread__scroll { padding-top: var(--bot-header-h); scroll-padding-top: var(--bot-header-h); }
-.bot-screen__chat > .bot-screen__notice { margin-top: var(--bot-header-h); }
 .bot-screen .bot-find-bar { top: var(--bot-header-h); }
-/* A bot error notice above the chat already clears the header. */
-.bot-screen__notice ~ .bot-chat .bot-find-bar { top: 4px; }
 /* The bottom fades under the composer's scrim (app.css .m-thread__composer::before), as in a thread. */
 .bot-screen .m-thread__scroll {
   -webkit-mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
   mask-image: linear-gradient(transparent var(--safe-top), #000 calc(var(--safe-top) + 48px));
 }
-/* Below an error notice the transcript is clear of the header and the status bar. */
-.bot-screen__notice ~ .bot-chat .m-thread__scroll {
-  padding-top: 0;
-  scroll-padding-top: 0;
-  -webkit-mask-image: none;
-  mask-image: none;
-}
 /* While the find bar floats over its top, the transcript's first message and the match it scrolls to stay below it. */
 .bot-screen .bot-find-bar ~ .m-thread__scroll {
   padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
   scroll-padding-top: calc(var(--bot-header-h) + var(--bot-find-h));
-}
-.bot-screen__notice ~ .bot-chat .bot-find-bar ~ .m-thread__scroll {
-  padding-top: var(--bot-find-h);
-  scroll-padding-top: var(--bot-find-h);
 }
 .bot-header__side { display: flex; align-items: center; gap: 6px; height: 44px; margin-top: 18px; }
 .bot-header__side--end { justify-content: flex-end; }
@@ -1197,3 +1184,7 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-request__text { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--text-primary); }
 .bot-request__action { flex: none; color: var(--text-primary); }
 .bot-page__face { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-jump, .bot-tasks-pill { transition: none; }
+}

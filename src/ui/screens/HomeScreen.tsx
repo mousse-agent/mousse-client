@@ -42,6 +42,7 @@ import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
 import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
 import { useSwipePage } from '../hooks/useSwipeOpen'
+import { showToast } from '../toast/toastStore'
 import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { openLink } from '../timeline/actions'
 import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
@@ -105,24 +106,19 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
   const listView = useRef<HTMLDivElement>(null)
   useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
-  const [notice, setNotice] = useState<string>()
   const [newBotOpen, setNewBotOpen] = useState(false)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   // The bot whose long-press options are open in the Chats tab (merged key).
   const [botOptionsKey, setBotOptionsKey] = useState<string>()
-  // The thread whose options are open (its merged key), and what the last option said when it finished.
+  // The thread whose options are open (its merged key).
   const [optionsKey, setOptionsKey] = useState<string>()
-  const [optionsNotice, setOptionsNotice] = useState<{ text: string; error?: boolean; undo?: () => void }>()
+  // What a change to threads (a swipe, the selection bar, a thread's options) did: a toast, with Undo while it can.
   const optionsResult = useCallback((result: ThreadOptionsResult | { error: string }) => {
-    setOptionsNotice('error' in result ? { text: result.error, error: true } : { text: result.message, ...(result.failed ? { error: true } : {}), ...(result.undo ? { undo: result.undo } : {}) })
+    if ('error' in result) showToast({ tone: 'error', message: result.error })
+    else showToast({ message: result.message, ...(result.failed ? { tone: 'error' as const } : {}), ...(result.undo ? { action: { label: 'Undo', run: result.undo } } : {}) })
   }, [])
   const closeOptions = useCallback(() => setOptionsKey(undefined), [])
-  const openOptions = useCallback((thread: ListThread) => { setOptionsNotice(undefined); setOptionsKey(thread.id) }, [])
-  useEffect(() => {
-    if (!optionsNotice || optionsNotice.error) return
-    const timer = setTimeout(() => setOptionsNotice(undefined), 6_000)
-    return () => clearTimeout(timer)
-  }, [optionsNotice])
+  const openOptions = useCallback((thread: ListThread) => setOptionsKey(thread.id), [])
 
   const enrolled = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
   const byNode = useMemo(() => new Map(enrolled.map((computer) => [computer.nodeId, computer])), [enrolled])
@@ -177,8 +173,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     setTab(next)
     saveTab(next)
     if (next === 'projects' || next === 'threads') saveListView(next)
-    setNotice(undefined)
-    setOptionsNotice(undefined)
   }, [stopSelecting])
   // The bar's Threads tab opens the list or the projects, whichever it showed last; tapping Usage again reads it again.
   const pickDockTab = useCallback((next: DockTab) => {
@@ -234,7 +228,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const key = splitKey(chat.id)
     if (!key) return
     if (chat.network || !chat.threadId) {
-      setNotice(`“${chat.name}” is a Space conversation. Open it in Mousse on ${byNode.get(key.nodeId)?.name ?? 'the computer'}.`)
+      showToast({ key: 'space-chat', message: `“${chat.name}” is a Space conversation. Open it in Mousse on ${byNode.get(key.nodeId)?.name ?? 'the computer'}.` })
       return
     }
     const thread = splitKey(chat.threadId)
@@ -297,15 +291,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         }
         return null
       })}
-      {notice && <Notice tone="info">{notice}</Notice>}
-      {optionsNotice && (
-        <Notice tone={optionsNotice.error ? 'error' : 'info'}>
-          <span className="m-options-notice">
-            <span>{optionsNotice.text}</span>
-            {optionsNotice.undo && <Button variant="ghost" onClick={() => { optionsNotice.undo?.(); setOptionsNotice(undefined) }}>Undo</Button>}
-          </span>
-        </Notice>
-      )}
     </>
   )
 
@@ -773,7 +758,8 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   const [menu, setMenu] = useState<{ open: boolean; view: BotMenuView }>({ open: false, view: 'menu' })
   const [findSignal, setFindSignal] = useState(0)
   const [prefill, setPrefill] = useState<{ text: string; key: number; append?: boolean }>()
-  const [error, setError] = useState<string>()
+  // A change from the bot's page that did not go through (a Stop, Pause, a permission) is a toast.
+  const fail = useCallback((message: string) => { showToast({ key: 'bot-page-error', tone: 'error', message }) }, [])
   const bot = lists?.bots?.find((entry) => entry.id === botId)
   const headerLink = botHeaderLink(link, listsState)
   const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
@@ -817,7 +803,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
     body = <div className="m-scroll"><div className="m-content"><Notice tone="info">{`Update Mousse on ${name} to chat with ${bot.name} from this phone.`}</Notice></div></div>
   } else if (session && bot && session.bots) {
     const botsApi = session.bots
-    const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => setError(failure instanceof Error ? failure.message : 'Something went wrong.'))
+    const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => fail(failure instanceof Error ? failure.message : 'Something went wrong.'))
     if (swipePage.present) {
       page = (
         <div className="m-page-layer bot-page-layer" {...swipePage.layerProps}>
@@ -831,7 +817,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
                 live={headerLink === 'open'}
                 onTab={openPage}
                 onClose={closePage}
-                onError={setError}
+                onError={fail}
                 onStopWork={stopWork}
                 onOpenThread={openThread}
                 onOpenMemory={() => openMemory()}
@@ -844,7 +830,6 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
       )
     }
     body = <>
-      {error && <div className="m-content bot-screen__notice"><Notice>{error}</Notice></div>}
       <BotBoundary resetKey={botId} fallback={(retry) => (
         <div className="m-scroll"><div className="m-content"><Notice>{`Couldn't show ${bot.name}'s chat.`}</Notice><Button onClick={retry}>Try again</Button></div></div>
       )}>
