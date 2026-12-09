@@ -244,6 +244,27 @@ describe('EngineClient', () => {
     }
   })
 
+  it('gives up on a staged upload whose answer trickles in a piece at a time, a minute after the last whole message', async () => {
+    vi.useFakeTimers()
+    try {
+      let server: ServerStream | undefined
+      const { client } = make((stream, message) => {
+        if (message.header.t === 'stage.put') server = stream
+      })
+      const put = expect(client.putStaged('stg1', 0, new Uint8Array([1]))).rejects.toMatchObject({ code: 'deadline_exceeded' })
+      // An answer whose pieces keep coming, never making a whole message: only a blob read, which has its own total
+      // budget, counts those pieces as progress.
+      const answer = encodeMessage({ t: 'stored', bytes: 1 })
+      for (let at = 0; at < 4; at++) {
+        await vi.advanceTimersByTimeAsync(20_000)
+        server?.sendBytes(answer.subarray(at, at + 1))
+      }
+      await put
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('refuses a blob larger than the computer serves, or one that sends more than it said', async () => {
     const big = make((stream) => stream.send({ t: 'blob', bytes: ENGINE_LIMITS.maxBlobBytes + 1 }))
     await expect(big.client.getBlob('s', 'b')).rejects.toMatchObject({ code: 'bad_request' })

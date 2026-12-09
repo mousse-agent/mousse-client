@@ -134,6 +134,11 @@ interface ExchangeOptions {
   keepOpen?: boolean
   priority?: PipePriority
   idle?: boolean
+  /**
+   * With `idle`: count bytes that are not yet a whole message as progress too. Only for a read that has a total
+   * budget of its own (`getBlob`): elsewhere a slow, incomplete message must not hold the exchange past its idle deadline.
+   */
+  idleOnBytes?: boolean
   after?: (channel: Channel) => void | Promise<void>
 }
 
@@ -257,6 +262,7 @@ export class EngineClient {
       await this.exchange('mousse.blob', { t: 'get', stream, blob }, [], {
         deadlineMs: ENGINE_LIMITS.blobIdleMs,
         idle: true,
+        idleOnBytes: true,
         signal: budget.signal,
         priority: PIPE_PRIORITY.BULK,
         until: 'done',
@@ -468,8 +474,8 @@ export class EngineClient {
         return finish(error instanceof Error ? error : new NetError('internal'))
       }
       const opened = channel
-      // An idle deadline counts from the last bytes that came, whole message or not.
-      if (options.idle)
+      // An idle deadline counts from the last whole message, or with `idleOnBytes` from the last bytes that came.
+      if (options.idle && options.idleOnBytes)
         opened.onBytes(() => {
           if (settled) return
           clearTimeout(timer)
@@ -478,6 +484,10 @@ export class EngineClient {
       opened.onEnd((reason) => finish(reason === 'refused' || reason === 'refused_stream' ? new NetError('rate_limited') : linkLost(reason)))
       opened.onMessage((message) => {
         if (settled) return
+        if (options.idle) {
+          clearTimeout(timer)
+          timer = setTimeout(expire, options.deadlineMs)
+        }
         const t = message.header.t
         if (t === 'error') return finish(fromEngineError(message.header.error))
         // A sub stream that the computer ends with an error (a refused read) says why before it closes.
