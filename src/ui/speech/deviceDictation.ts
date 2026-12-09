@@ -212,7 +212,9 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
     options.onPartial?.(heard().trim())
   }
   recognition.onerror = (event) => {
-    if (event.error !== 'aborted') failure = webSpeechError(event.error)
+    // Aborted from outside (the app's own cancel removes these handlers first): it ends, with no restart.
+    if (event.error === 'aborted') stopping = true
+    else failure = webSpeechError(event.error)
   }
   recognition.onend = () => {
     const ended = failure

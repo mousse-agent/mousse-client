@@ -277,14 +277,15 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     dismissToastByKey('dictation')
     setPartial('')
     let session: DeviceDictation
-    /** When the words last changed, for the silence limit. */
+    /** When words were last added, for the silence limit, and the most words heard so far. */
     let wordsAt = Date.now()
-    let shown = ''
+    let most = 0
     const onPartial = (text: string) => {
       if (!current()) return
-      // Only new words count: a recognizer repeats the words it has, or sends none, while it listens to silence.
-      if (text !== shown) wordsAt = Date.now()
-      shown = text
+      // Only added words count: a recognizer repeats or takes back the words it has while it listens to silence.
+      const count = text.split(/\s+/).filter(Boolean).length
+      if (count > most) wordsAt = Date.now()
+      most = Math.max(most, count)
       setPartial(text)
     }
     try {

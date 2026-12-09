@@ -8,7 +8,7 @@ import Speech
 /// exactly once with the final text, a cancellation or an error code, after any "partial" events.
 /// With onDevice set it requires on-device recognition and never uses Apple's servers.
 /// The app starts the next recognition with restart set when one ends at a pause; after the app
-/// goes to the background, those restarts are refused until a fresh start.
+/// goes inactive or to the background, those restarts are refused until a fresh start.
 @objc(MousseSpeechPlugin)
 public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseSpeechPlugin"
@@ -35,11 +35,13 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
     private var ownsSession = false
     private var heard = ""
     private var stopTimer: Timer?
-    /// The app went to the background since the last fresh start: that dictation's restarts are refused.
+    /// The app went inactive (Control Center, a call) or to the background since the last fresh
+    /// start: that dictation's restarts are refused.
     private var interrupted = false
 
     override public func load() {
         NotificationCenter.default.addObserver(self, selector: #selector(appHidden), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appInactive), name: UIApplication.willResignActiveNotification, object: nil)
     }
 
     private func recognizer(_ language: String?) -> SFSpeechRecognizer? {
@@ -61,10 +63,10 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
             // The next piece of a dictation the app left must not reopen the microphone: it ends as
             // cancelled, as the piece that leaving cut off did.
             let restart = call.getBool("restart") ?? false
-            if UIApplication.shared.applicationState == .background || (restart && self.interrupted) {
+            let state = UIApplication.shared.applicationState
+            if state == .background || (restart && (self.interrupted || state != .active)) {
                 return call.resolve(["text": "", "cancelled": true])
             }
-            if !restart { self.interrupted = false }
             self.attempt += 1
             let mine = self.attempt
             self.active = call
@@ -77,6 +79,8 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
                             // Cancelled, or the app left, while the prompt was open: never open the microphone.
                             guard self.attempt == mine else { return }
                             guard granted else { return self.settle(error: "denied") }
+                            // A fresh start clears the latch only now: its own prompts make the app inactive.
+                            if !restart { self.interrupted = false }
                             self.begin(call)
                         }
                     }
@@ -127,11 +131,11 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 if let error = error as NSError? {
                     // A pause (no speech) ends the recognition with the words heard so far, and the app
-                    // listens on. Any other error ends dictation: it goes back as that error, with the
-                    // words heard as "text" for the app to keep.
+                    // listens on. Any other error ends dictation as that error; the words heard were
+                    // never final (a final result settles at once), so the app keeps only earlier ones.
                     let code = Self.code(error)
                     if code == "no_speech" && !self.heard.isEmpty { return self.settle(text: self.heard) }
-                    self.settle(error: code, errorText: self.heard)
+                    self.settle(error: code)
                 }
             }
         }
@@ -148,6 +152,10 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
                         self.settle(text: self.heard)
                     }
                 }
+            } else if self.active != nil {
+                // Done before the microphone opened (still waiting on authorization): this stretch
+                // heard nothing, and settling moves the attempt on, so the answer never starts the engine.
+                self.settle(text: "")
             }
             call.resolve()
         }
@@ -158,6 +166,10 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
             self.settle(cancelled: true)
             call.resolve()
         }
+    }
+
+    @objc private func appInactive() {
+        DispatchQueue.main.async { self.interrupted = true }
     }
 
     @objc private func appHidden() {
@@ -180,9 +192,8 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Settles the start() call once and releases the microphone and the recognizer. An error carries
-    /// errorText along as its data's text.
-    private func settle(text: String = "", error: String? = nil, errorText: String = "", cancelled: Bool = false) {
+    /// Settles the start() call once and releases the microphone and the recognizer.
+    private func settle(text: String = "", error: String? = nil, cancelled: Bool = false) {
         attempt += 1
         stopTimer?.invalidate()
         stopTimer = nil
@@ -192,7 +203,7 @@ public class MousseSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
         request = nil
         guard let call = active else { return }
         active = nil
-        if let error { return call.reject(error, error, nil, ["text": errorText]) }
+        if let error { return call.reject(error, error) }
         call.resolve(["text": cancelled ? "" : text, "cancelled": cancelled])
     }
 
