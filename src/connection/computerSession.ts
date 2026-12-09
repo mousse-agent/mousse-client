@@ -890,7 +890,9 @@ export class RealComputerSession implements ComputerSession {
         throw new Error('The computer didn’t let this phone stop this reply. Stop it on the device that sent it, or in Mousse on the computer.')
       throw error
     }
-    // A routed Stop's `ok: false` means nothing was running or waiting: the reply already ended.
+    // A routed Stop's `ok: false` means nothing was running or waiting (the reply already ended), or that the thread
+    // mirrors a native helper its runtime cannot stop on its own; the answer says which only on the computer, and a
+    // status check would not tell them apart, so it is taken as final.
     if (this.routedStop || !isObject(value) || value.ok !== false) return
     // From an older computer's bridge `ok: false` also means it kept a turn it does not let other devices end: ask
     // whether the turn still runs (`running` covers one it is still setting up) rather than show it stopped.
