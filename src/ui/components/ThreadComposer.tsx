@@ -17,7 +17,7 @@ import type { VoiceMessage } from '../speech/voiceMode'
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, threadId, thread, queue, settings, addition, onDraftLength }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; addition?: { text: string; key: number }; onDraftLength?(length: number): void }) {
+export function ThreadComposer({ session, threadId, thread, queue, settings, addition, onDraftLength, onSend }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -47,6 +47,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
   }
 
   const send = async (text: string, extras: SendOptions): Promise<boolean> => {
+    onSend?.()
     // Like the desktop, a message written while a turn runs, or while messages already wait, goes to the
     // thread's queue (and shows there at once), so it never runs ahead of them.
     if ((active || queue.items.length > 0) && options) {

@@ -327,6 +327,25 @@ describe('composer controls', () => {
     expect(form).not.toHaveAttribute('data-folded')
   })
 
+  it('brings a reader who scrolled up to the end when they send, and keeps them there', async () => {
+    await open()
+    const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
+    let height = 2000
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    scroller.scrollTop = 600
+    fireEvent.scroll(scroller)
+    expect(await screen.findByRole('button', { name: /latest/i })).toBeInTheDocument()
+    type('Hello')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(scroller.scrollTop).toBe(2000)
+    expect(document.querySelector('.m-tl-jump')).toHaveAttribute('data-hidden')
+    // The message and the reply that follow keep the reader at the end.
+    height = 2600
+    await waitFor(() => expect(screen.getAllByText('Hello').length).toBeGreaterThan(0))
+    await waitFor(() => expect(scroller.scrollTop).toBe(2600))
+  })
+
   it('shows the context ring beside the model button on a wide screen', async () => {
     installMatchMedia((query) => query.includes('min-width: 768px'))
     await open()
