@@ -6,8 +6,11 @@ import { normalizeProviderId } from '../components/providerIcons'
 
 type Listing = Pick<LlmProviderOption, 'id' | 'instanceId'>
 
-/** A listing's key: its account (instance), else its provider. */
-export const listingKey = (listing: Listing): string => listing.instanceId ?? listing.id
+/**
+ * A listing's key: its account (instance), else its provider. The two kinds never share a key, even where an account's
+ * id is its provider's id.
+ */
+export const listingKey = (listing: Listing): string => listing.instanceId ? `instance:${listing.instanceId}` : `provider:${listing.id}`
 
 /**
  * The listing a selection runs on. A selection that names an account runs on that account alone: when it is no longer
@@ -23,9 +26,17 @@ export function listingFor<T extends Listing>(providers: readonly T[], providerI
   return providerId ? providers.find((provider) => provider.id === providerId) : undefined
 }
 
-/** The models of the listing a selection runs on. */
+/**
+ * The models of the listing a selection runs on, from every row of that listing (the picker merges a listing's rows; a
+ * model in a later row is the same listing's).
+ */
 export function listingModels(providers: readonly LlmProviderOption[], providerId?: string, instanceId?: string) {
-  return listingFor(providers, providerId, instanceId)?.models ?? []
+  const listing = listingFor(providers, providerId, instanceId)
+  if (!listing) return []
+  const key = listingKey(listing)
+  const models = new Map<string, LlmProviderOption['models'][number]>()
+  for (const provider of providers) if (listingKey(provider) === key) for (const model of provider.models) if (!models.has(model.id)) models.set(model.id, model)
+  return [...models.values()]
 }
 
 function initials(words: readonly string[]): string {

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia } from './helpers'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
 import { modelSelection, useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
 import { ModelSheet, modelLabel } from '../../src/ui/components/ComposerSheets'
-import { listingFor } from '../../src/ui/lib/providerListings'
+import { listingFor, listingModels } from '../../src/ui/lib/providerListings'
 import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
 
 describe('composerSwitch', () => {
@@ -35,6 +35,27 @@ describe('composerSwitch', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
     })
+  })
+})
+
+describe('threadSettingsSaves', () => {
+  beforeEach(() => installMatchMedia())
+
+  it('takes back a refused model pick even when the access mode was changed while it was being saved', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
+    const session = await connection.openComputer('node-studio')
+    let refuse: () => void = () => undefined
+    vi.spyOn(session, 'setThreadModel').mockImplementation(() => new Promise((_, reject) => { refuse = () => reject(new Error('That model is no longer offered.')) }))
+    const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    act(() => result.current.selectModel('openai', 'gpt-5.5:high', 'pi:openai'))
+    expect(result.current.modelId).toBe('gpt-5.5:high')
+    act(() => result.current.selectAccess('full'))
+    await waitFor(async () => expect((await session.getThread('t-voices')).permissionMode).toBe('full'))
+    act(() => refuse())
+    await waitFor(() => expect(result.current.modelId).toBe('claude-opus-4-8:high'))
+    expect(result.current.instanceId).toBe('pi:anthropic')
+    expect(result.current.permission?.mode).toBe('full')
   })
 })
 
@@ -129,7 +150,7 @@ describe('modelAccounts', () => {
       const { rerender } = render(sheet({ onToggleFavorite }))
       const star = () => within(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }).parentElement!).getByRole('button', { name: /favorites/ })
       fireEvent.click(star())
-      expect(onToggleFavorite.mock.calls).toEqual([['account:claude:work:claude:Claude Opus 4.8']])
+      expect(onToggleFavorite.mock.calls).toEqual([['account:instance:claude:work:claude:Claude Opus 4.8']])
 
       // An older star names the provider: every account shows it, and unstarring one keeps it on the others.
       onToggleFavorite.mockClear()
@@ -137,7 +158,7 @@ describe('modelAccounts', () => {
       const starred = screen.getAllByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' })
       expect(starred).toHaveLength(2)
       fireEvent.click(star())
-      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:claude:claude:Claude Opus 4.8'])
+      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:instance:claude:claude:Claude Opus 4.8'])
     })
 
     it('keeps an older shared star on an account whose models are not listed right now', () => {
@@ -145,7 +166,7 @@ describe('modelAccounts', () => {
       const resting = [providers[1]!, { ...providers[2]!, models: [] }]
       render(<ModelSheet open onClose={() => undefined} providers={resting} favorites={new Set(['claude:claude:Claude Opus 4.8'])} onToggleFavorite={onToggleFavorite} onSelect={() => undefined} />)
       fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' }))
-      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:claude:work:claude:Claude Opus 4.8'])
+      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:instance:claude:work:claude:Claude Opus 4.8'])
     })
 
     it('takes no other account in place of a saved one that is no longer listed', () => {
@@ -175,6 +196,24 @@ describe('modelAccounts', () => {
       expect(onSelect).toHaveBeenCalledWith('claude', 'claude-haiku-4-5', undefined)
       expect(modelSelection('claude', 'claude-haiku-4-5')).toEqual({ llmProvider: 'claude', model: 'claude-haiku-4-5' })
       expect(modelSelection('claude', 'claude-opus-4-8', 'claude:work')).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })
+    })
+
+    it('keeps an account whose id is its provider’s apart from the provider’s unnamed listing, and reads all of an account’s rows', () => {
+      const onSelect = vi.fn()
+      const mixed = [
+        { id: 'claude', label: 'Claude Code (local)', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] },
+        { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
+        { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'high'] }] },
+      ]
+      expect(listingModels(mixed, 'claude', 'claude').map((model) => model.id)).toEqual(['claude-opus-4-8', 'claude-sonnet-4-6'])
+      render(<ModelSheet open onClose={() => undefined} providers={mixed} providerId="claude" instanceId="claude" modelId="claude-sonnet-4-6:high" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={onSelect} />)
+      expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('heading').map((heading) => heading.lastChild?.textContent)).toEqual(['Claude Code (local)', 'Claude Code'])
+      expect(checked()).toEqual(['Claude Sonnet 4.6, Claude Code'])
+      // The levels come from the account's second row.
+      expect(screen.getByRole('radiogroup', { name: 'Reasoning for Sonnet 4.6' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code' }))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Haiku 4.5, Claude Code (local)' }))
+      expect(onSelect.mock.calls.map((call) => call[2])).toEqual(['claude', undefined])
     })
 
     it('finds the named account before a listing of its provider that names none', () => {

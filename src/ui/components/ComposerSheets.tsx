@@ -343,7 +343,7 @@ export function shownPermission(
 export function modelLabel(providers: LlmProviderOption[], providerId?: string, modelId?: string, instanceId?: string): { title: string; context?: string } | undefined {
   if (!providerId || !modelId) return undefined
   // Only to name the model: an account no longer listed still reads its model's name from the provider's other listing.
-  const models = (listingFor(providers, providerId, instanceId) ?? providers.find((provider) => provider.id === providerId))?.models ?? []
+  const models = listingFor(providers, providerId, instanceId) ? listingModels(providers, providerId, instanceId) : providers.find((provider) => provider.id === providerId)?.models ?? []
   const base = parseThinkingSuffixFromModelId(modelId).baseId
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === base)
   if (!model) return { title: base }
@@ -402,9 +402,8 @@ function RunSettings({ providers, providerId, instanceId, modelId, permission, o
   onSelect(providerId: string, modelId: string, instanceId?: string): void
   onClose(): void
 }) {
-  // The account the selection runs on: its models give the levels and speeds.
-  const listing = listingFor(providers, providerId, instanceId)
-  const models = listing?.models ?? []
+  // The account the selection runs on: its models, from all its rows, give the levels and speeds.
+  const models = listingModels(providers, providerId, instanceId)
   const efforts = providerId && modelId ? getEffortsForModel(providerId, modelId, models) : []
   const effort = providerId && modelId ? getCurrentEffort(modelId, models, providerId) : undefined
   const fast = providerId && modelId ? getModelFastToggle(providerId, modelId, models) : undefined
