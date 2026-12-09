@@ -82,26 +82,32 @@ describe('dictation on the phone', () => {
     session.speech.providers.dictation.length = 0
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
 
-    expect(await screen.findByText(/^Downloading Parakeet TDT 110M on the computer…/)).toBeInTheDocument()
+    expect(await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)).toBeInTheDocument()
     expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
-    expect(screen.queryByText(/^Downloading Parakeet/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(session.speech.states['parakeet-tdt-110m']).toEqual({ status: 'downloaded' })
     expect(session.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'parakeet-tdt-110m' })
   })
 
-  it('cancels the first-use download: nothing records and no chooser opens', async () => {
+  it('cancels the first-use download: nothing records and no chooser opens, even after a double tap', async () => {
     const session = await open()
     session.speech.providers.dictation.length = 0
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await screen.findByText(/^Downloading Parakeet TDT 110M on the computer…/)
+    const download = vi.spyOn(session.speech, 'download')
+    const microphone = await screen.findByRole('button', { name: 'Voice input' })
+    // A second tap before the first one's look at the computer ends starts nothing more.
+    fireEvent.click(microphone)
+    fireEvent.click(microphone)
+    await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 
-    await waitFor(() => expect(screen.queryByText(/^Downloading Parakeet/)).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument())
     await waitFor(() => expect(session.speech.states['parakeet-tdt-110m']).toEqual({ status: 'not-downloaded' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
     expect(session.speech.selections.dictation).toBeNull()
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(getUserMedia).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
   })
 

@@ -28,8 +28,8 @@ describe('first dictation model on the computer', () => {
   })
 
   it('says what downloads and how far', () => {
-    expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 42, totalBytes: 100 })).toBe('Downloading Parakeet on the computer… 42%')
-    expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 100, totalBytes: 100 })).toBe('Downloading Parakeet on the computer… 99%')
-    expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 0, totalBytes: 0 })).toBe('Downloading Parakeet on the computer…')
+    expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 42, totalBytes: 100 })).toBe('42% · Downloading Parakeet on the computer')
+    expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 100, totalBytes: 100 })).toBe('99% · Downloading Parakeet on the computer')
+    expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 0, totalBytes: 0 })).toBe('Downloading Parakeet on the computer')
   })
 })

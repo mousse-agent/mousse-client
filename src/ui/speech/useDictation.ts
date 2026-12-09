@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechOptions, type SpeechRecordingUpload } from '../../connection/speech'
+import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { downloadingText, firstDictationModel } from './firstModel'
@@ -403,37 +403,37 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     setError(undefined)
     if (!modelKnown.get(speech)) {
       const mine = attempt.current
-      const current = () => mounted.current && attempt.current === mine
+      const controller = new AbortController()
+      // Held from the first look on, so a second tap meanwhile starts nothing.
+      preparation.current = controller
+      const current = () => mounted.current && attempt.current === mine && !controller.signal.aborted
+      const release = () => { if (preparation.current === controller) preparation.current = null }
       setRecordingPending(true)
-      let options: SpeechOptions
+      let picked: SpeechSelection | null
       try {
-        options = await speech.options('dictation')
+        const options = await speech.options('dictation')
+        if (!current()) return release()
+        picked = options.selection ?? await firstDictationModel(speech, options, {
+          signal: controller.signal,
+          onDownloading: (label, state) => { if (current()) setPreparing(downloadingText(label, state)) },
+        })
       } catch (cause) {
+        release()
         if (!current()) return
         setRecordingPending(false)
         if (computerCannotDictate(cause) && offerOnline()) return
         setError(errorMessage(cause))
         return
       }
+      release()
       if (!current()) return
-      if (!options.selection) {
-        const controller = new AbortController()
-        preparation.current = controller
-        const picked = await firstDictationModel(speech, options, {
-          signal: controller.signal,
-          onDownloading: (label, state) => { if (current() && !controller.signal.aborted) setPreparing(downloadingText(label, state)) },
-        })
-        if (preparation.current === controller) preparation.current = null
-        if (!current() || controller.signal.aborted) return
-        setPreparing(null)
-        if (!picked) {
-          setRecordingPending(false)
-          setChooser({ type: 'record' })
-          return
-        }
+      setPreparing(null)
+      setRecordingPending(false)
+      if (!picked) {
+        setChooser({ type: 'record' })
+        return
       }
       modelKnown.set(speech, true)
-      setRecordingPending(false)
     }
     await begin()
   }

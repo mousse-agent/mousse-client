@@ -319,8 +319,8 @@ describe('voice chat', () => {
     const off = ctx.voice.subscribe(() => { const { preparing } = ctx.voice.get(); if (preparing && shown.at(-1) !== preparing) shown.push(preparing) })
     await ctx.voice.start()
     off()
-    expect(shown[0]).toMatch(/^Downloading Parakeet TDT 110M on the computer…/)
-    expect(shown).toContain('Downloading Parakeet TDT 110M on the computer… 50%')
+    expect(shown[0]).toMatch(/Downloading Parakeet TDT 110M on the computer$/)
+    expect(shown).toContain('50% · Downloading Parakeet TDT 110M on the computer')
     expect(ctx.voice.get()).toMatchObject({ phase: 'listening', chooser: null, preparing: null })
     expect(ctx.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'parakeet-tdt-110m' })
     ctx.voice.exit()
@@ -330,7 +330,7 @@ describe('voice chat', () => {
     const ctx = setup({ models: false })
     ctx.speech.providers.dictation.length = 0
     // End (the bar's X) is tapped once the download is under way.
-    const off = ctx.voice.subscribe(() => { if (ctx.voice.get().preparing?.endsWith('25%')) ctx.voice.exit() })
+    const off = ctx.voice.subscribe(() => { if (ctx.voice.get().preparing?.startsWith('25%')) ctx.voice.exit() })
     await ctx.voice.start()
     off()
     expect(ctx.voice.get()).toMatchObject({ phase: 'off', chooser: null, preparing: null })

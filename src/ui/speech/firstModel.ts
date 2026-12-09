@@ -42,8 +42,11 @@ export async function firstDictationModel(
   }
 }
 
-/** "Downloading Parakeet on the computer… 42%", for the line shown while it downloads. */
+/**
+ * "42% · Downloading Parakeet on the computer", for the line shown while it downloads. The share
+ * comes first, so a line cut short on a narrow screen still shows how far it is.
+ */
 export function downloadingText(label: string, state: LocalModelState): string {
   const percent = state.status === 'downloading' && state.totalBytes > 0 ? Math.min(99, Math.floor((state.receivedBytes / state.totalBytes) * 100)) : null
-  return `Downloading ${label} on the computer…${percent === null ? '' : ` ${percent}%`}`
+  return `${percent === null ? '' : `${percent}% · `}Downloading ${label} on the computer`
 }
