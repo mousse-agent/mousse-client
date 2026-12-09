@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { RealComputerSession } from '../../src/connection/computerSession'
+import { RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
@@ -384,8 +384,31 @@ describe('computer session', () => {
       const kept = session.abort('t1')
       const keptCheck = expect(kept).rejects.toThrow(/didn’t stop this reply/)
       await remote.answer('orchestrator.abort', { ok: false })
-      await remote.answer('orchestrator.isTurnActive', { active: true })
+      const status = await remote.answer('orchestrator.isTurnActive', { active: true })
+      expect(status.deadlineMs).toBe(STOP_CHECK_DEADLINE_MS)
       await keptCheck
+
+      // A turn the computer is still starting counts as running.
+      const starting = session.abort('t1')
+      const startingCheck = expect(starting).rejects.toThrow(/didn’t stop this reply/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      await remote.answer('orchestrator.isTurnActive', { active: false, running: true })
+      await startingCheck
+
+      // A check that fails is not taken as stopped.
+      const unchecked = session.abort('t1')
+      const uncheckedCheck = expect(unchecked).rejects.toThrow(/didn’t confirm this reply stopped/)
+      await remote.answer('orchestrator.abort', { ok: false })
+      const failing = await remote.next('rpc.request')
+      await remote.send({ t: 'rpc.result', id: failing.id, error: { code: 'unavailable', message: 'unavailable', retryable: true } })
+      await uncheckedCheck
+
+      // An older computer refuses a Stop of another device's send with a bare `forbidden`: the phone says where to stop it.
+      const theirs = session.abort('t1')
+      const theirsCheck = expect(theirs).rejects.toThrow(/Another device started this reply/)
+      const refused = await remote.next('rpc.request')
+      await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
+      await theirsCheck
 
       const sending = session.send('t1', 'Do it')
       const request = await remote.next('rpc.request')

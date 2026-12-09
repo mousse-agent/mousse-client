@@ -56,6 +56,8 @@ import { readHandedFile, readHandedFileStates, type HandedFilePiece, type Handed
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
 /** Errors within this window after sending are thrown to the caller; later ones land in the chat. */
 const SEND_EARLY_WINDOW_MS = 1_500
+/** How long the phone waits to learn whether a Stop the computer did not confirm left the turn running. */
+export const STOP_CHECK_DEADLINE_MS = 10_000
 const SEARCH_LIMIT = 50
 /** Base64 characters per `attachments.stage` request; the computer accepts up to 48 KiB. */
 export const IMAGE_CHUNK_CHARS = 48 * 1024
@@ -869,11 +871,23 @@ export class RealComputerSession implements ComputerSession {
     if (chat) return this.stopChat(chat)
     // The computer stops whatever runs in the thread, whoever started it. `run` names this phone's send when there is
     // one; the routed Stop drops it, and an older computer's bridge wants an id there, so a turn from elsewhere gets a fresh one.
-    const run = this.runs.get(threadId) ?? newId('rpc')
-    const value = await this.leaf.rpc('orchestrator.abort', { threadId, run }, { idem: crypto.randomUUID() })
-    // `ok: false` means nothing was running, or an older computer kept a turn it does not let other devices end.
-    if (isObject(value) && value.ok === false && (await this.isTurnActive(threadId).catch(() => false)))
-      throw new Error('The computer didn’t stop this reply. Stop it in Mousse on the computer.')
+    const own = this.runs.get(threadId)
+    let value: unknown
+    try {
+      value = await this.leaf.rpc('orchestrator.abort', { threadId, run: own ?? newId('rpc') }, { idem: crypto.randomUUID() })
+    } catch (error) {
+      // An older computer refuses, with no reason given, a Stop of a reply another device's send started.
+      if (!own && error instanceof NetError && error.code === 'forbidden' && !error.reason)
+        throw new Error('Another device started this reply, and this computer lets only that device stop it. Stop it there, or in Mousse on the computer.')
+      throw error
+    }
+    if (!isObject(value) || value.ok !== false) return
+    // `ok: false` means nothing was running, or an older computer kept a turn it does not let other devices end:
+    // ask whether the turn still runs (`running` covers one the computer is still starting) rather than show it stopped.
+    const status = await this.leaf.rpc('orchestrator.isTurnActive', { threadId }, { deadlineMs: STOP_CHECK_DEADLINE_MS }).catch(() => undefined)
+    if (!isObject(status) || typeof status.active !== 'boolean')
+      throw new Error('The computer didn’t confirm this reply stopped. Check it in Mousse on the computer.')
+    if (status.active || status.running === true) throw new Error('The computer didn’t stop this reply. Stop it in Mousse on the computer.')
   }
 
   async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean> {
