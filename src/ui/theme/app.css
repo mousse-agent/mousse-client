@@ -116,7 +116,9 @@ h1, h2, h3, p { margin: 0; }
   min-height: calc(var(--topbar-height) + var(--safe-top));
   padding: var(--safe-top) 6px 0;
   border-bottom: 1px solid var(--ui-line);
-  background: color-mix(in srgb, var(--app-window-bg) 86%, transparent);
+  /* No fill: the page's glow (.m-app, --gradient-glow) runs on under the bar to the top of the screen, status bar
+     included, instead of stopping where the bar ends. Nothing scrolls under a plain top bar, so it needs none. */
+  background: transparent;
   position: relative;
   z-index: 2;
 }
