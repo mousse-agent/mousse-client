@@ -1073,7 +1073,22 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async steerQueued(threadId: string, itemId: string): Promise<void> {
-    refusal(await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId }, { idem: crypto.randomUUID() }))
+    let answer: unknown
+    try {
+      answer = await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId }, { idem: crypto.randomUUID() })
+      refusal(answer)
+    } catch (error) {
+      // The computer may have started the message on its own before the promote reached it (or it left the queue
+      // otherwise): it was delivered, and sending it again would send it twice. Only a message still waiting there
+      // was refused; when the queue cannot be read, the refusal stands.
+      if (await this.stillQueued(threadId, itemId, answer).catch(() => true)) throw error
+    }
+  }
+
+  /** Whether `itemId` still waits in the thread's queue: from a promote's answer when it lists the queue, else read again. */
+  private async stillQueued(threadId: string, itemId: string, answer: unknown): Promise<boolean> {
+    const items = isObject(answer) && Array.isArray(answer.items) ? queueOf(answer, 'queue.promoteToSteer') : await this.listQueue(threadId)
+    return items.some((item) => item.id === itemId && item.state === 'pending')
   }
 
   async contextUsage(threadId: string): Promise<ContextUsage | undefined> {
