@@ -11,6 +11,7 @@ import { Composer, type ComposerControls } from './Composer'
 import { Notice } from './primitives'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
+import { sendVoiceTurn } from '../speech/voiceTurn'
 
 /**
  * The thread's composer with the computer's controls: skills, slash commands, images and the queue. The thread's model,
@@ -77,10 +78,19 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, add
     if (item.role === 'user') return [{ id: item.id, text: item.text, mine: true }]
     return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.text }] : []
   }), [thread.items])
+  // What voice chat says is marked spoken. While a reply runs it steers in steer mode and queues otherwise, as typed text does.
+  const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
+    steering: active && !!options && sendMode === 'steer',
+    steer: (words, steerOptions) => {
+      onSend?.()
+      return attempt(() => session.steer(threadId, words, steerOptions))
+    },
+    send,
+  })
   const voice = useVoiceChat(session.speech, {
     working: active || thread.sending,
     messages: voiceMessages,
-    send: (text) => send(text, {}),
+    send: sendSpoken,
     stop: () => void thread.stop(),
   }, `${session.nodeId}.${threadId}`)
 

@@ -621,6 +621,29 @@ describe('composer controls', () => {
     session.close()
   })
 
+  it('never sends spoken over a v1 link, whose computer may refuse keys it does not know', async () => {
+    const { session, remote } = await setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const sending = session.send('t1', 'Said aloud', { spoken: true })
+      const send = await remote.next('rpc.request')
+      expect(send.params).toEqual({ threadId: 't1', content: 'Said aloud' })
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await sending
+
+      const steering = session.steer('t1', 'Faster', { spoken: true })
+      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', run: send.id, text: 'Faster' })
+      await steering
+
+      const queueing = session.enqueue('t1', 'Next', { spoken: true })
+      expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toEqual({ threadId: 't1', content: 'Next' })
+      await queueing
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('steers its own run directly', async () => {
     const { session, remote } = await setup()
     // The send waits out its early-failure window: jump past it instead of sleeping.

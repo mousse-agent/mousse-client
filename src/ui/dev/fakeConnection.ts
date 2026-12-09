@@ -15,6 +15,7 @@ import type {
   QueuedMessage,
   QueueEditResult,
   SendOptions,
+  SteerOptions,
   ThreadDetails,
   EnrollmentProgress,
   JoinPlan,
@@ -258,7 +259,7 @@ export class FakeSession implements ComputerSession {
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
   readonly background: FakeBackground
   /** Every send, queued message and steer, with its options, for tests. */
-  readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
+  readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
   /**
@@ -464,10 +465,10 @@ export class FakeSession implements ComputerSession {
     this.models.set(threadId, { ...selection })
   }
 
-  async steer(threadId: string, text: string): Promise<void> {
+  async steer(threadId: string, text: string, options?: SteerOptions): Promise<void> {
     await sleep(this.opts.latencyMs)
     if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
-    this.sent.push({ kind: 'steer', threadId, text })
+    this.sent.push({ kind: 'steer', threadId, text, ...(options ? { options } : {}) })
   }
 
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<void> {

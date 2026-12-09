@@ -134,6 +134,11 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * Absent on a link that has none.
    */
   openThreadView?(threadId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream
+  /**
+   * The version of a routed method the computer offers (its `net.info` `routed`), 0 for none: what keys a call may
+   * carry. Absent on a link that is not routed (v1), whose computer's versions the phone cannot read.
+   */
+  routedVersion?(method: string): Promise<number>
 }
 
 export class LeafSession {
