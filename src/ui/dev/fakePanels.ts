@@ -1,6 +1,7 @@
 // A thread's Changes, Pull request and Browser panels for the fake connection: the dev preview and UI tests show them
 // without a desktop.
 import { NetError } from '../../net/errors'
+import { pageIdentity } from '../../connection/threadPanels'
 import type { BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
@@ -121,7 +122,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     this.watches.add(watch)
     let stopped = false
     void this.wait().then(() => {
-      if (!stopped) listener({ state: { ...BROWSER, tabs: [...BROWSER.tabs] }, picture: { bytes: PAGE_PICTURE, type: 'image/svg+xml', width: 1280, height: 800, at: Date.now() }, live: true })
+      if (!stopped) listener({ state: { ...BROWSER, tabs: [...BROWSER.tabs] }, picture: { bytes: PAGE_PICTURE, type: 'image/svg+xml', width: 1280, height: 800, at: Date.now(), pageKey: pageIdentity(BROWSER) }, live: true })
     })
     return {
       resize: (next) => { watch.need = next },

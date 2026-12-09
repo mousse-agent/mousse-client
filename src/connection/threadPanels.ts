@@ -80,7 +80,8 @@ export interface BrowserTab { id: string; url: string; title: string }
 export interface BrowserState {
   open: boolean
   control: 'bot' | 'owner'
-  tab?: { url: string; title: string }
+  /** The followed tab; `pageKey` names its page (the tab and navigation), as the computer's pictures name theirs. */
+  tab?: { url: string; title: string; pageKey?: string }
   tabId?: string
   tabs: BrowserTab[]
   loading: boolean
@@ -110,6 +111,21 @@ export interface BrowserPicture {
   height: number
   /** When it was taken (ms since the epoch). */
   at: number
+  /** The page it shows (`pageIdentity`): the computer's key for it, else the page the state showed when it came. */
+  pageKey?: string
+}
+
+/** The page the state shows, as a picture names the page it shows (the desktop's `watchedPageKey`). */
+export function pageIdentity(view: { tab?: { url: string; pageKey?: string }; tabId?: string }): string {
+  return view.tab?.pageKey ?? JSON.stringify([view.tabId ?? null, view.tab?.url ?? null])
+}
+
+/**
+ * The picture shows another page than the state does (the agent went on, and the new page's picture has not come yet):
+ * the desktop's view waits for the new one at the last one's shape, and so does the panel. Unknown without a tab.
+ */
+export function showsOtherPage(state: BrowserState, picture: BrowserPicture): boolean {
+  return picture.pageKey !== undefined && state.tab !== undefined && picture.pageKey !== pageIdentity(state)
 }
 
 /** What the Browser panel shows while it watches the browser live. */
@@ -385,8 +401,9 @@ export class SessionThreadPanels implements ThreadPanelsApi {
 }
 
 /** A tab as the computer lists it; undefined without its address. */
-function browserTabOf(value: unknown): { url: string; title: string } | undefined {
-  return isObject(value) && typeof value.url === 'string' ? { url: value.url, title: text(value.title) ?? '' } : undefined
+function browserTabOf(value: unknown): { url: string; title: string; pageKey?: string } | undefined {
+  if (!isObject(value) || typeof value.url !== 'string') return undefined
+  return { url: value.url, title: text(value.title) ?? '', ...(text(value.pageKey) ? { pageKey: value.pageKey as string } : {}) }
 }
 
 /** The tabs as the computer lists them, each with its id and address. */
@@ -555,8 +572,16 @@ export class ThreadBrowserWatch implements BrowserWatch {
     // browser after the panel did shows it at once, not at the next answer.
     if (picture && next.state) next.state = { ...next.state, open: true, windowed: false }
     if (picture) {
-      next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at }
-      delete next.stale
+      // The page it shows: the computer's key for it, else the page shown now (its update names the page when it changed).
+      const shown = pageIdentity(next.state ?? { ...(browserTabOf(event.tab) ? { tab: browserTabOf(event.tab)! } : {}), ...(text(event.tabId) ? { tabId: event.tabId as string } : {}) })
+      const page = picture.pageKey ?? shown
+      const kept = this.current.picture
+      // A late picture of the page before never replaces a current one of the page shown now, as on the desktop.
+      const late = page !== shown && kept !== undefined && !this.current.stale && kept.pageKey === shown
+      if (!late) {
+        next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at, pageKey: page }
+        delete next.stale
+      }
     }
     // Only the computer's word, or a new picture, changes whether pictures can arrive.
     if (typeof event.stalled === 'string') next.live = false

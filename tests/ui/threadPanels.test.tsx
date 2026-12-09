@@ -267,6 +267,15 @@ describe('a thread’s page', () => {
       expect(screen.getByText('The thread’s browser is closed. It opens when the agent browses.')).toBeInTheDocument()
     })
 
+    it('waits for the new page’s picture, as the desktop’s view does, when the agent went on to another page', async () => {
+      liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'B' })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Loading the page’s picture' })).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+    })
+
     it('reads the state instead only while the app is in front, and again as it comes back', async () => {
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
         queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))

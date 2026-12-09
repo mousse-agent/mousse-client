@@ -4,7 +4,7 @@ import { NetError } from '../../src/net/errors'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { THREAD_VIEW_RENEW_MS } from '../../src/net/engine/threadView'
-import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, panelMessage, SessionThreadPanels, type LiveBrowser } from '../../src/connection/threadPanels'
+import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, pageIdentity, panelMessage, SessionThreadPanels, showsOtherPage, type LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 type Handler = (params: Record<string, unknown>) => unknown
@@ -165,13 +165,14 @@ describe('a thread’s browser, watched live', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(seen.at(-1)).toEqual({
       state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false },
-      picture: { bytes: new Uint8Array([7]), type: 'image/jpeg', width: 400, height: 250, at: 9 },
+      picture: { bytes: new Uint8Array([7]), type: 'image/jpeg', width: 400, height: 250, at: 9, pageKey: pageIdentity({ tab: { url: 'https://example.com/' } }) },
       live: true,
     })
+    expect(showsOtherPage(seen.at(-1)!.state!, seen.at(-1)!.picture!)).toBe(false)
     watch.stop()
   })
 
-  it('takes each answer over the updates sent before it on the stream, keeping their picture', async () => {
+  it('takes each answer over the updates sent before it, keeping their picture as one of the page it showed', async () => {
     vi.useFakeTimers()
     const { panels, seen, listen } = computer((_watch, stream) => {
       // An update the computer sent before it read the watch, then the answer it made on reading it: one read here.
@@ -180,11 +181,40 @@ describe('a thread’s browser, watched live', () => {
     })
     const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
     await vi.advanceTimersByTimeAsync(0)
-    expect(seen.at(-1)).toEqual({
+    const live = seen.at(-1)!
+    expect(live).toEqual({
       state: { open: true, control: 'bot', tab: { url: 'https://b.test/', title: 'B' }, tabs: [], loading: false, windowed: false },
-      picture: { bytes: new Uint8Array([3]), type: 'image/jpeg', width: 400, height: 250, at: 9 },
+      picture: { bytes: new Uint8Array([3]), type: 'image/jpeg', width: 400, height: 250, at: 9, pageKey: pageIdentity({ tab: { url: 'https://a.test/' } }) },
       live: true,
     })
+    // The picture is of page A, the state of page B: the panel waits for B's picture.
+    expect(showsOtherPage(live.state!, live.picture!)).toBe(true)
+    watch.stop()
+  })
+
+  it('knows when an answer names another page than the picture, and keeps a late picture of the page before out', async () => {
+    vi.useFakeTimers()
+    let tab = { url: 'https://a.test/', title: 'A', pageKey: 'kA' }
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { open: true, control: 'bot', tab } }))
+    const picture = (key: string, byte: number) => views()[0]!.send({ t: 'update', event: { watchId: 'w', frame: { ...frame, pageKey: key } }, pieces: 1, n: byte }, [new Uint8Array([byte])])
+    const other = () => showsOtherPage(seen.at(-1)!.state!, seen.at(-1)!.picture!)
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    picture('kA', 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other()).toBe(false)
+    // The agent went on to page B: the renewal's answer says so before B's picture comes.
+    tab = { url: 'https://b.test/', title: 'B', pageKey: 'kB' }
+    await vi.advanceTimersByTimeAsync(THREAD_VIEW_RENEW_MS)
+    expect(seen.at(-1)).toMatchObject({ state: { tab: { pageKey: 'kB' } }, picture: { pageKey: 'kA' } })
+    expect(other()).toBe(true)
+    picture('kB', 2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other()).toBe(false)
+    // A late picture of page A never replaces B's.
+    picture('kA', 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.picture).toMatchObject({ bytes: new Uint8Array([2]), pageKey: 'kB' })
     watch.stop()
   })
 

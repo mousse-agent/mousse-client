@@ -5,7 +5,7 @@
 // opened as a thread).
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
-import { BROWSER_VIEW_FPS, panelMessage } from '../../connection/threadPanels'
+import { BROWSER_VIEW_FPS, panelMessage, showsOtherPage } from '../../connection/threadPanels'
 import { useComputer } from '../hooks/connection'
 import { Check, CircleDotDashed, CircleX, ExternalLink, GitCompare, GitPullRequest, Globe, MessagesSquare, RefreshCw } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
@@ -376,7 +376,7 @@ export const PICTURE_WAIT_MS = 2000
  * The live picture of the page, sized as it shows; a calm placeholder until the first one comes. The computer sends a
  * picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function PagePicture({ picture, live, title }: { picture?: BrowserPicture; live: boolean; title: string }) {
+function PagePicture({ picture, live, title, otherPage }: { picture?: BrowserPicture; live: boolean; title: string; otherPage: boolean }) {
   const url = usePictureUrl(picture)
   const [waited, setWaited] = useState(false)
   const pictured = Boolean(picture)
@@ -392,15 +392,25 @@ function PagePicture({ picture, live, title }: { picture?: BrowserPicture; live:
       </div>
     )
   }
+  const shape = { aspectRatio: picture.width > 0 && picture.height > 0 ? `${picture.width} / ${picture.height}` : undefined }
+  // The agent went on to another page: its picture is awaited at the last one's shape, so the panel does not jump.
+  if (otherPage) {
+    return (
+      <div className="m-browser__frame m-browser__frame--wait" style={shape}>
+        <Spinner label="Loading the page’s picture" />
+      </div>
+    )
+  }
   return (
-    <div className="m-browser__frame" data-live={live || undefined} style={{ aspectRatio: picture.width > 0 && picture.height > 0 ? `${picture.width} / ${picture.height}` : undefined }}>
+    <div className="m-browser__frame" data-live={live || undefined} style={shape}>
       <img src={url} alt={title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'} draggable={false} />
     </div>
   )
 }
 
 function BrowserView({ state, live, picture, stale, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string }) {
-  const status = browserStatus(state, live, Boolean(picture) && !stale)
+  const otherPage = picture !== undefined && showsOtherPage(state, picture)
+  const status = browserStatus(state, live, Boolean(picture) && !stale && !otherPage)
   const title = state.tab?.title || state.tab?.url || ''
   return (
     <div className="m-pr">
@@ -413,7 +423,7 @@ function BrowserView({ state, live, picture, stale, note, error }: { state: Brow
           {state.control === 'bot' && <span>The agent uses it</span>}
         </p>
       </div>
-      {live !== undefined && !state.windowed && <PagePicture live={live && !stale && !onAnotherTab(state)} title={title} {...(picture ? { picture } : {})} />}
+      {live !== undefined && !state.windowed && <PagePicture live={live && !stale && !onAnotherTab(state)} title={title} otherPage={otherPage} {...(picture ? { picture } : {})} />}
       {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
       {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
       {state.problem && <Notice>{state.problem}</Notice>}
