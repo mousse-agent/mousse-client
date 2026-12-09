@@ -32,12 +32,14 @@ export function useSavedThread(connection: MousseConnection, nodeId: string, thr
 export function SavedThreadPreview({ threadId, items, computerName }: { threadId: string; items: ChatItem[]; computerName: string }) {
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
-  const { land } = useFollowEnd(scroller, transcript)
+  const { land, toEnd } = useFollowEnd(scroller, transcript)
+  // Another thread's copy (a wide screen keeps this view) opens on its end too, wherever the last one was read.
   useLayoutEffect(() => {
     markThreadOpen(threadId, 'saved', 'saved')
-    land()
+    toEnd()
     requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
-  }, [threadId, items, land])
+  }, [threadId, toEnd])
+  useLayoutEffect(() => { land() }, [items, land])
   return (
     <div className="m-thread m-thread--timeline" data-saved-copy="">
       <div ref={scroller} className="m-thread__scroll" data-overscroll="">

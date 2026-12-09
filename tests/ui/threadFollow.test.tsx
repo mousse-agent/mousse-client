@@ -176,7 +176,7 @@ describe('a saved copy shown while the computer connects', () => {
   it('opens on the end and stays there as the turns near it are drawn at their real heights, until the reader moves', () => {
     const resized = observeSizes()
     const saved: ChatItem[] = Array.from({ length: 6 }, (_, n) => ({ id: `s${n}`, role: n % 2 ? 'assistant' : 'user', text: `Saved ${n}`, createdAt: n, kind: 'message', status: 'done' }))
-    const { container } = render(<SavedThreadPreview threadId="t-saved" items={saved} computerName="Studio" />)
+    const { container, rerender } = render(<SavedThreadPreview threadId="t-saved" items={saved} computerName="Studio" />)
     const scroller = container.querySelector<HTMLElement>('.m-thread__scroll')!
     const transcript = scroller.querySelector('.m-transcript')!
     const { view, end } = layout(scroller, 3000)
@@ -193,6 +193,9 @@ describe('a saved copy shown while the computer connects', () => {
     view.height += 500
     resized(transcript)
     expect(scroller.scrollTop).toBe(reading)
+    // Another thread's copy in the same place (a wide screen) opens on its end.
+    rerender(<SavedThreadPreview threadId="t-other" items={saved.slice(0, 4)} computerName="Studio" />)
+    expect(scroller.scrollTop).toBe(end())
   })
 })
 
@@ -216,7 +219,7 @@ describe('older messages put in front of the reader', () => {
   })
 
   /** A thread view showing m8..m19 of m0..m19, laid out as a browser lays it out; `deliver` brings m4..m7 in front. */
-  async function openLong() {
+  async function openLong(options: { last?: boolean } = {}) {
     const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
     const session = await connection.openComputer('node-studio')
     // The computer holds m0..m19; the phone shows m8..m19, and a read brings the four before.
@@ -225,8 +228,8 @@ describe('older messages put in front of the reader', () => {
     let loadable = false
     let notify: ((items: ChatItem[], state?: ThreadDisplayState) => void) | undefined
     const publish = () => notify?.(
-      [{ id: 'local-earlier', role: 'system', text: `${shown[0]} earlier messages`, createdAt: 0 }, ...shown.map(item)],
-      { questions: [], earlier: { count: shown[0]!, loadable } },
+      [...(shown[0] ? [{ id: 'local-earlier', role: 'system' as const, text: `${shown[0]} earlier messages`, createdAt: 0 }] : []), ...shown.map(item)],
+      { questions: [], ...(shown[0] ? { earlier: { count: shown[0], loadable } } : {}) },
     )
     let deliver: () => void = () => undefined
     session.openThread = (_threadId, onItems) => {
@@ -236,7 +239,8 @@ describe('older messages put in front of the reader', () => {
     }
     session.loadEarlier = () => new Promise<void>((done) => {
       deliver = () => {
-        shown = [4, 5, 6, 7, ...shown]
+        // The last page brings every older message, and the line saying there are more goes.
+        shown = [...(options.last ? [0, 1, 2, 3] : []), 4, 5, 6, 7, ...shown]
         publish()
         done()
       }
@@ -335,6 +339,40 @@ describe('older messages put in front of the reader', () => {
     sizes.set('m5', 700)
     resized(scroller.querySelector('.m-transcript')!)
     expect(scroller.scrollTop).toBe(150 + 400 + 600)
+  })
+
+  it('keep what the reader looks at in place when the last page comes and every row is drawn anew', async () => {
+    const { scroller, sizes, deliver } = await openLong({ last: true })
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 0
+      fireEvent.scroll(scroller)
+    })
+    const row = host!.querySelector('[data-item-id="m8"]')!
+    sizes.set('m8', 700)
+    await act(async () => deliver())
+    // Without the line saying there are more, the rows are another turn's, drawn anew: m8 is found again all the same.
+    expect(row.isConnected).toBe(false)
+    expect(scroller.scrollTop).toBe(800 - 40)
+  })
+
+  it('let go of what the reader looked at once their drag or fling moves the view on', async () => {
+    const resized = observeSizes()
+    const { scroller, sizes, browser, deliver } = await openLong()
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 150
+      fireEvent.scroll(scroller)
+    })
+    await act(async () => deliver())
+    expect(scroller.scrollTop).toBe(550)
+    // The fling that brought the reader up goes on after the page came in: the view is theirs.
+    scroller.scrollTop = 300
+    fireEvent.scroll(scroller)
+    browser.holds = false
+    sizes.set('m5', 700)
+    resized(scroller.querySelector('.m-transcript')!)
+    expect(scroller.scrollTop).toBe(300)
   })
 
   it('let Go to latest reach the end right after they came in', async () => {

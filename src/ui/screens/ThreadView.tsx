@@ -34,15 +34,18 @@ export interface ThreadViewProps {
   onOpenThread?(threadId: string): void
 }
 
-/** The first message row the reader sees, and where it is on screen. */
-function topRow(scroller: HTMLElement): { row: Element; at: number } | undefined {
+/** The first message the reader sees, and where its row is on screen. */
+function topRow(scroller: HTMLElement): { id: string; at: number } | undefined {
   const top = scroller.getBoundingClientRect().top
   for (const row of Array.from(scroller.querySelectorAll('[data-item-id]'))) {
     const box = row.getBoundingClientRect()
-    if (box.bottom > top) return { row, at: box.top }
+    if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top }
   }
   return undefined
 }
+
+/** A message's row in `scroller` now: a page can move it into another turn, drawn anew. */
+const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
@@ -75,11 +78,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const [addition, setAddition] = useState<{ text: string; key: number; threadId: string }>()
   const [draftLength, setDraftLength] = useState(0)
   /**
-   * While a page of older messages is on its way: the oldest message shown, and the row the reader sees at the top and
-   * where it is on screen (kept up to date until the page comes). Once that message is no longer the oldest, the page
-   * is in front, and the row is put back where it was.
+   * While a page of older messages is on its way: the oldest message shown, and the message the reader sees at the top
+   * and where its row is on screen (kept up to date until the page comes). Once that oldest message is no longer the
+   * oldest, the page is in front, and the reader's message is put back where it was.
    */
-  const prepended = useRef<{ first: string | undefined; row?: Element; at?: number }>()
+  const prepended = useRef<{ first: string | undefined; id?: string; at?: number }>()
   /** Lets go of the row held in place after older messages came in. */
   const letGo = useRef<() => void>()
   useEffect(() => () => letGo.current?.(), [])
@@ -110,7 +113,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       prepended.current = undefined
       if (!following.current) {
         letGo.current?.()
-        if (held.row?.isConnected && held.at !== undefined) letGo.current = keepInPlace(element, held.row, held.at, transcript.current)
+        const row = held.id ? rowOf(element, held.id) : null
+        if (row && held.at !== undefined) letGo.current = keepInPlace(element, row, held.at, transcript.current)
         return
       }
     } else if (held) Object.assign(held, topRow(element))
