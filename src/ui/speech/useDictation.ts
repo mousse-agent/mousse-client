@@ -150,7 +150,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     setTranscribing(true)
     setPartial('')
     try {
-      const text = (await upload.transcribe(mimeType, { onPartial: (value) => mounted.current && setPartial(value), signal: controller.signal })).trim()
+      const onPartial = (value: string) => { if (mounted.current && transcription.current === controller) setPartial(value) }
+      const text = (await upload.transcribe(mimeType, { onPartial, signal: controller.signal })).trim()
       if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
       modelKnown.set(speech, true)
       if (text) onTranscriptRef.current(text)
@@ -165,10 +166,14 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       }
       setError(`Dictation failed: ${errorMessage(cause)}`)
     } finally {
-      if (transcription.current === controller) transcription.current = null
-      if (mounted.current) {
-        setTranscribing(false)
-        setPartial('')
+      // Only the transcription still in hand clears the shared state: one cancelled earlier can settle while a newer
+      // one runs (its audio may still be queued on the computer), and must leave that one's state alone.
+      if (transcription.current === controller) {
+        transcription.current = null
+        if (mounted.current) {
+          setTranscribing(false)
+          setPartial('')
+        }
       }
     }
   }

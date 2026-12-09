@@ -268,6 +268,44 @@ describe('dictation on the phone', () => {
     expect(box).toHaveValue('Ship it')
   })
 
+  it('keeps a newer dictation waiting when one stopped earlier settles late', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    // Each transcription ignores the abort, as one still queued on the computer does, and settles when the test says.
+    const settles: ((text: string) => void)[] = []
+    const partials: ((text: string) => void)[] = []
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({
+      add: () => undefined,
+      bytes: 0,
+      transcribe: (_type, options = {}) => new Promise<string>((resolve) => {
+        settles.push(resolve)
+        partials.push((text) => options.onPartial?.(text))
+      }),
+    }))
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(settles).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop transcribing' }))
+    await waitFor(() => expect(screen.queryByText('Transcribing…')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(settles).toHaveLength(2))
+    // The first one's late words and its end change nothing: the newer one is still transcribing.
+    act(() => partials[0]!('old words'))
+    act(() => settles[0]!('old words'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByText('Transcribing…')).toBeInTheDocument()
+    expect(screen.queryByText('old words')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    expect(box).toHaveAttribute('readonly')
+
+    act(() => settles[1]!('new words'))
+    await waitFor(() => expect(box).toHaveValue('new words'))
+    expect(screen.queryByText('Transcribing…')).not.toBeInTheDocument()
+  })
+
   it('stops waiting for the text from the recorder, with the draft unchanged', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
