@@ -511,10 +511,23 @@ function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenCha
   const shown = open && rows.length > 0
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
+  const rowsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const box = scrollRef.current
     if (box && shown && atEndRef.current) box.scrollTop = box.scrollHeight
   }, [rows.length, shown])
+  // A row can grow without a row arriving (an open thought as it is written, a command's output): while the steps
+  // show, the box follows its rows' size too, unless the reader scrolled up in it (turn-progress.tsx).
+  useEffect(() => {
+    const box = scrollRef.current
+    const list = rowsRef.current
+    if (!shown || !box || !list || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (atEndRef.current) box.scrollTop = box.scrollHeight
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [shown])
   if (!progress && !headline && !shown) return null
   const thinking = progress?.kind === 'thinking' || progress?.kind === 'starting' || progress?.kind === 'finishing'
   const toggle = rows.length ? () => onOpenChange(!shown) : undefined
@@ -568,7 +581,7 @@ function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenCha
               atEndRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4
             }}
           >
-            <div className="m-tl-group">
+            <div ref={rowsRef} className="m-tl-group">
               <LiveRunBodyContext.Provider value>
                 {rows.map((item) => (
                   <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />

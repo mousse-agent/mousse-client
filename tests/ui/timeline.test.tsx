@@ -292,6 +292,38 @@ describe('timeline', () => {
     }
   })
 
+  it("keeps the live row's open steps at their end as a row in them grows, unless the reader scrolled up", () => {
+    const observed: Array<{ target: Element; callback: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.push({ target, callback: this.callback })
+      }
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
+      const { container } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'thinking' }} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      const box = container.querySelector<HTMLElement>('.m-tl-live .m-tl-group-scroll')!
+      const list = box.querySelector('.m-tl-group')!
+      const watch = observed.filter((entry) => entry.target === list)
+      expect(watch.length).toBe(1)
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 400 })
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 288 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      watch[0]!.callback()
+      expect(top).toBe(400)
+      top = 20
+      fireEvent.scroll(box)
+      watch[0]!.callback()
+      expect(top).toBe(20)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('follows the drawn words of an open thought that started empty, from its first words on', () => {
     const observed: Array<{ target: Element; callback: () => void }> = []
     vi.stubGlobal('ResizeObserver', class {
