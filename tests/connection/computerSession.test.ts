@@ -462,6 +462,45 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('names the run it saw in a Stop, and says so when another started before the Stop arrived', async () => {
+    const open = async (routedStop: boolean, snapshot: Record<string, unknown>) => {
+      const { session, remote } = await setup({ routedStop })
+      const opening = session.openThread('t1', () => undefined)
+      await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+      await remote.next('snapshot.get')
+      await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')], ...snapshot }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+      await opening
+      await remote.next('subscribe')
+      return { session, remote }
+    }
+    // A computer's bridge that names the run in its snapshot takes it in the Stop.
+    const named = await open(false, { activeTurn: { active: true, running: true, runId: 'run-1' } })
+    const stopping = named.session.abort('t1')
+    const stopped = expect(stopping).rejects.toThrow(/another one started before the Stop arrived/)
+    const call = await named.remote.answer('orchestrator.abort', { ok: false })
+    expect(call.params).toMatchObject({ threadId: 't1', runId: 'run-1' })
+    await named.remote.answer('orchestrator.isTurnActive', { active: true })
+    await stopped
+    named.session.close()
+
+    // An older bridge names no run: the Stop names none either, as before.
+    const older = await open(false, { activeTurn: { active: true, running: true }, turnState: { threadId: 't1', turnId: 'run-1', phase: 'running' } })
+    const plain = older.session.abort('t1')
+    const plainCall = await older.remote.answer('orchestrator.abort', { ok: true })
+    expect(plainCall.params).not.toHaveProperty('runId')
+    await plain
+    older.session.close()
+
+    // A routed Stop takes the run from every computer, from the turn state; one that ended with nothing running since is done.
+    const routed = await open(true, { activeTurn: { active: true, running: true }, turnState: { threadId: 't1', turnId: 'run-2', phase: 'running' } })
+    const routedStop = routed.session.abort('t1')
+    const routedCall = await routed.remote.answer('orchestrator.abort', { ok: false, ignored: true, reason: 'run_not_active' })
+    expect(routedCall.params).toMatchObject({ threadId: 't1', runId: 'run-2' })
+    await routed.remote.answer('orchestrator.isTurnActive', { active: false })
+    await routedStop
+    routed.session.close()
+  })
+
   it('keeps the close error message as one short line', async () => {
     const { session, leaf } = await setup()
     expect(session.endMessage()).toBeUndefined()

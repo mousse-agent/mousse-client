@@ -122,6 +122,11 @@ export class ThreadProjection {
   turnError?: string
   /** The running turn's run (`turn.state`'s `turnId`), while one runs. */
   runId?: string
+  /**
+   * The computer names the run in a snapshot's `activeTurn.runId`, so its device link's Stop takes that run (`runId`):
+   * a Stop then ends the run the phone saw, never one started since. An older computer never says so.
+   */
+  stopNamesRun = false
   questions: PendingQuestions[] = []
   connectionFailed?: string
   /** The run is paused by a provider's usage limit; set only while `phase` is `paused`. */
@@ -391,9 +396,11 @@ export class ThreadProjection {
     this.readPause(value)
     this.questions = pendingQuestionsOf(value.pendingQuestions, this.threadId) ?? []
     if (!this.active && this.phase && ACTIVE_PHASES.has(this.phase)) this.phase = undefined
-    // The running turn's run, as the snapshot's turn state names it.
+    // The running turn's run, as the snapshot names it (`activeTurn.runId`; before that, its turn state).
+    const named = isObject(value.activeTurn) && typeof value.activeTurn.runId === 'string' && value.activeTurn.runId ? value.activeTurn.runId : undefined
+    if (named) this.stopNamesRun = true
     const turnId = isObject(value.turnState) ? value.turnState.turnId : undefined
-    this.runId = this.active && typeof turnId === 'string' && turnId ? turnId : undefined
+    this.runId = this.active ? named ?? (typeof turnId === 'string' && turnId ? turnId : undefined) : undefined
     return true
   }
 
