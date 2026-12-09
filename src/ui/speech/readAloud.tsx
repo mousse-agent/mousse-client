@@ -3,6 +3,7 @@ import { SpeechError, type ComputerSpeech, type SpeechClip } from '../../connect
 import { errorMessage } from '../hooks/useAsync'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
+import { showToast } from '../toast/toastStore'
 import './speech.css'
 
 /**
@@ -245,8 +246,10 @@ class ReadAloudStore {
     for (const listener of this.listeners) listener()
   }
 
+  /** Says why reading failed in a toast, and marks the message's button meanwhile. */
   private showError(key: string, message: string): void {
     if (this.errorTimer) clearTimeout(this.errorTimer)
+    showToast({ key: 'read-aloud', tone: 'error', message })
     this.set({ error: { key, message } })
     this.errorTimer = setTimeout(() => {
       this.errorTimer = null
@@ -435,9 +438,8 @@ export function ReadAloudButton({ speechKey, text, toolbar = false }: { speechKe
       {icon}
     </button>
   )
-  const alert = error && <span className="m-read-aloud__error" role="alert">{error}</span>
-  if (toolbar) return <>{button}{alert}</>
-  return <div className="m-read-aloud">{button}{alert}</div>
+  if (toolbar) return button
+  return <div className="m-read-aloud">{button}</div>
 }
 
 /**

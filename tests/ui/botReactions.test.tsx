@@ -7,6 +7,7 @@ import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { BotReactionUncertainError, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { BotCards } from '../../src/ui/bots/BotCards'
 import { BotChat } from '../../src/ui/bots/BotChat'
+import { ToastHost } from '../../src/ui/toast/ToastHost'
 import {
   announcementText,
   nextAnnouncement,
@@ -256,7 +257,7 @@ describe('reacting in a bot chat', () => {
       throw new Error('This message is gone.')
     })
     const bots = stubBots({ chat: vi.fn(async () => ({ messages: [message(), message({ seq: 2, id: 'm2', text: 'Second' })] })), canReact: async () => true, react })
-    render(<BotChat bot={bot('bot-react-2')} bots={bots} />)
+    render(<><BotChat bot={bot('bot-react-2')} bots={bots} /><ToastHost /></>)
     const [first, second] = await screen.findAllByRole('button', { name: 'Add reaction' })
     fireEvent.click(first!)
     fireEvent.click(screen.getByRole('button', { name: 'React 👍' }))
@@ -269,7 +270,8 @@ describe('reacting in a bot chat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'React ❤️' }))
     await waitFor(() => expect(liveRegion().textContent).toContain('Reaction not saved'))
     expect(screen.queryByRole('button', { name: /Your reaction ❤️/ })).toBeNull()
-    expect(screen.getByRole('alert').textContent).toContain('This message is gone.')
+    // A failed reaction is a toast, not a line in the chat.
+    expect(within(screen.getByRole('region', { name: 'Notifications' })).getByRole('alert').textContent).toContain('This message is gone.')
   })
 
   it('keeps a confirmed reaction when an older page lands after the confirmation', async () => {

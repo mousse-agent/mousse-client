@@ -6,6 +6,7 @@ import { FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
 import { SpeechError } from '../../src/connection/speech'
+import { NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -224,6 +225,19 @@ describe('dictation on the phone', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(session.speech.recordings).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('says in a toast, not in the composer, when no speech was heard', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe: async () => '  ' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    const toasts = await screen.findByRole('region', { name: 'Notifications' })
+    expect(within(toasts).getByRole('status')).toHaveTextContent(NO_SPEECH_MESSAGE)
+    expect(document.querySelector('.m-composer')).not.toHaveTextContent(NO_SPEECH_MESSAGE)
     expect(screen.getByLabelText('Message')).toHaveValue('')
   })
 

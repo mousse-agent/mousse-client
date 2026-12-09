@@ -61,24 +61,3 @@ export function announce(text: string): void {
   const target = region
   setTimeout(() => { target.textContent = text }, 30)
 }
-
-let noticeTimer: ReturnType<typeof setTimeout> | undefined
-
-/** Shows `text` briefly at the bottom of the screen and says it to a screen reader. */
-export function showNotice(text: string): void {
-  announce(text)
-  if (typeof document === 'undefined') return
-  let toast = document.getElementById('m-notice-toast')
-  if (!toast) {
-    toast = document.createElement('div')
-    toast.id = 'm-notice-toast'
-    toast.className = 'm-notice-toast'
-    toast.setAttribute('aria-hidden', 'true')
-    document.body.appendChild(toast)
-  }
-  toast.textContent = text
-  toast.dataset.shown = 'true'
-  if (noticeTimer) clearTimeout(noticeTimer)
-  const shown = toast
-  noticeTimer = setTimeout(() => { delete shown.dataset.shown }, 2600)
-}

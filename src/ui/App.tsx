@@ -16,6 +16,7 @@ import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
+import { ToastHost } from './toast/ToastHost'
 import './theme/fonts.css'
 import './theme/tokens.css'
 import './theme/app.css'
@@ -116,6 +117,8 @@ export function App({ connection, initialRoutes, joinOptions }: AppProps) {
     <AppearanceProvider>
       <ConnectionProvider connection={connection} joinOptions={joinOptions}>
         <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
+        {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
+        <ToastHost />
       </ConnectionProvider>
     </AppearanceProvider>
   )

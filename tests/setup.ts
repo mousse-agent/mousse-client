@@ -2,6 +2,10 @@ export {}
 
 if (typeof window !== 'undefined') {
   await import('@testing-library/jest-dom/vitest')
+  // Toasts live in one module-wide stack: each test starts with none.
+  const { afterEach } = await import('vitest')
+  const { resetToasts } = await import('../src/ui/toast/toastStore')
+  afterEach(() => resetToasts())
   if (!window.crypto || !window.crypto.subtle) {
     Object.defineProperty(window, 'crypto', {
       value: globalThis.crypto,

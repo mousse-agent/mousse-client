@@ -7,6 +7,7 @@ import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
 import { VoiceModeController, type VoiceConversation, type VoiceState } from './voiceMode'
+import { showToast } from '../toast/toastStore'
 import './speech.css'
 
 const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null, interruptByVoice: false }
@@ -109,6 +110,8 @@ function caption(state: VoiceState): string {
 export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: ComputerSpeech }) {
   const { state, controller } = voice
   const end = useRef<HTMLButtonElement>(null)
+  // A passing note ("No reply came back") is a toast, over the bar.
+  useEffect(() => { if (state.notice) showToast({ key: 'voice-chat', message: state.notice }) }, [state.notice])
   // The Voice chat button that started it is gone: focus moves into the bar (End opens no keyboard).
   useEffect(() => { end.current?.focus({ preventScroll: true }) }, [])
   if (!controller) return null
@@ -139,7 +142,6 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
       {/* One live region for every phase, so a screen reader hears Speaking as it does Listening. */}
       <span className="m-voice__live" role="status" aria-live="polite">{state.phase === 'error' ? '' : `Voice chat: ${status}`}</span>
       <div className="m-composer__field m-voice__field">
-        {state.notice && <p className="m-voice__notice" role="status">{state.notice}</p>}
         {state.phase === 'error' ? (
           <div className="m-voice__error" role="alert">
             <p>{state.error}</p>

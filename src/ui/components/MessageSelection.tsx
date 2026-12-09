@@ -8,7 +8,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from 'react-dom'
 import { Copy, Reply, SelectMessage, Share, TextSelect, X } from './icons'
 import { COMPOSER_QUOTE_EVENT } from '../lib/composerQuotes'
-import { joinMessages, shareText, showNotice } from '../lib/messageShare'
+import { joinMessages, shareText } from '../lib/messageShare'
+import { showToast } from '../toast/toastStore'
 import { copyText } from '../timeline/actions'
 import { picksText } from '../lib/textPicking'
 import '../theme/selection.css'
@@ -397,7 +398,7 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText }:
         aria-label="Copy"
         disabled={!words}
         onClick={() => {
-          void copyText(words).then((ok) => showNotice(ok ? (picked.length === 1 ? 'Message copied' : 'Messages copied') : 'Could not copy'))
+          void copyText(words).then((ok) => showToast(ok ? { key: 'copy', message: picked.length === 1 ? 'Message copied' : 'Messages copied' } : { key: 'copy', tone: 'error', message: 'Could not copy' }))
           selection.clear()
         }}
       >
@@ -410,8 +411,8 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText }:
         disabled={!words}
         onClick={() => {
           void shareText(words).then((outcome) => {
-            if (outcome === 'copied') showNotice('Sharing isn’t available here, so the text was copied')
-            else if (outcome === 'failed') showNotice('Could not share')
+            if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the text was copied' })
+            else if (outcome === 'failed') showToast({ key: 'share', tone: 'error', message: 'Could not share' })
           })
           selection.clear()
         }}

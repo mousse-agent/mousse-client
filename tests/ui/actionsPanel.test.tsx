@@ -88,8 +88,9 @@ describe('the Actions panel', () => {
     expect(create).not.toHaveBeenCalled()
     await waitFor(() => expect(fail).toBeTypeOf('function'))
     fail(new Error('The queue is full.'))
-    // The composer shows why, under the panel, as for a typed message.
-    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t send the message. The thread says why.')
+    // The run's row says it failed; why is a toast over the panel, as for a typed message.
+    expect(await within(await screen.findByRole('region', { name: 'Notifications' })).findByRole('alert')).toHaveTextContent('The queue is full.')
+    expect((await screen.findByText('Couldn’t send the message. The thread says why.')).closest('[role="alert"]')).not.toBeNull()
     expect(row('Review the branch')).not.toHaveAttribute('aria-disabled')
   })
 

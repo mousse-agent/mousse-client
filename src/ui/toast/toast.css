@@ -1,0 +1,214 @@
+/*
+ * The toast stack (toast/ToastHost.tsx): the desktop's toast.css at phone size. One place on every screen, just above
+ * what the screen keeps at its bottom (the home dock, a thread's composer), where ToastHost puts it; above the keyboard
+ * and clear of the system bars when nothing is there. It floats over the page and never moves it.
+ * Closed: the newest toast in front, two more peeking out behind it. Tapped: the stack opens into a list, each toast
+ * with its own ×, and "Clear all" above it. Lit from above like every raised surface (--ui-sheen, --ui-specular).
+ */
+.m-toaster {
+  --toast-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --toast-surface: color-mix(in srgb, var(--floating-surface, var(--surface-strong)) 86%, transparent);
+  --toast-drop: 0 18px 44px -14px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.18);
+  --toast-edge-amount: 16%;
+  position: fixed;
+  z-index: 1100;
+  /* With nothing to sit on: a 12px gutter, past the system's gesture bar, centred and never wider than 520px. */
+  left: calc(12px + var(--safe-left, 0px));
+  right: calc(12px + var(--safe-right, 0px));
+  bottom: calc(var(--m-toaster-covered, 0px) + max(12px, calc(var(--safe-bottom, 0px) + 8px)));
+  max-width: 520px;
+  margin: 0 auto;
+  transition: height 0.4s var(--toast-ease), bottom 0.2s var(--toast-ease);
+  -webkit-tap-highlight-color: transparent;
+}
+/* On a floor, ToastHost sets its bottom, left and width. */
+.m-toaster[data-floored] { right: auto; max-width: none; margin: 0; }
+
+html[data-theme='light'] .m-toaster {
+  --toast-surface: color-mix(in srgb, var(--ui-raised, #ffffff) 90%, transparent);
+  --toast-drop: 0 16px 40px -14px rgba(20, 16, 30, 0.22), 0 2px 8px rgba(20, 16, 30, 0.08);
+  --toast-edge-amount: 22%;
+}
+
+.m-toaster__scroll { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; }
+/* Their sizes change at once, never eased: the open list is scrolled to its newest toast as it opens, which needs its
+   final height then. Reduced motion (app.css) eases every property of every element over 1ms unless told not to. */
+.m-toaster__scroll,
+.m-toaster__list { transition-property: none; }
+/* Open, it sits under Clear all at the height ToastHost gives it; taller than the room it has, it scrolls. */
+.m-toaster__scroll.is-scrolling { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.m-toaster__scroll.is-scrolling::-webkit-scrollbar { display: none; }
+.m-toaster__list { position: relative; height: 100%; margin: 0; padding: 0; list-style: none; }
+
+/* Over the edges of the older toasts: a tap there opens the list, and a keyboard reaches it as "Show N notifications".
+   Focused from a keyboard, the front toast takes the accent ring. */
+.m-toaster__expand {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-card-radius, 12px) var(--ui-card-radius, 12px) 0 0;
+  background: none;
+}
+.m-toaster__expand:focus-visible { background-image: none; }
+.m-toaster:has(.m-toaster__expand:focus-visible) .m-toast-item:not(.is-muted):not(.is-leaving) .m-toast {
+  box-shadow: var(--toast-drop), 0 0 0 2px var(--accent);
+}
+
+.m-toast-item {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  transform-origin: 50% 100%;
+  transition: transform 0.42s var(--toast-ease), opacity 0.3s ease, height 0.42s var(--toast-ease);
+}
+/* Behind the front toast in the closed stack: only a lit edge shows. */
+.m-toast-item.is-muted { overflow: hidden; border-radius: var(--ui-card-radius, 12px); }
+.m-toast-item.is-muted .m-toast-swipe { height: 100%; }
+.m-toast-item.is-muted .m-toast { height: 100%; border-color: transparent; box-shadow: none; }
+.m-toast-item.is-muted .m-toast > *,
+.m-toast-item.is-muted .m-toast::before,
+.m-toast-item.is-muted .m-toast::after { opacity: 0; }
+.m-toast-item.is-leaving { pointer-events: none; }
+.m-toast-item.is-leaving .m-toast { animation: m-toast-out 0.22s ease-in forwards; }
+
+/* Up and down stays the page's; a sideways drag moves the toast, and far enough dismisses it. */
+.m-toast-swipe { touch-action: pan-y; transition: transform 0.32s var(--toast-ease), opacity 0.32s ease; }
+.m-toast-swipe.is-dragging { transition: none; }
+
+.m-toast {
+  --tone: var(--text-secondary);
+  /* The tone's tint: a faint wash over the surface and a softly coloured edge. Neutral has none. */
+  --toast-wash: transparent;
+  --toast-edge: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 52px;
+  padding: 7px 8px 7px 16px;
+  overflow: hidden;
+  /* A faint edge only: the specular light draws the top, "lit, not outlined". */
+  border: 1px solid var(--toast-edge);
+  border-radius: var(--ui-card-radius, 12px);
+  background: linear-gradient(var(--toast-wash), var(--toast-wash)), var(--toast-surface);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  backdrop-filter: blur(22px) saturate(1.6);
+  color: var(--text-primary);
+  font-size: 14.5px;
+  line-height: 1.38;
+  box-shadow: var(--toast-drop);
+  animation: m-toast-in 0.46s var(--toast-ease) both;
+}
+/* The light from above: the sheen and the specular lip, at 65% in the closed stack and 25% in the open list. */
+.m-toast::before,
+.m-toast::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.65;
+  transition: opacity 0.25s ease;
+}
+.m-toast::before { background: var(--ui-sheen, none); }
+.m-toast::after { box-shadow: var(--ui-specular, none); }
+.m-toaster.is-open .m-toast::before,
+.m-toaster.is-open .m-toast::after { opacity: 0.25; }
+
+/* Status colours read at dot size; across a card they shout: each tone's hue at reduced strength, a whisper wash. */
+.m-toast--error { --tone: color-mix(in srgb, var(--danger) 62%, var(--text-secondary)); }
+.m-toast--success { --tone: color-mix(in srgb, var(--success) 62%, var(--text-secondary)); }
+.m-toast--error,
+.m-toast--success {
+  --toast-wash: color-mix(in srgb, var(--tone) 4%, transparent);
+  --toast-edge: color-mix(in srgb, var(--tone) var(--toast-edge-amount), color-mix(in srgb, var(--text-primary) 5%, transparent));
+}
+
+.m-toast__top { position: relative; z-index: 1; display: flex; align-items: center; gap: 8px; min-width: 0; transition: opacity 0.2s ease; }
+.m-toast__text { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 6px 0; overflow-wrap: anywhere; }
+.m-toast__detail { color: var(--text-secondary); font-size: 13px; line-height: 1.35; }
+
+/* One action, 36px tall with a 48px tap area. */
+.m-toast__action {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 9px;
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.m-toast__action::after { content: ''; position: absolute; inset: -6px -4px; }
+.m-toast__action:active { background: var(--ui-pressed); border-color: var(--ui-line-strong); }
+
+/* × shows once the stack is open, or a keyboard reaches it. Closed, it takes no room (the action keeps the card's edge)
+   yet can still be focused. */
+.m-toast__close {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  height: 36px;
+  margin-left: -8px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ui-faint, var(--text-secondary));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+.m-toast__close::after { content: ''; position: absolute; inset: -6px; }
+.m-toaster.is-open .m-toast__close,
+.m-toast:focus-within .m-toast__close { width: 36px; margin-left: 0; overflow: visible; opacity: 1; pointer-events: auto; }
+.m-toast__close:active { background: var(--ui-pressed); color: var(--text-primary); }
+
+.m-toaster__head { position: absolute; z-index: 10; right: 0; }
+.m-toaster__clear {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--toast-surface);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  backdrop-filter: blur(22px) saturate(1.6);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--toast-drop);
+}
+.m-toaster__clear::after { content: ''; position: absolute; inset: -10px -4px; }
+.m-toaster__clear:active { color: var(--text-primary); }
+
+@keyframes m-toast-in { from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.96); } }
+@keyframes m-toast-out { to { opacity: 0; transform: translate3d(var(--out-x, 28px), 0, 0) scale(0.97); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .m-toast,
+  .m-toast-item.is-leaving .m-toast { animation-duration: 0.01s; }
+  .m-toaster,
+  .m-toast-item,
+  .m-toast-swipe { transition-duration: 0.01s; }
+}

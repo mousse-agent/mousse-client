@@ -96,6 +96,14 @@ import { useMotionScale } from './motion'
 import { useBotChatFind } from './useBotChatFind'
 import './bots.css'
 import { Collapse } from '../components/Collapse'
+import { showToast } from '../toast/toastStore'
+import { useToastFloor } from '../toast/ToastHost'
+
+/**
+ * A bot chat's passing failure (a reaction, an answer, a Stop that didn't go through) is a toast. A message that did not
+ * send stays above the composer: it needs the person to send it again.
+ */
+const botFailure = (message: string) => { showToast({ key: 'bot-chat-error', tone: 'error', message }) }
 
 export { nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSections'
 export { workElapsed } from './BotPresenceSheet'
@@ -725,6 +733,9 @@ export function BotChat({
   const [pending, setPending] = useState<BotChatMessage[]>([])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
+  // Toasts sit just above the composer (and Go to latest and the checklist pill rise above them).
+  const composerArea = useRef<HTMLDivElement>(null)
+  useToastFloor(composerArea)
   const [replying, setReplying] = useState<BotChatQuote>()
   // The owner's other bots, for the composer's `@` list; a pick goes as the desktop's bot tag.
   const otherBots = useMemo(() => allBots.filter((entry) => entry.id !== bot.id).map(({ id, name }) => ({ id, name })), [allBots, bot.id])
@@ -804,7 +815,7 @@ export function BotChat({
         setLoad('failed')
         return
       }
-      if (chatRef.current) setError(errorText(failure))
+      if (chatRef.current) botFailure(errorText(failure))
       else setLoad('failed')
     }
   }, [bot.id, bots, put])
@@ -832,7 +843,7 @@ export function BotChat({
     if (!bots.react) return
     if (!reactionJournal.begin(bot.id, messageId, emoji)) {
       // One already on its way for this message is answered first; otherwise too many wait.
-      if (reactionJournal.get(bot.id, messageId)?.phase !== 'sending') setError('Too many reactions are waiting to be sent. Try again when the computer is back.')
+      if (reactionJournal.get(bot.id, messageId)?.phase !== 'sending') botFailure('Too many reactions are waiting to be sent. Try again when the computer is back.')
       return
     }
     const botId = bot.id
@@ -854,7 +865,7 @@ export function BotChat({
         reactionJournal.settle(botId, messageId)
         announce('Reaction not saved')
       }
-      setError(errorText(failure))
+      botFailure(errorText(failure))
     }
   }, [bot.id, bots, put, announce, loadLatest])
 
@@ -906,7 +917,7 @@ export function BotChat({
           setLoad('failed')
           return false
         }
-        setError(errorText(failure))
+        botFailure(errorText(failure))
         setChat((current) => current && { ...current, loadingOlder: false })
         return false
       } finally {
@@ -1197,7 +1208,7 @@ export function BotChat({
     } catch (failure) {
       const msg = errorText(failure)
       if (value === 'allow' && /computer/i.test(msg)) return msg
-      setError(msg)
+      botFailure(msg)
       return undefined
     }
   }, [bot.id, bots, put])
@@ -1211,7 +1222,7 @@ export function BotChat({
 
   const answerQuestion = useCallback(async (questionId: string, choice: string): Promise<boolean> => {
     if (!bots.answerQuestion) {
-      setError('Update Mousse on the computer to tap answers from your phone.')
+      botFailure('Update Mousse on the computer to tap answers from your phone.')
       return false
     }
     try {
@@ -1219,21 +1230,21 @@ export function BotChat({
       put([result.message, ...(result.question ? [result.question] : [])])
       return true
     } catch (failure) {
-      setError(isBotsUnsupported(failure) ? 'Update Mousse on the computer to tap answers from your phone.' : errorText(failure))
+      botFailure(isBotsUnsupported(failure) ? 'Update Mousse on the computer to tap answers from your phone.' : errorText(failure))
       return false
     }
   }, [bot.id, bots, put])
 
   const snoozeReminder = useCallback(async (messageId: string, choice: BotSnoozeChoice): Promise<boolean> => {
     if (!bots.snoozeReminder) {
-      setError('Update Mousse on the computer to snooze reminders from your phone.')
+      botFailure('Update Mousse on the computer to snooze reminders from your phone.')
       return false
     }
     try {
       put([await bots.snoozeReminder(bot.id, messageId, choice)])
       return true
     } catch (failure) {
-      setError(isBotsUnsupported(failure) ? 'Update Mousse on the computer to snooze reminders from your phone.' : errorText(failure))
+      botFailure(isBotsUnsupported(failure) ? 'Update Mousse on the computer to snooze reminders from your phone.' : errorText(failure))
       return false
     }
   }, [bot.id, bots, put])
@@ -1242,12 +1253,12 @@ export function BotChat({
     try {
       await bots.stopWork(bot.id, watcherId)
     } catch (failure) {
-      setError(errorText(failure))
+      botFailure(errorText(failure))
     }
   }, [bot.id, bots])
 
   const resume = useCallback(() => {
-    void bots.resume(bot.id).catch((failure) => setError(errorText(failure)))
+    void bots.resume(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
   const reply = useCallback((message: BotChatMessage) => {
@@ -1268,7 +1279,7 @@ export function BotChat({
     [messages, selection, eligible],
   )
   const stop = useCallback(() => {
-    void bots.stop(bot.id).catch((failure) => setError(errorText(failure)))
+    void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
   // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors.
@@ -1436,7 +1447,7 @@ export function BotChat({
               )}
             </div>
           </div>
-          <div className="m-thread__composer bot-chat__composer">
+          <div ref={composerArea} className="m-thread__composer bot-chat__composer">
             {tasksPill && onOpenTasks && <BotTasksButton botId={bot.id} tasks={bot.tasks} onOpen={onOpenTasks} />}
             {(unseen || away) && (
               <button type="button" className="bot-jump" onClick={toEnd}>
@@ -1464,7 +1475,7 @@ export function BotChat({
             {!!(work.length || watchers.length) && (
               <ul className="bot-work" aria-label={`${bot.name}'s work`}>
                 {work.map((item) => (
-                  <WorkLine key={item.id} item={item} chip={item.status === 'running' && !bot.chat ? bot.activity : undefined} onStop={() => void bots.stopWork(bot.id, item.id).catch((failure) => setError(errorText(failure)))} />
+                  <WorkLine key={item.id} item={item} chip={item.status === 'running' && !bot.chat ? bot.activity : undefined} onStop={() => void bots.stopWork(bot.id, item.id).catch((failure) => botFailure(errorText(failure)))} />
                 ))}
                 {watchers.map((item) => (
                   <WatcherLine key={item.id} item={item} onStop={() => void stopWatcher(item.id)} />

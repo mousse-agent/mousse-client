@@ -4,6 +4,7 @@ import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeCon
 import { LONG_PRESS_MS, SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
 import { BAR_TIP_MS } from '../../src/ui/sidebar/ThreadBatch'
 import { installMatchMedia, renderApp } from './helpers'
+import { currentToasts } from '../../src/ui/toast/toastStore'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
 function memoryStorage(): Storage {
@@ -426,7 +427,12 @@ describe('swipe to archive', () => {
     fireEvent.pointerMove(row, { pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 104 })
     fireEvent.pointerUp(row, { pointerType: 'touch', isPrimary: true })
     fireEvent.click(row)
-    expect(await screen.findByText('Archived “Landing page copy”.')).toBeInTheDocument()
+    // A toast over the dock says so, with Undo; nothing is added under the search.
+    const archived = await screen.findByText('Archived “Landing page copy”.')
+    const toasts = screen.getByRole('region', { name: 'Notifications' })
+    expect(toasts).toContainElement(archived)
+    expect(within(toasts).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    expect(document.querySelector('.m-home .m-notice')).toBeNull()
     expect(screen.queryByLabelText('Message')).toBeNull()
     expect(session.threadMenu.calls).toEqual([{ method: 'threads.archive', threadId: 't-landing', value: true }])
   })
@@ -535,6 +541,67 @@ describe('archive safeguards and results', () => {
     expect(await screen.findByText('Unarchived “Swap lucide for Hugeicons”.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.archive', threadId: 't-icons', value: true }))
+  })
+
+  it('offers Undo only for the newest archive or unarchive: starting one takes back the older ones', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    await screen.findByText('Archived “Landing page copy”.')
+    fireEvent.click(screen.getByRole('button', { name: /^Archived/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Unarchive Landing page copy' }))
+    await screen.findByText('Unarchived “Landing page copy”.')
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive Landing page copy' }))
+    await waitFor(() => expect(session.threadMenu.calls).toHaveLength(3))
+    await waitFor(() => expect(currentToasts().map((toast) => toast.message)).toEqual(['Archived “Landing page copy”.']))
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(session.threadMenu.calls.map((call) => call.value)).toEqual([true, false, true, false]))
+  })
+
+  it('gives no Undo to an older change that finishes after a newer one started', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    // The computer takes its time over the first archive.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const archive = session.threadMenu.archive.bind(session.threadMenu)
+    session.threadMenu.archive = async (threadId, archived, force) => {
+      if (threadId === 't-landing') await held
+      return archive(threadId, archived, force)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Scratch notes' }))
+    await screen.findByText('Archived “Scratch notes”.')
+    release()
+    await screen.findByText('Archived “Landing page copy”.')
+    const offered = currentToasts().map((toast) => [toast.message, toast.action?.label])
+    expect(offered).toContainEqual(['Archived “Landing page copy”.', undefined])
+    expect(offered).toContainEqual(['Archived “Scratch notes”.', 'Undo'])
+  })
+
+  it('takes back the Undo when the list is left for Settings', async () => {
+    renderFake()
+    await screen.findByText('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    await screen.findByText('Archived “Landing page copy”.')
+    expect(currentToasts().some((toast) => toast.action?.label === 'Undo')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    await screen.findByRole('heading', { name: 'Settings' })
+    expect(currentToasts().some((toast) => toast.action?.label === 'Undo')).toBe(false)
+  })
+
+  it('takes back the Undo when a thread opens over the list', async () => {
+    renderFake()
+    await screen.findByText('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    await screen.findByText('Archived “Landing page copy”.')
+    // The drag's lift swallows its own click for a moment.
+    await wait(450)
+    fireEvent.click(card('Scratch notes'))
+    await screen.findByLabelText('Message')
+    expect(currentToasts().some((toast) => toast.action?.label === 'Undo')).toBe(false)
   })
 
   it('clears Unread at once when marking read, before the computer answers', async () => {

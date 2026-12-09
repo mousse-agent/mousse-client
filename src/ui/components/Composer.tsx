@@ -675,7 +675,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
         </div>
       )}
-      {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
       {dictation.preparing && (
         <div className="m-composer__voice-preparing" role="status">
           <p>{dictation.preparing}</p>

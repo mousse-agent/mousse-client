@@ -4,6 +4,7 @@
 // make, so there it starts a thread: the button never comes and goes, so the tabs keep their places.
 import { useRef, type KeyboardEvent } from 'react'
 import { Bot, CircleGauge, FolderKanban, MessageSquare, type IconComponent } from '../components/icons'
+import { useToastFloor } from '../toast/ToastHost'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
 import './homeDock.css'
 
@@ -69,8 +70,11 @@ export interface DockAction {
 
 export function HomeDock({ tab, onTab, action }: { tab: SidebarTab; onTab(tab: DockTab): void; action?: DockAction }) {
   const Icon = action?.icon
+  // Toasts sit just above the dock; it steps away while the keyboard is up, and they sit on the keyboard then.
+  const dock = useRef<HTMLElement>(null)
+  useToastFloor(dock, { hideWithKeyboard: true })
   return (
-    <nav className="m-dock" aria-label="Home">
+    <nav ref={dock} className="m-dock" aria-label="Home">
       <div className="m-dock__bar">
       <SidebarTabs value={tab} onChange={onTab} />
       {action && Icon && (

@@ -12,6 +12,7 @@ import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceM
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { Collapse } from '../components/Collapse'
+import { showToast } from '../toast/toastStore'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -138,16 +139,14 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const [scanning, setScanning] = useState(false)
   const [rejoining, setRejoining] = useState(false)
   const [forgetting, setForgetting] = useState<string>()
-  const [forgetError, setForgetError] = useState<string>()
   async function forget(nodeId: string) {
     if (!isEngineConnection(connection)) return
     setForgetting(nodeId)
-    setForgetError(undefined)
     try {
       await connection.forgetComputer(nodeId)
       computers.reload()
     } catch (cause) {
-      setForgetError(`Could not forget this computer: ${cause instanceof Error && cause.message ? cause.message : String(cause)}`)
+      showToast({ key: 'forget-computer', tone: 'error', message: `Could not forget this computer: ${cause instanceof Error && cause.message ? cause.message : String(cause)}` })
     } finally {
       setForgetting(undefined)
     }
@@ -211,7 +210,6 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       {list.length > 0 && (
         <>
           {desktops.length > 0 && <div className="m-set-subrows" role="group" aria-label="Computers">{desktops.map(row)}</div>}
-          {forgetError && <Notice>{forgetError}</Notice>}
           {phones.length > 0 && <div className="m-set-subrows" role="group" aria-label="Phones">{phones.map(row)}</div>}
         </>
       )}
