@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -32,6 +33,11 @@ public class MousseSpeechPlugin extends Plugin {
 
     /** How long stop() waits for the final result before settling with the words heard so far. */
     private static final long STOP_GRACE_MS = 3000;
+    /** "level" events go out at most this often, for the composer's recording wave. */
+    private static final long LEVEL_EVERY_MS = 50;
+    /** onRmsChanged's quiet room and loud voice, in dB; levels between them map to 0..1. */
+    private static final float QUIET_DB = -2f;
+    private static final float LOUD_DB = 10f;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private SpeechRecognizer recognizer;
@@ -226,7 +232,18 @@ public class MousseSpeechPlugin extends Plugin {
             if (recognizer == owner) notifyListeners("listening", new JSObject());
         }
         @Override public void onBeginningOfSpeech() {}
-        @Override public void onRmsChanged(float rmsdB) {}
+        private long levelAt;
+
+        // The microphone's loudness, for the recording wave.
+        @Override
+        public void onRmsChanged(float rmsdB) {
+            long now = SystemClock.uptimeMillis();
+            if (recognizer != owner || now - levelAt < LEVEL_EVERY_MS) return;
+            levelAt = now;
+            JSObject event = new JSObject();
+            event.put("level", Math.max(0f, Math.min(1f, (rmsdB - QUIET_DB) / (LOUD_DB - QUIET_DB))));
+            notifyListeners("level", event);
+        }
         @Override public void onBufferReceived(byte[] buffer) {}
         // End of speech is not the end of recognition: the final result or an error still follows.
         @Override public void onEndOfSpeech() {}

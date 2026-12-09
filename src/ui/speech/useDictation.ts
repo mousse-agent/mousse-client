@@ -150,7 +150,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     setTranscribing(true)
     setPartial('')
     try {
-      const text = (await upload.transcribe(mimeType, { onPartial: (value) => mounted.current && setPartial(value), signal: controller.signal })).trim()
+      const onPartial = (value: string) => { if (mounted.current && transcription.current === controller) setPartial(value) }
+      const text = (await upload.transcribe(mimeType, { onPartial, signal: controller.signal })).trim()
       if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
       modelKnown.set(speech, true)
       if (text) onTranscriptRef.current(text)
@@ -165,10 +166,14 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       }
       setError(`Dictation failed: ${errorMessage(cause)}`)
     } finally {
-      if (transcription.current === controller) transcription.current = null
-      if (mounted.current) {
-        setTranscribing(false)
-        setPartial('')
+      // Only the transcription still in hand clears the shared state: one cancelled earlier can settle while a newer
+      // one runs (its audio may still be queued on the computer), and must leave that one's state alone.
+      if (transcription.current === controller) {
+        transcription.current = null
+        if (mounted.current) {
+          setTranscribing(false)
+          setPartial('')
+        }
       }
     }
   }
@@ -211,8 +216,17 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         finishCapture(current)
         if (current.discard || !mounted.current) return
         const type = recorder.mimeType || mimeType || 'audio/webm'
-        // Thrown away (hidden app, another thread) while the last audio was still queued: no text.
-        void current.chain.then(() => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) })
+        // Transcribing from here on, so the composer keeps the words' place while the last audio goes to the computer.
+        setTranscribing(true)
+        // Thrown away (hidden app, another thread, Stop transcribing) while the last audio was still queued: no text.
+        void current.chain.then(
+          () => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) },
+          () => {
+            if (!mounted.current || attempt.current !== mine) return
+            setTranscribing(false)
+            setError(microphoneError(undefined))
+          },
+        )
       }
       const startedAt = Date.now()
       setRecordingDuration(0)
@@ -276,6 +290,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       setRecordingDuration(0)
       setRecordingPending(false)
       setIsRecording(true)
+      setLevels(() => session.levels ?? null)
       timer.current = setInterval(() => {
         const seconds = Math.floor((Date.now() - startedAt) / 1000)
         setRecordingDuration(seconds)
@@ -292,7 +307,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       if (mounted.current) {
         setRecordingPending(false)
         setIsRecording(false)
+        setTranscribing(false)
         setPartial('')
+        setLevels(null)
       }
     }
     try {
@@ -349,7 +366,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       if (timer.current) clearInterval(timer.current)
       timer.current = null
       setIsRecording(false)
+      setTranscribing(false)
       setPartial('')
+      setLevels(null)
     }
     setRecordingPending(false)
     cancel()
@@ -396,7 +415,16 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   }
 
   const stop = () => {
-    listening.current?.stop()
+    const session = listening.current
+    if (session) {
+      session.stop()
+      // The recognizer still has the last words to give: Transcribing until they come, with the words heard kept.
+      if (timer.current) clearInterval(timer.current)
+      timer.current = null
+      setIsRecording(false)
+      setTranscribing(true)
+      setLevels(null)
+    }
     const current = capture.current
     if (current?.recorder.state === 'recording') current.recorder.stop()
   }
@@ -407,19 +435,18 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       listening.current.cancel()
       return
     }
+    // Audio still on its way to the computer is dropped with the recording.
+    attempt.current += 1
     const current = capture.current
     if (current) {
       current.discard = true
       if (current.recorder.state !== 'inactive') current.recorder.stop()
       else finishCapture(current)
-      return
     }
-    if (transcription.current) {
-      transcription.current.abort()
-      transcription.current = null
-      setTranscribing(false)
-      setPartial('')
-    }
+    transcription.current?.abort()
+    transcription.current = null
+    setTranscribing(false)
+    setPartial('')
   }
 
   return {

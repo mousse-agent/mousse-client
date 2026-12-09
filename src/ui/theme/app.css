@@ -1004,7 +1004,7 @@ html[data-theme='light'] .m-composer.m-composer--inline .m-composer__action[data
   background-image: var(--accent-fill-light);
   box-shadow: var(--ui-specular-accent), var(--accent-glow-strong);
 }
-.m-composer.m-composer--inline .m-composer__action:not([data-ready]):not(.m-composer__action--recording) {
+.m-composer.m-composer--inline .m-composer__action:not([data-ready]):not(.m-composer__action--done) {
   color: var(--text-secondary);
   /* The floating button keeps the full raised light (a top glint and specular edge); only the field is quieter. */
   background-color: var(--ui-raised);
