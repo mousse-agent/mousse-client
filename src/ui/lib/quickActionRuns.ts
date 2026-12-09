@@ -28,6 +28,8 @@ interface ComputerRuns {
   inFlight: boolean
   feedback: RunFeedback | null
   timer?: ReturnType<typeof setTimeout>
+  /** A refusal that came after its run reported done, kept while another run is on its way, shown once it ends. */
+  late?: RunFeedback
 }
 
 const computers = new Map<string, ComputerRuns>()
@@ -65,9 +67,35 @@ export async function runQuickAction(nodeId: string, key: string, execute: () =>
   } finally {
     runs.inFlight = false
   }
-  show(nodeId, next)
-  const shownFor = next.phase !== 'error' ? DONE_FEEDBACK_MS : next.open ? RECOVERY_FEEDBACK_MS : ERROR_FEEDBACK_MS
-  runs.timer = setTimeout(() => show(nodeId, null), shownFor)
+  settle(nodeId, next)
+}
+
+const shownFor = (feedback: RunFeedback): number =>
+  feedback.phase !== 'error' ? DONE_FEEDBACK_MS : feedback.open ? RECOVERY_FEEDBACK_MS : ERROR_FEEDBACK_MS
+
+/** Shows a run's outcome for a while; then a late refusal kept meanwhile, if there is one. */
+function settle(nodeId: string, feedback: RunFeedback): void {
+  const runs = runsOf(nodeId)
+  clearTimeout(runs.timer)
+  show(nodeId, feedback)
+  runs.timer = setTimeout(() => {
+    const late = runs.late
+    runs.late = undefined
+    if (late) settle(nodeId, late)
+    else show(nodeId, null)
+  }, shownFor(feedback))
+}
+
+/**
+ * A refusal of an action that already reported done (the computer refused its message after the send resolved): it
+ * replaces what the computer's actions show, with what the run left open, so the message is not taken for sent. While
+ * another action runs it waits for that run's outcome.
+ */
+export function reportLateFailure(nodeId: string, key: string, message: string, open?: RunLeftOpen): void {
+  const runs = runsOf(nodeId)
+  const feedback: RunFeedback = { key, phase: 'error', message, ...(open ? { open } : {}) }
+  if (runs.inFlight) runs.late = feedback
+  else settle(nodeId, feedback)
 }
 
 function subscribe(listener: () => void): () => void {

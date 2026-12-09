@@ -14,7 +14,7 @@ import { useComputer } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { Check, ChevronDown, ChevronUp, MessageSquare, MessageSquarePlus, RefreshCw, Terminal, Zap } from '../components/icons'
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
-import { QuickActionError, runQuickAction, useRunFeedback, type RunLeftOpen } from '../lib/quickActionRuns'
+import { QuickActionError, reportLateFailure, runQuickAction, useRunFeedback, type RunLeftOpen } from '../lib/quickActionRuns'
 import { showTerminalNext } from './TerminalPanel'
 import type { PanelBar } from './ThreadPanelViews'
 
@@ -120,7 +120,8 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
 
   const run = (tapped: QuickAction) => {
     if (running || closing || !session || !api || (tapped.kind === 'bash' && !canType)) return
-    void runQuickAction(nodeId, runKey(tapped), async () => {
+    const key = runKey(tapped)
+    void runQuickAction(nodeId, key, async () => {
       // The list may be older than the computer's: the action is read again there, and one removed or changed since is
       // not run. The list then shows the computer's actions as they are now.
       let fresh: ThreadQuickActions
@@ -165,19 +166,27 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           // A computer that made the thread but could not take its first message says so in its own words.
           throw new Error(failed instanceof NetError && failed.code === 'upgrade_required' ? failed.message : failure(failed, 'Couldn’t start the thread.'))
         }
+        // The thread is there: a refusal of its message offers it, to send from, rather than a retry starting another,
+        // also when the refusal comes after the send resolved (and after the panel was left).
+        const unsent = (failed: unknown) => `Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`
         try {
-          await session.send(created.id, payload)
+          await session.send(created.id, payload, {
+            untilAccepted: true,
+            onLateFailure: (failed) => reportLateFailure(nodeId, key, unsent(failed), { thread: created.id }),
+          })
         } catch (failed) {
-          // The thread is there: it is offered, to send from, not started again by a retry.
-          throw new QuickActionError(`Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`, { thread: created.id })
+          throw new QuickActionError(unsent(failed), { thread: created.id })
         }
         if (shown.current) onOpenThread(created.id)
         return
       }
-      // As the composer does: while a turn runs, the message waits in the thread's queue.
+      // As the desktop: sent, or queued while a turn runs, in one step on the computer, so a turn that ends meanwhile
+      // never leaves the message waiting for nothing. A refusal after the send resolved replaces the done check.
+      const options = { untilAccepted: true, onLateFailure: (failed: Error) => reportLateFailure(nodeId, key, failure(failed, 'Couldn’t send the message.')) }
       try {
-        if (await session.isTurnActive(threadId).catch(() => false)) await session.enqueue(threadId, payload)
-        else await session.send(threadId, payload)
+        if (session.sendOrQueue) await session.sendOrQueue(threadId, payload, options)
+        else if (await session.isTurnActive(threadId).catch(() => false)) await session.enqueue(threadId, payload)
+        else await session.send(threadId, payload, options)
       } catch (failed) {
         throw new Error(failure(failed, 'Couldn’t send the message.'))
       }

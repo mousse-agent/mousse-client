@@ -408,6 +408,57 @@ describe('computer session', () => {
     expect(message.endsWith('…')).toBe(true)
   })
 
+  it('tells a send’s caller of a refusal that comes after the send resolved', async () => {
+    const { session, remote } = await setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const late: Error[] = []
+      const sending = session.send('t1', 'Commit and push', { untilAccepted: true, onLateFailure: (error) => late.push(error) })
+      const request = await remote.next('rpc.request')
+      // The older link answers a send only when its turn ends: the send resolves after its first moments.
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
+      await sending
+      expect(late).toEqual([])
+      await remote.send({ t: 'rpc.result', id: request.id, result: { text: '', silent: false, error: 'The thread is busy.' } })
+      await vi.waitFor(() => expect(late.map((error) => error.message)).toEqual(['The thread is busy.']))
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('waits for the computer to take a send where the link says so, and queues one for a running turn', async () => {
+    const { session, remote, leaf } = await setup()
+    // As an engine link: it answers a send once the turn is admitted.
+    Object.assign(leaf, { stageValues: async () => ({}) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let done = false
+      const sending = session.sendOrQueue('t1', 'Commit and push', { untilAccepted: true }).then(() => { done = true })
+      // Straight to the computer, which queues it behind a running turn as it takes it: no question first.
+      const request = await remote.next('rpc.request')
+      expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Commit and push' } })
+      await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS * 2)
+      expect(done).toBe(false)
+      await remote.send({ t: 'rpc.result', id: request.id, result: { ok: true, queued: true } })
+      await sending
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('queues a message for a running turn on the older link, whose queue runs it even if the turn has just ended', async () => {
+    const { session, remote } = await setup()
+    const queuing = session.sendOrQueue('t1', 'Commit and push')
+    await remote.answer('orchestrator.isTurnActive', { active: true })
+    const request = await remote.next('rpc.request')
+    expect(request).toMatchObject({ method: 'queue.enqueue', params: { threadId: 't1', content: 'Commit and push' } })
+    await remote.send({ t: 'rpc.result', id: request.id, result: { ok: true, item: { id: 'q1' } } })
+    await queuing
+    session.close()
+  })
+
   it('throws a send that fails at once', async () => {
     const { session, remote } = await setup()
     const sending = session.send('t1', 'Hi')

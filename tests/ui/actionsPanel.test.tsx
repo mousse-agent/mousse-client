@@ -49,7 +49,7 @@ describe('the Actions panel', () => {
     fireEvent.click(row('Commit and push'))
     expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
     // The redesign thread's turn is still running: the message waits in its queue, as the composer does.
-    expect(studio(connection).sent).toContainEqual({ kind: 'queue', threadId: 't-redesign', text: 'Commit and push your changes feature wise' })
+    expect(studio(connection).sent).toContainEqual(expect.objectContaining({ kind: 'queue', threadId: 't-redesign', text: 'Commit and push your changes feature wise' }))
     // The panel stays, as the desktop's side card does.
     expect(heading()).toBe('Actions')
   })
@@ -58,7 +58,7 @@ describe('the Actions panel', () => {
     const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })
     fireEvent.click(row('Commit and push'))
-    await waitFor(() => expect(studio(connection).sent).toContainEqual({ kind: 'send', threadId: 't-icons', text: 'Commit and push your changes feature wise' }))
+    await waitFor(() => expect(studio(connection).sent).toContainEqual(expect.objectContaining({ kind: 'send', threadId: 't-icons', text: 'Commit and push your changes feature wise' })))
   })
 
   it('runs one action at a time, and shows why a run failed', async () => {
@@ -174,6 +174,38 @@ describe('the Actions panel', () => {
     renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
     expect(await screen.findByRole('alert')).toHaveTextContent('Check the new terminal before running this again.')
     expect(screen.queryByRole('button', { name: 'Open the terminal' })).toBeNull()
+  })
+
+  it('turns a done send into its refusal when the computer refuses it late, and still offers the thread', async () => {
+    const { connection, unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    let refuseLate: ((error: Error) => void) | undefined
+    vi.spyOn(session, 'send').mockImplementation(async (_threadId, _text, options) => { refuseLate = options?.onLateFailure })
+    fireEvent.click(row('Review the branch'))
+    // The send resolved: the new thread opens, as it does.
+    await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+    expect(refuseLate).toBeTypeOf('function')
+    // The computer refuses the message after the panel was left: coming back, the action says so and offers the thread.
+    refuseLate!(new Error('The thread is busy.'))
+    unmount()
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Started “Review the branch”, but its message wasn’t sent. The thread is busy.')
+    expect(screen.getByRole('button', { name: 'Open the thread' })).toBeInTheDocument()
+  })
+
+  it('turns a done “Send here” into its refusal when the computer refuses it late', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    let refuseLate: ((error: Error) => void) | undefined
+    const sendOrQueue = vi.spyOn(studio(connection), 'sendOrQueue').mockImplementation(async (_threadId, _text, options) => { refuseLate = options?.onLateFailure })
+    fireEvent.click(row('Commit and push'))
+    expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
+    // One step on the computer: sent, or queued behind a running turn.
+    expect(sendOrQueue).toHaveBeenCalledWith('t-icons', 'Commit and push your changes feature wise', expect.objectContaining({ untilAccepted: true }))
+    refuseLate!(new Error('The computer refused the message.'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The computer refused the message.')
+    expect(screen.queryByRole('img', { name: 'Done' })).toBeNull()
   })
 
   it('offers a started thread whose message was not sent', async () => {

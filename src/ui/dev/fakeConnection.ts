@@ -416,6 +416,11 @@ export class FakeSession implements ComputerSession {
     this.emitLists()
   }
 
+  async sendOrQueue(threadId: string, text: string, options?: SendOptions): Promise<void> {
+    if (this.isActive(threadId)) return this.enqueue(threadId, text, options)
+    return this.send(threadId, text, options)
+  }
+
   async abort(threadId: string): Promise<void> {
     const timer = this.streams.get(threadId)
     if (!timer) return

@@ -432,6 +432,14 @@ export interface ImageAttachment {
 export interface SendOptions {
   mode?: ChatMode
   images?: ImageAttachment[]
+  /**
+   * Resolve only once the computer took the message, where it says so (an engine link answers a send once its turn is
+   * admitted). The older link answers only when the turn ends, so there the send resolves after its first moments, as
+   * any send does, and a later refusal reaches `onLateFailure`.
+   */
+  untilAccepted?: boolean
+  /** Told when the computer refuses the message after the send resolved (the thread's view shows it too, when open). */
+  onLateFailure?(error: Error): void
 }
 
 /** A message waiting in the thread's queue on the computer. */
@@ -541,6 +549,12 @@ export interface ComputerSession {
   /** Dismisses questions the computer is waiting on. False when they are no longer pending. */
   dismissQuestions?(threadId: string, requestId: string): Promise<boolean>
   send(threadId: string, text: string, options?: SendOptions): Promise<void>
+  /**
+   * Sends a message, or queues it while a turn runs, with no moment between the two for the turn to end in and leave
+   * the message waiting for nothing: what a quick action's "Send here" needs. Absent: the caller asks and then sends or
+   * queues.
+   */
+  sendOrQueue?(threadId: string, text: string, options?: SendOptions): Promise<void>
   abort(threadId: string): Promise<void>
   isTurnActive(threadId: string): Promise<boolean>
   /**

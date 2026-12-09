@@ -622,7 +622,7 @@ export class RealComputerSession implements ComputerSession {
     this.terminals = new SessionTerminals(this.leaf)
     this.files = new SessionFiles(this.leaf)
     this.panels = new SessionThreadPanels(this.leaf)
-    this.quickActions = new SessionQuickActions(this.leaf)
+    this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
     this.background = new SessionBackground(this.leaf, {
       live: options.privateThreadStreams === true,
       notes: (threadId, listener) => {
@@ -837,17 +837,22 @@ export class RealComputerSession implements ComputerSession {
     }
     const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS })
     let early = true
+    const late = (error: unknown) => {
+      this.reportLate(threadId, error)
+      if (error instanceof NetError && error.code === 'cancelled') return
+      options.onLateFailure?.(error instanceof Error ? error : new Error('The computer refused the message.'))
+    }
     const settled = call.then(
       (value) => {
         // A turn the computer refused (for example, another turn holds the thread) answers with an error.
         if (!isObject(value) || typeof value.error !== 'string' || !value.error) return
         const refused = new Error(value.error)
         if (early) throw refused
-        this.reportLate(threadId, refused)
+        late(refused)
       },
       (error: unknown) => {
         if (early) throw error
-        this.reportLate(threadId, error)
+        late(error)
       },
     )
     void settled
@@ -855,6 +860,15 @@ export class RealComputerSession implements ComputerSession {
       .finally(() => {
         if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       })
+    // An engine link answers a send once the computer admitted its turn: waited for whole when the caller asks.
+    if (options.untilAccepted && this.answersOnAdmission()) {
+      try {
+        await settled
+      } finally {
+        early = false
+      }
+      return
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_EARLY_WINDOW_MS)))])
@@ -862,6 +876,24 @@ export class RealComputerSession implements ComputerSession {
       clearTimeout(timer)
       early = false
     }
+  }
+
+  /**
+   * Whether this link answers a send as soon as the computer admits its turn: an engine link (the one that sends values
+   * ahead with `stageValues`) does; the older link answers when the turn ends.
+   */
+  private answersOnAdmission(): boolean {
+    return this.leaf.stageValues !== undefined
+  }
+
+  async sendOrQueue(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
+    // On an engine link the computer queues a send behind a running turn as it takes it; an agent chat has no queue.
+    if (this.answersOnAdmission() || this.chatOf(threadId)) return this.send(threadId, text, options)
+    // On the older link a send waits for the thread, so a message for a running turn is queued. The phone API's queue
+    // starts a queued message at once when the thread is idle (`enqueueAndDrain`), so one queued just as the turn
+    // ended still runs.
+    if (await this.isTurnActive(threadId).catch(() => false)) return this.enqueue(threadId, text, options)
+    return this.send(threadId, text, options)
   }
 
   async abort(threadId: string): Promise<void> {

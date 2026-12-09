@@ -47,6 +47,27 @@ describe('a thread’s quick actions', () => {
     expect(calls.map((call) => [call.method, call.params])).toEqual([['net.info', {}], ['routed.quickActions.list', { threadId: 't1' }]])
   })
 
+  it('reads them with the phone method, which needs only the read grant, where the computer has it', async () => {
+    const { link, calls } = fakeLink({
+      'net.info': () => ({ remote: ['threads.get', 'quickActions.list'], routed: { 'quickActions.list': 1, 'projects.quickActions': 1 } }),
+      'quickActions.list': () => ({ windowCopy: true, actions: [{ ...ACTION, id: 'built-in-commit-push', label: 'Commit and push', kind: 'send-current', payload: 'Commit and push', isBuiltIn: true }] }),
+    })
+    const actions = new SessionQuickActions(link)
+    expect(await actions.offer({ threadId: 't1', projectId: 'p1' })).toBe(true)
+    expect((await actions.list({ threadId: 't1', projectId: 'p1' })).actions.map((action) => action.label)).toEqual(['Commit and push'])
+    // Never the routed rows, which need the grant a computer gives its other computers.
+    expect(calls.filter((call) => call.method.startsWith('routed.'))).toEqual([])
+    expect(calls.filter((call) => call.method === 'quickActions.list').map((call) => call.params)).toEqual([{ threadId: 't1' }, { threadId: 't1' }])
+  })
+
+  it('says why an older computer refuses a phone without that grant its project’s actions', async () => {
+    const actions = new SessionQuickActions(fakeLink({
+      'net.info': () => ({ remote: ['threads.get'], routed: { 'projects.quickActions': 1 } }),
+      'routed.projects.quickActions': () => { throw new NetError('forbidden', 'capability', { reason: 'capability' }) },
+    }).link)
+    expect(await actions.offer({ threadId: 't1', projectId: 'p1' })).toBe('Needs the access this computer gives its other computers')
+  })
+
   it('says when no window there has shared its actions for every project yet', async () => {
     const actions = new SessionQuickActions(fakeLink({
       'net.info': () => ({ routed: { 'quickActions.list': 1 } }),
