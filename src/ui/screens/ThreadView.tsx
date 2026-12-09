@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerSession } from '../../connection/types'
+import type { ChatItem, ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import { useThreadQueue } from '../hooks/useThreadQueue'
@@ -121,6 +121,18 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     land()
   }, [thread.items, thread.display, thread.loadingEarlier, queue.items, oldest, following, land])
   useEffect(() => { if (!thread.loadingEarlier) prepended.current = undefined }, [thread.loadingEarlier])
+  // A row drawn at its real height while the page is on its way moves what the reader sees, with no scroll: what they
+  // see then is what the page keeps in place.
+  useEffect(() => {
+    const element = scroller.current
+    if (!element || !transcript.current || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(() => {
+      const held = prepended.current
+      if (held) Object.assign(held, topRow(element))
+    })
+    observer.observe(transcript.current)
+    return () => observer.disconnect()
+  }, [])
 
   // Near the top of a long thread, the page before the oldest message shown comes from the computer.
   const loadEarlier = thread.loadEarlier
@@ -150,10 +162,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     for (let pages = 0; !element && pages < 40; pages += 1) {
       const before = latest.current
       if (!before.loadEarlier || before.display.earlier?.loadable !== true || before.items.some((item) => item.id === id)) break
-      const first = before.items[0]?.id
+      // The oldest message, not the line before it saying more are on the computer: that line stays until the last page.
+      const oldestOf = (items: ChatItem[]) => items.find((item) => item.id !== 'local-earlier')?.id
+      const first = oldestOf(before.items)
       await before.loadEarlier()
-      for (let frame = 0; frame < 10 && latest.current.items[0]?.id === first; frame += 1) await nextFrame()
-      if (latest.current.items[0]?.id === first) break
+      for (let frame = 0; frame < 10 && oldestOf(latest.current.items) === first; frame += 1) await nextFrame()
+      if (oldestOf(latest.current.items) === first) break
       element = find()
     }
     for (let frame = 0; frame < 10 && !(element = find()); frame += 1) await nextFrame()

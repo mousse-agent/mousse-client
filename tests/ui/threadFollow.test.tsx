@@ -10,6 +10,7 @@ import { SavedThreadPreview } from '../../src/ui/screens/SavedThreadPreview'
 import { render } from '@testing-library/react'
 import { RouterProvider } from '../../src/ui/state/router'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import { registerQuote, resetQuoteRegistry } from '../../src/ui/lib/composerQuotes'
 
 /**
  * jsdom draws nothing: the scroller gets a height the test sets, a view 500 tall, and a scroll position kept between
@@ -143,6 +144,32 @@ describe('following the end of a thread', () => {
     view.height += 400
     resized(transcript)
     expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('does not follow again when a taller view pulls a reader who moved up back to the end', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const view = { height: 3000, client: 500, top: 0 }
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => view.height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => view.client })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => view.top,
+      set: (value: number) => { view.top = Math.max(0, Math.min(value, view.height - view.client)) },
+    })
+    scroller.scrollTop = 2500
+    dragConversation(scroller, 50)
+    expect(jumpShown()).toBe(true)
+    // The keyboard closes: the view is 100 px taller, and the browser pulls it back to the new end. The reader did not.
+    view.client = 600
+    scroller.scrollTop = view.top
+    fireEvent.scroll(scroller)
+    resized(scroller)
+    expect(scroller.scrollTop).toBe(2400)
+    expect(jumpShown()).toBe(true)
+    view.height += 300
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(2400)
   })
 
   it('takes the reader to the end at once with Go to latest, and follows from there', async () => {
@@ -375,6 +402,26 @@ describe('older messages put in front of the reader', () => {
     expect(scroller.scrollTop).toBe(300)
   })
 
+  it('keep what the reader sees where it is now, though a row above it was drawn taller while they were on their way', async () => {
+    const resized = observeSizes()
+    const { scroller, sizes, browser, deliver } = await openLong()
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 150
+      fireEvent.scroll(scroller)
+    })
+    // m8, above what the reader sees, is drawn 134 px taller, and nothing scrolls: m9 moves down the screen.
+    browser.holds = false
+    sizes.set('m8', 234)
+    resized(scroller.querySelector('.m-transcript')!)
+    const m9 = () => host!.querySelector('[data-item-id="m9"]')!.getBoundingClientRect().top
+    const seen = m9()
+    browser.holds = true
+    await act(async () => deliver())
+    // m9 stays where the reader saw it last, not where it was when the page was asked for.
+    expect(m9()).toBe(seen)
+  })
+
   it('let Go to latest reach the end right after they came in', async () => {
     const resized = observeSizes()
     const { scroller, sizes, browser, deliver } = await openLong()
@@ -390,6 +437,48 @@ describe('older messages put in front of the reader', () => {
     sizes.set('m5', 700)
     resized(scroller.querySelector('.m-transcript')!)
     expect(scroller.scrollTop).toBe(scroller.scrollHeight - 500)
+  })
+
+  it('go back two pages and more to a quoted message', async () => {
+    resetQuoteRegistry()
+    registerQuote({ text: 'Reply 1', sourceId: 'm1' })
+    Element.prototype.scrollIntoView = vi.fn()
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
+    const session = await connection.openComputer('node-studio')
+    // The phone shows m8..m19 and a message quoting m1; each read brings the four before what it shows. (Not readable
+    // until the view is laid out: jsdom's view is 0 tall, which reads on at once.)
+    let first = 8
+    let loadable = false
+    const question: ChatItem = { id: 'q', role: 'user', kind: 'message', text: '"Reply 1"\n\nWhy?', createdAt: 100, status: 'done' }
+    let notify: ((items: ChatItem[], state?: ThreadDisplayState) => void) | undefined
+    const publish = () => notify?.(
+      [...(first ? [{ id: 'local-earlier', role: 'system' as const, text: `${first} earlier messages`, createdAt: 0 }] : []), ...Array.from({ length: 20 - first }, (_, n) => item(first + n)), question],
+      { questions: [], ...(first ? { earlier: { count: first, loadable } } : {}) },
+    )
+    const reads: number[] = []
+    session.openThread = (_threadId, onItems) => {
+      notify = onItems
+      publish()
+      return Promise.resolve(() => undefined)
+    }
+    session.loadEarlier = async () => {
+      reads.push(first)
+      first = Math.max(0, first - 4)
+      publish()
+    }
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await act(async () => root!.render(<RouterProvider><ThreadView session={session} threadId="t-long" /></RouterProvider>))
+    const scroller = host.querySelector<HTMLElement>('.m-thread__scroll')!
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 5000 })
+    loadable = true
+    await act(async () => publish())
+    expect(host.querySelector('[data-item-id="m1"]')).toBeNull()
+    const pill = host.querySelector<HTMLElement>('button[aria-label="Replying to: Reply 1. Show the quoted message"]')!
+    await act(async () => { fireEvent.click(pill) })
+    await waitFor(() => expect(host!.querySelector('[data-item-id="m1"]')?.classList.contains('is-shown')).toBe(true))
+    expect(reads).toEqual([8, 4])
   })
 
   it('end at the end with Go to latest asked for while they were on their way', async () => {

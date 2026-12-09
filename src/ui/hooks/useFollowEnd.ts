@@ -137,8 +137,14 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     const element = scroller.current
     if (!element) return undefined
     const watch = watchLeaving(element, () => { if (following.current) setFollowing(false) })
-    // Back at the end, the view follows it again; a finger still pulling away from it is only passing.
-    const onScroll = () => { if (!following.current && atEnd(element) && !watch.pulling()) setFollowing(true) }
+    // Back at the end, the view follows it again: only when the view moved down to it. A view made taller (the keyboard
+    // closing) is pulled back to the end too, which is not the reader coming back; nor is a finger still pulling away.
+    let last = element.scrollTop
+    const onScroll = () => {
+      const down = element.scrollTop > last
+      last = element.scrollTop
+      if (!following.current && down && atEnd(element) && !watch.pulling()) setFollowing(true)
+    }
     element.addEventListener('scroll', onScroll, { passive: true })
     // The view shrinks (the composer grows, the keyboard opens) or the conversation grows after it is drawn (a turn
     // drawn at its real height, a picture, a card opening): a view that follows the end stays on it.
