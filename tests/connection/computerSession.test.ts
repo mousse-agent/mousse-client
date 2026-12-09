@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { RealComputerSession } from '../../src/connection/computerSession'
-import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import { RealComputerSession, SEND_LANE_WAIT_MS } from '../../src/connection/computerSession'
+import { SendWaitTimeout, type ChatItem, type ThreadDisplayState } from '../../src/connection/types'
 import { newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
@@ -548,6 +548,54 @@ describe('computer session', () => {
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await action
       await remote.send({ t: 'rpc.result', id: sent.id, result: { text: 'done', silent: false } })
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('sends or queues an action’s message behind a message the composer queued, still uploading its picture', async () => {
+    const { session, remote } = await setup()
+    // The composer queues a message with a picture; nothing tracks it as a send.
+    const composer = session.enqueue('t1', 'Look at this', { images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] })
+    const upload = await remote.next('rpc.request')
+    expect(upload).toMatchObject({ method: 'attachments.stage' })
+    const action = session.sendOrQueue('t1', 'Commit and push')
+    await remote.send({ t: 'rpc.result', id: upload.id, result: { ok: true, received: 1, total: 1 } })
+    // The composer's message reaches the computer first; only then does the action ask, and queue behind it.
+    const queued = await remote.next('rpc.request')
+    expect(queued).toMatchObject({ method: 'queue.enqueue', params: { content: 'Look at this' } })
+    await remote.send({ t: 'rpc.result', id: queued.id, result: { ok: true, item: { id: 'q1' } } })
+    await composer
+    await remote.answer('orchestrator.isTurnActive', { active: true })
+    const second = await remote.next('rpc.request')
+    expect(second).toMatchObject({ method: 'queue.enqueue', params: { content: 'Commit and push' } })
+    await remote.send({ t: 'rpc.result', id: second.id, result: { ok: true, item: { id: 'q2' } } })
+    await action
+    session.close()
+  })
+
+  it('gives up on an action’s message, sending nothing, when the message before it never reaches the computer', async () => {
+    const { session, remote } = await setup()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // The composer's picture never finishes uploading.
+      void session.send('t1', 'Look', { images: [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }] }).catch(() => undefined)
+      await remote.next('rpc.request')
+      let failed: unknown
+      const action = session.sendOrQueue('t1', 'Commit and push').catch((error: unknown) => { failed = error })
+      await vi.advanceTimersByTimeAsync(SEND_LANE_WAIT_MS - 1)
+      expect(failed).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      await action
+      expect(failed).toBeInstanceOf(SendWaitTimeout)
+      // The composer's own next message still goes after the same wait, as it did before there was a lane.
+      const next = session.enqueue('t1', 'And this')
+      await vi.advanceTimersByTimeAsync(SEND_LANE_WAIT_MS)
+      const queued = await remote.next('rpc.request')
+      expect(queued).toMatchObject({ method: 'queue.enqueue', params: { content: 'And this' } })
+      await remote.send({ t: 'rpc.result', id: queued.id, result: { ok: true, item: { id: 'q1' } } })
+      await next
     } finally {
       vi.useRealTimers()
       session.close()

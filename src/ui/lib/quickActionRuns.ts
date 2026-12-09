@@ -26,6 +26,8 @@ export interface RunError {
   key: string
   message: string
   open?: RunLeftOpen
+  /** Nothing of the run was done (it waited too long for its turn), so it may be run again. */
+  retry?: boolean
 }
 
 /** What a computer's actions show: the run on its way or just done, and the errors of recent runs, oldest first. */
@@ -34,11 +36,19 @@ export interface RunFeedback {
   errors: readonly RunError[]
 }
 
-/** A run that failed after it started something: the error names it, so it can be opened rather than started again. */
+/**
+ * A run that failed in a way worth naming: after it started something (`open`, which can then be opened rather than
+ * started again), or before it did anything (`retry`).
+ */
 export class QuickActionError extends Error {
-  constructor(message: string, readonly open: RunLeftOpen) {
+  readonly open?: RunLeftOpen
+  readonly retry: boolean
+
+  constructor(message: string, outcome: { open?: RunLeftOpen; retry?: boolean } = {}) {
     super(message)
     this.name = 'QuickActionError'
+    if (outcome.open) this.open = outcome.open
+    this.retry = outcome.retry === true
   }
 }
 
@@ -108,7 +118,8 @@ export async function runQuickAction(nodeId: string, key: string, execute: () =>
   }
   if (failed) {
     update(runs, { run: null })
-    addError(runs, { key, message: errorText(failed.error), ...(failed.error instanceof QuickActionError ? { open: failed.error.open } : {}) })
+    const named = failed.error instanceof QuickActionError ? failed.error : undefined
+    addError(runs, { key, message: errorText(failed.error), ...(named?.open ? { open: named.open } : {}), ...(named?.retry ? { retry: true } : {}) })
     return
   }
   update(runs, { run: { key, phase: 'done' } })

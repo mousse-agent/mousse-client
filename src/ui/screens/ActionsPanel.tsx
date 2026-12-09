@@ -10,6 +10,7 @@ import { quickActionKindLabel, type QuickAction, type QuickActionKind, type Thre
 import { terminalMessage } from '../../connection/terminals'
 import { panelMessage } from '../../connection/threadPanels'
 import { NetError } from '../../net/errors'
+import { SendWaitTimeout } from '../../connection/types'
 import { useComputer } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { Check, ChevronDown, ChevronUp, MessageSquare, MessageSquarePlus, RefreshCw, Terminal, Zap } from '../components/icons'
@@ -37,12 +38,6 @@ const failure = (error: unknown, fallback: string) => (error instanceof NetError
 
 /** Why a command cannot run from this phone: it opens a terminal, and terminals are not open to it. */
 export const NO_TERMINALS = 'Terminals aren’t open to this phone'
-
-/** Why the computer's actions for every project are not in the list. */
-const MISSING: Record<NonNullable<ThreadQuickActions['missing']>, string> = {
-  outdated: 'Update Mousse on the computer to see its actions for every project here too, such as Commit and push.',
-  noWindow: 'Open Mousse on the computer to see its actions for every project here too, such as Commit and push.',
-}
 
 function Empty({ children }: { children: ReactNode }) {
   return <div className="m-files__state"><Zap size={28} aria-hidden="true" /><p>{children}</p></div>
@@ -149,7 +144,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           await terminals.type(threadId, ptyId, `${payload}\r`)
         } catch (failed) {
           // The terminal is open, and the command may have reached it: it is offered, not opened again by a retry.
-          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { terminal: ptyId, threadId })
+          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { open: { terminal: ptyId, threadId } })
         }
         if (!shown.current) return
         showTerminalNext(nodeId, threadId, ptyId)
@@ -177,19 +172,22 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
             onLateFailure: (failed) => reportLateFailure(nodeId, key, failedLate(failed), { thread: created.id }),
           })
         } catch (failed) {
-          throw new QuickActionError(unsent(failed), { thread: created.id })
+          throw new QuickActionError(unsent(failed), { open: { thread: created.id } })
         }
         if (shown.current) onOpenThread(created.id)
         return
       }
       // As the desktop: sent, or queued while a turn runs, in one step on the computer, so a turn that ends meanwhile
-      // never leaves the message waiting for nothing. A refusal after the send resolved replaces the done check.
+      // never leaves the message waiting for nothing. It goes in the thread's lane, behind any message the composer sent
+      // or queued that has not reached the computer yet; one that takes too long fails this run, which sent nothing and
+      // may be tried again. A refusal after the send resolved replaces the done check.
       const options = { untilAccepted: true, onLateFailure: (failed: Error) => reportLateFailure(nodeId, key, `The reply failed. ${failure(failed, 'Check the thread.')}`) }
       try {
         if (session.sendOrQueue) await session.sendOrQueue(threadId, payload, options)
         else if (await session.isTurnActive(threadId).catch(() => false)) await session.enqueue(threadId, payload)
         else await session.send(threadId, payload, options)
       } catch (failed) {
+        if (failed instanceof SendWaitTimeout) throw new QuickActionError(failed.message, { retry: true })
         throw new Error(failure(failed, 'Couldn’t send the message.'))
       }
     })
@@ -200,7 +198,6 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   // computer) shows above, with what the run left open still offered.
   const listedKeys = actions ? new Set(actions.map(runKey)) : undefined
   const orphans = listedKeys ? feedback.errors.filter((entry) => !listedKeys.has(entry.key)) : []
-  const missing = listed?.missing ? <p className="m-actions__hint">{MISSING[listed.missing]}</p> : null
   let body: ReactNode
   if (!lists) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
   else if (!api) body = <Empty>This computer does not offer actions to phones.</Empty>
@@ -216,8 +213,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   else if (!actions.length) {
     body = (
       <>
-        <Empty>{!projectId && listed?.missing === 'outdated' ? 'This thread isn’t in a project, so it has no project actions.' : 'No actions for this thread yet. Add them in Mousse on the computer.'}</Empty>
-        {missing}
+        <Empty>{!projectId ? 'This thread isn’t in a project, so it has no project actions.' : 'This project has no actions yet. Add them in Mousse on the computer.'}</Empty>
       </>
     )
   } else {
@@ -266,14 +262,14 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
                   <div key={entry.id} className="m-actions__error" role="alert">
                     <p>{entry.message}</p>
                     {reopen(entry.open)}
+                    {entry.retry && <button type="button" className="m-actions__open" onClick={() => run(action)}>Retry</button>}
                   </div>
                 ))}
               </li>
             )
           })}
         </ul>
-        {missing}
-        <p className="m-actions__hint">Add or change actions in Mousse on the computer.</p>
+        <p className="m-actions__hint">Only project actions show here for now. Add or change them in Mousse on the computer.</p>
       </>
     )
   }

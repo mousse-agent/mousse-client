@@ -48,6 +48,7 @@ import type {
   ThreadDisplayState,
   ThreadSummary,
 } from './types'
+import { SendWaitTimeout } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
@@ -56,6 +57,20 @@ import { readHandedFile, readHandedFileStates, type HandedFilePiece, type Handed
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
 /** Errors within this window after sending are thrown to the caller; later ones land in the chat. */
 const SEND_EARLY_WINDOW_MS = 1_500
+/**
+ * How long a message waits for the one sent or queued before it on its thread to reach the computer (`inLane`), and
+ * how long a send that asks for it (`untilAccepted`) waits for the computer to take it.
+ */
+export const SEND_LANE_WAIT_MS = 20_000
+
+/** Whether `promise` settles, either way, within `ms`. */
+function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise.then(() => true, () => true),
+    new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), ms))),
+  ]).finally(() => clearTimeout(timer))
+}
 const SEARCH_LIMIT = 50
 /** Base64 characters per `attachments.stage` request; the computer accepts up to 48 KiB. */
 export const IMAGE_CHUNK_CHARS = 48 * 1024
@@ -595,10 +610,8 @@ export class RealComputerSession implements ComputerSession {
   private readonly watches = new Map<string, WatchEntry>()
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` names. */
   private readonly runs = new Map<string, string>()
-  /** Settles when the send holding a thread's `runs` entry is answered or fails (never rejects). */
-  private readonly runEnds = new Map<string, Promise<void>>()
-  /** Settles when a thread's `send` call does (never rejects): on the older link, well before its run ends. */
-  private readonly sending = new Map<string, Promise<void>>()
+  /** By thread, settles once every message sent or queued there so far has reached the computer (`inLane`). */
+  private readonly lanes = new Map<string, Promise<void>>()
   /** The computer does not let a phone call `queue.edit` (Mousse before it was exposed to devices). */
   private queueEditRefused = false
   private ended?: SessionEndReason
@@ -626,7 +639,7 @@ export class RealComputerSession implements ComputerSession {
     this.terminals = new SessionTerminals(this.leaf)
     this.files = new SessionFiles(this.leaf)
     this.panels = new SessionThreadPanels(this.leaf)
-    this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
+    this.quickActions = new SessionQuickActions(this.leaf)
     this.background = new SessionBackground(this.leaf, {
       live: options.privateThreadStreams === true,
       notes: (threadId, listener) => {
@@ -823,37 +836,47 @@ export class RealComputerSession implements ComputerSession {
     await this.watches.get(threadId)?.watch.loadEarlier()
   }
 
+  /**
+   * Runs `work` once every message sent or queued before it on the thread has reached the computer, or failed: the
+   * composer's and a quick action's messages reach it in the order they were made, images uploaded first. Each wait is
+   * bounded (`SEND_LANE_WAIT_MS`): then `strict` work fails with `SendWaitTimeout`, having sent nothing, and other work
+   * goes anyway. `work` may `hold` the next message back past its own end (an engine send, until its turn is admitted).
+   */
+  private async inLane<T>(threadId: string, strict: boolean, work: (hold: (until: Promise<unknown>) => void) => Promise<T>): Promise<T> {
+    const ahead = this.lanes.get(threadId)
+    let done!: () => void
+    const mine = new Promise<void>((resolve) => (done = resolve))
+    const tail = ahead ? Promise.all([ahead, mine]).then(() => undefined) : mine
+    this.lanes.set(threadId, tail)
+    void tail.then(() => {
+      if (this.lanes.get(threadId) === tail) this.lanes.delete(threadId)
+    })
+    let held: Promise<unknown> | undefined
+    try {
+      if (ahead && !(await settlesWithin(ahead, SEND_LANE_WAIT_MS)) && strict) throw new SendWaitTimeout()
+      return await work((until) => (held = until))
+    } finally {
+      if (held) void settlesWithin(held, SEND_LANE_WAIT_MS).then(done)
+      else done()
+    }
+  }
+
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
     const content = text.trim()
     if (!content) throw new Error('Write a message first.')
     const chat = this.chatOf(threadId)
     if (chat) return this.sendChat(chat, content)
+    return this.inLane(threadId, false, (hold) => this.sendNow(threadId, content, options, hold))
+  }
+
+  /** A send, its turn in the thread's lane come: `hold` keeps the next message back until an engine admits this one. */
+  private async sendNow(threadId: string, content: string, options: SendOptions, hold: (until: Promise<unknown>) => void): Promise<void> {
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
     const id = newId('rpc')
     this.runs.set(threadId, id)
-    let ended!: () => void
-    this.runEnds.set(threadId, new Promise<void>((resolve) => (ended = resolve)))
     const end = () => {
-      if (this.runs.get(threadId) === id) {
-        this.runs.delete(threadId)
-        this.runEnds.delete(threadId)
-      }
-      ended()
+      if (this.runs.get(threadId) === id) this.runs.delete(threadId)
     }
-    // Until this send settles (its images uploaded, then sent), an action's message for the thread waits behind it.
-    let sent!: () => void
-    const sending = new Promise<void>((resolve) => (sent = resolve))
-    this.sending.set(threadId, sending)
-    try {
-      await this.sendRun(threadId, id, content, options, end)
-    } finally {
-      if (this.sending.get(threadId) === sending) this.sending.delete(threadId)
-      sent()
-    }
-  }
-
-  /** `send` from its images on: `end` lets go of the thread's run once the computer answers, or the send fails. */
-  private async sendRun(threadId: string, id: string, content: string, options: SendOptions, end: () => void): Promise<void> {
     const idem = crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
@@ -882,19 +905,19 @@ export class RealComputerSession implements ComputerSession {
         late(error)
       },
     )
-    void settled.catch(() => undefined).finally(end)
-    // An engine link answers a send once the computer admitted its turn: waited for whole when the caller asks.
-    if (options.untilAccepted && this.answersOnAdmission()) {
-      try {
-        await settled
-      } finally {
-        early = false
-      }
-      return
-    }
+    const finished = settled.catch(() => undefined).finally(end)
+    // An engine link answers once the computer admitted the turn: the next message on the thread waits for that, so the
+    // computer queues it behind this one. The older link answers when the turn ends, long after the message arrived.
+    if (this.answersOnAdmission()) hold(finished)
+    // A caller that asks waits for the computer to take the message, where the link says so, up to a bound; any other
+    // waits out the first moments, in which a refusal is thrown. A later one reaches `onLateFailure` and the chat.
+    const wait = options.untilAccepted && this.answersOnAdmission() ? SEND_LANE_WAIT_MS : SEND_EARLY_WINDOW_MS
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      await Promise.race([settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_EARLY_WINDOW_MS)))])
+      await Promise.race([settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, wait)))])
+    } catch (error) {
+      end()
+      throw error
     } finally {
       clearTimeout(timer)
       early = false
@@ -912,26 +935,26 @@ export class RealComputerSession implements ComputerSession {
   async sendOrQueue(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
     // An agent chat runs one reply at a time and has no queue.
     if (this.chatOf(threadId)) return this.send(threadId, text, options)
-    if (this.answersOnAdmission()) {
-      // The computer queues a send behind a running turn as it takes it. A send of this phone's still waiting to be
-      // admitted (one from the composer, say) is answered first, so this one goes behind it rather than being refused
-      // here; the engine answers on admission, so the wait is short.
-      while (this.runs.has(threadId)) await this.runEnds.get(threadId)
-      return this.send(threadId, text, options)
-    }
-    // On the older link a send waits for the thread, so a message for a running turn is queued: also one behind a send
-    // of this phone's, which holds the thread until its turn ends. That send is waited for first (its images uploaded,
-    // then sent), so its message always reaches the computer before this one; if it fails, this one still goes. The
-    // phone API's queue starts a queued message at once when the thread is idle (`enqueueAndDrain`), so one queued just
-    // as the turn ended still runs.
-    for (;;) {
-      while (this.sending.has(threadId)) await this.sending.get(threadId)
-      const active = this.runs.has(threadId) || (await this.isTurnActive(threadId).catch(() => false))
-      // Another send started meanwhile: behind that one too.
-      if (this.sending.has(threadId)) continue
-      if (active || this.runs.has(threadId)) return this.enqueue(threadId, text, options)
-      return this.send(threadId, text, options)
-    }
+    const content = text.trim()
+    if (!content) throw new Error('Write a message first.')
+    // In the thread's lane, behind every message sent or queued before it, from the composer too; a wait past the bound
+    // fails with `SendWaitTimeout`, having sent nothing.
+    return this.inLane(threadId, true, async (hold) => {
+      if (this.answersOnAdmission()) {
+        // The computer queues a send behind a running turn as it takes it. A send of this phone's that the computer has
+        // still not admitted holds the thread here: the caller may try again.
+        if (this.runs.has(threadId)) throw new SendWaitTimeout()
+        return this.sendNow(threadId, content, options, hold)
+      }
+      // On the older link a send waits for the thread, so a message for a running turn is queued: also one behind a
+      // send of this phone's, which holds the thread until its turn ends. The phone API's queue starts a queued message
+      // at once when the thread is idle (`enqueueAndDrain`), so one queued just as the turn ended still runs.
+      if (this.runs.has(threadId) || (await this.isTurnActive(threadId).catch(() => false))) {
+        await this.enqueueItem(threadId, content, options)
+        return
+      }
+      return this.sendNow(threadId, content, options, hold)
+    })
   }
 
   async abort(threadId: string): Promise<void> {
@@ -1027,7 +1050,8 @@ export class RealComputerSession implements ComputerSession {
     // Agent chats run one reply at a time and have no queue.
     const chat = this.chatOf(threadId)
     if (chat) return this.sendChat(chat, content)
-    await this.enqueueItem(threadId, content, options)
+    // In the thread's lane: after any message sent or queued before it has reached the computer.
+    await this.inLane(threadId, false, () => this.enqueueItem(threadId, content, options))
   }
 
   async listQueue(threadId: string): Promise<QueuedMessage[]> {
