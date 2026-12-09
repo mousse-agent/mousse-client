@@ -56,6 +56,7 @@ const DEMO_APPLET_REF: BotAppletRef = { appletId: 'nightly-times', revisionId: '
 /** The demo files in the bots' files folders, by their places there. */
 const DEMO_FILES: Record<string, BotFile> = {
   'inbox/statement.pdf': { mime: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4\n% Demo statement\n') },
+  'charts/spending.png': { mime: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) },
 }
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
@@ -87,7 +88,7 @@ function initialBots(): FakeBot[] {
         { seq: 1, id: 'm1', at: minutesAgo(60 * 24 * 3), author: 'bot', kind: 'text', text: "Hi! I'm **Pip**. Each morning at 8 I'll sort your inbox and tell you what needs you.", chips: [{ icon: 'name', text: 'Picked a name', highlight: 'Pip' }] },
         { seq: 2, id: 'm1b', at: minutesAgo(60 * 24 * 3 - 1), author: 'bot', kind: 'text', text: 'Tell me what matters most, and I’ll remember it.', chips: [] },
         { seq: 3, id: 'm1c', at: minutesAgo(60 * 24 * 2), author: 'owner', kind: 'text', text: 'Here’s the receipt from the bank, keep an eye out for more like it.', chips: [], attachments: [{ name: 'receipt.png', mime: 'image/png', image: true }, { name: 'statement.pdf', mime: 'application/pdf', path: 'inbox/statement.pdf' }] },
-        { seq: 4, id: 'm1d', at: minutesAgo(60 * 24 * 2 - 2), author: 'bot', kind: 'text', text: `Got it. This week so far:\n\n![Mail this week](data:image/png;base64,${PICTURE})\n\nMore on [the bank’s site](https://example.com/statements).`, chips: [{ icon: 'memory', text: 'Remembered', highlight: 'bank receipts' }] },
+        { seq: 4, id: 'm1d', at: minutesAgo(60 * 24 * 2 - 2), author: 'bot', kind: 'text', text: `Got it. This week so far:\n\n![Mail this week](data:image/png;base64,${PICTURE})\n\nSpending by week, from my files folder:\n\n![Spending by week](/Users/me/.mousse/profiles/demo/bots/files/bot-inbox/charts/spending.png)\n\nMore on [the bank’s site](https://example.com/statements).`, chips: [{ icon: 'memory', text: 'Remembered', highlight: 'bank receipts' }] },
         { seq: 5, id: 'bm_rem_0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: 'Reminder: water the plants.', chips: [], reminder: { expiresAt: minutesAgo(-120) } },
         { seq: 6, id: 'm2', at: minutesAgo(15), author: 'owner', kind: 'text', text: 'Can you start today?', chips: [] },
         { seq: 7, id: 'm2b', at: minutesAgo(14), author: 'owner', kind: 'text', text: 'Only the inbox, not the archive.', chips: [] },

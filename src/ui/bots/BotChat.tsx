@@ -67,7 +67,7 @@ import { BotAskReplies } from './BotAskReplies'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { BotImageFiles, BotOtherFiles, isImageAttachment, renderBotImage } from './BotImages'
+import { BotImageFiles, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
 import { workDoing, workElapsed } from './BotPresenceSheet'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
@@ -1314,10 +1314,11 @@ export function BotChat({
 
   const doingStatus = bot.activity ? `${bot.activity.text}${bot.activity.highlight ? ` ${bot.activity.highlight}` : ''}` : undefined
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
+  const renderImage = useBotImageRenderer(bots, bot.id)
 
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
-    <MarkdownImageRenderer.Provider value={renderBotImage}>
+    <MarkdownImageRenderer.Provider value={renderImage}>
       <ShowQuotedContext.Provider value={show}>
       <TimelineActionsContext.Provider value={appletActions}>
       <MessageSelectionContext.Provider value={selectionContext}>

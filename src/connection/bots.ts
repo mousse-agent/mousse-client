@@ -992,6 +992,22 @@ export function isBotFileRef(value: unknown): value is string {
   return value.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && !/[. ]$/.test(part))
 }
 
+/** A bot's id as its computer names its files folder (the desktop's `isBotId`). */
+const BOT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+/**
+ * The place in the files folder of `botId` that a full path on its computer names (`…/bots/files/<botId>/<place>`),
+ * or undefined for a path anywhere else, as the desktop's `botFileRef` works it out.
+ */
+export function botFileRef(path: string, botId: string): string | undefined {
+  if (!path) return undefined
+  const slashed = path.replaceAll('\\', '/')
+  const found = [...slashed.matchAll(/\/bots\/files\/([^/]+)\//g)].find((match) => BOT_ID.test(match[1]))
+  if (!found || found[1] !== botId) return undefined
+  const ref = slashed.slice(found.index + found[0].length)
+  return isBotFileRef(ref) ? ref : undefined
+}
+
 export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   if (!isObject(value) || !str(value.id) || typeof value.seq !== 'number') return undefined
   const attachments = listOf(value.attachments, (entry): BotChatFile | undefined => (isObject(entry) && str(entry.name)
