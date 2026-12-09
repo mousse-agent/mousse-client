@@ -18,6 +18,7 @@ describe('paused run wording', () => {
     expect(pauseLimitName({ provider: 'claude', limitKind: 'five_hour' })).toBe("Claude's 5-hour limit")
     expect(pauseLimitName({ provider: 'openai-codex' })).toBe("ChatGPT's usage limit")
     expect(pauseLimitName({})).toBe('The usage limit')
+    expect(pauseLimitName({ limitKind: 'five_hour' })).toBe('The 5-hour limit')
   })
 
   it('says when it resets and what happens next', () => {

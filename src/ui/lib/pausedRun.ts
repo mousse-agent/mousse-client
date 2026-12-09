@@ -23,12 +23,13 @@ export function pauseWindowLabel(limitKind: string | undefined): string | undefi
   return words.join(' ')
 }
 
-/** "Claude's 5-hour limit", "Claude's usage limit" or "The usage limit". */
+/** "Claude's 5-hour limit", "Claude's usage limit", "The 5-hour limit" or "The usage limit". */
 export function pauseLimitName(pause: Pick<RunPause, 'provider' | 'limitKind'>): string {
   const provider = pause.provider ? PROVIDER_LABELS[pause.provider] ?? pause.provider : undefined
   const window = pauseWindowLabel(pause.limitKind)
   if (provider && window) return `${provider}'s ${window} limit`
   if (provider) return `${provider}'s usage limit`
+  if (window) return `The ${window} limit`
   return 'The usage limit'
 }
 
