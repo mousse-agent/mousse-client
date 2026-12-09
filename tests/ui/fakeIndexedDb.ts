@@ -1,19 +1,25 @@
-/** Just enough of IndexedDB for one object store: open with an upgrade, then get, put and delete by key. */
+/**
+ * Just enough of IndexedDB for one object store: open with an upgrade, then get, put and delete by key. `holdWrites`
+ * keeps puts and deletes waiting, in order, until `releaseWrites`: a slow store.
+ */
 export function fakeIndexedDb() {
   const rows = new Map<string, unknown>()
   let created = false
-  const request = <T>(result: () => T) => {
+  let held: Array<() => void> | undefined
+  const request = <T>(result: () => T, write = false) => {
     const pending: { result?: T; onsuccess?: () => void; onerror?: () => void } = {}
-    queueMicrotask(() => {
+    const settle = () => {
       pending.result = result()
       pending.onsuccess?.()
-    })
+    }
+    if (write && held) held.push(settle)
+    else queueMicrotask(settle)
     return pending
   }
   const store = {
     get: (key: string) => request(() => rows.get(key)),
-    put: (value: unknown, key: string) => request(() => { rows.set(key, value); return key }),
-    delete: (key: string) => request(() => { rows.delete(key); return undefined }),
+    put: (value: unknown, key: string) => request(() => { rows.set(key, value); return key }, true),
+    delete: (key: string) => request(() => { rows.delete(key); return undefined }, true),
   }
   const db = {
     createObjectStore: () => { created = true; return store },
@@ -21,6 +27,12 @@ export function fakeIndexedDb() {
   }
   return {
     rows,
+    holdWrites: () => { held ??= [] },
+    releaseWrites: () => {
+      const waiting = held ?? []
+      held = undefined
+      for (const settle of waiting) settle()
+    },
     factory: {
       open: () => {
         const opening: { result?: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void } = {}

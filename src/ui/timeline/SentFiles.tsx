@@ -167,11 +167,12 @@ function SentVideoViewer({ source, file, path, onClose }: { source: ThreadPictur
     setUnplayable(false)
     void fetchSent(source, key, path, file.name, kept?.size ?? 0)
   }
+  // A file already read plays at once, and one that failed waits for Try again. Opened again while the read it stopped
+  // is still ending, it starts a new read once that one is cancelled.
+  const cancelled = load.step === 'failed' && load.reason === 'cancelled'
   useEffect(() => {
-    const now = latest.current.load
-    // Opened once: a file already read plays at once, and one that failed waits for Try again.
-    if (now.step === 'idle' || (now.step === 'failed' && now.reason === 'cancelled')) start()
-  }, [])
+    if (load.step === 'idle' || cancelled) start()
+  }, [load.step, cancelled])
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     close.current?.focus()

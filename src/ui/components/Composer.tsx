@@ -601,7 +601,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const payload: SendExtras = { ...extras(), ...(active && onSteer && !images.length && !skill && steers !== invert ? { steer: true } : {}) }
     saveDraftSending(key, true)
     pausedSaves.current = true
-    const outcome: Promise<SendResult> = Promise.resolve()
+    // The attachments as sent are saved before the send goes: an earlier save may still be on its way.
+    const saved = saveDraftAttachments(key, { images, files: sentDraft.files }).catch(() => undefined)
+    const outcome: Promise<SendResult> = saved
       // Like the desktop, an image-only message still needs words for the agent; files alone are a message (the
       // computer adds the line naming them).
       .then(() => onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload))
@@ -640,10 +642,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return () => { live = false }
   }, [sending, draftKey])
 
-  // A draft found still marked as sent (the app restarted before the computer answered) says so once, as it opens.
+  // A draft marked as maybe sent keeps its warning until it is sent, emptied or dismissed.
   useEffect(() => {
-    if (draftKey && !startEmpty && note === UNCERTAIN_NOTE) saveDraftSending(draftKey, false)
-  }, [])
+    if (!draftKey || keepSaved || !attachmentsRead) return
+    if (text.trim() || images.length || files.length || quotes.length || skill) return
+    saveDraftSending(draftKey, false)
+    setNote((current) => (current === UNCERTAIN_NOTE ? undefined : current))
+  }, [draftKey, keepSaved, attachmentsRead, text, images, files, quotes, skill])
 
   /**
    * A message the computer did not take: back in the box at once while the box is empty; otherwise offered with a note
@@ -654,6 +659,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const message: Unsent = { draft: back, ...(refused ? { refused } : {}), ...(isUncertain(result) ? { uncertain: true as const } : {}) }
     if (boxEmpty()) putBack(message)
     else setUnsent(message)
+  }
+
+  /** Closes the note; the warning that a draft may have been sent goes with it for good. */
+  function dismissNote() {
+    if (draftKey && note === UNCERTAIN_NOTE) saveDraftSending(draftKey, false)
+    setNote(undefined)
   }
 
   /** Lets go of the message offered back: the saved draft becomes the box's. */
@@ -685,7 +696,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       setBotTokens((current) => ({ text, tokens: [...back.tokens, ...(current.text === now.text ? current.tokens : []).map((token) => ({ ...token, start: token.start + shift, end: token.end + shift }))] }))
     }
     setText(text)
-    const refusedEntry = refused && back.files.find((entry) => entry.name === refused.file || sendableName(entry.file) === refused.file)
+    // The computer names a refused file by its name: with two of that name, no tile is marked and the note says so.
+    const named = refused ? back.files.filter((entry) => entry.name === refused.file || sendableName(entry.file) === refused.file) : []
+    const refusedEntry = named.length === 1 ? named[0] : undefined
     const images = [...back.images.filter((image) => !now.images.some((entry) => entry.id === image.id)), ...now.images]
     const files = [...back.files.filter((file) => !now.files.some((entry) => entry.id === file.id)).map((entry) => (entry === refusedEntry ? { ...entry, refusal: refused!.message } : entry)), ...now.files]
     const quotes = [...back.quotes, ...now.quotes]
@@ -695,10 +708,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setFiles(files)
     setQuotes(quotes)
     setSkill(skill)
-    if (refused) setNote({ tone: 'danger', parts: [{ text: `${refusedEntry?.name ?? refused.file} wasn’t sent.`, strong: true }, { text: ` ${refused.message} Remove it to send the rest.` }] })
+    if (refused) setNote({ tone: 'danger', parts: [{ text: `${refusedEntry?.name ?? refused.file} wasn’t sent.`, strong: true }, { text: named.length > 1 ? ` ${refused.message} ${named.length} files have that name: remove the one it means to send the rest.` : ` ${refused.message} Remove it to send the rest.` }] })
     else if (uncertain) setNote(UNCERTAIN_NOTE)
-    // Back in the box, it is an ordinary draft again.
-    if (draftKey) saveDraftSending(draftKey, false)
+    // Back in the box, it is an ordinary draft again, unless it may have been sent: then its warning stays with it.
+    if (draftKey && !uncertain) saveDraftSending(draftKey, false)
   }
 
   /** Puts an edit into the box and moves the caret to `caret`. */
@@ -745,8 +758,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     void (async () => {
       setText('')
       if (slashCommands || !(await runCommand({ name: command.name, args: '' }))) {
-        // A bot's command goes alone: the files and images stay in the composer for the next message.
-        const sent = await onSend(`/${command.name}`, slashCommands ? {} : extras())
+        // A bot's or a thread's command goes alone: the files and images stay in the composer for the next message.
+        const sent = await onSend(`/${command.name}`, slashCommands || threadFiles ? {} : extras())
         if (sent !== true) setText(`/${command.name}`)
       }
     })()
@@ -1011,7 +1024,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         <div className={`m-composer__note m-composer__note--${note.tone}`} role={note.tone === 'danger' ? 'alert' : 'status'}>
           {note.tone === 'danger' ? <AlertTriangle size={18} aria-hidden="true" /> : <Info size={18} aria-hidden="true" />}
           <p>{note.parts.map((part, index) => (part.strong ? <b key={index}>{part.text}</b> : <Fragment key={index}>{part.text}</Fragment>))}</p>
-          <button type="button" className="m-composer__note-close" aria-label="Dismiss" onClick={() => setNote(undefined)}><X size={18} /></button>
+          <button type="button" className="m-composer__note-close" aria-label="Dismiss" onClick={dismissNote}><X size={18} /></button>
         </div>
       )}
       {unsent && (

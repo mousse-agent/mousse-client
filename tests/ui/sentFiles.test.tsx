@@ -195,6 +195,30 @@ describe('a sent message with files', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('reads a video again when it is opened while the read it stopped mid-way is still ending', async () => {
+    let releaseFirst!: () => void
+    const attachedFile = vi.fn(async (_path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal) => {
+      const first = attachedFile.mock.calls.length === 1
+      await sink({ offset: 0, size: 8, data: b64(new Uint8Array(4)), bytes: 4, mimeType: 'video/mp4' })
+      // A slow connection: the first read takes a while to notice it was stopped.
+      if (first) await new Promise<void>((resolve) => (releaseFirst = resolve))
+      if (signal?.aborted) throw new NetError('cancelled')
+      await sink({ offset: 4, size: 8, data: b64(new Uint8Array(4)), bytes: 4, mimeType: 'video/mp4' })
+      return { size: 8, mimeType: 'video/mp4' }
+    })
+    renderThread([sent()], source({ attachedFile }))
+    const tile = screen.getByRole('button', { name: 'Open site-walkthrough.mp4, video' })
+    fireEvent.click(tile)
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50'))
+    // Closed mid-way, then opened again before the stopped read has ended.
+    fireEvent.click(screen.getByRole('button', { name: 'Close video' }))
+    fireEvent.click(tile)
+    const viewer = screen.getByRole('dialog', { name: 'site-walkthrough.mp4' })
+    releaseFirst()
+    expect(await within(viewer).findByLabelText('site-walkthrough.mp4', { selector: 'video' })).toHaveAttribute('src', 'blob:file-0')
+    expect(attachedFile).toHaveBeenCalledTimes(2)
+  })
+
   it('says to update Mousse when the computer is too old to hand the file over', async () => {
     const attachedFile = vi.fn(async () => {
       throw new NetError('unknown_method')

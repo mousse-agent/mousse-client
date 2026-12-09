@@ -76,14 +76,17 @@ function fencedParts(text: string): Array<{ text: string; fenced: boolean }> {
   return parts
 }
 
-/** `text` with each marker replaced by what `replace` returns for its entries; fenced code blocks are left alone. */
+/**
+ * `text` with each marker replaced by what `replace` returns for its entries; fenced code blocks are left alone. The
+ * line the computer appends after the message's words is read on its own, so a code block the words leave open never
+ * takes it in.
+ */
 export function replaceAttachedFilesMarkers(text: string, replace: (entries: AttachedFileEntry[]) => string): string {
   if (!text.includes('[Attached files: ')) return text
-  return fencedParts(text)
-    .map((part) =>
-      part.fenced ? part.text : part.text.replace(MARKER, (_match, list?: string, legacy?: string) => replace(parseAttachedFilesList(list ?? legacy ?? ''))),
-    )
-    .join('')
+  const replaceIn = (part: string) => part.replace(MARKER, (_match, list?: string, legacy?: string) => replace(parseAttachedFilesList(list ?? legacy ?? '')))
+  const { line } = splitAppendedFiles(text)
+  const words = text.slice(0, text.length - line.length)
+  return fencedParts(words).map((part) => (part.fenced ? part.text : replaceIn(part.text))).join('') + replaceIn(line)
 }
 
 /** Every file the markers in `text` name, in order. */

@@ -113,4 +113,12 @@ describe('withoutAttachedFiles', () => {
     })
     expect(withoutAttachedFiles('  plain words  ')).toEqual({ text: '  plain words  ', files: [] })
   })
+
+  it('reads the computer’s files line even after a code block the words leave open', () => {
+    const text = 'Here is how it starts:\n```ts\nconst a = 1\n\n[Attached files: a.pdf (/tmp/mousse-attachments/t1/1-a.pdf)]'
+    expect(withoutAttachedFiles(text)).toEqual({ text: 'Here is how it starts:\n```ts\nconst a = 1', files: [{ name: 'a.pdf', path: '/tmp/mousse-attachments/t1/1-a.pdf' }] })
+    // A line pasted inside a closed code block is still the person's text.
+    const pasted = 'A log:\n```\n[Attached files: b.pdf (/tmp/b.pdf)]\n```'
+    expect(withoutAttachedFiles(pasted)).toEqual({ text: pasted, files: [] })
+  })
 })

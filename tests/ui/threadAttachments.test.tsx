@@ -157,6 +157,37 @@ describe('a thread’s attachments', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('marks no tile when the file the computer refused shares its name with another, and says so', async () => {
+    vi.spyOn(FakeSession.prototype, 'send').mockRejectedValue(new NetError('file_unsupported', 'report.pdf doesn’t hold what its name says.', { details: { file: 'report.pdf' } }))
+    await open()
+    pick(pdf('report.pdf'), pdf('report.pdf'))
+    await waitFor(() => expect(screen.getAllByRole('group', { name: 'report.pdf' })).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('report.pdf wasn’t sent. report.pdf doesn’t hold what its name says. 2 files have that name: remove the one it means to send the rest.')
+    // Both are back, neither marked: the computer's answer does not say which one it was.
+    expect(screen.getAllByRole('group', { name: 'report.pdf' })).toHaveLength(2)
+    expect(document.querySelector('[data-refused]')).toBeNull()
+  })
+
+  it('sends a command picked from the list alone, while a message with files is on its way', async () => {
+    const upload = deferred<void>()
+    vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)
+    const { session } = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    pick(pdf('notes.pdf'))
+    await screen.findByRole('group', { name: 'notes.pdf' })
+    type('/sta')
+    fireEvent.click(within(await screen.findByRole('listbox', { name: 'Commands' })).getByRole('option', { name: /\/status/ }))
+    await waitFor(() => expect(session().sent.some((entry) => entry.text === '/status')).toBe(true))
+    const command = session().sent.find((entry) => entry.text === '/status')!
+    expect(optionsOf(command)?.files).toBeUndefined()
+    // The second PDF stays in the box for a message of its own.
+    expect(screen.getByRole('group', { name: 'notes.pdf' })).toBeInTheDocument()
+  })
+
   it('queues files while a reply runs, and in Steer sends them into the reply', async () => {
     const { session } = await open('t-voices', { tickMs: 200 })
     type('Long job')
