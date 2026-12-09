@@ -346,6 +346,46 @@ describe('composer controls', () => {
     await waitFor(() => expect(scroller.scrollTop).toBe(2600))
   })
 
+  it('keeps a reader at the end when the conversation grows with no new message, and leaves one who scrolled up', async () => {
+    // jsdom has no ResizeObserver: this one records what is observed, and the test says when a size changed.
+    const observers: Array<{ callback: () => void; targets: Element[] }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly entry: { callback: () => void; targets: Element[] }
+      constructor(callback: () => void) {
+        this.entry = { callback, targets: [] }
+        observers.push(this.entry)
+      }
+      observe(target: Element) { this.entry.targets.push(target) }
+      unobserve() {}
+      disconnect() { this.entry.targets = [] }
+    })
+    try {
+      await open()
+      const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
+      const transcript = scroller.querySelector('.m-transcript')!
+      let height = 2000
+      Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+      scroller.scrollTop = 1500
+      fireEvent.scroll(scroller)
+      // A picture loads in a message already shown: only the conversation grows, and nothing in the thread changed.
+      const grow = (to: number) => {
+        height = to
+        for (const observer of observers) if (observer.targets.includes(transcript)) observer.callback()
+      }
+      expect(observers.some((observer) => observer.targets.includes(transcript))).toBe(true)
+      grow(2400)
+      expect(scroller.scrollTop).toBe(2400)
+      // A reader who scrolled up stays where they are.
+      scroller.scrollTop = 1000
+      fireEvent.scroll(scroller)
+      grow(2800)
+      expect(scroller.scrollTop).toBe(1000)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('brings a reader who scrolled up to the end when they steer a running turn', async () => {
     await open('t-voices', { tickMs: 200 })
     type('Long job')
