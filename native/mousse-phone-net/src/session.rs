@@ -371,7 +371,13 @@ impl MobileSessions {
             });
             return Ok(());
         }
-        self.resume(&state)?;
+        if let Err(error) = self.resume(&state) {
+            // Not back after all, so the next foreground call tries again; direct
+            // QUIC stays in the background too.
+            state.foreground = false;
+            self.quic.set_foreground(false);
+            return Err(error);
+        }
         // Back on screen: a computer still reached through the relay looks for a
         // direct path again now.
         for worker in state.workers.values() {
@@ -379,6 +385,7 @@ impl MobileSessions {
         }
         if let Err(error) = self.reconcile(&mut state) {
             state.foreground = false;
+            self.quic.set_foreground(false);
             state.stop_all();
             self.book.publish(&state);
             return Err(error);

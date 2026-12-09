@@ -531,10 +531,13 @@ impl PhoneNetEngine {
         for attempt in attempts {
             attempt.cancel();
         }
-        let running = self.running.lock().unwrap().take();
-        drop(running);
-        // No sessions: no punching and no UDP socket until the next start.
+        let mut slot = self.running.lock().unwrap();
+        let running = slot.take();
+        // No sessions: no punching and no UDP socket until the next start. Done
+        // before the slot is free, so it never reaches a start that follows.
         self.quic.set_foreground(false);
+        drop(slot);
+        drop(running);
     }
 
     pub fn engine_protocol(&self) -> EngineProtocol {
