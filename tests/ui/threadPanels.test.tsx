@@ -293,6 +293,33 @@ describe('a thread’s page', () => {
       expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
     })
 
+    it('keeps a stale picture dimmed and not "Live" until the fresh one of the same page shows, even for a moment', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+      const before = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a' }
+      const seen: Array<{ live: boolean; dimmed: boolean; src: string | null }> = []
+      const look = () => seen.push({
+        live: !!document.querySelector('.m-browser__status[data-live]'),
+        dimmed: !document.querySelector('.m-browser__frame[data-live]'),
+        src: document.querySelector('.m-browser__frame img')?.getAttribute('src') ?? null,
+      })
+      renderApp({ signedIn: true, routes: pageAt('browser'), onCommit: look })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture: before, live: true }))
+      const stalePicture = screen.getByRole('img', { name: /Page A/ }).getAttribute('src')
+      // The stream is lost: the picture stays, stale. The next stream sends a fresh picture of the same page.
+      act(() => listeners[0]!({ state, picture: before, live: false, stale: true }))
+      seen.length = 0
+      act(() => listeners[0]!({ state, picture: { ...before, bytes: new Uint8Array([2]), at: 2 }, live: true }))
+      expect(screen.getByRole('img', { name: /Page A/ }).getAttribute('src')).not.toBe(stalePicture)
+      expect(screen.getByText('Live')).toBeInTheDocument()
+      expect(seen.filter((view) => view.src === stalePicture && (view.live || !view.dimmed))).toEqual([])
+    })
+
     it('waits for the new page’s picture, as the desktop’s view does, when the agent went on to another page', async () => {
       liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
       renderApp({ signedIn: true, routes: pageAt('browser') })

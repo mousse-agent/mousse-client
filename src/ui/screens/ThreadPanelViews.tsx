@@ -416,10 +416,15 @@ function PagePicture({ picture, shown, live, title, otherPage }: { picture?: Bro
 }
 
 function BrowserView({ state, live, picture, stale, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string }) {
-  // The page and "Live" are read from the picture on screen: a newer one counts once it shows.
+  // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const shown = useShownPicture(picture)
+  // A picture once stale stays so (only a newer picture is current), so the one on screen is judged by what was said of
+  // it, not of a fresh one of the same page still on its way.
+  const [stalePictures] = useState(() => new WeakSet<BrowserPicture>())
+  if (stale && picture) stalePictures.add(picture)
+  const shownStale = shown !== undefined && stalePictures.has(shown.picture)
   const otherPage = shown !== undefined && showsOtherPage(state, shown.picture)
-  const status = browserStatus(state, live, Boolean(shown) && !stale && !otherPage)
+  const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
   const title = state.tab?.title || state.tab?.url || ''
   return (
     <div className="m-pr">
@@ -432,7 +437,7 @@ function BrowserView({ state, live, picture, stale, note, error }: { state: Brow
           {state.control === 'bot' && <span>The agent uses it</span>}
         </p>
       </div>
-      {live !== undefined && !state.windowed && <PagePicture live={live && !stale && !onAnotherTab(state)} title={title} otherPage={otherPage} {...(picture ? { picture } : {})} {...(shown ? { shown } : {})} />}
+      {live !== undefined && !state.windowed && <PagePicture live={live && !shownStale && !onAnotherTab(state)} title={title} otherPage={otherPage} {...(picture ? { picture } : {})} {...(shown ? { shown } : {})} />}
       {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
       {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
       {state.problem && <Notice>{state.problem}</Notice>}
