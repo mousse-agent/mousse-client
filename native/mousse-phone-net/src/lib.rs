@@ -488,6 +488,7 @@ impl PhoneNetEngine {
                 Err(error) => {
                     // Nothing runs: direct QUIC gives up the foreground it was given.
                     self.quic.set_foreground(false);
+                    self.quic.sleep();
                     return Err(EngineError::Io {
                         detail: error.to_string(),
                     });
@@ -529,6 +530,7 @@ impl PhoneNetEngine {
         // No sessions: no punching and no UDP socket until the next start. Done
         // before the slot is free, so it never reaches a start that follows.
         self.quic.set_foreground(false);
+        self.quic.sleep();
         drop(slot);
         drop(running);
     }

@@ -157,14 +157,18 @@ mod enabled {
     #[derive(Default)]
     pub(crate) struct DirectQuic {
         on: AtomicBool,
-        /// The app is in the foreground: punching and the socket only then.
+        /// The app is in the foreground: new punches only then.
         foreground: Arc<AtomicBool>,
+        /// The socket may be open: from a return to the foreground until the
+        /// background grace ends ([`DirectQuic::sleep`]), so a quick app switch keeps
+        /// its QUIC path.
+        awake: AtomicBool,
         /// Whether this phone is on a local network now; `false` once a browse
         /// said it is not (mobile data only).
         lan: Arc<AtomicBool>,
-        /// Serializes the switch and the foreground: the puncher is enabled exactly
-        /// while both are on, so no queued resume reopens the socket in the
-        /// background.
+        /// Serializes the switch, the foreground and sleep: the puncher is enabled
+        /// exactly while the switch is on and the app is awake, so no queued resume
+        /// reopens the socket after the background grace.
         puncher: Mutex<Option<Arc<Puncher>>>,
         /// Observe tokens of relayed connections that came up in the background,
         /// handed to the puncher on return (observing sends over UDP).
@@ -248,7 +252,7 @@ mod enabled {
         /// puncher's own resume (gated on enabled); disabling cancels attempts,
         /// closes QUIC paths and the socket.
         fn apply(&self, puncher: &Puncher) {
-            puncher.set_enabled(self.on() && self.foreground.load(Ordering::SeqCst));
+            puncher.set_enabled(self.on() && self.awake.load(Ordering::SeqCst));
         }
 
         /// This phone's punch view.
@@ -322,7 +326,7 @@ mod enabled {
             self.lan.store(true, Ordering::SeqCst);
             self.flaps.clear();
             if let Some(puncher) = self.puncher() {
-                if self.foreground.load(Ordering::SeqCst) {
+                if self.awake.load(Ordering::SeqCst) {
                     puncher.network_changed();
                 }
             }
@@ -339,11 +343,16 @@ mod enabled {
         pub fn set_foreground(&self, foreground: bool) {
             let puncher = self.puncher.lock().unwrap();
             self.foreground.store(foreground, Ordering::SeqCst);
+            // Leaving only stops new punches: the socket and its QUIC paths stay
+            // until the background grace ends (`sleep`), so a quick switch to
+            // another app keeps the connection.
+            if foreground {
+                self.awake.store(true, Ordering::SeqCst);
+            }
             let Some(puncher) = puncher.as_ref() else {
                 return;
             };
-            // Off or in the background: disabled (suspended). On and back: enabled,
-            // and the puncher's own resume reopens the socket.
+            // Back: enabled, and the puncher's own resume reopens the socket.
             self.apply(puncher);
             if foreground && self.on() {
                 let pending = std::mem::take(&mut *self.pending.lock().unwrap());
@@ -352,6 +361,20 @@ mod enabled {
                         Self::register(puncher, &conn, token);
                     }
                 }
+            }
+        }
+
+        /// The background grace ended (or the engine stopped): attempts stop, QUIC
+        /// paths close and the socket closes until the app is back. Never blocks.
+        pub fn sleep(&self) {
+            let puncher = self.puncher.lock().unwrap();
+            if self.foreground.load(Ordering::SeqCst) {
+                // Back before the grace ended: nothing to do.
+                return;
+            }
+            self.awake.store(false, Ordering::SeqCst);
+            if let Some(puncher) = puncher.as_ref() {
+                self.apply(puncher);
             }
         }
 
@@ -468,6 +491,7 @@ mod disabled {
         }
         pub fn set_on_lan(&self, _lan: bool) {}
         pub fn set_foreground(&self, _foreground: bool) {}
+        pub fn sleep(&self) {}
         pub fn may_punch(&self) -> bool {
             false
         }
@@ -909,8 +933,10 @@ mod loopback_tests {
         c.host.close_all(ErrorCode::NoError);
     }
 
-    /// The background and the switch going off close the socket and the QUIC
-    /// path; no punch runs then. Back in the foreground it punches again.
+    /// Leaving the app keeps the socket and the QUIC path (a quick switch to
+    /// another app stays connected) but starts no punch; the end of the background
+    /// grace (`sleep`) and the switch going off close them. Back in the foreground
+    /// it punches again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_background_and_the_switch_close_the_socket() {
         let c = computer().await;
@@ -921,11 +947,20 @@ mod loopback_tests {
             .await
             .unwrap();
         quic.set_foreground(false);
-        assert_eq!(
-            quic.socket_state(),
-            (true, false),
-            "bound in the background"
-        );
+        assert_eq!(quic.socket_state(), (true, true), "closed on leaving");
+        assert!(!quic.may_punch(), "punching in the background");
+        echo(&conn).await;
+        let early = quic.punch(&c.caller, &c.relayed, c.pin()).await;
+        assert!(matches!(early, Err(PunchMiss::Later(_))), "{early:?}");
+        // Back within the grace: still the same path, nothing to redo.
+        quic.set_foreground(true);
+        quic.sleep();
+        assert_eq!(quic.socket_state(), (true, true), "a late sleep closed it");
+        echo(&conn).await;
+        // Away past the grace: the socket and the path close.
+        quic.set_foreground(false);
+        quic.sleep();
+        assert_eq!(quic.socket_state(), (true, false), "bound after the grace");
         within("QUIC path closed", conn.closed()).await;
         let refused = quic.punch(&c.caller, &c.relayed, c.pin()).await;
         assert!(matches!(refused, Err(PunchMiss::Later(_))), "{refused:?}");

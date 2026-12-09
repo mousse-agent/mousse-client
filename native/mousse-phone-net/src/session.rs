@@ -348,7 +348,8 @@ impl MobileSessions {
         }
         state.foreground = foreground;
         state.background += 1;
-        // Direct QUIC: no punching and no UDP socket in the background.
+        // Direct QUIC: no new punches in the background; its socket and paths stay
+        // for the same grace as the other connections.
         self.quic.set_foreground(foreground);
         if !foreground {
             // Keep connections for a while so a quick return is instant. Stop them
@@ -366,6 +367,7 @@ impl MobileSessions {
                 let Some(book) = book.upgrade() else { return };
                 let mut state = book.state.lock().unwrap();
                 if !state.foreground && state.background == trip {
+                    quic.sleep();
                     let _ = reconcile(&identity, &caller, &name, &finder, &quic, &book, &mut state);
                 }
             });
@@ -376,6 +378,7 @@ impl MobileSessions {
             // QUIC stays in the background too.
             state.foreground = false;
             self.quic.set_foreground(false);
+            self.quic.sleep();
             return Err(error);
         }
         // Back on screen: a computer still reached through the relay looks for a
@@ -386,6 +389,7 @@ impl MobileSessions {
         if let Err(error) = self.reconcile(&mut state) {
             state.foreground = false;
             self.quic.set_foreground(false);
+            self.quic.sleep();
             state.stop_all();
             self.book.publish(&state);
             return Err(error);
