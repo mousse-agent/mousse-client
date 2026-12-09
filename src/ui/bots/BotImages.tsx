@@ -366,9 +366,10 @@ function FolderThumb({ bots, botId, fileRef, name }: { bots: ComputerBots & { fi
     if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
     return { mimeType: file.mime, bytes: file.bytes }
   }, [bots, botId, fileRef])
-  // Kept per message: a bot that writes a new picture at the same place and names it again in a new reply shows the
-  // new one there, while the old reply keeps what it showed. The first part is never a number, so these keys never
-  // meet an attached image's.
+  // Read per message: a new reply that names a picture the bot wrote again at the same place shows the new one. An
+  // older reply shows the file as the phone read it; read again (after a restart, or once its copy was let go), it
+  // shows the file as it is now, since the computer keeps no older copy. The first part is never a number, so these
+  // keys never meet an attached image's.
   return <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}`} read={read} name={name} className="is-inline" />
 }
 
