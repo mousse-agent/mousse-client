@@ -1,7 +1,7 @@
 // Markdown for replies, thoughts and plans, styled like the desktop's `an-md-*` rules
 // (agent-elements/markdown.tsx). marked only tokenizes; every token renders as a React element,
 // so raw HTML in a reply shows as text and never runs.
-import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Token, Tokens } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
 import { lexInWorker, useHighlight } from './useHighlight'
@@ -33,6 +33,47 @@ function decode(text: string): string {
  * A reply's code block (agent-ui.css): no frame, a light tint, the language in small mono at the top left, Wrap and
  * Copy at the top right. Long lines wrap; Wrap switches a block to one line per line with a horizontal scroll.
  */
+/**
+ * A short cell (a name, a status, a number) stays on one line; a cell of long text keeps a readable width. Neither
+ * shrinks to a few letters a line when the table is wider than the reply: past that the table scrolls sideways
+ * (the desktop's markdown.tsx `cellWidthClass`).
+ */
+const SHORT_CELL_CHARS = 24
+const LONG_CELL_CHARS = 40
+
+export function cellWidthClass(length: number): string | undefined {
+  if (length > LONG_CELL_CHARS) return 'm-md-td-long'
+  return length <= SHORT_CELL_CHARS ? 'm-md-td-short' : undefined
+}
+
+/** A table that scrolls sideways when it is wider than the reply; the edge with more to see fades out. */
+function MarkdownTable({ children }: { children: ReactNode }) {
+  const wrap = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const box = wrap.current
+    if (!box) return undefined
+    const mark = () => {
+      const hidden = box.scrollWidth - box.clientWidth
+      box.toggleAttribute('data-more-left', hidden > 1 && box.scrollLeft > 1)
+      box.toggleAttribute('data-more-right', hidden > 1 && box.scrollLeft < hidden - 1)
+    }
+    mark()
+    box.addEventListener('scroll', mark, { passive: true })
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(mark)
+    sizes?.observe(box)
+    if (box.firstElementChild) sizes?.observe(box.firstElementChild)
+    return () => {
+      box.removeEventListener('scroll', mark)
+      sizes?.disconnect()
+    }
+  }, [])
+  return (
+    <div ref={wrap} className="m-md-table-wrap">
+      <table className="m-md-table">{children}</table>
+    </div>
+  )
+}
+
 export function CodeBlock({ code, language, streaming = false }: { code: string; language?: string; streaming?: boolean }) {
   const [copied, setCopied] = useState(false)
   const [wrap, setWrap] = useState(true)
@@ -239,18 +280,16 @@ function block(token: Token, key: string, live = false): ReactNode {
       const table = token as Tokens.Table
       const align = (index: number) => table.align[index] ?? undefined
       return (
-        <div key={key} className="m-md-table-wrap">
-          <table className="m-md-table">
-            <thead>
-              <tr>{table.header.map((cell, index) => <th key={index} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}h${index}`)}</th>)}</tr>
-            </thead>
-            <tbody>
-              {table.rows.map((row, rowIndex) => (
-                <tr key={rowIndex}>{row.map((cell, index) => <td key={index} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}r${rowIndex}c${index}`)}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <MarkdownTable key={key}>
+          <thead>
+            <tr>{table.header.map((cell, index) => <th key={index} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}h${index}`)}</th>)}</tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>{row.map((cell, index) => <td key={index} className={cellWidthClass(plainText(cell.tokens).length)} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}r${rowIndex}c${index}`)}</td>)}</tr>
+            ))}
+          </tbody>
+        </MarkdownTable>
       )
     }
     case 'html':
