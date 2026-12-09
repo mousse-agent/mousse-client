@@ -8,7 +8,7 @@ import type { ChatItem } from '../../connection/types'
 import { parseMousseLink } from '../lib/mousseLinks'
 import { MousseLinkChip } from '../links/MousseLinks'
 import { Activity, Clock, MessagesSquare } from '../components/icons'
-import { Bell, Bot, ChevronDown, Info, MessageSquare, SteerIcon, Terminal } from './icons'
+import { Bell, Bot, ChevronDown, Info, MessageSquare, Terminal } from './icons'
 import { Markdown } from './Markdown'
 import { foldRepeats, noticeRows, type NoticeIcon, type NoticePart, type NoticeRow } from './mousseContent'
 import '../theme/notices.css'
@@ -113,11 +113,6 @@ export const NoticeMessage = memo(function NoticeMessage({ item }: { item: ChatI
   const shown = all ? rows : rows.slice(0, NOTICE_ROWS)
   return (
     <div className="m-notice" role="note" aria-label="Notice from Mousse" data-testid="chat-item" data-role="notice" data-item-id={item.id}>
-      {item.steered && (
-        <span className="m-notice__steer" role="img" aria-label="Sent into the reply while it ran">
-          <SteerIcon size={12} />
-        </span>
-      )}
       {shown.map((entry) => <NoticeRowView key={entry.key} row={entry} />)}
       {rows.length > shown.length && (
         <button type="button" className="m-notice__more" onClick={() => setAll(true)}>

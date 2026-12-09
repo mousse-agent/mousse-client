@@ -391,6 +391,8 @@ describe('timeline', () => {
       monitor('n-wait', 'Wait for checks to finish', 'keep_working', at + 30_000),
       result,
       monitor('n-bg', 'npm test', 'background', at + 45_000),
+      // An older computer's notice comes as its text alone: it joins the turn too, steered or not.
+      { id: 'n-text', role: 'user', kind: 'message', text: '<mousse_notice kind="thread_message">\nFrom the release thread: tagged v1.2.\n</mousse_notice>', createdAt: at + 47_000, status: 'done', steered: true },
       reply('r2', 'Checks passed and the review is in.', at + 50_000),
     ]
     render(<Timeline items={thread} display={idle} active={false} />)
@@ -401,7 +403,8 @@ describe('timeline', () => {
     expect(screen.queryByText('Wait for checks to finish')).not.toBeInTheDocument()
     expect(screen.queryByText('npm test')).not.toBeInTheDocument()
     expect(screen.getByText('Review the fix')).toBeInTheDocument()
-    expect(screen.queryByText('Steer')).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Sent into the reply while it ran' })).not.toBeInTheDocument()
+    expect(document.querySelector('.m-tl-steer')).toBeNull()
     expect(screen.getByText('Checks passed and the review is in.')).toBeInTheDocument()
     expect(screen.queryByText('Pushed. Waiting for the checks.')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))

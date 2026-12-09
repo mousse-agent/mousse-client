@@ -3,6 +3,7 @@
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
 import type { ChatItem, ChatToolCall } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
+import { isNoticeText } from './mousseContent'
 import { galleryPictureSource } from './replyImageSources'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -549,6 +550,9 @@ export interface Turn {
   replies: ChatItem[]
 }
 
+/** A notice from Mousse: carried structured, or only as its text (an older computer's). */
+const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item.text)
+
 /**
  * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
  * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
@@ -558,7 +562,7 @@ export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
   for (const item of items) {
     // A message steered into a running reply joins that reply where it entered it, and so does a notice.
-    if (item.role === 'user' && (item.steered || item.notice) && turns.length) turns[turns.length - 1].replies.push(item)
+    if (item.role === 'user' && (item.steered || isNotice(item)) && turns.length) turns[turns.length - 1].replies.push(item)
     else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
@@ -789,7 +793,7 @@ export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatIte
 }
 
 /** A message of the person's steered into the turn's reply. A notice steered in is no message of the person's. */
-export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered && !item.notice
+export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered && !isNotice(item)
 
 /**
  * A notice that only reports this thread's own background work: its monitors, background commands and holds ending,
