@@ -1,6 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
+import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { BotReactionUncertainError, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { BotCards } from '../../src/ui/bots/BotCards'
 import { BotChat } from '../../src/ui/bots/BotChat'
@@ -299,5 +302,117 @@ describe('reacting in a bot chat', () => {
     render(<BotChat bot={bot('bot-react-3')} bots={bots} />)
     expect(await screen.findByRole('img', { name: 'Your reaction 👍' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Add reaction' })).toBeNull()
+  })
+})
+
+describe('message tools and the long-press reactions', () => {
+  afterEach(() => vi.useRealTimers())
+
+  const article = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+  const strip = () => screen.queryByRole('group', { name: 'React to this message' })
+  /** Holds a finger on a message until it is selected, then lifts it, as a phone does. */
+  function longPress(target: Element) {
+    vi.useFakeTimers()
+    fireEvent.touchStart(target, { touches: [{ identifier: 0, clientX: 80, clientY: 80 }] })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    fireEvent.touchEnd(target, { touches: [], changedTouches: [{ identifier: 0 }] })
+    fireEvent.click(target, { detail: 1 })
+    vi.useRealTimers()
+  }
+  /** A finger's tap: unlike a keyboard's or a screen reader's click, it has a click count. */
+  const tap = (target: Element) => fireEvent.click(target, { detail: 1 })
+
+  const chat = [
+    message(),
+    message({ seq: 2, id: 'm2', text: 'Second' }),
+    message({ seq: 3, id: 'o1', author: 'owner', text: 'Thanks' }),
+  ]
+
+  it('keeps each message’s tools out of sight and out of the layout until focused, still reached by keyboard and screen readers', async () => {
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react: vi.fn() })
+    render(<BotChat bot={bot('bot-tools-1')} bots={bots} />)
+    await screen.findAllByRole('button', { name: 'Add reaction' })
+    // The rules as bots.css writes them (jsdom does not load the stylesheet).
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/bots/bots.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const hiding = [...css.matchAll(/([^{}]+)\{[^}]*clip-path:\s*inset\(50%\)/g)].map((rule) => rule[1]!.trim())
+    expect(hiding).toEqual(['.bot-msg__tools:not(:focus-within)'])
+    expect(css).toMatch(/\.bot-msg__tools \{[^}]*position: absolute/)
+    // A mouse's hover shows them, as on the desktop; a finger has no hover.
+    expect(css).toMatch(/@media \(hover: hover\) and \(pointer: fine\) \{\s*\.bot-msg:hover \.bot-msg__tools \{ clip-path: none; \}/)
+
+    // Hidden, the buttons are still there with their names, and take the focus (which shows them).
+    for (const id of ['m1', 'm2', 'o1']) {
+      const tools = article(id).querySelector<HTMLElement>('.bot-msg__tools')!
+      expect(tools.matches('.bot-msg__tools:not(:focus-within)')).toBe(true)
+      const reply = within(tools).getByRole('button', { name: 'Reply' })
+      expect(within(tools).getByRole('button', { name: 'Copy' })).toBeTruthy()
+      expect(within(tools).getByRole('button', { name: 'Select message' })).toBeTruthy()
+      reply.focus()
+      expect(document.activeElement).toBe(reply)
+      reply.blur()
+    }
+    expect(within(article('m2')).getByRole('button', { name: 'Add reaction' })).toBeTruthy()
+    // With no name or label to show, a message has no row above its words.
+    expect(article('m1').querySelector('.bot-msg__meta')).toBeNull()
+    expect(article('m2').querySelector('.bot-msg__meta')).toBeNull()
+  })
+
+  it('a long press on one bot message offers the reactions; a pick reacts and ends the selection', async () => {
+    const react = vi.fn(async (_botId: string, _messageId: string, emoji: string | null) => message(emoji ? { reaction: emoji } : {}))
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react })
+    render(<BotChat bot={bot('bot-tools-2')} bots={bots} />)
+    await screen.findAllByRole('button', { name: 'Add reaction' })
+    expect(strip()).toBeNull()
+    longPress(within(article('m1')).getByText('Hello'))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    const picker = within(article('m1')).getByRole('group', { name: 'React to this message' })
+    // The focus stays where it was: the strip came from a finger, not from Add reaction.
+    expect(picker.contains(document.activeElement)).toBe(false)
+    // Taps in the strip are its own, not taps that change the selection.
+    const more = within(picker).getByRole('button', { name: 'More reactions' })
+    fireEvent.touchStart(more, { touches: [{ identifier: 0, clientX: 80, clientY: 120 }] })
+    fireEvent.touchEnd(more, { touches: [], changedTouches: [{ identifier: 0 }] })
+    tap(more)
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    tap(within(picker).getByRole('button', { name: 'React 🔥' }))
+    expect(react).toHaveBeenCalledWith('bot-tools-2', 'm1', '🔥')
+    expect(screen.queryByText('1 selected')).toBeNull()
+    expect(strip()).toBeNull()
+    await screen.findByRole('button', { name: 'Your reaction 🔥. Remove it' })
+    // Picking the same one again removes it, as from Add reaction.
+    longPress(within(article('m1')).getByText('Hello'))
+    tap(within(article('m1')).getByRole('button', { name: 'More reactions' }))
+    tap(within(article('m1')).getByRole('button', { name: 'Remove your reaction 🔥' }))
+    expect(react).toHaveBeenLastCalledWith('bot-tools-2', 'm1', null)
+    expect(strip()).toBeNull()
+    // Escape ends the selection, and the strip with it.
+    longPress(within(article('m2')).getByText('Second'))
+    expect(within(article('m2')).getByRole('group', { name: 'React to this message' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByText('1 selected')).toBeNull()
+    expect(strip()).toBeNull()
+  })
+
+  it('shows no strip with two messages selected, for the owner’s own message, or when reactions are off', async () => {
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => true, react: vi.fn() })
+    const { unmount } = render(<BotChat bot={bot('bot-tools-3')} bots={bots} />)
+    await screen.findAllByRole('button', { name: 'Add reaction' })
+    longPress(within(article('m1')).getByText('Hello'))
+    expect(strip()).not.toBeNull()
+    tap(within(article('m2')).getByText('Second'))
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    expect(strip()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel selection' }))
+    longPress(within(article('o1')).getByText('Thanks'))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    expect(strip()).toBeNull()
+    unmount()
+
+    const off = stubBots({ chat: vi.fn(async () => ({ messages: chat })), canReact: async () => false, react: vi.fn() })
+    render(<BotChat bot={bot('bot-tools-4')} bots={off} />)
+    await screen.findByText('Hello')
+    longPress(within(article('m1')).getByText('Hello'))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    expect(strip()).toBeNull()
   })
 })

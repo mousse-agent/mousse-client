@@ -1,8 +1,9 @@
-// The owner's reaction on a bot's message, as desktop's BotReactions and mobile's MessageReactions: "Add reaction" opens
-// six quick emoji and "More reactions" for the full grid. The reaction shows as a badge under the message; pressing it
-// removes it. One per message: another replaces it, the same one again removes it.
+// The owner's reaction on a bot's message, as desktop's BotReactions and mobile's MessageReactions: "Add reaction" (or a
+// long press that selects the message) opens six quick emoji and "More reactions" for the full grid. The reaction shows
+// as a badge under the message; pressing it removes it. One per message: another replaces it, the same one again removes it.
 import { forwardRef, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Plus, Smile } from '../components/icons'
+import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { BOT_EMOJI, QUICK_REACTIONS, toggled, type PendingPhase } from './reactionJournal'
 
 /** "Add reaction" beside a bot message's Reply. */
@@ -35,25 +36,31 @@ function EmojiButton({ emoji, current, onPick }: { emoji: string; current?: stri
   )
 }
 
-/** The quick reactions and, after "More reactions", every emoji. Escape closes it. */
-export function BotReactionPicker({ current, onReact, onClose }: {
+/**
+ * The quick reactions and, after "More reactions", every emoji. Escape closes it. Opened from "Add reaction" it takes the
+ * focus; opened by selecting the message (`takeFocus` false) it leaves the focus where it was.
+ */
+export function BotReactionPicker({ current, onReact, onClose, takeFocus = true }: {
   current?: string
   onReact(emoji: string | null): void
   onClose(): void
+  takeFocus?: boolean
 }) {
   const [all, setAll] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const box = root.current
     box?.scrollIntoView?.({ block: 'nearest' })
-    ;(box?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? box?.querySelector<HTMLButtonElement>('button'))?.focus()
-  }, [all])
+    // "More reactions" takes its own button away, so the focus moves into the grid either way.
+    if (takeFocus || all) (box?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? box?.querySelector<HTMLButtonElement>('button'))?.focus()
+  }, [all, takeFocus])
   const pick = (emoji: string) => {
     onReact(toggled(current, emoji))
     onClose()
   }
   return (
     <div ref={root} className={`bot-react-picker${all ? ' is-all' : ''}`} role="group" aria-label="React to this message"
+      {...{ [OWN_TAPS_ATTRIBUTE]: '' }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') { event.stopPropagation(); onClose() } else moveFocus(event)
       }}>

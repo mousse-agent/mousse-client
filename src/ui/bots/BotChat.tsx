@@ -59,7 +59,7 @@ import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/Selectio
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
-import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
@@ -391,6 +391,7 @@ const Message = memo(function Message({
 
   const quoted = quote && message.replyTo
   const selectable = useMessageRow(row.id)
+  const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
   const skipImages = useMemo(() => galleryIndices(cards), [cards])
   const images = !pending && files.some((file, index) => isImageAttachment(file) && !skipImages.has(index))
@@ -407,6 +408,7 @@ const Message = memo(function Message({
         <SwipeReplyMark />
         {quoted && <ReplyQuote quote={message.replyTo!} botName={bot.name} onShow={onShow} />}
         <div className="bot-you-line">
+          {/* Shown only on focus (keyboard, screen reader) or a mouse's hover; a long press selects instead. */}
           {!pending && onReply && (
             <span className="bot-msg__tools">
               {message.text && <CopyTextButton text={message.text} />}
@@ -472,19 +474,21 @@ const Message = memo(function Message({
         ? <LazyBotFace look={faceLook} state="idle" size={32} view="head" className="bot-msg__face" still />
         : <div className="bot-msg__gutter" aria-hidden />)}
       <div className="bot-msg__body">
-        {((starts && from) || label || onReply || react) && (
-          <div className={`bot-msg__meta${starts && from ? '' : ' bot-msg__meta--later'}`}>
+        {((starts && from) || label) && (
+          <div className="bot-msg__meta">
             {starts && from && <strong className="bot-from-name">{displayName}</strong>}
             {label && <span className="bot-message-label">{label}</span>}
-            {(onReply || react) && (
-              <span className="bot-msg__tools">
-                {copySource && <CopyTextButton text={copySource} />}
-                {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
-                {onReply && <ReplyButton onReply={() => onReply(row)} />}
-                <SelectMessageButton id={row.id} className="bot-reply-button" />
-              </span>
-            )}
           </div>
+        )}
+        {/* Shown only on focus (keyboard, screen reader) or a mouse's hover, over the message's top right corner; a
+            long press selects the message instead, and offers the reactions. */}
+        {(onReply || react) && (
+          <span className="bot-msg__tools">
+            {copySource && <CopyTextButton text={copySource} />}
+            {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
+            {onReply && <ReplyButton onReply={() => onReply(row)} />}
+            <SelectMessageButton id={row.id} className="bot-reply-button" />
+          </span>
         )}
         {quoted && <ReplyQuote quote={message.replyTo!} botName={bot.name} onShow={onShow} />}
         {/* Bot reply pictures sit above the words, like a messenger image message. */}
@@ -552,7 +556,14 @@ const Message = memo(function Message({
           <BotReactionBadge emoji={reaction} phase={reactionPhase} disabled={reactionPhase === 'sending'}
             {...(react ? { onRemove: () => react(null) } : {})} />
         )}
-        {react && picking && <BotReactionPicker current={reaction} onReact={react} onClose={closePicker} />}
+        {/* With this message alone selected (a long press), the quick reactions show under it, as in a messenger. */}
+        {react && (picking || endSelection) && (
+          <BotReactionPicker current={reaction} onReact={react} takeFocus={picking}
+            onClose={() => {
+              if (picking) closePicker()
+              endSelection?.()
+            }} />
+        )}
         {saved && onOpenMemory && (
           <button
             type="button"
