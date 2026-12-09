@@ -531,12 +531,36 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   -webkit-tap-highlight-color: transparent;
 }
 .m-select-bar__done { width: 48px; height: 48px; flex: none; color: var(--text-secondary); }
-/* Icons only: each action's name is its accessible name. */
+/* Icons only: each action's name is its accessible name and its tooltip, and a held finger shows it (.m-select-bar__tip).
+   An action shows only when it has threads to act on, so none is ever greyed out. */
 .m-select-bar__action { flex: none; width: 52px; height: 48px; padding: 0; }
 .m-select-bar__action svg { color: var(--accent-text); }
-.m-select-bar__action:active:not(:disabled),
+.m-select-bar__action:active,
 .m-select-bar__done:active { background-color: var(--ui-pressed); }
-.m-select-bar__action:disabled { opacity: 0.38; }
+.m-select-bar__done,
+.m-select-bar__action { position: relative; }
+/* A held button's name, in a small raised label just above the bar. */
+.m-select-bar__tip {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 8px;
+  background: var(--ui-raised);
+  box-shadow: var(--ui-raised-shadow);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: m-select-bar-tip 120ms ease-out;
+}
+/* The last button's label ends at its right edge, clear of the screen's. */
+.m-select-bar__panel > :last-child .m-select-bar__tip { left: auto; right: 0; transform: none; }
+@keyframes m-select-bar-tip { from { opacity: 0; translate: 0 4px; } }
+@media (prefers-reduced-motion: reduce) { .m-select-bar__tip { animation: none; } }
 /* The count alone, on an accent-tinted pill; the actions sit at the bar's right end. */
 .m-select-bar__count {
   flex: none;

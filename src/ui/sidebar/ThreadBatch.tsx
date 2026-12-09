@@ -1,16 +1,17 @@
-// The Threads tab's selection mode and swipe to archive: pin or unpin, mark read and archive several threads at
-// once, each on the computer that runs it. Archiving a working thread stops it, so it happens only after the
+// The Threads tab's selection mode and swipe to archive: pin or unpin, mark read and archive or unarchive several
+// threads at once, each on the computer that runs it. Archiving a working thread stops it, so it happens only after the
 // person confirms it: for threads the list shows working, and for any thread the computer refuses as still running
 // something (`thread_busy`). Only a confirmed thread is sent with `force`.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
 import { OLDER_ARCHIVE, ThreadBusyError, type ThreadActions } from '../../connection/threadActions'
 import type { ComputerLists, ListThread } from '../../connection/types'
-import { Archive, Check, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
+import { Archive, ArchiveRestore, MailOpen, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
 import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
-import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, threadCount, unreadTargets, type BatchTarget } from './batch'
+import { useLongPress } from '../hooks/useLongPress'
+import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
 import type { RowComputer } from './Sidebar'
 import type { ThreadOptionsResult } from './ThreadOptionsSheet'
 
@@ -18,6 +19,29 @@ type Result = ThreadOptionsResult | { error: string }
 
 /** Changes in flight at once on one computer; its session holds at most 64 requests. */
 export const BATCH_PER_COMPUTER = 8
+
+/** How long a held bar button's name stays up. */
+export const BAR_TIP_MS = 1500
+
+/**
+ * One icon button of the selection bar. `name` is its short name: its tooltip, and what a held finger shows above it,
+ * as Android's toolbars do, without acting. `label` is the full accessible name, with the count it acts on.
+ */
+function BarButton({ name, label, className = 'm-select-bar__action', onClick, children }: { name: string; label: string; className?: string; onClick(): void; children: ReactNode }) {
+  const [tip, setTip] = useState(false)
+  const hold = useLongPress(() => setTip(true))
+  useEffect(() => {
+    if (!tip) return
+    const timer = setTimeout(() => setTip(false), BAR_TIP_MS)
+    return () => clearTimeout(timer)
+  }, [tip])
+  return (
+    <button type="button" className={className} aria-label={label} title={name} onClick={onClick} {...hold}>
+      {children}
+      {tip && <span className="m-select-bar__tip" aria-hidden="true">{name}</span>}
+    </button>
+  )
+}
 
 const failureText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
@@ -174,6 +198,12 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
     report('Marked read', await run(list, (target) => computer(target.nodeId).updateStatus(target.threadId, undefined), (menu, target) => menu.markSeen(target.threadId)))
   }, [targets, markSeen, run, report, stop, computer])
 
+  const unarchiveSelected = useCallback(() => {
+    const list = unarchiveTargets(targets)
+    stop()
+    void unarchive(list)
+  }, [targets, unarchive, stop])
+
   const archiveSelected = useCallback(() => {
     const plan = archivePlan(targets)
     stop()
@@ -191,36 +221,47 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
     else void archive([target], new Set())
   }, [lists, archive, unarchive])
 
+  // Each action shows only when it has threads to act on, so the bar never holds a button that does nothing. Archived
+  // threads have no Pin on the desktop; there Archive turns into Unarchive.
   const pinTargets = pinPlan(targets)
   const pinLabel = pinTargets.pinned ? 'Pin' : 'Unpin'
   const unread = unreadTargets(targets, (nodeId) => markSeen.has(nodeId)).length
-  const canArchive = archivePlan(targets)
-  // Mark read shows when a picked thread's computer offers it.
-  const offersMarkRead = targets.some((target) => markSeen.has(target.nodeId))
+  const toArchive = archivePlan(targets)
+  const archiveCount = toArchive.idle.length + toArchive.working.length
+  const toUnarchive = unarchiveTargets(targets).length
   const single = targets.length === 1 ? targets[0] : undefined
 
   const bar = selection ? (
     <div className="m-dock m-select-bar" role="toolbar" aria-label={`${threadCount(targets.length)} selected`}>
       <div className="m-select-bar__panel">
-        <button type="button" className="m-select-bar__done" aria-label="Done selecting" onClick={stop}><X size={18} /></button>
+        <BarButton name="Done selecting" label="Done selecting" className="m-select-bar__done" onClick={stop}><X size={18} /></BarButton>
         {/* Icons first: the count alone, read as "N threads selected". */}
         <span className="m-select-bar__count" aria-live="polite" aria-label={`${threadCount(targets.length)} selected`}>{targets.length}</span>
-        <button type="button" className="m-select-bar__action" aria-label={`${pinLabel} ${threadCount(pinTargets.targets.length)}`} disabled={!pinTargets.targets.length} onClick={() => void pin()}>
-          {pinLabel === 'Pin' ? <Pin size={18} /> : <PinOff size={18} />}
-        </button>
-        {offersMarkRead && (
-          <button type="button" className="m-select-bar__action" aria-label={`Mark ${threadCount(unread)} read`} disabled={!unread} onClick={() => void markRead()}>
-            <Check size={18} />
-          </button>
+        {pinTargets.targets.length > 0 && (
+          <BarButton name={pinLabel} label={`${pinLabel} ${threadCount(pinTargets.targets.length)}`} onClick={() => void pin()}>
+            {pinLabel === 'Pin' ? <Pin size={18} /> : <PinOff size={18} />}
+          </BarButton>
         )}
-        <button type="button" className="m-select-bar__action" aria-label={`Archive ${threadCount(canArchive.idle.length + canArchive.working.length)}`} disabled={!canArchive.idle.length && !canArchive.working.length} onClick={archiveSelected}>
-          <Archive size={18} />
-        </button>
+        {/* Clears the Done of finished threads, as opening them does; the desktop's Mark as read and its icon. */}
+        {unread > 0 && (
+          <BarButton name="Mark read" label={`Mark ${threadCount(unread)} read`} onClick={() => void markRead()}>
+            <MailOpen size={18} />
+          </BarButton>
+        )}
+        {toUnarchive > 0 ? (
+          <BarButton name="Unarchive" label={`Unarchive ${threadCount(toUnarchive)}`} onClick={unarchiveSelected}>
+            <ArchiveRestore size={18} />
+          </BarButton>
+        ) : archiveCount > 0 && (
+          <BarButton name="Archive" label={`Archive ${threadCount(archiveCount)}`} onClick={archiveSelected}>
+            <Archive size={18} />
+          </BarButton>
+        )}
         {/* A held card starts selection rather than opening its options, so the one picked thread's options are here. */}
         {onOptions && single && (
-          <button type="button" className="m-select-bar__action m-select-bar__more" aria-label={`Options for ${single.thread.title}`} onClick={() => { stop(); onOptions(single.thread) }}>
+          <BarButton name="Options" label={`Options for ${single.thread.title}`} className="m-select-bar__action m-select-bar__more" onClick={() => { stop(); onOptions(single.thread) }}>
             <MoreHorizontal size={20} />
-          </button>
+          </BarButton>
         )}
       </div>
     </div>

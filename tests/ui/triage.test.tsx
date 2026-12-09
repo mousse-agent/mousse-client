@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
-import { SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
+import { LONG_PRESS_MS, SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
+import { BAR_TIP_MS } from '../../src/ui/sidebar/ThreadBatch'
 import { installMatchMedia, renderApp } from './helpers'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
@@ -261,6 +262,70 @@ describe('selecting threads', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Mark 1 thread read' }))
     await waitFor(() => expect(session.threadMenu.calls).toEqual([{ method: 'routed.threads.markSeen', threadId: 't-relay' }]))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Unread, / })).toHaveAccessibleName('Unread, 0 threads'))
+  })
+})
+
+describe('the selection bar', () => {
+  it('unarchives archived threads picked together, with Undo, and offers them no Pin', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Scratch notes' }))
+    expect(await screen.findByText('Archived “Scratch notes”.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Archived/ }))
+    await holdCard('Landing page copy')
+    fireEvent.click(card('Swap lucide for Hugeicons'))
+    const bar = screen.getByRole('toolbar')
+    // With an open thread picked too, the bar pins and archives that one, as Pin pins until every one is pinned.
+    expect(within(bar).getByRole('button', { name: 'Pin 1 thread' })).toBeEnabled()
+    expect(within(bar).getByRole('button', { name: 'Archive 1 thread' })).toBeEnabled()
+    expect(within(bar).queryByRole('button', { name: /^Unarchive/ })).toBeNull()
+
+    fireEvent.click(card('Landing page copy'))
+    fireEvent.click(card('Scratch notes'))
+    expect(within(bar).queryByRole('button', { name: /^(Pin|Unpin|Archive) / })).toBeNull()
+    fireEvent.click(within(bar).getByRole('button', { name: 'Unarchive 2 threads' }))
+    expect(await screen.findByText('Unarchived: 2 threads.')).toBeInTheDocument()
+    expect(screen.queryByRole('toolbar')).toBeNull()
+    const unarchived = [{ method: 'threads.archive', threadId: 't-icons', value: false }, { method: 'threads.archive', threadId: 't-scratch', value: false }]
+    await waitFor(() => expect(session.threadMenu.calls.slice(1)).toEqual(unarchived))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(session.threadMenu.calls.slice(3)).toEqual(unarchived.map((call) => ({ ...call, value: true }))))
+  })
+
+  it('shows Mark read only while a picked thread shows Done', async () => {
+    const connection = renderGranted()
+    await screen.findByText('Relay reconnect backoff')
+    await studio(connection)
+    await holdCard('Landing page copy')
+    await wait(50)
+    const bar = screen.getByRole('toolbar')
+    expect(within(bar).queryByRole('button', { name: /^Mark / })).toBeNull()
+    fireEvent.click(card('Relay reconnect backoff'))
+    expect(await within(bar).findByRole('button', { name: 'Mark 1 thread read' })).toHaveAttribute('title', 'Mark read')
+  })
+
+  it('names each button when held, without acting, and greys none of them out', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await holdCard('Landing page copy')
+    const bar = screen.getByRole('toolbar')
+    for (const button of within(bar).getAllByRole('button')) {
+      expect(button).toBeEnabled()
+      expect(button.title).not.toBe('')
+    }
+    const archive = within(bar).getByRole('button', { name: 'Archive 1 thread' })
+    fireEvent.pointerDown(archive, { pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 800 })
+    await wait(LONG_PRESS_MS + 60)
+    expect(within(archive).getByText('Archive')).toBeInTheDocument()
+    fireEvent.pointerUp(archive, { pointerType: 'touch', isPrimary: true })
+    fireEvent.click(archive)
+    await wait(BAR_TIP_MS)
+    expect(within(archive).queryByText('Archive')).toBeNull()
+    expect(session.threadMenu.calls).toEqual([])
+    expect(screen.getByRole('toolbar')).toBeInTheDocument()
   })
 })
 

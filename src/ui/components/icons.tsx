@@ -58,6 +58,7 @@ import Link01Icon from '@hugeicons/core-free-icons/Link01Icon'
 import Loading03Icon from '@hugeicons/core-free-icons/Loading03Icon'
 import Logout01Icon from '@hugeicons/core-free-icons/Logout01Icon'
 import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon'
+import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon'
 import PinIcon from '@hugeicons/core-free-icons/PinIcon'
 import QrCodeIcon from '@hugeicons/core-free-icons/QrCodeIcon'
 import RefreshIcon from '@hugeicons/core-free-icons/RefreshIcon'
@@ -185,6 +186,7 @@ export const Loader2 = /* @__PURE__ */ createIcon('Loader2', Loading03Icon)
 export const Lock = /* @__PURE__ */ createIcon('Lock', SquareLock01Icon)
 export const LogOut = /* @__PURE__ */ createIcon('LogOut', Logout01Icon)
 export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
+export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)
 export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleChatIcon)
 export const Monitor = /* @__PURE__ */ createIcon('Monitor', ComputerIcon)
 export const Palette = /* @__PURE__ */ createIcon('Palette', PaletteIcon)
