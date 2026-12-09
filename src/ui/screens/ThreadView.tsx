@@ -33,6 +33,16 @@ export interface ThreadViewProps {
   onOpenThread?(threadId: string): void
 }
 
+/** The first message row the reader sees, and where it is on screen. */
+function topRow(scroller: HTMLElement): { row: Element; at: number } | undefined {
+  const top = scroller.getBoundingClientRect().top
+  for (const row of Array.from(scroller.querySelectorAll('[data-item-id]'))) {
+    const box = row.getBoundingClientRect()
+    if (box.bottom > top) return { row, at: box.top }
+  }
+  return undefined
+}
+
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
 export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread }: ThreadViewProps) {
@@ -64,11 +74,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const [addition, setAddition] = useState<{ text: string; key: number; threadId: string }>()
   const [draftLength, setDraftLength] = useState(0)
   /**
-   * The scroll height and position, and the oldest message shown, while a page of older messages is on its way (kept
-   * up to date until it comes): once that message is no longer the oldest, the page is in front, and the reader is
-   * moved down by what it added.
+   * While a page of older messages is on its way: the oldest message shown, and the row the reader sees at the top and
+   * where it is on screen (kept up to date until the page comes). Once that message is no longer the oldest, the page
+   * is in front, and the row is put back where it was.
    */
-  const prepended = useRef<{ height: number; top: number; first: string | undefined }>()
+  const prepended = useRef<{ first: string | undefined; row?: Element; at?: number }>()
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
   const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
@@ -80,7 +90,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
 
   // A view that follows the end stays on it as the conversation changes. Older messages put in front keep what the
   // reader looks at in place. The browser may have done that already (it keeps what is on screen in place, unless the
-  // view is at the very top), so the view is set to where it belongs, not moved by what was added.
+  // view is at the very top), so the view moves by what is still off, not by what was added: rows drawn at their real
+  // height meanwhile change the height too, and are not the page.
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element) return
@@ -88,10 +99,10 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     if (held && held.first !== oldest) {
       prepended.current = undefined
       if (!following.current) {
-        element.scrollTop = held.top + element.scrollHeight - held.height
+        if (held.row?.isConnected && held.at !== undefined) element.scrollTop += held.row.getBoundingClientRect().top - held.at
         return
       }
-    } else if (held) Object.assign(held, { height: element.scrollHeight, top: element.scrollTop })
+    } else if (held) Object.assign(held, topRow(element))
     land()
   }, [thread.items, thread.display, thread.loadingEarlier, queue.items, oldest, following, land])
   useEffect(() => { if (!thread.loadingEarlier) prepended.current = undefined }, [thread.loadingEarlier])
@@ -103,7 +114,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const element = scroller.current
     if (!element || !loadEarlier || !earlierLoadable || thread.loadingEarlier) return
     if (element.scrollTop > 200) return
-    prepended.current = { height: element.scrollHeight, top: element.scrollTop, first: oldest }
+    prepended.current = { first: oldest, ...topRow(element) }
     void loadEarlier()
   }, [loadEarlier, earlierLoadable, thread.loadingEarlier, oldest])
   // A thread shorter than the screen has nothing to scroll: read on until it fills the screen or nothing is left.
@@ -152,9 +163,9 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         data-overscroll=""
         {...{ [QUOTE_SOURCE_ATTRIBUTE]: '' }}
         onScroll={(event) => {
-          // While older messages are on their way, where the reader is now.
+          // While older messages are on their way, what the reader sees now.
           const held = prepended.current
-          if (held) Object.assign(held, { height: event.currentTarget.scrollHeight, top: event.currentTarget.scrollTop })
+          if (held) Object.assign(held, topRow(event.currentTarget))
           readEarlier()
         }}
       >

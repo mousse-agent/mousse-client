@@ -211,6 +211,7 @@ describe('older messages put in front of the reader', () => {
     host?.remove()
     root = undefined
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = undefined
+    vi.restoreAllMocks()
   })
 
   /** A thread view showing m8..m19 of m0..m19, laid out as a browser lays it out; `deliver` brings m4..m7 in front. */
@@ -243,9 +244,13 @@ describe('older messages put in front of the reader', () => {
     root = createRoot(host)
     await act(async () => root!.render(<RouterProvider><ThreadView session={session} threadId="t-long" /></RouterProvider>))
     const scroller = host.querySelector<HTMLElement>('.m-thread__scroll')!
-    // As a browser lays it out: each message 100 tall, a spinner 40. Like Chromium, a layout that something above the
-    // view grew in moves the view by as much, so what is on screen stays (not at the very top, where it does not).
-    const height = () => scroller.querySelectorAll('[data-item-id]').length * 100 + scroller.querySelectorAll('.m-loading').length * 40
+    // As a browser lays it out: each message 100 tall unless `sizes` says otherwise, a spinner 40, one under another.
+    // Like Chromium, a layout that something above the view grew in moves the view by as much, so what is on screen
+    // stays (not at the very top, where it does not).
+    const sizes = new Map<string, number>()
+    const rows = () => Array.from(scroller.querySelectorAll('[data-item-id], .m-loading'))
+    const sizeOf = (row: Element) => (row.classList.contains('m-loading') ? 40 : sizes.get(row.getAttribute('data-item-id')!) ?? 100)
+    const height = () => rows().reduce((sum, row) => sum + sizeOf(row), 0)
     let laid = height()
     let top = 0
     const lay = () => {
@@ -253,6 +258,17 @@ describe('older messages put in front of the reader', () => {
       if (now !== laid && top > 0) top += now - laid
       laid = now
     }
+    const box = (y: number, size: number) => ({ top: y, bottom: y + size, left: 0, right: 390, width: 390, height: size, x: 0, y }) as DOMRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === scroller) return box(0, 500)
+      lay()
+      let y = -top
+      for (const row of rows()) {
+        if (row === this) return box(y, sizeOf(row))
+        y += sizeOf(row)
+      }
+      return box(0, 0)
+    })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => { lay(); return laid } })
     Object.defineProperty(scroller, 'scrollTop', {
@@ -263,7 +279,7 @@ describe('older messages put in front of the reader', () => {
     loadable = true
     await act(async () => publish())
     expect(scroller.scrollTop).toBe(700)
-    return { scroller, deliver: () => deliver() }
+    return { scroller, sizes, deliver: () => deliver() }
   }
 
   it('keep what the reader looks at in place, also when the browser already kept it there', async () => {
@@ -281,6 +297,23 @@ describe('older messages put in front of the reader', () => {
     // What the reader looked at stays where it was on screen: four messages more above it, 400 px.
     expect(host!.querySelector('.m-loading')).toBeNull()
     expect(scroller.scrollTop).toBe(150 + 400)
+  })
+
+  it('keep what the reader looks at in place at the very top, though rows near it were drawn taller meanwhile', async () => {
+    const { scroller, sizes, deliver } = await openLong()
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 0
+      fireEvent.scroll(scroller)
+    })
+    // At the very top the spinner pushes the rows down: m8 is 40 px down the screen.
+    expect(host!.querySelector('.m-loading')).not.toBeNull()
+    expect(scroller.scrollTop).toBe(0)
+    // m8 is drawn at its real height, 700, while the page is on its way: the conversation grows under the reader.
+    sizes.set('m8', 700)
+    await act(async () => deliver())
+    // The four messages in front: m8 stays 40 px down the screen, where the reader saw it.
+    expect(scroller.scrollTop).toBe(400 - 40)
   })
 
   it('end at the end with Go to latest asked for while they were on their way', async () => {
