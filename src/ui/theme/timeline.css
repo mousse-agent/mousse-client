@@ -44,10 +44,10 @@ html[data-theme='light'] {
      band sweeping it, so the "Working for" line and running rows stay readable. */
   --an-shimmer-base: color-mix(in srgb, var(--text-primary) 48%, var(--surface-base));
   --an-shimmer-peak: var(--text-primary);
-  --an-border-color: rgba(0, 0, 0, 0.08);
-  --an-tool-border-color: rgba(0, 0, 0, 0.1);
-  --an-tool-color: #1a1a1a;
-  --an-tool-color-muted: #6b6b6b;
+  --an-border-color: var(--ui-line);
+  --an-tool-border-color: color-mix(in srgb, var(--ui-ink) 10%, transparent);
+  --an-tool-color: var(--text-primary);
+  --an-tool-color-muted: var(--text-secondary);
   --an-diff-added-text: #16a34a;
   --an-diff-removed-text: #dc2626;
   --an-diff-added-bg: rgba(22, 163, 74, 0.09);
@@ -74,8 +74,11 @@ html[data-theme='light'] {
    of a reply moves nothing. */
 .m-tl { display: flex; flex-direction: column; gap: 22px; padding-bottom: 16px; }
 .m-tl-turn { display: flex; flex-direction: column; gap: 10px; }
-/* Settled turns off screen skip layout and paint; the live tail always lays out. */
-.m-tl-turn[data-settled] { content-visibility: auto; contain-intrinsic-size: auto 160px; }
+/* Settled turns off screen skip layout and paint; the live tail always lays out. Every turn remembers the height it
+   was last drawn at, the live one too, so one that settles off screen keeps about its height instead of a 160px guess:
+   a guess far off moves the end, and a view sent there lands short of it. */
+.m-tl-turn { contain-intrinsic-size: auto 160px; }
+.m-tl-turn[data-settled] { content-visibility: auto; }
 .m-tl-earlier { align-self: center; border: 0; background: var(--surface-soft, transparent); color: var(--text-secondary, inherit); font-size: 13px; padding: 6px 12px; border-radius: 999px; }
 .m-tl-answer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 /* message-list.tsx REPLY_GAP: a small, fixed gap under the reply in progress, so the newest text sits
@@ -119,35 +122,32 @@ html[data-theme='light'] {
 .m-tl-spin { flex: none; color: var(--an-tool-color-muted); animation: m-tl-spin 0.8s linear infinite; will-change: transform; }
 
 /* ---------- Tool rows (tool-row-base.tsx) ---------- */
-/* global.css: finished tool chrome sits at 55% so the answer reads first; running rows stay full. */
-.m-tl-chrome { opacity: 0.55; transition: opacity 0.15s ease-out; }
-.m-tl-chrome[data-animating],
-.m-tl-chrome[data-open],
-.m-tl-chrome[data-awaiting],
-.m-tl-chrome[data-failed],
-.m-tl-chrome:focus-within { opacity: 1; }
-.m-tl-chrome .m-tl-chrome { opacity: 1; }
-
+/* global.css .an-tool-chrome: rows are not faded. They step back from the reply by size (14px, regular weight) and the
+   muted text colour, so their words stay sharp. */
 .m-tl-row { min-width: 0; }
-/* The chat's body size on a 22px line, like the user's and the assistant's text (1a74be339). */
+/* tool-row-base.tsx: 14px on a 22px line in the muted colour; the icon and words 8px apart, the chevron 4px after them.
+   3px above and below the line make each row a 28px touch target, which is the desktop's row with the 6px between
+   stacked rows (an-row-stack). The label, detail and badge are the header's own items, so the label's 70% cap is of
+   the whole row. */
 .m-tl-row__header {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 32px;
-  padding: 2px 2px;
+  min-width: 0;
+  padding: 3px 0;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--an-foreground-muted);
   font: inherit;
-  font-size: var(--chat-font-size);
+  font-size: 14px;
+  font-weight: 400;
   line-height: 22px;
   text-align: left;
 }
 button.m-tl-row__header:active { background: var(--ui-pressed); }
-.m-tl-row__label { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 450; color: var(--text-secondary); }
+.m-tl-row__label { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .m-tl-row__label--alone { flex: 0 1 auto; max-width: none; min-width: 0; }
 .m-tl-row__label--error { color: var(--danger); }
 .m-tl-row__detail {
@@ -159,15 +159,22 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
   white-space: nowrap;
   color: color-mix(in srgb, var(--an-foreground-muted) 60%, transparent);
 }
-.m-tl-row__detail.m-tl-mono { font-size: 13.5px; }
-.m-tl-row__badge { flex: none; white-space: nowrap; font-size: 13.5px; }
-.m-tl-row__exit { color: var(--danger); font-size: 13px; }
-/* tool-icon.css .an-row-chevron: a light 13px glyph at 70% of the secondary text colour, right after the row's words. */
-.m-tl-row__chevron { flex: none; width: 13px; height: 13px; margin: 0 2px; color: color-mix(in srgb, var(--text-secondary) 70%, transparent); transition: transform 150ms ease-out; }
+.m-tl-row__detail.m-tl-mono { font-size: 13px; }
+/* edit-tool.tsx: the file an edit changed, in mono, a step brighter than the row. */
+.m-tl-row__detail.m-tl-row__file { font-weight: 500; color: color-mix(in srgb, var(--an-foreground) 80%, transparent); }
+.m-tl-row__badge { flex: none; white-space: nowrap; }
+.m-tl-row__exit { color: var(--danger); font-size: 12.5px; }
+/* tool-icon.css .an-row-chevron: a light 13px glyph at 70% of the secondary text colour, centred in an 18px box right
+   after the row's words. */
+.m-tl-row__chevron-box { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: -4px; }
+.m-tl-row__chevron { flex: none; width: 13px; height: 13px; color: color-mix(in srgb, var(--text-secondary) 70%, transparent); transition: transform 150ms ease-out; }
 [data-open] > .m-tl-row__header .m-tl-row__chevron,
 [data-open] > .m-tl-card__header .m-tl-row__chevron,
 .m-tl-edits__header[aria-expanded='true'] .m-tl-row__chevron { transform: rotate(90deg); }
-.m-tl-row__body { padding: 4px 0 6px 26px; min-width: 0; }
+/* tool-row-base.tsx: an open row's panel sits under it, flush with its icon, 8px below its words. */
+.m-tl-row__body { padding: 5px 0 3px; min-width: 0; }
+/* A group's rows carry their own 3px, so its box starts 8px below the group's line too. */
+.m-tl-row__body:has(> .m-tl-group-scroll) { padding-top: 2px; }
 
 /* tool-icon.css: a row's icon. Running, it pulses gently in steps (opacity only); done, it is a step dimmer than its
    label; failed, it takes the danger colour, or leans toward it when the agent got past the failure. */
@@ -179,12 +186,13 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
 @keyframes m-tl-icon-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .m-tl-failed-mark { flex: none; font-size: 14px; line-height: 1; color: color-mix(in srgb, var(--danger) 70%, transparent); }
 
-.m-tl-group { display: flex; flex-direction: column; gap: 2px; margin-left: -20px; padding-left: 12px; border-left: 1px solid var(--an-border-color); }
+/* tool-calls-group.tsx: an open group's rows, 18px in from its line, with no rule beside them. */
+.m-tl-group { display: flex; flex-direction: column; min-width: 0; margin-left: 6px; padding-left: 12px; }
 .m-tl-row__failed { color: var(--danger); }
 /* A group headed by a thought: what its calls did, as a short dim tag after it (tool-calls-group.tsx). */
 .m-tl-row__summary { color: color-mix(in srgb, var(--an-foreground-muted) 60%, transparent); }
 /* A Mousse tool call cut off by a Stop: one quiet line, no icon (mcp-tool.tsx). */
-.m-tl-row__interrupted { padding: 4px 2px; color: var(--an-tool-color-muted); font-size: var(--chat-font-size); line-height: 22px; }
+.m-tl-row__interrupted { padding: 3px 0; color: var(--an-tool-color-muted); font-size: 14px; line-height: 22px; }
 /* A web search's sites: each one's title, and where it is. */
 .m-tl-results__item.m-tl-site { display: flex; align-items: baseline; gap: 8px; font-family: inherit; }
 .m-tl-site__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-size: 14px; }
@@ -209,21 +217,15 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
   8%, 92% { --m-group-fade-top: 24px; --m-group-fade-bottom: 24px; }
   100% { --m-group-fade-top: 24px; --m-group-fade-bottom: 0px; }
 }
-/* Inside the box the rows' left rule sits at the box's edge. */
-.m-tl-group-scroll > .m-tl-group { margin-left: 0; padding-left: 10px; }
-.m-tl-row__body:has(> .m-tl-group-scroll) { padding-left: 8px; }
-
-/* A thought being written: its newest words show. Too long for the row, it is cut at its start (the box runs right
-   to left so it overflows and takes the ellipsis on the left; the text inside keeps its own direction). */
-.m-tl-live-thought { direction: rtl; text-align: left; }
-.m-tl-live-thought > bdi { direction: ltr; unicode-bidi: isolate; }
-
+/* thinking-tool.tsx: an open thought, in a box capped at 175px that scrolls on its own, at the reply's size and
+   colour on the desktop (agent-ui.css .an-md-p: 14px on a 1.625 line, 90% of the foreground). */
 .m-tl-thought {
   max-height: 175px;
   overflow-y: auto;
-  color: var(--text-secondary);
-  font-size: 14.5px;
-  line-height: 1.6;
+  overscroll-behavior: contain;
+  color: color-mix(in srgb, var(--an-foreground) 90%, transparent);
+  font-size: 14px;
+  line-height: 1.625;
 }
 
 /* A call's output opened under its row (bash-tool.tsx an-bash-body): a plain block on the tool background, in mono
@@ -297,13 +299,18 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-diff__gap { padding: 2px 22px; color: var(--an-tool-color-muted); }
 
 .m-tl-stat { display: inline-flex; gap: 5px; flex: none; font-family: var(--font-mono); font-size: 12px; }
+/* edit-tool.tsx Stat: on an edit row, the counts in the row's own type at 12.5px, in the turn's change colours. */
+.m-tl-row__badge .m-tl-stat { gap: 6px; font-family: inherit; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.m-tl-row__badge .m-tl-stat__add { color: var(--turn-edits-add); }
+.m-tl-row__badge .m-tl-stat__del { color: var(--turn-edits-del); }
 .m-tl-stat__add { color: var(--an-diff-added-text); }
 .m-tl-stat__del { color: var(--an-diff-removed-text); }
 
 .m-tl-results { list-style: none; margin: 0; padding: 4px 2px; max-height: 200px; overflow-y: auto; }
 .m-tl-results__item { padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); }
 
-.m-tl-todos__list { list-style: none; margin: 0; padding: 2px 0 4px; display: flex; flex-direction: column; gap: 6px; }
+/* todo-tool.tsx: the list sits 26px in, under the row's words. */
+.m-tl-todos__list { list-style: none; margin: 0; padding: 2px 0 4px 26px; display: flex; flex-direction: column; gap: 6px; }
 .m-tl-todo { display: flex; align-items: flex-start; gap: 8px; font-size: 15px; line-height: 1.45; color: var(--text-primary); opacity: 0.85; }
 .m-tl-todo__mark {
   flex: none;
@@ -326,7 +333,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-sub { min-width: 0; }
 .m-tl-sub__row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 44px; padding: 4px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; text-align: left; -webkit-tap-highlight-color: transparent; }
 .m-tl-sub__row:not(:disabled):active { background: var(--ui-pressed); }
-.m-tl-sub__avatar { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 8%, var(--surface-strong, var(--surface-soft))); color: var(--text-primary); }
+.m-tl-sub__avatar { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--ui-ink) 8%, var(--surface-strong, var(--surface-soft))); color: var(--text-primary); }
 .m-tl-sub__dot { position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-faint); box-shadow: 0 0 0 2px var(--surface-base); }
 .m-tl-sub__dot[data-tone='running'] { background: var(--accent); }
 .m-tl-sub__dot[data-tone='done'] { background: var(--success); }
@@ -351,7 +358,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-tl-subs__stack { flex: none; display: flex; align-items: center; }
 .m-tl-subs__stack > * + * { margin-left: -8px; }
 .m-tl-subs__stack > .m-tl-sub__avatar, .m-tl-subs__more { box-shadow: 0 0 0 2px var(--surface-base); }
-.m-tl-subs__more { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 8%, var(--surface-base)); color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.m-tl-subs__more { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--ui-ink) 8%, var(--surface-base)); color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .m-tl-subs__rows { display: flex; flex-direction: column; padding-left: 12px; }
 
 .m-tl-qa { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
@@ -420,7 +427,7 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-md-li--task { list-style: none; margin-left: -1.3em; }
 .m-md-check { margin: 0 6px 0 0; vertical-align: -1px; accent-color: var(--accent); }
 /* Inline code: the code font at 0.85em on a light tint, no border and no token colours. */
-.m-md-code { padding: 0.1em 0.35em; border-radius: 5px; background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.85em; }
+.m-md-code { padding: 0.1em 0.35em; border-radius: 5px; background: color-mix(in srgb, var(--ui-ink) 8%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.85em; }
 .m-md-file { color: var(--accent-text); }
 /* Links are not underlined at rest; on a light surface the accent is darkened toward the text. */
 .m-md-link { color: var(--m-md-link, var(--accent-text)); text-decoration: none; text-underline-offset: 2px; }
@@ -432,10 +439,19 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-md-image:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .m-md-img { display: block; max-width: 100%; border-radius: 8px; }
 .m-md-raw { white-space: pre-wrap; font-family: var(--font-mono); font-size: 0.86em; color: var(--text-secondary); }
-/* Tables: no frame or header fill; a hairline under each row; the first and last columns flush with the text. */
-.m-md-table-wrap { overflow-x: auto; }
+/* Tables: no frame or header fill; a hairline under each row; the first and last columns flush with the text. A table
+   fits the reply's width while its columns can wrap, at word breaks only (the reply's overflow-wrap: anywhere would let
+   a column shrink to a letter or two a line). A short cell stays on one line, a long one keeps a readable width, and
+   past that the table scrolls sideways; the edge with more to see fades out (MarkdownTable sets data-more-left/right),
+   as on the desktop. */
+.m-md-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
+.m-md-table-wrap[data-more-right] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+.m-md-table-wrap[data-more-left] { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); }
+.m-md-table-wrap[data-more-left][data-more-right] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
 .m-md-table { width: 100%; border-collapse: collapse; font-size: 0.93em; }
-.m-md-table th, .m-md-table td { max-width: 24rem; padding: 7px 12px; border-bottom: 1px solid color-mix(in srgb, var(--an-border-color) 60%, transparent); text-align: left; vertical-align: top; }
+.m-md-table th, .m-md-table td { max-width: 24rem; padding: 7px 12px; border-bottom: 1px solid color-mix(in srgb, var(--an-border-color) 60%, transparent); text-align: left; vertical-align: top; overflow-wrap: break-word; text-wrap: pretty; }
+.m-md-table .m-md-td-short { white-space: nowrap; }
+.m-md-table .m-md-td-long { min-width: 12rem; }
 .m-md-table th { padding-block: 9px; color: var(--text-primary); font-weight: 600; white-space: nowrap; }
 .m-md-table :is(th, td):first-child { padding-left: 0; }
 .m-md-table :is(th, td):last-child { padding-right: 0; }
@@ -473,7 +489,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 
 /* Code blocks (agent-ui.css): no frame, a light tint, the language in 11px mono at the top left and Wrap and Copy
    at the top right, code at 13px. Long lines wrap unless the block's Wrap is off; a tall block scrolls inside. */
-.m-code { --m-code-fill: color-mix(in srgb, var(--text-primary) 4%, transparent); overflow: hidden; border-radius: 8px; background: var(--m-code-fill); }
+.m-code { --m-code-fill: color-mix(in srgb, var(--ui-ink) 4%, transparent); overflow: hidden; border-radius: 8px; background: var(--m-code-fill); }
 .m-code__header { display: flex; align-items: center; gap: 2px; height: 30px; padding: 4px 4px 0 14px; }
 .m-code__lang { flex: 1; color: color-mix(in srgb, var(--text-primary) 72%, transparent); font-family: var(--font-mono); font-size: 11px; }
 .m-code__copy {
@@ -524,7 +540,6 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-user__text--folded { max-height: 176px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); }
 .m-tl-user__fold { display: block; min-height: 32px; margin: 2px 0 -4px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13.5px; line-height: 1.3; -webkit-tap-highlight-color: transparent; }
 .m-tl-user__fold:active { color: var(--text-primary); }
-html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 /* Over a message sent into a running reply: the native app's SteerLabel, a 12px mark and "Steer" in muted footnote. */
 .m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
 .m-tl-steer .mousse-icon { flex: none; }
@@ -631,7 +646,9 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 /* ---------- Turn decorations ---------- */
 /* global.css .turn-work: "Working · 1m 4s" while the turn runs, then "Worked for …" above the reply; no hairline. A step
    up from the desktop's 13px for the phone. */
-.m-tl-work { display: flex; align-items: center; color: color-mix(in srgb, var(--text-secondary) 85%, transparent); font-size: 13.5px; line-height: 1.3; letter-spacing: -0.011em; }
+.m-tl-work { display: flex; align-items: center; color: color-mix(in srgb, var(--text-secondary) 85%, transparent); font-size: 13px; line-height: 1.3; letter-spacing: -0.011em; }
+/* global.css .turn-work + .turn-answer: the work under the line starts 16px below it. */
+.m-tl-work + .m-tl-answer { margin-top: 6px; }
 .m-tl-work__label { flex: none; font-variant-numeric: tabular-nums; }
 /* "Stopped after 32s": the same quiet line. */
 .m-tl-work__end { color: inherit; }
@@ -648,7 +665,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 
 /* turn-progress.css: the live line at the end of a running turn, laid out like a tool row so the row that comes
    next takes its place. */
-.m-tl-progress-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 2px; color: color-mix(in srgb, var(--text-secondary) 85%, transparent); font-size: var(--chat-font-size); font-weight: 450; line-height: 22px; user-select: none; }
+.m-tl-progress-line { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; font-size: 14px; font-weight: 400; line-height: 22px; user-select: none; }
 .m-tl-progress-line__label { flex: none; white-space: nowrap; }
 .m-tl-progress-line__detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: color-mix(in srgb, var(--text-secondary) 55%, transparent); }
 .m-tl-dots { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 3px; width: 18px; height: 18px; }
@@ -700,7 +717,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 .m-tl-question__count { margin-left: 4px; color: var(--an-foreground-muted); font-variant-numeric: tabular-nums; }
 .m-tl-question__close { margin-left: auto; width: 36px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--an-foreground-muted); display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-question__prompt { margin: 0; color: var(--text-primary); font-size: 15.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.m-tl-question__detail { margin: 0; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; user-select: text; }
+.m-tl-question__detail { margin: 0; max-height: 240px; overflow: auto; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--ui-ink) 6%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; user-select: text; }
 .m-tl-question__options { display: flex; flex-direction: column; gap: 6px; }
 .m-tl-question__option {
   display: flex;
@@ -719,7 +736,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 .m-tl-question__option--on { background: var(--accent-tint); }
 .m-tl-question__badge { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: var(--ui-hover); color: var(--text-secondary); font-size: 12px; font-weight: 600; }
 .m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--accent-ink); }
-.m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--surface-muted); color: var(--text-primary); font: inherit; font-size: 15px; }
+.m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--ui-inset); color: var(--text-primary); font: inherit; font-size: 15px; }
 .m-tl-question__custom:focus { outline: none; border-color: var(--accent); box-shadow: var(--ui-focus-ring); }
 .m-tl-question__nav, .m-tl-question__approval { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .m-tl-question__back, .m-tl-question__decide {
@@ -768,7 +785,8 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   padding: 0 13px 0 10px;
   border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary) 9%, var(--surface-base));
+  background: var(--ui-float-fill);
+  box-shadow: var(--ui-float-shadow);
   color: var(--text-secondary);
   font: inherit;
   font-size: 13px;
@@ -779,7 +797,7 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
   transition: opacity 160ms ease, transform 160ms ease, background-color 160ms ease, color 160ms ease;
   -webkit-tap-highlight-color: transparent;
 }
-.m-tl-jump:active { background: color-mix(in srgb, var(--text-primary) 15%, var(--surface-base)); color: var(--text-primary); }
+.m-tl-jump:active { background: var(--ui-float-fill-pressed); color: var(--text-primary); }
 .m-tl-jump:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; color: var(--text-primary); }
 .m-tl-jump[data-hidden] { opacity: 0; transform: translate(-50%, 4px); pointer-events: none; }
 .m-tl-jump__icon { flex: none; transform: rotate(90deg); }
@@ -787,9 +805,8 @@ html[data-theme='light'] .m-tl-user__bubble { background: #e8e6eb; }
 
 @media (hover: hover) and (pointer: fine) {
   button.m-tl-row__header:hover, button.m-tl-card__header:hover, .m-tl-edits__header:hover { background: var(--ui-hover); }
-  .m-tl-chrome:hover { opacity: 1; }
   .m-tl-action:hover { opacity: 1; background: var(--ui-hover); }
-  .m-tl-jump:hover { background: color-mix(in srgb, var(--text-primary) 15%, var(--surface-base)); color: var(--text-primary); }
+  .m-tl-jump:hover { background: var(--ui-float-fill-pressed); color: var(--text-primary); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -841,3 +858,17 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-tl-lightbox__zoom[aria-disabled='true'] { opacity: 0.4; }
 .m-tl-lightbox__zoom { position: absolute; top: calc(12px + var(--safe-top)); right: 64px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.12); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-lightbox__zoom[aria-pressed='true'] { background: rgba(255, 255, 255, 0.28); }
+
+/* The live row at the end of a running turn (turn-progress.css): the current run's latest thought, then what the turn
+   does now, each one 22px line laid out like a tool row (14px, regular weight) and 6px apart, so the row keeps its
+   height while the turn works. Tapping the lines opens the run; its rows sit 8px below, 18px in, as a group's do. */
+.m-tl-live { display: flex; flex-direction: column; min-width: 0; max-width: 100%; color: color-mix(in srgb, var(--text-secondary) 85%, transparent); font-size: 14px; font-weight: 400; line-height: 22px; }
+.m-tl-live__lines { display: flex; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; width: fit-content; padding-block: 3px; user-select: none; }
+.m-tl-live__lines[data-toggles] { cursor: pointer; }
+.m-tl-live__text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.m-tl-live__thought { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; }
+.m-tl-live__headline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-live__failed { flex: none; white-space: nowrap; }
+.m-tl-live__toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+.m-tl-live__toggle[aria-expanded='true'] .m-tl-row__chevron { transform: rotate(90deg); }
+.m-tl-live .m-tl-group-scroll { margin-top: 2px; }

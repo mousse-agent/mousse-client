@@ -87,6 +87,16 @@ export function showcaseItems(base: number): ChatItem[] {
     { id: 's-ms2', role: 'tool', kind: 'tool', text: '', createdAt: t(39.3), status: 'done', toolName: 'mcp__mousse__thread_create', tool: { name: 'Mcp', rawName: 'thread_create', server: 'mousse', title: 'thread_create', summary: '', details: [], input: { kind: 'subagent', title: 'Resume test reviewer', message: 'Review the resume test.' } } },
     { id: 's-st1', role: 'user', kind: 'message', text: 'Keep the session when you reset the backoff.', createdAt: t(39.2), status: 'done', steered: true },
     { id: 's-ms3', role: 'tool', kind: 'tool', text: '', createdAt: t(39.1), status: 'done', toolName: 'mcp__mousse__task_update', tool: { name: 'Mcp', rawName: 'task_update', server: 'mousse', title: 'task_update', summary: '', details: [], input: { title: 'Fix the close handler', status: 'done' } } },
+    // A hold the agent kept while it waited for CI: the rail above the composer showed it while it ran.
+    {
+      id: 's-nw',
+      role: 'user',
+      kind: 'message',
+      text: '<mousse_notice kind="work_wait">Wait for checks to finish</mousse_notice>',
+      createdAt: t(38.6),
+      status: 'done',
+      notice: { subagent: [{ delegationId: 'hold-ci', childThreadId: 't-showcase', title: 'Wait for checks to finish', runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind: 'keep_working', lines: [], end: { reason: 'stopped' } } }] },
+    },
     {
       id: 's-a1',
       role: 'assistant',
@@ -94,6 +104,7 @@ export function showcaseItems(base: number): ChatItem[] {
       text:
         'Found it. After a sleep the socket closes with **1006**, but `onClose` treated a clean close as final and never reset the backoff.\n\n' +
         '| Close code | Before | After |\n|:--|:--|:--|\n| 1000 | stop | stop unless resumed |\n| 1006 | wait 30s | retry now |\n\n' +
+        '| Option | What it does | Risk | Effort |\n| --- | --- | --- | --- |\n| Jitter on the backoff | Spreads reconnects over about 20% so clients stop retrying together | Low: tests need an injectable clock | Small |\n| Status pill | Shows Reconnecting… after one second in the top bar | Could flicker on a flaky network | Medium |\n\n' +
         '```ts\nschedule(resumed ? 0 : delay) // a long line that wraps on a phone instead of scrolling sideways by default\n```\n\n' +
         '## Where it lives\n\nThe log on Windows is at C:\\Users\\ada\\.mousse\\relay.log, and the pattern /^a\\/b/ keeps its slash.\n\n' +
         '> Sleep closes sockets with 1006, never 1000.\n\n' +
@@ -265,6 +276,7 @@ export function showcaseLiveItems(base: number): ChatItem[] {
     { id: 'l-n1', role: 'assistant', kind: 'message', text: 'Both test files are small. Running them now.', createdAt: t(30), status: 'done' },
     call('l-tk', 25, 'Task', { description: 'Check the relay logs for 1006 closes', subagent_type: 'Explore' }, { status: 'streaming' }),
     call('l-tk2', 24, 'Task', {}, { status: 'streaming' }),
+    { id: 'l-th2', role: 'assistant', kind: 'thinking', text: '**Running the suite**\n\nThe resume test needs the fake clock, so run the whole net folder.', createdAt: t(21), status: 'done' },
     call('l-bs', 20, 'Bash', { command: 'npm test -- tests/net' }, { status: 'streaming', tool: { name: 'Bash', title: 'Bash', summary: '', details: [], input: { command: 'npm test -- tests/net' }, output: { stdout: ' ✓ link (12 tests)\n ✓ resume (3 tests)\n' } } }),
   ]
 }

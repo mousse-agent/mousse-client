@@ -3,6 +3,7 @@
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
 import type { ChatItem, ChatToolCall } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
+import { isNoticeText } from './mousseContent'
 import { galleryPictureSource } from './replyImageSources'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -26,12 +27,143 @@ function stripInlineMarkdown(line: string): string {
     .trim()
 }
 
-/** First non-empty line of a thought, without markdown, at most 64 characters. */
-export function thoughtHeading(content: string | undefined): string {
-  if (!content) return ''
-  const first = content.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
-  const plain = stripInlineMarkdown(first.replace(/^#{1,6}\s+/, '').replace(/^>\s?/, '')).trim()
-  return plain.length <= 64 ? plain : `${plain.slice(0, 61).trimEnd()}...`
+/** Fewer visible characters than this, and a live thought's newest paragraph has only begun (`thoughtHeadline`). */
+const STUB_MIN = 4
+
+function isStub(paragraph: string): boolean {
+  return paragraph.replace(/\s/g, '').length < STUB_MIN
+}
+
+/** Longest headline, in code points: a row cuts it at its width well before this. */
+const HEADLINE_MAX = 200
+
+/** Words that end in a dot without ending a sentence, lower case and without their last dot. */
+const ABBREVIATIONS = new Set([
+  'e.g', 'i.e', 'eg', 'ie', 'etc', 'vs', 'cf', 'approx', 'incl', 'esp', 'resp', 'viz', 'al', 'fig', 'no', 'nos',
+  'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'inc', 'ltd', 'co', 'corp', 'dept', 'est', 'min', 'max', 'ca',
+])
+
+function plainLine(text: string): string {
+  return stripInlineMarkdown(text).replace(/(\*\*|__)/g, '').replace(/\s+/g, ' ').trim()
+}
+
+/** A paragraph's title line: `**Title**`, `__Title__` or a markdown heading. The title in plain text, or undefined. */
+function titleOf(line: string): string | undefined {
+  const trimmed = line.trim()
+  const bold = /^(\*\*|__)(?=\S)(.+?)\1[:.]?$/.exec(trimmed)
+  if (bold) return plainLine(bold[2]!).replace(/:$/, '')
+  const heading = /^#{1,6}\s+(.+)$/.exec(trimmed)
+  return heading ? plainLine(heading[1]!) : undefined
+}
+
+/**
+ * A code fence at any indent, after any quote marks and a list marker (`- ```sh`, `1. ~~~`): a thought nests them in
+ * list items and quotes, and is no full markdown document.
+ */
+const FENCE_LINE = /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$/
+
+/** Which of `lines` belong to a fenced code block, its fence lines included. A fence still open at the end runs to the last line. */
+function fencedLines(lines: readonly string[]): boolean[] {
+  let fence: string | null = null
+  return lines.map((line) => {
+    const match = FENCE_LINE.exec(line)
+    if (fence === null) {
+      if (match) fence = match[1]!
+      return fence !== null
+    }
+    if (match && match[1]![0] === fence[0] && match[1]!.length >= fence.length && !match[2]!.trim()) fence = null
+    return true
+  })
+}
+
+/** `text` cut to `max` code points (never inside a surrogate pair), with an ellipsis when cut. */
+function cutCodePoints(text: string, max: number): string {
+  const points = Array.from(text)
+  return points.length <= max ? text : `${points.slice(0, max - 1).join('').trimEnd()}…`
+}
+
+const WORD_CHAR = /^[\p{L}\p{N}.]$/u
+
+/**
+ * The letters, digits and dots right before `index`, read backward a code point at a time: an unanchored search of the
+ * text before it would retry from every point of a long run of them.
+ */
+function wordBefore(text: string, index: number): string {
+  let start = index
+  while (start > 0) {
+    const low = text.charCodeAt(start - 1)
+    const pair = low >= 0xdc00 && low <= 0xdfff && start > 1 && text.charCodeAt(start - 2) >= 0xd800 && text.charCodeAt(start - 2) <= 0xdbff
+    const width = pair ? 2 : 1
+    if (!WORD_CHAR.test(text.slice(start - width, start))) break
+    start -= width
+  }
+  return text.slice(start, index)
+}
+
+/**
+ * Where the first sentence of `text` ends (the index after its closing mark), or -1 while it has not ended. A sentence
+ * ends at `.`, `?` or `!` (with any closing quotes, brackets or emphasis after it) followed by white space or the end.
+ * It does not end inside inline code, on an abbreviation ("e.g.", "etc."), on a single initial, on an ellipsis, or on a
+ * dot inside a name or path ("config.ts", "v1.2"), which has no space after it.
+ */
+function firstSentenceEnd(text: string): number {
+  let inCode = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!
+    if (char === '`') {
+      inCode = !inCode
+      continue
+    }
+    if (inCode || (char !== '.' && char !== '?' && char !== '!')) continue
+    let end = index + 1
+    while (end < text.length && /["'”’)\]*_]/.test(text[end]!)) end += 1
+    if (end < text.length && !/\s/.test(text[end]!)) continue
+    if (char === '.') {
+      // A dot of an ellipsis does not end the sentence.
+      if (text[index - 1] === '.' || text[index + 1] === '.') continue
+      // The word the dot closes: an abbreviation or an initial does not end the sentence.
+      const word = wordBefore(text, index)
+      if (ABBREVIATIONS.has(word.toLowerCase()) || /^\p{L}$/u.test(word)) continue
+    }
+    return end
+  }
+  return -1
+}
+
+/**
+ * A thought's headline (format-tool.ts `thoughtHeadline`): one still line that stands for it wherever a thought is
+ * summarised (its row, a group's heading, the live row). A thought written in titled sections reads as its latest
+ * title: a `**Title**` or `# Heading` line heads every paragraph after it, until the next title. Text with no title
+ * above it reads as its newest paragraph's first sentence. Plain text, cut by code point.
+ *
+ * So the line changes only when a new section or a new untitled paragraph starts: a long thought moves on section by
+ * section, and never reflows with every word.
+ *
+ * `live`: the thought is still being written. Its newest paragraph may be only a first word or two ("I", "**"); until
+ * it has STUB_MIN visible characters the line keeps the paragraph before it. A finished thought reads as written.
+ */
+export function thoughtHeadline(content: string | undefined, options: { live?: boolean } = {}): string {
+  if (!content?.trim()) return ''
+  const allLines = content.split('\n')
+  const code = fencedLines(allLines)
+  for (let index = allLines.length - 1; index >= 0; index -= 1) {
+    // A `# comment` or a bold line in a code block is code, not a title.
+    if (code[index]) continue
+    const title = titleOf(allLines[index]!)
+    if (title) return cutCodePoints(title, HEADLINE_MAX)
+  }
+  // The newest paragraph of prose: a code block is no paragraph, so a thought that ends in code reads as the prose
+  // before it.
+  const prose = allLines.map((line, index) => (code[index] ? '' : line)).join('\n')
+  const paragraphs = prose.split(/\n\s*\n/).filter((block) => block.trim())
+  let newest = paragraphs[paragraphs.length - 1]
+  if (!newest) return ''
+  if (options.live && isStub(newest)) newest = [...paragraphs].reverse().find((block) => !isStub(block)) ?? newest
+  const lines = newest.split('\n').map((line) => line.trim()).filter(Boolean)
+  // List markers and quote marks are not words of the sentence.
+  const body = lines.map((line) => line.replace(/^>\s?/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '')).join(' ')
+  const end = firstSentenceEnd(body)
+  return cutCodePoints(plainLine(end === -1 ? body : body.slice(0, end)), HEADLINE_MAX)
 }
 
 const SHELL_WRAPPER = /^(?:\S*[\\/])?(?:bash|sh|zsh|dash|fish|ksh)(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+([\s\S]+)$/
@@ -105,6 +237,9 @@ export type ToolState = 'running' | 'done' | 'error' | 'interrupted'
 /** A tool that is not finished counts as running while the turn is live, and interrupted after it. */
 export function toolState(item: ChatItem, turnLive: boolean): ToolState {
   if (item.status === 'error') return 'error'
+  // A call the runtime says was stopped part way (desktop's `withInterruption`), whatever its output says, as
+  // `toolFailed` reads it.
+  if (item.tool?.interrupted) return 'interrupted'
   if (isObject(item.tool?.output) && item.tool.output.success === false) return 'error'
   if (item.status === 'streaming') return turnLive ? 'running' : 'interrupted'
   return 'done'
@@ -201,6 +336,8 @@ export function formatBytes(bytes: number): string {
 /** Whether a call failed, finished or not. */
 export function toolFailed(item: ChatItem): boolean {
   if (item.status === 'error') return true
+  // A call stopped part way did not fail.
+  if (item.tool?.interrupted) return false
   const tool = item.tool
   if (!tool) return false
   if (isObject(tool.output) && tool.output.success === false) return true
@@ -544,12 +681,19 @@ export interface Turn {
   replies: ChatItem[]
 }
 
-/** Splits the timeline into turns: each user message and everything after it. */
+/** A notice from Mousse: carried structured, or only as its text (an older computer's). */
+const isNotice = (item: ChatItem): boolean => !!item.notice || isNoticeText(item.text)
+
+/**
+ * Splits the timeline into turns: each user message and everything after it (message-list.tsx groupMessagesIntoTurns).
+ * What Mousse reports to the agent (a subagent's result, a monitor's or a background command's end, a watched thread)
+ * is no prompt: it joins the turn it arrived in, steered or not, and what the agent does about it follows it there.
+ */
 export function groupTurns(items: ChatItem[]): Turn[] {
   const turns: Turn[] = []
   for (const item of items) {
-    // A message steered into a running reply joins that reply where it entered it (message-list.tsx groupMessagesIntoTurns).
-    if (item.role === 'user' && item.steered && turns.length) turns[turns.length - 1].replies.push(item)
+    // A message steered into a running reply joins that reply where it entered it, and so does a notice.
+    if (item.role === 'user' && (item.steered || isNotice(item)) && turns.length) turns[turns.length - 1].replies.push(item)
     else if (item.role === 'user') turns.push({ key: item.id, user: item, replies: [] })
     else if (turns.length) turns[turns.length - 1].replies.push(item)
     else turns.push({ key: `lead-${item.id}`, replies: [item] })
@@ -579,15 +723,16 @@ export type Segment = { kind: 'item'; item: ChatItem } | { kind: 'group'; items:
 
 /**
  * Runs of activity rows with two or more calls fold into one group; narration between them splits them. While the
- * turn runs (`live`), a call still running folds into a group even alone: the live line under the work says what
- * runs now, so it does not show twice.
+ * turn runs (`live`), every run with a call is a group, even a run of one, so a row never turns into a group (or back)
+ * as the turn goes on (message-list.tsx `partitionTurnSegments`). The run at the very end is the live row's
+ * (`liveRunOf`) until text closes it.
  */
 export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   const segments: Segment[] = []
   let run: ChatItem[] = []
   let cards: ChatItem[] = []
   const flush = () => {
-    if (run.length >= 2 || (live && run.some(isRunningCall))) segments.push({ kind: 'group', items: run })
+    if (run.length >= 2 || (live && run.some((item) => item.kind !== 'thinking'))) segments.push({ kind: 'group', items: run })
     else for (const item of run) segments.push({ kind: 'item', item })
     run = []
     // Consecutive subagents form one list, outside any group.
@@ -610,12 +755,26 @@ export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   return segments
 }
 
+/**
+ * The turn's current run of work while it runs: its last segment, when that is thoughts and calls (message-list.tsx
+ * `liveRun`). The live row stands for it, so it has no group line of its own until text starts or the turn ends.
+ * Answers the segment's index and its rows, or undefined.
+ */
+export function liveRunOf(segments: Segment[], live: boolean): { index: number; items: ChatItem[] } | undefined {
+  if (!live) return undefined
+  const index = segments.length - 1
+  const last = segments[index]
+  if (!last || last.kind === 'cards') return undefined
+  if (last.kind === 'group') return { index, items: last.items }
+  return isActivity(last.item) ? { index, items: [last.item] } : undefined
+}
+
 /** The latest thought heading in a group, or "". */
 export function groupLabel(items: ChatItem[]): string {
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]
     if (item.kind === 'thinking') {
-      const heading = thoughtHeading(item.text)
+      const heading = thoughtHeadline(item.text)
       if (heading) return heading
     }
   }
@@ -764,8 +923,21 @@ export function settleFinishedTurn(replies: ChatItem[], cutOff = false): ChatIte
   return settlePart(replies, cutOff)
 }
 
-/** A message of the person's steered into the turn's reply. */
-export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered
+/** A message of the person's steered into the turn's reply. A notice steered in is no message of the person's. */
+export const isSteered = (item: ChatItem): boolean => item.role === 'user' && !!item.steered && !isNotice(item)
+
+/**
+ * A notice that only reports this thread's own background work: its monitors, background commands and holds ending,
+ * or the runtime's own background tasks finishing (subagentNotice.ts `isMonitorOnlyNotice`, nativeSubagents.ts
+ * `readBackgroundNotice`). It is the work's own bookkeeping: a finished turn folds it with the work, and the rail above
+ * the composer shows what still runs.
+ */
+export function isWorkNotice(item: ChatItem): boolean {
+  const notice = item.notice
+  if (!notice || notice.settle?.length) return false
+  if (notice.subagent?.length) return notice.subagent.every((entry) => entry.event === 'monitor')
+  return !!notice.background?.length
+}
 
 function settlePart(replies: ChatItem[], cutOff: boolean): ChatItem[] {
   let answer = -1
@@ -792,6 +964,8 @@ export type FoldRow = {
   text?: boolean
   /** Stays in view whatever the fold: an error, a question, a plan, a notice, a marker, an unrecovered failure. */
   keep?: boolean
+  /** A notice of the turn's own background work (`isWorkNotice`): it folds with the work and is never the answer. */
+  work?: boolean
   /** A subagent still working. */
   running?: boolean
 }
@@ -814,7 +988,7 @@ function foldPart(rows: FoldRow[]): boolean[] {
     if (row.kind === 'tools') break
     if (row.kind === 'cards') continue
     if (row.toolsOnly) break
-    if (row.keep) continue
+    if (row.keep || row.work) continue
     if (row.text) answer = index
     break
   }
@@ -822,13 +996,11 @@ function foldPart(rows: FoldRow[]): boolean[] {
     if (row.kind === 'tools') return !row.keep
     if (row.kind === 'cards') return !row.running
     if (row.keep || index === answer) return false
-    return !!row.toolsOnly || !!row.text
+    return !!row.toolsOnly || !!row.text || !!row.work
   })
 }
 
 // ---- A thought as it is written (format-tool.ts) ----
-
-const LIVE_THOUGHT_CHARS = 160
 
 /** The latest paragraph of a thought, as plain text on one line. */
 export function liveThoughtText(content: string | undefined): string {
@@ -840,15 +1012,6 @@ export function liveThoughtText(content: string | undefined): string {
     .filter(Boolean)
     .join(' ')
   return stripInlineMarkdown(latest).replace(/(\*\*|__)/g, '').replace(/\s+/g, ' ').trim()
-}
-
-/** The newest words of a thought being written, starting at a word. */
-export function liveThoughtLine(content: string | undefined): string {
-  const plain = liveThoughtText(content)
-  if (plain.length <= LIVE_THOUGHT_CHARS) return plain
-  const tail = plain.slice(plain.length - LIVE_THOUGHT_CHARS)
-  const space = tail.indexOf(' ')
-  return `…${space > 0 && space < 24 ? tail.slice(space + 1) : tail}`
 }
 
 // ---- The live line under Working (turn-progress.tsx) ----
@@ -905,7 +1068,7 @@ export function describeTurnProgress(replies: ChatItem[], phase: string | undefi
   const spawning = replies.filter((item) => isSubagentItem(item) && !subagentStarted(item)).length
   if (spawning) return { kind: 'preparing-tool', label: spawning === 1 ? 'Starting subagent…' : `Starting ${spawning} subagents…` }
   if (last && isRunningCall(last)) return toolProgress(last)
-  if (isLiveThought(last)) return null
+  if (isLiveThought(last)) return { kind: 'thinking', label: 'Thinking…' }
   for (let index = replies.length - 1; index >= 0; index--) if (isRunningCall(replies[index])) return toolProgress(replies[index])
   switch (phase) {
     case 'streaming':
@@ -1062,6 +1225,10 @@ export function plainResultText(markdown: string): string {
 }
 
 /** "3:04 PM" today, otherwise "Oct 3". */
+// Made once: a formatter costs far more to make than to use, and every message row shows a time.
+let timeOfDay: Intl.DateTimeFormat | undefined
+let dayOfYear: Intl.DateTimeFormat | undefined
+
 export function formatTimestamp(at: number, now = Date.now()): string {
   if (!at) return ''
   const date = new Date(at)
@@ -1069,8 +1236,8 @@ export function formatTimestamp(at: number, now = Date.now()): string {
   const sameDay =
     date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
   return sameDay
-    ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date)
-    : new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date)
+    ? (timeOfDay ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })).format(date)
+    : (dayOfYear ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(date)
 }
 
 export function formatResponseTime(ms?: number): string {

@@ -69,11 +69,14 @@
   --ui-control-radius: 8px;
   --ui-card-radius: 12px;
 
-  --ui-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  --ui-pressed: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  /* The shade every neutral fill, hover and hairline is mixed from. Dark mixes the text colour itself; light leans it
+     to the accent (see the light block), so its greys belong to the accent-tinted page instead of reading as grey. */
+  --ui-ink: var(--text-primary);
+  --ui-hover: color-mix(in srgb, var(--ui-ink) 6%, transparent);
+  --ui-pressed: color-mix(in srgb, var(--ui-ink) 10%, transparent);
   --ui-selected: var(--accent-tint);
-  --ui-line: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  --ui-line-strong: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  --ui-line: color-mix(in srgb, var(--ui-ink) 8%, transparent);
+  --ui-line-strong: color-mix(in srgb, var(--ui-ink) 14%, transparent);
   --ui-faint: color-mix(in srgb, var(--text-primary) 48%, transparent);
   --ui-raised: var(--surface-soft);
   --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.38);
@@ -82,6 +85,22 @@
   --ui-sheen: radial-gradient(125% 78% at 50% -8%, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.035) 34%, transparent 64%);
   --ui-sheen-accent: linear-gradient(180deg, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0.08) 24%, transparent 52%);
   --ui-raised-shadow: var(--ui-specular), 0 10px 32px rgba(0, 0, 0, 0.32);
+  /* The drop under popovers and menus (the composer's suggestions), and under a sheet rising from the bottom edge. */
+  --ui-menu-drop: 0 16px 40px rgba(0, 0, 0, 0.36);
+  --sheet-shadow: 0 -16px 44px rgba(0, 0, 0, 0.42);
+  /* The selected option of a segmented control. */
+  --ui-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  /* A field set into a card or screen (an answer typed into a question, the terminal's screen). */
+  --ui-inset: var(--surface-muted);
+  /* A quiet pill floating over the conversation (Go to latest), close to the composer's fill so the two read as one. */
+  --ui-float-fill: color-mix(in srgb, var(--ui-ink) 9%, var(--surface-base));
+  --ui-float-fill-pressed: color-mix(in srgb, var(--ui-ink) 15%, var(--surface-base));
+  --ui-float-shadow: none;
+  /* Chips: filled, never outlined. Dark fills them with the neutral tint; light raises them like the search field and
+     buttons beside them, with a hairline so they still show on a white sheet. */
+  --ui-chip: var(--ui-fill);
+  --ui-chip-pressed: var(--ui-fill-strong);
+  --ui-chip-edge: none;
   --ui-focus-ring: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
   /* Keyboard focus is a fill, never a ring or border: a step firmer than hover, laid over whatever
      background the control already has (polish.css --ui-focus-fill / --ui-focus-layer). */
@@ -106,8 +125,8 @@
      shadow. --accent-glow is the resting halo; --accent-glow-strong is the one for a control that is ready to act. */
   --accent-glow: 0 0 12px color-mix(in srgb, var(--accent) 22%, transparent);
   --accent-glow-strong: 0 0 16px 1px color-mix(in srgb, var(--accent) 42%, transparent), 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent);
-  --ui-fill: color-mix(in srgb, var(--text-primary) 11%, transparent);
-  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 17%, transparent);
+  --ui-fill: color-mix(in srgb, var(--ui-ink) 11%, transparent);
+  --ui-fill-strong: color-mix(in srgb, var(--ui-ink) 17%, transparent);
   --danger-text: var(--danger);
   --danger-tint: color-mix(in srgb, var(--danger) 15%, transparent);
 
@@ -223,24 +242,41 @@ html[data-theme='light'] {
   --glass-bg: var(--surface-light-base);
   --glass-bg-strong: var(--surface-light-strong);
   --glass-bg-soft: var(--surface-light-soft);
-  --floating-surface: var(--surface-light-strong);
+  /* Sheets, menus and popovers are white like every other raised surface here (the desktop's --ui-menu-fill). */
+  --floating-surface: var(--ui-raised);
   --bg-primary: var(--glass-bg);
   --bg-secondary: var(--glass-bg-strong);
   --bg-tertiary: var(--glass-bg-soft);
   --border: rgba(var(--accent-deep-dark-rgb), 0.1);
   --app-window-bg: var(--surface-light-base);
   --text-primary: #1a1a1a;
-  --text-secondary: rgba(0, 0, 0, 0.58);
+  /* 4.5:1 or better on every light surface, fill and tint for every accent (tests/ui/lightTheme.test.ts), as on the
+     desktop. --ui-faint stays lighter than it and above 4.5:1 too. */
+  --text-secondary: rgba(0, 0, 0, 0.68);
+  --ui-faint: color-mix(in srgb, var(--text-primary) 66%, transparent);
   --gradient-glow: radial-gradient(ellipse at 20% 0%, rgba(var(--accent-deep-rgb), 0.08) 0%, transparent 55%);
+  /* The text colour leaning to the accent's deepest shade: fills, hovers and hairlines mixed from it take the page's
+     own hue (lavender for purple, a cool grey for slate) instead of a flat grey. Text keeps --text-primary. */
+  --ui-ink: color-mix(in srgb, var(--mousse-deep) 60%, var(--text-primary));
 
-  --an-user-message-bg: #ffffff;
-  --an-foreground-muted: #6b6b6b;
-  --an-foreground-subtle: #a3a3a3;
+  /* The prompt bubble: a step under the page in the page's own hue, like Dark's lifted grey. */
+  --an-user-message-bg: color-mix(in srgb, var(--ui-ink) 8%, var(--surface-base));
+  --an-foreground-muted: var(--text-secondary);
+  --an-foreground-subtle: var(--text-secondary);
   --an-tool-background: #ffffff;
-  --an-code-background: #f6f2fa;
   --an-input-placeholder-color: #8a8a8a;
 
   --ui-raised: #ffffff;
+  --ui-inset: var(--ui-raised);
+  --ui-menu-drop: 0 1px 2px rgba(20, 16, 30, 0.06), 0 12px 32px rgba(20, 16, 30, 0.14);
+  --sheet-shadow: 0 -8px 32px rgba(20, 16, 30, 0.12);
+  --ui-thumb-shadow: 0 1px 2px rgba(20, 16, 30, 0.1), 0 1px 4px rgba(20, 16, 30, 0.06);
+  --ui-float-fill: var(--ui-raised);
+  --ui-float-fill-pressed: color-mix(in srgb, var(--ui-ink) 7%, var(--ui-raised));
+  --ui-float-shadow: inset 0 0 0 1px var(--ui-line), 0 1px 2px rgba(20, 16, 30, 0.06), 0 4px 14px rgba(20, 16, 30, 0.1);
+  --ui-chip: var(--ui-raised);
+  --ui-chip-pressed: color-mix(in srgb, var(--ui-ink) 7%, var(--ui-raised));
+  --ui-chip-edge: inset 0 0 0 1px var(--ui-line);
   --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(20, 16, 30, 0.06);
   --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
   --ui-glint: transparent;
@@ -262,8 +298,8 @@ html[data-theme='light'] {
   --accent-tint-strong: color-mix(in srgb, var(--accent) 26%, transparent);
   --accent-glow: 0 0 12px color-mix(in srgb, var(--accent) 18%, transparent);
   --accent-glow-strong: 0 0 16px 1px color-mix(in srgb, var(--accent) 36%, transparent), 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
-  --ui-fill: color-mix(in srgb, var(--text-primary) 7%, transparent);
-  --ui-fill-strong: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  --ui-fill: color-mix(in srgb, var(--ui-ink) 7%, transparent);
+  --ui-fill-strong: color-mix(in srgb, var(--ui-ink) 12%, transparent);
   --danger-text: color-mix(in srgb, var(--danger) 80%, #000000);
 }
 

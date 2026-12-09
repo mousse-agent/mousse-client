@@ -5,7 +5,7 @@ import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
-import { useRouter, type BotPageTab, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
+import { useRouter, type BotPageTab, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -42,6 +42,9 @@ import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
 import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
 import { useSwipePage } from '../hooks/useSwipeOpen'
+import { MarkdownWebLinkOpener } from '../timeline/Markdown'
+import { openLink } from '../timeline/actions'
+import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -82,7 +85,7 @@ function JoinLine() {
 }
 
 /** The thread shown, with its page open at `panel` (ThreadPanels.tsx); in Files, at the folder `path` or the `file`. */
-export interface SelectedThread { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string }
+export interface SelectedThread { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest }
 
 /** Takes a chat shown beside the list off the stack, with any page open over it: wide, a chat opens in its place. */
 const besideList = (route: Route) => route.name === 'thread' || route.name === 'bot'
@@ -262,13 +265,14 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   }), [enrolled, views])
 
   const settings = <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
-  // The dock's round button makes what the open tab lists.
-  // Usage has none: tapping its tab again reads it again.
-  const actions: Record<typeof tab, DockAction | undefined> = {
+  // The dock's round button makes what the open tab lists. Usage lists nothing to make, so there it starts a thread:
+  // the button stays where it is on every tab, and the tabs never shift under a thumb. Tapping Usage again reads it again.
+  const newThread: DockAction = { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) }
+  const actions: Record<typeof tab, DockAction> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => setNewProjectOpen(true) },
-    threads: { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
+    threads: newThread,
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
-    usage: undefined,
+    usage: newThread,
   }
 
   const banner = (
@@ -384,7 +388,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const selectedComputer = selected ? byNode.get(selected.nodeId) : undefined
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
-    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
+    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} pullRequest={selected.pullRequest} name={selectedComputer?.name ?? 'Computer'} wide={wide} />
     : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} panel={selectedBot.panel} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
@@ -515,7 +519,7 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
   return offered
 }
 
-/** The panels asked about once a thread's page shows (Changes, Pull request, Browser), as the computer answers. */
+/** The panels asked about while `active` (Changes, Pull request, Browser), as the computer answers. */
 function usePanelOffers(session: ComputerSession | undefined, threadId: string, active: boolean): PanelOffers {
   const [offers, setOffers] = useState<PanelOffers>({})
   const api = session?.panels
@@ -534,7 +538,7 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
 }
 
 /** One thread on its computer: the timeline and composer once connected, or why it cannot open; its page (ThreadPanels.tsx) opens over it at `panel`. */
-function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; name: string; wide: boolean }) {
+function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wide }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
@@ -560,28 +564,55 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
   const subtitle = chat ? `Chat · ${name}` : projectName ? `${projectName} · ${name}` : name
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
 
-  // The page is a step of its own over the thread: Back (and Android's back) closes it, and a panel picked takes the
-  // place of the one shown; in Files each folder and file is a step of its own, so Back goes up one.
+  // The page is a step of its own over the thread. A panel sits on the list of panels, however it was opened (a swipe,
+  // the title bar, the list, a link): Back (and Android's back) goes from a panel to the list, and from the list to the
+  // thread. A panel picked takes the place of the one shown; in Files each folder and file is a step of its own, so Back
+  // goes up one. A pull request a link in the thread names shows in Pull request (`linked`), in place of the thread's own.
   const pageOf = useCallback((route: Route) => route.name === 'thread' && route.nodeId === nodeId && route.threadId === threadId && Boolean(route.panel), [nodeId, threadId])
-  const showPanel = useCallback((view: ThreadPanelView) => {
-    if (view !== 'choose') rememberPanel(nodeId, threadId, view)
-    router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: view })
+  const showPanel = useCallback((view: ThreadPanelView, linked?: LinkedPullRequest) => {
+    router.unwind(pageOf, { name: 'thread', nodeId, threadId, panel: 'choose' })
+    if (view === 'choose') return
+    rememberPanel(nodeId, threadId, view)
+    router.push({ name: 'thread', nodeId, threadId, panel: view, ...(linked ? { pullRequest: linked } : {}) })
   }, [router, pageOf, nodeId, threadId])
   const closePage = useCallback(() => router.unwind(pageOf), [router, pageOf])
   const step = useCallback((view: ThreadPanelView, at: { path?: string; file?: string }) => {
     router.push({ name: 'thread', nodeId, threadId, panel: view, ...(at.path ? { path: at.path } : {}), ...(at.file ? { file: at.file } : {}) })
   }, [router, nodeId, threadId])
   const openThread = useCallback((other: string) => router.push({ name: 'thread', nodeId, threadId: other }), [router, nodeId, threadId])
+  // A GitHub pull request link in the thread opens in its Pull request panel, read by the thread's computer, as on the
+  // desktop. In an agent chat, or while the computer is out of reach, it opens in the browser.
+  const openWebLink = useCallback((href: string): boolean => {
+    const linked = chat || !session?.panels || session.state() !== 'open' ? undefined : parseGitHubPullRequestUrl(href)
+    if (!linked) return false
+    showPanel('pullRequest', { ...linked, url: href })
+    return true
+  }, [chat, session, showPanel])
+  // A linked pull request the computer can't show (an older Mousse, a refusal, no answer) opens in the browser, unless
+  // its panel was left meanwhile. The page closes once the browser took it, and only while that opening (the route's
+  // object stands for it) is still the route on top, as the stack is then: not one shown since, even by a pane mounted
+  // anew. If the browser didn't take it, or a web page can't tell, the panel stays with why and its Open in browser.
+  const openInBrowser = useCallback((url: string) => {
+    const opening = pullRequest
+    if (!opening || url !== opening.url) return
+    void openLink(url).then((opened) => {
+      if (opened) router.unwindIfTop((route) => route.name === 'thread' && route.pullRequest === opening, pageOf)
+    })
+  }, [pullRequest, router, pageOf])
 
   // The panels this computer offers this phone, as the desktop's panels beside a thread.
   const filesOffered = useOffered(session?.files, session, threadId)
   const terminalsOffered = useOffered(session?.terminals, session, threadId)
   const screen = useRef<HTMLElement>(null)
   const pageReady = Boolean(session) && link !== 'removed'
-  const open = useMemo(() => (panel ? { view: panel, path, file } : undefined), [panel, path, file])
+  const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
   const swipePage = useSwipePage(screen, open, pageReady, () => showPanel(lastPanel(nodeId, threadId) ?? 'choose'))
-  // The rest are asked about once the page shows, not on every thread opened: a pull request's lookup asks GitHub.
-  const asked = usePanelOffers(session, threadId, swipePage.present)
+  // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
+  // panel last used here, or on the list of panels.
+  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
+  // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
+  // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
+  const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
   const offers = useMemo((): PanelOffers => ({
     ...asked,
     ...(terminalsOffered ? { terminal: true } : {}),
@@ -598,9 +629,6 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
     : undefined
   const actions = filesButton || terminalButton ? <>{filesButton}{terminalButton}</> : undefined
 
-  // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
-  // panel last used here, or on the list of panels.
-  const shownView = swipePage.shown?.view ?? lastPanel(nodeId, threadId) ?? 'choose'
   const page = swipePage.present && pageReady ? (
     <div className="m-page-layer thread-page-layer" {...swipePage.layerProps}>
       <ErrorBoundary what="this panel" resetKey={shownView}>
@@ -612,6 +640,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
           view={shownView}
           path={swipePage.shown?.path}
           file={swipePage.shown?.file}
+          pullRequest={swipePage.shown?.pullRequest}
           offers={offers}
           {...(session?.panels ? { panels: session.panels } : {})}
           onShow={showPanel}
@@ -619,6 +648,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
           onBack={router.pop}
           onStep={(at) => step(shownView, at)}
           onOpenThread={openThread}
+          onOpenInBrowser={openInBrowser}
         />
       </ErrorBoundary>
     </div>
@@ -645,7 +675,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
     )
   } else if (session) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
-    body = <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+    body = (
+      <MarkdownWebLinkOpener.Provider value={openWebLink}>
+        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+      </MarkdownWebLinkOpener.Provider>
+    )
   } else if (connecting && saved?.length) {
     body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} />
   } else {
@@ -663,8 +697,9 @@ function ThreadPane({ nodeId, threadId, panel, path, file, name, wide }: { nodeI
   }
 
   const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
-  // While the page is open the thread under it is out of reach: no taps, focus or screen reader.
-  const threadLayer = <div className="thread-screen__chat" {...(panel ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
+  // While the page is open the thread under it is out of reach: no taps, focus or screen reader. A page that can't show
+  // (the computer's connection dropped) leaves the thread, and its Try again, in reach until it can.
+  const threadLayer = <div className="thread-screen__chat" {...(panel && page ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
   if (wide) return <div className="thread-screen" ref={screen as RefObject<HTMLDivElement>}>{threadLayer}{page}</div>
   return (
     <main className="m-screen thread-screen" ref={screen}>

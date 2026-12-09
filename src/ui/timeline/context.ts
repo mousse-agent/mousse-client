@@ -27,3 +27,6 @@ export const PLAN_APPROVAL_PREFIX = 'The implementation plan is approved.'
 
 /** Failed calls the agent got past, by item id: their rows stay quiet (a dim icon and a small ×). */
 export const RecoveredFailuresContext = createContext<ReadonlySet<string>>(new Set())
+
+/** True inside the live row's open steps (turn-progress.tsx `LiveRunBodyContext`): a thought being written there shows open. */
+export const LiveRunBodyContext = createContext(false)

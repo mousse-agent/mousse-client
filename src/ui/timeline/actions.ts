@@ -38,11 +38,26 @@ export function safeHref(href: string | undefined): string | undefined {
   }
 }
 
-export function openLink(href: string): void {
+/**
+ * Whether a link can open without a tap just before it: the app's own browser can, a web page's popup blocker stops a
+ * late one.
+ */
+export function opensLinksLater(): boolean {
+  return Capacitor.isNativePlatform()
+}
+
+/**
+ * Opens a link outside the app: true once the app's own browser took it, false when it refused it or the app can't
+ * tell (a web page's tab, which a popup blocker may stop without a word, or a mail link).
+ */
+export async function openLink(href: string): Promise<boolean> {
   if (href.startsWith('mailto:')) {
     window.location.href = href
-    return
+    return false
   }
-  if (Capacitor.isNativePlatform()) void Browser.open({ url: href }).catch(() => undefined)
-  else window.open(href, '_blank', 'noopener,noreferrer')
+  if (!Capacitor.isNativePlatform()) {
+    window.open(href, '_blank', 'noopener,noreferrer')
+    return false
+  }
+  return Browser.open({ url: href }).then(() => true, () => false)
 }

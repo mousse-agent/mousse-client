@@ -44,12 +44,17 @@ function silentWav(samples = 2400, rate = 24_000): Uint8Array {
 
 const wait = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'))
     const timer = setTimeout(resolve, ms)
     signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }, { once: true })
   })
 
 export class FakeComputerSpeech implements ComputerSpeech {
   readonly selections: Record<SpeechKind, SpeechSelection | null> = { dictation: null, readAloud: null }
+  /** The provider models the computer offers; tests empty them to leave only local models. */
+  readonly providers: Record<SpeechKind, SpeechProviderModel[]> = { dictation: [...PROVIDERS.dictation], readAloud: [...PROVIDERS.readAloud] }
+  /** The local dictation model the computer recommends for first use; null for a computer that names none. */
+  recommendedDictation: string | null = 'parakeet-tdt-110m'
   readonly states: Record<string, LocalModelState> = {}
   /** Texts read aloud, for tests. */
   readonly spoken: string[] = []
@@ -64,15 +69,19 @@ export class FakeComputerSpeech implements ComputerSpeech {
       kind,
       selection: this.selections[kind],
       ...(kind === 'readAloud' && this.selections.readAloud ? { voice: 'af_heart' } : {}),
-      providers: PROVIDERS[kind],
-      local: LOCAL[kind].map((model) => ({ ...model, state: this.states[model.id] ?? { status: 'not-downloaded' } })),
+      providers: this.providers[kind],
+      local: LOCAL[kind].map((model) => ({
+        ...model,
+        state: this.states[model.id] ?? { status: 'not-downloaded' },
+        ...(kind === 'dictation' && model.id === this.recommendedDictation ? { recommended: true } : {}),
+      })),
     }
   }
 
   async choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection> {
     await wait(this.delayMs)
     if (choice.source === 'provider') {
-      const model = PROVIDERS[kind].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
+      const model = this.providers[kind].find((entry) => entry.providerId === choice.providerId && entry.modelId === choice.modelId)
       if (!model) throw new SpeechError('invalid', 'That model is no longer offered by the providers on this computer.')
       return (this.selections[kind] = { source: 'provider', providerId: model.providerId, modelId: model.modelId, label: `${model.providerLabel} · ${model.label}` })
     }

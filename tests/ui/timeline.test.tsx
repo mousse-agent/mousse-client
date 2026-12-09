@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll } from 'vitest'
@@ -134,11 +136,16 @@ describe('timeline', () => {
       { id: 'x1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'streaming', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'make' } } },
     ]
     const { rerender } = render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
-    // A running call folds into its group; the live line under the work says what runs now.
-    expect(screen.getByRole('button', { name: /Ran 1 command/ })).toBeInTheDocument()
+    // The running call is the turn's current run: the live row stands for it, with no group line, and says what runs.
+    expect(screen.queryByRole('button', { name: /Ran 1 command/ })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tool-bash')).not.toBeInTheDocument()
     const progress = screen.getByTestId('turn-progress')
     expect(progress).toHaveTextContent('Running Bash…make')
     expect(progress.querySelector('.m-tl-icon')).toHaveAttribute('data-state', 'running')
+    // Its chevron opens the run's rows.
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    expect(screen.getByTestId('tool-bash')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('work-status')).toHaveTextContent(/^Working · \d+s$/)
     rerender(<Timeline items={live} display={{ questions: [], phase: 'stopped' }} active={false} />)
     expect(screen.getByTestId('run-interrupted')).toHaveTextContent('Run interrupted')
@@ -191,22 +198,295 @@ describe('timeline', () => {
   it('pulses the thinking brain and shimmers its label only while the model thinks', () => {
     const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
     const { container, rerender } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
-    const icon = () => container.querySelector('.m-thinking-icon')!
-    expect(icon()).toHaveAttribute('data-thinking', 'active')
-    // The desktop's brain (Hugeicons Brain 03), pulsing while the model thinks.
-    expect(icon()).toHaveClass('is-thinking')
-    expect(icon().querySelector('circle')).toBeNull()
-    // Written so far, the thought follows the label; nothing else says Thinking.
-    expect(screen.getByTestId('tool-thinking')).toHaveTextContent('ThinkingWeighing options')
-    expect(screen.queryByTestId('turn-progress')).not.toBeInTheDocument()
-    // The label shimmers as the desktop's live thinking headline does.
-    const label = () => screen.getByTestId('tool-thinking').querySelector('.m-tl-row__label')!
-    expect(label()).toHaveClass('m-tl-shimmer--active')
+    // The live row: the thought's headline, then Thinking with the desktop's brain (Hugeicons Brain 03), pulsing.
+    expect(screen.getByTestId('turn-live')).toHaveTextContent('Weighing options')
+    // The headline shimmers, as the desktop's live headline does.
+    expect(screen.getByTestId('turn-live').querySelector('.m-tl-live__headline')).toHaveClass('m-tl-shimmer--active')
+    const progress = screen.getByTestId('turn-progress')
+    expect(progress).toHaveTextContent('Thinking…')
+    const pulsing = progress.querySelector('.m-thinking-icon')!
+    expect(pulsing).toHaveAttribute('data-thinking', 'active')
+    expect(pulsing).toHaveClass('is-thinking')
+    expect(pulsing.querySelector('circle')).toBeNull()
+    // The thought itself is one of the run's rows, under the live row's chevron.
+    expect(screen.queryByTestId('tool-thinking')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    // Its row reads its headline, as the desktop's does, and shows open while it is written, so it can be read as it
+    // grows. No line of its newest words follows the headline.
+    const row = screen.getByTestId('tool-thinking')
+    expect(row.querySelector('.m-tl-row__label')).toHaveTextContent(/^Weighing options$/)
+    expect(row.querySelector('.m-tl-row__detail')).toBeNull()
+    expect(row.querySelector('button')).toHaveAttribute('aria-expanded', 'true')
+    expect(row.querySelector('.m-tl-thought')).toHaveTextContent('Weighing options')
+    // Its brain pulses and its label holds still (thinking-tool.tsx): the live row's headline is the line that shimmers.
+    expect(row.querySelector('.m-tl-row__label')).not.toHaveClass('m-tl-shimmer--active')
     rerender(<Timeline items={[items[0], { ...thought, status: 'done' }]} display={idle} active={false} />)
+    const icon = () => container.querySelector('.m-thinking-icon')!
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(icon()).toHaveAttribute('data-thinking', 'done')
     expect(icon()).not.toHaveClass('is-thinking')
-    expect(label()).not.toHaveClass('m-tl-shimmer--active')
+  })
+
+  it("heads a thought, and a group it leads, with the thought's latest title, and opens it flush under its row", () => {
+    const thought: ChatItem = {
+      id: 'th',
+      role: 'assistant',
+      kind: 'thinking',
+      text: '**Reading the relay**\n\nIt retries once.\n\n**Checking the backoff**\n\nThe delay doubles each time. Then it stops.',
+      createdAt: at + 1000,
+      status: 'done',
+    }
+    const read = (id: string, createdAt: number): ChatItem => ({
+      id,
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt,
+      status: 'done',
+      tool: { name: 'Read', title: 'Read', summary: '', details: [], input: { file_path: `/w/src/${id}.ts` } },
+    })
+    const answer: ChatItem = { id: 'a', role: 'assistant', kind: 'message', text: 'Fixed.', createdAt: at + 9000, status: 'done' }
+    render(<Timeline items={[items[0], thought, read('one', at + 2000), read('two', at + 3000), answer]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    // The group line reads the thought's latest title, not its first line.
+    const group = screen.getByTestId('tool-group')
+    expect(group.querySelector('.m-tl-row__label')).toHaveTextContent(/^Checking the backoff$/)
+    fireEvent.click(within(group).getByRole('button', { name: /Checking the backoff/ }))
+    const row = within(group).getByTestId('tool-thinking')
+    expect(row.querySelector('.m-tl-row__label')).toHaveTextContent(/^Checking the backoff$/)
+    // Its latest paragraph is the tooltip; opened, the whole thought shows.
+    expect(row.querySelector('.m-tl-row__label [title]')).toHaveAttribute('title', 'The delay doubles each time. Then it stops.')
+    fireEvent.click(within(row).getByRole('button'))
+    expect(row.querySelector('.m-tl-thought')).toHaveTextContent('It retries once.')
+  })
+
+  it('keeps an open thought being written at its newest words as its Markdown draws them, unless the reader scrolled up', () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) {
+        observers.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
+      const { container } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      const box = container.querySelector<HTMLElement>('.m-tl-thought')!
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 500 })
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 175 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      expect(observers.length).toBeGreaterThan(0)
+      // The words drawn after the text came in move the box to its end.
+      observers.forEach((callback) => callback())
+      expect(top).toBe(500)
+      // Scrolled up, the reader stays where they are.
+      top = 100
+      fireEvent.scroll(box)
+      observers.forEach((callback) => callback())
+      expect(top).toBe(100)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("keeps the live row's open steps at their end as a row in them grows, unless the reader scrolled up", () => {
+    const observed: Array<{ target: Element; callback: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.push({ target, callback: this.callback })
+      }
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
+      const { container } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'thinking' }} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      const box = container.querySelector<HTMLElement>('.m-tl-live .m-tl-group-scroll')!
+      const list = box.querySelector('.m-tl-group')!
+      const watch = observed.filter((entry) => entry.target === list)
+      expect(watch.length).toBe(1)
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 400 })
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 288 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      watch[0]!.callback()
+      expect(top).toBe(400)
+      top = 20
+      fireEvent.scroll(box)
+      watch[0]!.callback()
+      expect(top).toBe(20)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('follows the drawn words of an open thought that started empty, from its first words on', () => {
+    const observed: Array<{ target: Element; callback: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.push({ target, callback: this.callback })
+      }
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: '', createdAt: at + 1000, status: 'streaming' }
+      const display: ThreadDisplayState = { questions: [], phase: 'thinking' }
+      const run = (text: string) => [items[0], { ...thought, text }, { ...items[2], id: 'b-live', createdAt: at + 900, status: 'streaming' as const }]
+      const { container, rerender } = render(<Timeline items={run('')} display={display} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      expect(container.querySelector('.m-tl-thought')).toBeNull()
+      rerender(<Timeline items={run('Weighing options')} display={display} active />)
+      const box = container.querySelector<HTMLElement>('.m-tl-thought')!
+      expect(box).not.toBeNull()
+      const watch = observed.filter((entry) => box.contains(entry.target))
+      expect(watch.length).toBeGreaterThan(0)
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 300 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      watch.forEach((entry) => entry.callback())
+      expect(top).toBe(300)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("caps a row's label at 70% of the whole row, so a short detail does not cut it", () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8')
+    expect(css).not.toMatch(/m-tl-row__content/)
+    const row = items.find((item) => item.id === 'b1')!
+    render(<Timeline items={[items[0], row, items.find((item) => item.id === 'a1')!]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    const label = screen.getByTestId('tool-bash').querySelector('.m-tl-row__label')!
+    expect(label.parentElement).toHaveClass('m-tl-row__header')
+  })
+
+  it('draws work rows at the desktop sizes: 14px rows with no fade or rule, and a 13px Worked line', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = (selector: string) => {
+      const match = new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)
+      expect(match, selector).not.toBeNull()
+      return match![1]!
+    }
+    expect(rule('.m-tl-row__header')).toMatch(/font-size:\s*14px/)
+    expect(rule('.m-tl-row__header')).toMatch(/line-height:\s*22px/)
+    expect(rule('.m-tl-row__header')).toMatch(/font-weight:\s*400/)
+    expect(rule('.m-tl-live')).toMatch(/font-size:\s*14px/)
+    expect(rule('.m-tl-work')).toMatch(/font-size:\s*13px/)
+    expect(rule('.m-tl-group')).not.toMatch(/border/)
+    expect(css).not.toMatch(/\.m-tl-chrome[^{]*\{[^}]*opacity/)
+  })
+
+  it('draws a run text closed as a group line, and the current run as the live row only', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done', output: unknown = 'ok'): ChatItem => ({
+      id,
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt,
+      status,
+      tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output },
+    })
+    const live: ChatItem[] = [
+      items[0],
+      { id: 't1', role: 'assistant', kind: 'thinking', text: 'Checking the build', createdAt: at + 1000, status: 'done' },
+      call('c1', 'npm run build', at + 1100),
+      call('c2', 'npm test', at + 1200),
+      { id: 'm1', role: 'assistant', kind: 'message', text: 'The build passes.', createdAt: at + 1300, status: 'done' },
+      { id: 't2', role: 'assistant', kind: 'thinking', text: 'Looking at the failing check', createdAt: at + 1400, status: 'done' },
+      call('c3', 'git status', at + 1500, 'done', 'Exit code 1\nfatal'),
+      call('c4', 'git log', at + 1600, 'streaming'),
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    // The run the reply's text closed is one line, titled by its thought.
+    expect(screen.getByRole('button', { name: /Checking the build.*Ran 2 commands/ })).toBeInTheDocument()
+    // The current run has no line of its own: the live row says its thought, what runs now and what failed.
+    expect(screen.queryByRole('button', { name: /Looking at the failing check.*Ran/ })).not.toBeInTheDocument()
+    const row = screen.getByTestId('turn-live')
+    expect(row).toHaveTextContent('Looking at the failing check')
+    expect(screen.getByTestId('turn-progress')).toHaveTextContent('Running Bash…git log· 1 failed')
+    expect(screen.queryByText('git status')).not.toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: "Show this run's steps" }))
+    expect(within(row).getAllByTestId('tool-bash')).toHaveLength(2)
+  })
+
+  it('keeps the work before an approval as a group line while the turn waits on the person', () => {
+    const live: ChatItem[] = [
+      items[0],
+      { id: 'w1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm ci' }, output: 'ok' } },
+      { id: 'w2', role: 'tool', kind: 'tool', text: '', createdAt: at + 1100, status: 'done', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm test' }, output: 'ok' } },
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'awaiting_input' }} active />)
+    expect(screen.queryByTestId('turn-live')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Ran 2 commands/ }))
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+  })
+
+  it('keeps steps opened while the turn waits on the person open in the live row when it goes on', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const work = [items[0], call('a1', 'npm ci', at + 1000), call('a2', 'npm test', at + 1100)]
+    const { rerender } = render(<Timeline items={work} display={{ questions: [], phase: 'awaiting_input' }} active />)
+    fireEvent.click(screen.getByRole('button', { name: /Ran 2 commands/ }))
+    rerender(<Timeline items={[...work, call('a3', 'npm run build', at + 1200, 'streaming')]} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(3)
+  })
+
+  it('keeps the live row open when an earlier group is opened or closed', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const live: ChatItem[] = [
+      items[0],
+      call('g1', 'npm ci', at + 1000),
+      call('g2', 'npm test', at + 1100),
+      { id: 'gm', role: 'assistant', kind: 'message', text: 'Tests pass.', createdAt: at + 1200, status: 'done' },
+      call('g3', 'npm run build', at + 1300, 'streaming'),
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    const group = screen.getByRole('button', { name: /Ran 2 commands/ })
+    fireEvent.click(group)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(group)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('says an edit stopped part way was interrupted, as the desktop does', () => {
+    const edit: ChatItem = { id: 'e1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Edit', title: '', summary: '', details: [], input: { file_path: '/r/src/relay.ts' }, interrupted: true } }
+    render(<Timeline items={[items[0], edit]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    expect(screen.getByTestId('tool-edit')).toHaveTextContent('Edit interrupted:relay.ts')
+  })
+
+  it('keeps the live row\'s open steps with their run: its group opens, and the next run starts closed', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const display: ThreadDisplayState = { questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }
+    const first = [items[0], call('r1', 'npm ci', at + 1000), call('r2', 'npm test', at + 1100, 'streaming')]
+    const { rerender } = render(<Timeline items={first} display={display} active />)
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+    // Text closes the run; another command starts the next one.
+    const next = [
+      items[0],
+      call('r1', 'npm ci', at + 1000),
+      call('r2', 'npm test', at + 1100),
+      { id: 'n1', role: 'assistant', kind: 'message', text: 'Tests pass. Building now.', createdAt: at + 1200, status: 'done' } as ChatItem,
+      call('r3', 'npm run build', at + 1300, 'streaming'),
+    ]
+    rerender(<Timeline items={next} display={display} active />)
+    expect(screen.getByRole('button', { name: "Show this run's steps" })).toHaveAttribute('aria-expanded', 'false')
+    // The first run's group line kept its steps open: both its commands show, and the build's does not.
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+    expect(screen.queryByText('npm run build', { selector: '.m-tl-group *' })).not.toBeInTheDocument()
   })
 
   it('shows a command as one quiet row that opens to its output and exit line', () => {
@@ -242,6 +522,54 @@ describe('timeline', () => {
     const loud = screen.getByRole('button', { name: /Failed npm test/ })
     expect(loud.querySelector('.m-tl-row__label--error')).not.toBeNull()
     expect(loud).toHaveTextContent('exit 1')
+  })
+
+  it("joins Mousse's notices to the turn they arrived in, and folds the background work's own with the work", () => {
+    const monitor = (id: string, title: string, kind: 'background' | 'keep_working', createdAt: number): ChatItem => ({
+      id,
+      role: 'user',
+      kind: 'message',
+      text: `<mousse_notice kind="monitor_event">${title}</mousse_notice>`,
+      createdAt,
+      status: 'done',
+      notice: { subagent: [{ delegationId: id, childThreadId: 't', title, runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind, lines: [], end: { reason: kind === 'background' ? 'exit' : 'stopped', code: 0 } as never } }] },
+    })
+    const result: ChatItem = {
+      id: 'n-sub',
+      role: 'user',
+      kind: 'message',
+      text: '<mousse_notice kind="subagent_result">done</mousse_notice>',
+      createdAt: at + 40_000,
+      status: 'done',
+      steered: true,
+      notice: { subagent: [{ delegationId: 'd1', childThreadId: 'c1', title: 'Review the fix', runStatus: 'completed', fullyShown: true }] },
+    }
+    const reply = (id: string, text: string, createdAt: number): ChatItem => ({ id, role: 'assistant', kind: 'message', text, createdAt, status: 'done' })
+    const thread: ChatItem[] = [
+      items[0],
+      reply('r1', 'Pushed. Waiting for the checks.', at + 10_000),
+      monitor('n-wait', 'Wait for checks to finish', 'keep_working', at + 30_000),
+      result,
+      monitor('n-bg', 'npm test', 'background', at + 45_000),
+      // An older computer's notice comes as its text alone: it joins the turn too, steered or not.
+      { id: 'n-text', role: 'user', kind: 'message', text: '<mousse_notice kind="thread_message">\nFrom the release thread: tagged v1.2.\n</mousse_notice>', createdAt: at + 47_000, status: 'done', steered: true },
+      reply('r2', 'Checks passed and the review is in.', at + 50_000),
+    ]
+    render(<Timeline items={thread} display={idle} active={false} />)
+    // One turn: the notices are no prompts of their own, so there is one Worked line.
+    expect(screen.getAllByTestId('work-status')).toHaveLength(1)
+    // The holds' and commands' ends fold with the work, as the rail above the composer already showed them; a
+    // subagent's result stays in view, and is no steer.
+    expect(screen.queryByText('Wait for checks to finish')).not.toBeInTheDocument()
+    expect(screen.queryByText('npm test')).not.toBeInTheDocument()
+    expect(screen.getByText('Review the fix')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Sent into the reply while it ran' })).not.toBeInTheDocument()
+    expect(document.querySelector('.m-tl-steer')).toBeNull()
+    expect(screen.getByText('Checks passed and the review is in.')).toBeInTheDocument()
+    expect(screen.queryByText('Pushed. Waiting for the checks.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    expect(screen.getByText('Wait for checks to finish')).toBeInTheDocument()
+    expect(screen.getByText('Pushed. Waiting for the checks.')).toBeInTheDocument()
   })
 
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
@@ -311,6 +639,35 @@ describe('timeline', () => {
     fireEvent.click(screen.getByRole('button', { name: "Don't wrap lines" }))
     expect(block).toHaveAttribute('data-wrap', 'off')
     expect(screen.getByRole('button', { name: 'Wrap lines' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('keeps a table’s short cells on one line and its long ones readable, and fades the side with more to see', () => {
+    const long = 'A sentence long enough to need a readable width of its own in a narrow reply'
+    const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-md-table-wrap') ? 700 : 0
+    })
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-md-table-wrap') ? 350 : 0
+    })
+    try {
+      const { container } = render(<Markdown text={`| Name | Status | Notes |\n| --- | --- | --- |\n| relay | done | ${long} |\n| a middling cell of some thirty chars | ok | x |`} />)
+      const cells = [...container.querySelectorAll('td')]
+      expect(cells.map((cell) => cell.className)).toEqual(['m-md-td-short', 'm-md-td-short', 'm-md-td-long', '', 'm-md-td-short', 'm-md-td-short'])
+      // A link is measured by the words it shows, not its address.
+      const linked = render(<Markdown text={'| Docs |\n| --- |\n| [API docs](https://example.com/a/very/long/path/to/the/documentation/page) |'} />)
+      expect(linked.container.querySelector('td')).toHaveClass('m-md-td-short')
+      const wrap = container.querySelector('.m-md-table-wrap')!
+      // Wider than the reply: the right side fades until the table is scrolled to its end.
+      expect(wrap).toHaveAttribute('data-more-right')
+      expect(wrap).not.toHaveAttribute('data-more-left')
+      wrap.scrollLeft = 350
+      fireEvent.scroll(wrap)
+      expect(wrap).toHaveAttribute('data-more-left')
+      expect(wrap).not.toHaveAttribute('data-more-right')
+    } finally {
+      width.mockRestore()
+      client.mockRestore()
+    }
   })
 
   it('folds a long prompt until Show full message is tapped', () => {

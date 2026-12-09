@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload } from '../../connection/speech'
+import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
+import { downloadingText, firstDictationModel } from './firstModel'
 import { readAloud } from './readAloud'
 import { DeviceDictationError, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
 
@@ -85,7 +86,8 @@ export function dictationPath(recognizer: DeviceRecognizer | null, speech: Compu
  * The composer's microphone. When the phone can recognize speech on the phone, it turns speech into
  * text itself, as in the mobile app. Otherwise, as on the desktop (useDictation), it records and the
  * computer's dictation model turns the recording into text; the audio goes to the computer while
- * recording, and the first use asks which model the computer should use. When on-phone recognition
+ * recording. With no model chosen on the computer yet, the first use picks one by the desktop's
+ * rule (firstDictationModel) and asks only when there is none to pick. When on-phone recognition
  * fails for a reason other than a denied permission, the computer's path takes over. Hiding the app
  * or changing `scope` (the thread) throws away whatever is in progress.
  */
@@ -104,6 +106,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string | null>(null)
   const [chooser, setChooser] = useState<Pending | null>(null)
+  /** The first use's model download on the computer, in words, while it runs. */
+  const [preparing, setPreparing] = useState<string | null>(null)
+  const preparation = useRef<AbortController | null>(null)
   const capture = useRef<Capture | null>(null)
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -124,6 +129,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       mounted.current = false
       listening.current?.cancel()
       listening.current = null
+      preparation.current?.abort()
       if (timer.current) clearInterval(timer.current)
       if (noticeTimer.current) clearTimeout(noticeTimer.current)
       transcription.current?.abort()
@@ -150,7 +156,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     setTranscribing(true)
     setPartial('')
     try {
-      const text = (await upload.transcribe(mimeType, { onPartial: (value) => mounted.current && setPartial(value), signal: controller.signal })).trim()
+      const onPartial = (value: string) => { if (mounted.current && transcription.current === controller) setPartial(value) }
+      const text = (await upload.transcribe(mimeType, { onPartial, signal: controller.signal })).trim()
       if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
       modelKnown.set(speech, true)
       if (text) onTranscriptRef.current(text)
@@ -165,10 +172,14 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       }
       setError(`Dictation failed: ${errorMessage(cause)}`)
     } finally {
-      if (transcription.current === controller) transcription.current = null
-      if (mounted.current) {
-        setTranscribing(false)
-        setPartial('')
+      // Only the transcription still in hand clears the shared state: one cancelled earlier can settle while a newer
+      // one runs (its audio may still be queued on the computer), and must leave that one's state alone.
+      if (transcription.current === controller) {
+        transcription.current = null
+        if (mounted.current) {
+          setTranscribing(false)
+          setPartial('')
+        }
       }
     }
   }
@@ -211,8 +222,17 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         finishCapture(current)
         if (current.discard || !mounted.current) return
         const type = recorder.mimeType || mimeType || 'audio/webm'
-        // Thrown away (hidden app, another thread) while the last audio was still queued: no text.
-        void current.chain.then(() => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) })
+        // Transcribing from here on, so the composer keeps the words' place while the last audio goes to the computer.
+        setTranscribing(true)
+        // Thrown away (hidden app, another thread, Stop transcribing) while the last audio was still queued: no text.
+        void current.chain.then(
+          () => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) },
+          () => {
+            if (!mounted.current || attempt.current !== mine) return
+            setTranscribing(false)
+            setError(microphoneError(undefined))
+          },
+        )
       }
       const startedAt = Date.now()
       setRecordingDuration(0)
@@ -276,6 +296,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       setRecordingDuration(0)
       setRecordingPending(false)
       setIsRecording(true)
+      setLevels(() => session.levels ?? null)
       timer.current = setInterval(() => {
         const seconds = Math.floor((Date.now() - startedAt) / 1000)
         setRecordingDuration(seconds)
@@ -292,7 +313,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       if (mounted.current) {
         setRecordingPending(false)
         setIsRecording(false)
+        setTranscribing(false)
         setPartial('')
+        setLevels(null)
       }
     }
     try {
@@ -342,6 +365,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     attempt.current += 1
     setConsentOpen(false)
     setChooser(null)
+    cancelPreparing()
     const session = listening.current
     listening.current = null
     if (session) {
@@ -349,7 +373,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       if (timer.current) clearInterval(timer.current)
       timer.current = null
       setIsRecording(false)
+      setTranscribing(false)
       setPartial('')
+      setLevels(null)
     }
     setRecordingPending(false)
     cancel()
@@ -368,35 +394,71 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     abandonRef.current()
   }, [scope])
 
-  /** Starts recording; with no dictation model chosen on the computer yet, asks for one first. */
+  /**
+   * Starts recording. With no dictation model chosen on the computer yet, picks one first as the
+   * desktop does, and asks only when there is none to pick.
+   */
   const startComputer = async () => {
-    if (!speech || capture.current) return
+    if (!speech || capture.current || preparation.current) return
     setError(undefined)
     if (!modelKnown.get(speech)) {
       const mine = attempt.current
+      const controller = new AbortController()
+      // Held from the first look on, so a second tap meanwhile starts nothing.
+      preparation.current = controller
+      const current = () => mounted.current && attempt.current === mine && !controller.signal.aborted
+      const release = () => { if (preparation.current === controller) preparation.current = null }
       setRecordingPending(true)
+      let picked: SpeechSelection | null
       try {
         const options = await speech.options('dictation')
-        if (!mounted.current || attempt.current !== mine) return
-        if (!options.selection) {
-          setChooser({ type: 'record' })
-          return
-        }
-        modelKnown.set(speech, true)
+        if (!current()) return release()
+        picked = options.selection ?? await firstDictationModel(speech, options, {
+          signal: controller.signal,
+          onDownloading: (label, state) => { if (current()) setPreparing(downloadingText(label, state)) },
+        })
       } catch (cause) {
-        if (!mounted.current || attempt.current !== mine) return
+        release()
+        if (!current()) return
+        setRecordingPending(false)
         if (computerCannotDictate(cause) && offerOnline()) return
         setError(errorMessage(cause))
         return
-      } finally {
-        if (mounted.current) setRecordingPending(false)
       }
+      release()
+      if (!current()) return
+      setPreparing(null)
+      setRecordingPending(false)
+      if (!picked) {
+        setChooser({ type: 'record' })
+        return
+      }
+      modelKnown.set(speech, true)
     }
     await begin()
   }
 
+  /** Stops the first use's model download on the computer: nothing records and no chooser opens. */
+  function cancelPreparing() {
+    const controller = preparation.current
+    if (!controller) return
+    preparation.current = null
+    controller.abort()
+    setPreparing(null)
+    setRecordingPending(false)
+  }
+
   const stop = () => {
-    listening.current?.stop()
+    const session = listening.current
+    if (session) {
+      session.stop()
+      // The recognizer still has the last words to give: Transcribing until they come, with the words heard kept.
+      if (timer.current) clearInterval(timer.current)
+      timer.current = null
+      setIsRecording(false)
+      setTranscribing(true)
+      setLevels(null)
+    }
     const current = capture.current
     if (current?.recorder.state === 'recording') current.recorder.stop()
   }
@@ -407,19 +469,18 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       listening.current.cancel()
       return
     }
+    // Audio still on its way to the computer is dropped with the recording.
+    attempt.current += 1
     const current = capture.current
     if (current) {
       current.discard = true
       if (current.recorder.state !== 'inactive') current.recorder.stop()
       else finishCapture(current)
-      return
     }
-    if (transcription.current) {
-      transcription.current.abort()
-      transcription.current = null
-      setTranscribing(false)
-      setPartial('')
-    }
+    transcription.current?.abort()
+    transcription.current = null
+    setTranscribing(false)
+    setPartial('')
   }
 
   return {
@@ -434,6 +495,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     error,
     dismissError: () => setError(undefined),
     notice,
+    /** While the computer downloads its first dictation model: what it downloads, and how far. */
+    preparing,
+    cancelPreparing,
     start: () => void start(),
     stop,
     cancel,

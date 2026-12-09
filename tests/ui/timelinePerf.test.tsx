@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { useContext } from 'react'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 
@@ -31,7 +31,7 @@ vi.mock('../../src/ui/components/MessageSelection', async (importOriginal) => {
   }
 })
 
-const { Timeline } = await import('../../src/ui/timeline/Timeline')
+const { Timeline, TURN_STEP, TURN_WINDOW } = await import('../../src/ui/timeline/Timeline')
 const { CodeBlock, Markdown } = await import('../../src/ui/timeline/Markdown')
 
 afterEach(() => cleanup())
@@ -68,16 +68,36 @@ describe('timeline streaming', () => {
     expect(seen.gallery.every((value) => value === gallery)).toBe(true)
   })
 
-  it('windows long transcripts to the newest turns', () => {
+  it('redraws no settled turn when a reply streams and the rest comes again as equal copies, with thoughts merged anew', () => {
+    const thoughts = (n: number): ChatItem[] => [
+      { id: `t${n}a`, role: 'assistant', kind: 'thinking', text: 'Looking', createdAt: at + n * 100 + 1, status: 'done' },
+      { id: `t${n}b`, role: 'assistant', kind: 'thinking', text: 'Still looking', createdAt: at + n * 100 + 2, status: 'done' },
+    ]
+    // As a computer's session sends them: thoughts in a row merged into one new item, every update.
+    const sent = (text: string): ChatItem[] => [
+      settled[0], { ...thoughts(0)[0], text: 'Looking\n\nStill looking' }, settled[1],
+      settled[2], settled[3],
+      settled[4], { id: 'a3', role: 'assistant', kind: 'message', text, createdAt: at + 61_000, status: 'streaming' } as ChatItem,
+    ].map((item) => ({ ...item }))
+    const { rerender, getByText } = render(<Timeline items={sent('Hel')} display={display} active />)
+    workedFor.calls.length = 0
+    for (const text of ['Hello', 'Hello the', 'Hello there, friend']) rerender(<Timeline items={sent(text)} display={display} active />)
+    expect(getByText('Hello there, friend')).toBeInTheDocument()
+    expect(workedFor.calls).toEqual([])
+  })
+
+  it('draws the newest turns of a long transcript, and older ones a step at a time', () => {
     const many: ChatItem[] = Array.from({ length: 80 }, (_, i) => [
       { id: `u${i}`, role: 'user', kind: 'message', text: `Question ${i}`, createdAt: at + i * 10, status: 'done' } as ChatItem,
       { id: `a${i}`, role: 'assistant', kind: 'message', text: `Answer ${i}`, createdAt: at + i * 10 + 5, status: 'done' } as ChatItem,
     ]).flat()
-    const { queryByText, getByTestId } = render(<Timeline items={many} display={idle} active={false} />)
-    expect(queryByText('Question 0')).toBeNull()
+    const { queryByText, getByTestId, container } = render(<Timeline items={many} display={idle} active={false} />)
+    expect(container.querySelectorAll('.m-tl-turn')).toHaveLength(TURN_WINDOW)
+    expect(queryByText(`Question ${80 - TURN_WINDOW - 1}`)).toBeNull()
     expect(queryByText('Question 79')).toBeInTheDocument()
-    getByTestId('show-earlier-turns').click()
-    return waitFor(() => expect(queryByText('Question 0')).toBeInTheDocument())
+    act(() => getByTestId('show-earlier-turns').click())
+    expect(container.querySelectorAll('.m-tl-turn')).toHaveLength(TURN_WINDOW + TURN_STEP)
+    expect(getByTestId('show-earlier-turns')).toHaveTextContent(`(${80 - TURN_WINDOW - TURN_STEP})`)
   })
 })
 

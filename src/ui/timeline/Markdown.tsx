@@ -1,7 +1,7 @@
 // Markdown for replies, thoughts and plans, styled like the desktop's `an-md-*` rules
 // (agent-elements/markdown.tsx). marked only tokenizes; every token renders as a React element,
 // so raw HTML in a reply shows as text and never runs.
-import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Token, Tokens } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
 import { lexInWorker, useHighlight } from './useHighlight'
@@ -33,6 +33,47 @@ function decode(text: string): string {
  * A reply's code block (agent-ui.css): no frame, a light tint, the language in small mono at the top left, Wrap and
  * Copy at the top right. Long lines wrap; Wrap switches a block to one line per line with a horizontal scroll.
  */
+/**
+ * A short cell (a name, a status, a number) stays on one line; a cell of long text keeps a readable width. Neither
+ * shrinks to a few letters a line when the table is wider than the reply: past that the table scrolls sideways
+ * (the desktop's markdown.tsx `cellWidthClass`).
+ */
+const SHORT_CELL_CHARS = 24
+const LONG_CELL_CHARS = 40
+
+export function cellWidthClass(length: number): string | undefined {
+  if (length > LONG_CELL_CHARS) return 'm-md-td-long'
+  return length <= SHORT_CELL_CHARS ? 'm-md-td-short' : undefined
+}
+
+/** A table that scrolls sideways when it is wider than the reply; the edge with more to see fades out. */
+function MarkdownTable({ children }: { children: ReactNode }) {
+  const wrap = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const box = wrap.current
+    if (!box) return undefined
+    const mark = () => {
+      const hidden = box.scrollWidth - box.clientWidth
+      box.toggleAttribute('data-more-left', hidden > 1 && box.scrollLeft > 1)
+      box.toggleAttribute('data-more-right', hidden > 1 && box.scrollLeft < hidden - 1)
+    }
+    mark()
+    box.addEventListener('scroll', mark, { passive: true })
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(mark)
+    sizes?.observe(box)
+    if (box.firstElementChild) sizes?.observe(box.firstElementChild)
+    return () => {
+      box.removeEventListener('scroll', mark)
+      sizes?.disconnect()
+    }
+  }, [])
+  return (
+    <div ref={wrap} className="m-md-table-wrap">
+      <table className="m-md-table">{children}</table>
+    </div>
+  )
+}
+
 export function CodeBlock({ code, language, streaming = false }: { code: string; language?: string; streaming?: boolean }) {
   const [copied, setCopied] = useState(false)
   const [wrap, setWrap] = useState(true)
@@ -80,6 +121,12 @@ export const MarkdownImageRenderer = createContext<((image: { src: string; alt?:
  */
 export const MarkdownLinkOpener = createContext<((href: string) => (() => void) | undefined) | undefined>(undefined)
 
+/**
+ * How a view opens a web link in the app instead of the phone's browser (a GitHub pull request link in a thread opens
+ * its Pull request panel): true when it opened it, false to leave it to the browser.
+ */
+export const MarkdownWebLinkOpener = createContext<((href: string) => boolean) | undefined>(undefined)
+
 function ImageToken({ href, alt, title }: { href: string; alt: string; title?: string }) {
   const render = useContext(MarkdownImageRenderer)
   // A renderer that answers nothing leaves the image to the transcript's own drawing.
@@ -105,6 +152,24 @@ function LocalLink({ href, title, children }: { href: string; title?: string; ch
       onClick={(event) => {
         event.preventDefault()
         open()
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+/** A web link: opened by the view's `MarkdownWebLinkOpener` where it takes it, else in the phone's browser. */
+function WebLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
+  const opener = useContext(MarkdownWebLinkOpener)
+  return (
+    <a
+      className="m-md-link"
+      href={href}
+      title={title}
+      onClick={(event) => {
+        event.preventDefault()
+        if (!opener?.(href)) openLink(href)
       }}
     >
       {children}
@@ -169,20 +234,7 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       }
       const href = safeHref(link.href)
       if (!href) return <LocalLink key={key} href={link.href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</LocalLink>
-      return (
-        <a
-          key={key}
-          className="m-md-link"
-          href={href}
-          title={link.title ?? undefined}
-          onClick={(event) => {
-            event.preventDefault()
-            openLink(href)
-          }}
-        >
-          {inline(link.tokens, key, true)}
-        </a>
-      )
+      return <WebLink key={key} href={href} title={link.title ?? undefined}>{inline(link.tokens, key, true)}</WebLink>
     }
     case 'image': {
       const image = token as Tokens.Image
@@ -239,18 +291,16 @@ function block(token: Token, key: string, live = false): ReactNode {
       const table = token as Tokens.Table
       const align = (index: number) => table.align[index] ?? undefined
       return (
-        <div key={key} className="m-md-table-wrap">
-          <table className="m-md-table">
-            <thead>
-              <tr>{table.header.map((cell, index) => <th key={index} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}h${index}`)}</th>)}</tr>
-            </thead>
-            <tbody>
-              {table.rows.map((row, rowIndex) => (
-                <tr key={rowIndex}>{row.map((cell, index) => <td key={index} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}r${rowIndex}c${index}`)}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <MarkdownTable key={key}>
+          <thead>
+            <tr>{table.header.map((cell, index) => <th key={index} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}h${index}`)}</th>)}</tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>{row.map((cell, index) => <td key={index} className={cellWidthClass(plainText(cell.tokens).length)} style={{ textAlign: align(index) }}>{inline(cell.tokens, `${key}r${rowIndex}c${index}`)}</td>)}</tr>
+            ))}
+          </tbody>
+        </MarkdownTable>
       )
     }
     case 'html':

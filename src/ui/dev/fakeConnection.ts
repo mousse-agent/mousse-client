@@ -32,9 +32,11 @@ import type {
   ThreadDisplayState,
   ThreadSummary
 } from '../../connection/types'
+import { LONG_THREAD_ID, LONG_THREAD_PAGE_TURNS, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
+import { foldItems } from '../../connection/timelineItems'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
@@ -120,12 +122,13 @@ function initialChats(): ListChat[] {
 
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
+  if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
   if (threadId === 't-redesign') {
     return [
       { id: 'i1', role: 'user', text: 'Make the phone app look like the desktop: same tokens, Geist, Hugeicons.', createdAt: BASE_TIME - 9 * 60_000, status: 'done' },
       { id: 'i2', role: 'tool', toolName: 'read_file', text: 'src/renderer/styles/polish.css\n1196 lines', createdAt: BASE_TIME - 8 * 60_000, status: 'done' },
-      { id: 'i3', role: 'assistant', text: 'I read the desktop tokens. The phone app now uses the mousse dark surfaces, the raised composer with its specular rim, and the same accent ramp. It follows [the relay work](mousse://thread/t-relay) and <mousse://thread/t-voices>; [@Pip](mousse://bot/bot-inbox) sorts the follow-ups. mousse://thread/t-private and mousse://thread/nod_abcdefghjkmnpqrstvwxyz0123:t-far stay on the computer.', createdAt: BASE_TIME - 7 * 60_000, status: 'done' },
+      { id: 'i3', role: 'assistant', text: 'I read the desktop tokens. The phone app now uses the mousse dark surfaces, the raised composer with its specular rim, and the same accent ramp. It follows [the relay work](mousse://thread/t-relay) and <mousse://thread/t-voices>; [@Pip](mousse://bot/bot-inbox) sorts the follow-ups. mousse://thread/t-private and mousse://thread/nod_abcdefghjkmnpqrstvwxyz0123:t-far stay on the computer. The desktop side is in https://github.com/mousse-agent/mousse/pull/2931.', createdAt: BASE_TIME - 7 * 60_000, status: 'done' },
       { id: 'i4', role: 'user', text: 'Now add the split view for tablets.', createdAt: BASE_TIME - 6 * 60_000, status: 'done' },
       { id: 'i5', role: 'assistant', text: 'Working on the two-pane layout', createdAt: BASE_TIME - 5 * 60_000, status: 'streaming' }
     ]
@@ -137,7 +140,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
   ]
 }
 
-/** The demo computer's models: two providers, efforts, a Fast variant and a long-context variant. */
+/** The demo computer's models: two model APIs and three agents (two accounts of Claude Code), efforts, a Fast variant and a long-context variant. */
 export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
   providers: [
     {
@@ -159,6 +162,34 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       models: [
         { id: 'gpt-5.5', label: 'GPT 5.5', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
         { id: 'gpt-5.5-mini', label: 'GPT 5.5 mini', efforts: ['low', 'medium', 'high'] }
+      ]
+    },
+    // Two accounts of one agent, and an agent that serves another maker's models.
+    {
+      id: 'claude',
+      instanceId: 'claude',
+      label: 'Claude Code',
+      models: [
+        { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'] }
+      ]
+    },
+    {
+      id: 'claude',
+      instanceId: 'claude:work',
+      label: 'Claude Code 2',
+      models: [
+        { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'] }
+      ]
+    },
+    {
+      id: 'antigravity',
+      instanceId: 'antigravity',
+      label: 'Antigravity',
+      models: [
+        { id: 'gemini-3-pro', label: 'Gemini 3 Pro', efforts: ['low', 'high'] },
+        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)' }
       ]
     }
   ],
@@ -519,7 +550,22 @@ export class FakeSession implements ComputerSession {
     return rest.length !== pending.length
   }
 
+  /** The long demo thread's turns still on the computer, older than the first one the phone has. */
+  private longThreadOlder = LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS
+
+  /** Reads the page before the first message the phone has; only the long demo thread has one. */
+  async loadEarlier(threadId: string): Promise<void> {
+    if (threadId !== LONG_THREAD_ID || this.longThreadOlder <= 0) return
+    await sleep(Math.max(this.opts.latencyMs, 400))
+    const from = Math.max(0, this.longThreadOlder - LONG_THREAD_PAGE_TURNS)
+    this.itemsFor(threadId).unshift(...longThreadItems(BASE_TIME, from, this.longThreadOlder))
+    this.longThreadOlder = from
+    this.emit(threadId)
+  }
+
   private displayFor(threadId: string): ThreadDisplayState {
+    const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
+    if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true } }
     return { questions: this.questions.get(threadId) ?? [] }
   }
 
@@ -564,9 +610,28 @@ export class FakeSession implements ComputerSession {
     if (thread) thread.updatedAt = Date.now()
   }
 
+  /** The long demo thread's items as last sent, to send unchanged ones as the same objects. */
+  private longThreadSent = new Map<string, ChatItem>()
+
   private emit(threadId: string): void {
     const list = this.itemsFor(threadId)
-    for (const watcher of this.watchers.get(threadId) ?? []) watcher(list.map((item) => ({ ...item })), this.displayFor(threadId))
+    const items = threadId === LONG_THREAD_ID ? this.asSessionSends(list) : list.map((item) => ({ ...item }))
+    for (const watcher of this.watchers.get(threadId) ?? []) watcher(items, this.displayFor(threadId))
+  }
+
+  /**
+   * The long thread as a computer's session sends it, for measuring: an item that did not change is the same object as
+   * last time, and thoughts in a row are merged anew each time (threadProjection's items()).
+   */
+  private asSessionSends(list: ChatItem[]): ChatItem[] {
+    const sent = list.map((item) => {
+      const last = this.longThreadSent.get(item.id)
+      if (last && last.text === item.text && last.status === item.status) return last
+      const copy = { ...item }
+      this.longThreadSent.set(item.id, copy)
+      return copy
+    })
+    return foldItems(sent)
   }
 
   private stream(threadId: string, itemId: string, fullText: string): void {

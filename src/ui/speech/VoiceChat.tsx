@@ -9,7 +9,7 @@ import { openVoiceMic } from './voiceMic'
 import { VoiceModeController, type VoiceConversation, type VoiceState } from './voiceMode'
 import './speech.css'
 
-const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, interruptByVoice: false }
+const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null, interruptByVoice: false }
 const noSubscribe = () => () => undefined
 const offState = () => OFF_STATE
 
@@ -94,6 +94,7 @@ function statusText(state: VoiceState): string {
 
 /** The line under the status: what was heard, what was said, or a hint. */
 function caption(state: VoiceState): string {
+  if (state.phase === 'starting') return state.preparing ?? ''
   if (state.phase === 'transcribing') return state.partial
   if (state.phase === 'listening') return state.muted ? 'Unmute to talk' : state.heard ? 'Pause to send' : 'Say something'
   if (state.phase === 'thinking' || state.phase === 'speaking') return state.said

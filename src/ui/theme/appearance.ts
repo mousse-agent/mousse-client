@@ -126,6 +126,16 @@ export function resolveTheme(preference: ThemePreference): ThemeId {
   return 'blacksphere-plus'
 }
 
+/**
+ * The page colour of a theme: Dark's true black, or Light's page, which the accent tints
+ * (--surface-light-base, so a blue accent gives a pale blue page and status bar).
+ */
+export function canvasColor(theme: ThemeId, accentColor: string): string {
+  if (theme !== 'light') return MOUSSE_DARK_SURFACES['--surface-base']!
+  const page = (accent: string) => buildAccentCssVars(accent)['--surface-light-base']
+  return page(accentColor) ?? page(DEFAULT_APPEARANCE.accentColor)!
+}
+
 export function applyAppearance(appearance: Appearance, root: HTMLElement = document.documentElement): ThemeId {
   const theme = resolveTheme(appearance.theme)
   root.setAttribute('data-theme', theme)
@@ -136,13 +146,12 @@ export function applyAppearance(appearance: Appearance, root: HTMLElement = docu
   for (const name of THEME_OWNED_VARS) root.style.removeProperty(name)
   const surfaces = theme === 'light' ? LIGHT_SURFACE_VARS : MOUSSE_DARK_SURFACES
   for (const [name, value] of Object.entries(surfaces)) root.style.setProperty(name, value)
-  void syncNativeChrome(theme)
+  void syncNativeChrome(theme, canvasColor(theme, appearance.accentColor))
   return theme
 }
 
-/** Status bar and browser chrome follow the canvas colour. */
-async function syncNativeChrome(theme: ThemeId): Promise<void> {
-  const color = theme === 'light' ? '#f4eef8' : '#000000'
+/** Status bar and browser chrome take the page colour, so the top of the screen reads as one surface. */
+async function syncNativeChrome(theme: ThemeId, color: string): Promise<void> {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color)
   if (!Capacitor.isNativePlatform()) return
   try {

@@ -1,5 +1,6 @@
 import type { Computer, ListProject, LlmProviderOption, ModelSelection } from '../../connection/types'
 import { parseThinkingSuffixFromModelId } from './modelVariants'
+import { listingFor, listingKey } from './providerListings'
 
 /** Computers that can run a thread from this phone: the account's computers this phone was added to. */
 export function threadComputers(computers: readonly Computer[]): Computer[] {
@@ -20,6 +21,25 @@ export function defaultComputer(computers: readonly Computer[], lastUsed?: strin
   )
 }
 
+/** Why Quick chat runs on the computer it chose: picked on the screen, last used, the authority, or the first online. */
+export type QuickChatReason = 'picked' | 'last' | 'main' | 'online'
+
+/**
+ * Where a Quick chat runs: only a computer that is online now. The one picked for it on the screen, else the last
+ * used, else the one that adds devices (the authority), else the first online. None while no computer is online.
+ */
+export function quickChatComputer(computers: readonly Computer[], options: { picked?: string; lastUsed?: string }): { computer: Computer; reason: QuickChatReason } | undefined {
+  const online = threadComputers(computers).filter((computer) => computer.online)
+  const named = (nodeId: string | undefined) => (nodeId ? online.find((computer) => computer.nodeId === nodeId) : undefined)
+  const picked = named(options.picked)
+  if (picked) return { computer: picked, reason: 'picked' }
+  const last = named(options.lastUsed)
+  if (last) return { computer: last, reason: 'last' }
+  const main = online.find((computer) => computer.authority)
+  if (main) return { computer: main, reason: 'main' }
+  return online[0] ? { computer: online[0], reason: 'online' } : undefined
+}
+
 /** The project a new thread goes to: the one asked for, else the last used, else the computer's first. '' is no project. */
 export function defaultProject(projects: readonly ListProject[], wanted?: string, lastUsed?: string): string {
   if (wanted !== undefined && (wanted === '' || projects.some((project) => project.id === wanted))) return wanted
@@ -32,12 +52,19 @@ export function sortedProjects(projects: readonly ListProject[]): ListProject[] 
   return [...projects].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
 }
 
-/** Whether the computer's model picker still offers `model`; a remembered model it no longer offers is not used. */
+/**
+ * Whether the computer's model picker still offers `model`; a remembered model it no longer offers is not used. One
+ * that names an account is reused only where the computer lists that account and it offers the model, in any of its
+ * rows (the picker merges them); a computer that lists no accounts cannot confirm it.
+ */
 export function offersModel(providers: readonly LlmProviderOption[], model: ModelSelection): boolean {
-  const provider = providers.find((entry) => (model.instanceId && entry.instanceId ? entry.instanceId === model.instanceId : entry.id === model.llmProvider))
-  if (!provider) return false
+  const instance = model.instanceId
+  const first = instance ? undefined : listingFor(providers, model.llmProvider)
+  const rows = instance
+    ? providers.filter((provider) => provider.instanceId === instance)
+    : first ? providers.filter((provider) => listingKey(provider) === listingKey(first)) : []
   const base = parseThinkingSuffixFromModelId(model.model).baseId
-  return provider.models.some((entry) => entry.id === model.model || parseThinkingSuffixFromModelId(entry.id).baseId === base)
+  return rows.some((row) => row.models.some((entry) => entry.id === model.model || parseThinkingSuffixFromModelId(entry.id).baseId === base))
 }
 
 /** One project as it lives on one computer. */

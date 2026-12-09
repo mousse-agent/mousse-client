@@ -30,6 +30,11 @@ export interface SpeechLocalModel {
   homepage: string
   bytes: number
   state: LocalModelState
+  /**
+   * Dictation only: the model the computer uses for a first recording when no provider offers one
+   * (its first-use rule). Older computers do not say.
+   */
+  recommended?: boolean
 }
 
 export interface SpeechSelection {
@@ -273,6 +278,7 @@ export class LeafComputerSpeech implements ComputerSpeech {
                   homepage: text(row.homepage),
                   bytes: Number(row.bytes) || 0,
                   state: state(row.state),
+                  ...(row.recommended === true ? { recommended: true } : {}),
                 }]
               : [])
         : [],

@@ -19,6 +19,17 @@ export class ServerStream {
   sendBytes(bytes: Uint8Array): void {
     queueMicrotask(() => this.client.deliver(bytes))
   }
+  /** Sends `messages` as one chunk of bytes, so the phone reads them all at once. */
+  sendTogether(messages: Array<{ header: EngineMessage['header']; parts?: Uint8Array[] }>): void {
+    const chunks = messages.map((message) => encodeMessage(message.header, message.parts ?? []))
+    const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0))
+    let at = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, at)
+      at += chunk.byteLength
+    }
+    queueMicrotask(() => this.client.deliver(bytes))
+  }
   fin(): void {
     queueMicrotask(() => this.client.finish(undefined))
   }

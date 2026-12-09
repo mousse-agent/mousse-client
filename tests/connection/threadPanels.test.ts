@@ -1,7 +1,11 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { panelMessage, SessionThreadPanels } from '../../src/connection/threadPanels'
+import { EngineClient } from '../../src/net/engine/client'
+import { RoutedSessionLink } from '../../src/net/engine/routedSession'
+import { THREAD_VIEW_RENEW_MS } from '../../src/net/engine/threadView'
+import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, pageIdentity, panelMessage, SessionThreadPanels, showsOtherPage, type LiveBrowser } from '../../src/connection/threadPanels'
+import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
@@ -101,6 +105,31 @@ describe('a thread’s panels', () => {
     expect(calls.find((call) => call.method === 'routed.pullRequests.detail')?.params).toEqual({ threadId: 't1', number: 7 })
   })
 
+  it('reads a pull request a message of the thread links, on the thread’s computer', async () => {
+    const { link, calls } = fakeLink({
+      'net.info': () => ({ routed: { ...ALL_ROWS, 'pullRequests.view': 1 } }),
+      'routed.pullRequests.view': (params) => {
+        if (params.number !== 7) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
+        return { detail: { ...PR, body: 'Why', author: 'ann', reviewDecision: 'approved', reviews: [], comments: [], checkRuns: [] } }
+      },
+    })
+    const panels = new SessionThreadPanels(link)
+    const pullRequest = { host: 'github.com', nameWithOwner: 'o/r', number: 7 }
+    expect(await panels.viewPullRequest('t1', pullRequest, true)).toMatchObject({ number: 7, title: 'Panels', body: 'Why', author: 'ann', reviewDecision: 'approved' })
+    expect(calls.find((call) => call.method === 'routed.pullRequests.view')?.params).toEqual({ threadId: 't1', host: 'github.com', nameWithOwner: 'o/r', number: 7, force: true })
+    await expect(panels.viewPullRequest('t1', { ...pullRequest, number: 8 })).rejects.toMatchObject({ code: 'pull_request_not_linked' })
+    expect(calls.filter((call) => call.method === 'routed.pullRequests.view').at(-1)?.params).toEqual({ threadId: 't1', host: 'github.com', nameWithOwner: 'o/r', number: 8 })
+  })
+
+  it('says a Mousse that can’t read a linked pull request needs an update, without asking it', async () => {
+    const { link, calls } = fakeLink({ 'net.info': () => ({ routed: ALL_ROWS }) })
+    const panels = new SessionThreadPanels(link)
+    const failure = await panels.viewPullRequest('t1', { host: 'github.com', nameWithOwner: 'o/r', number: 7 }).catch((error: unknown) => error)
+    expect(failure).toMatchObject({ code: 'upgrade_required' })
+    expect(panelMessage(failure, 'x')).toBe('Update Mousse on this computer to see this from the phone.')
+    expect(calls.some((call) => call.method === 'routed.pullRequests.view')).toBe(false)
+  })
+
   it('leaves the change’s size out when the computer does not tell it or refuses it', async () => {
     const without = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: { 'pullRequests.get': 1 } }) }).link)
     expect(await without.diffStats('t1')).toBeUndefined()
@@ -130,5 +159,215 @@ describe('a thread’s panels', () => {
     expect(panelMessage(new NetError('peer_offline'), 'x')).toBe('The computer didn’t answer.')
     expect(panelMessage(new NetError('internal', 'gh is not signed in'), 'x')).toBe('gh is not signed in')
     expect(panelMessage(new Error('boom'), 'Couldn’t read it.')).toBe('Couldn’t read it.')
+  })
+})
+
+describe('a thread’s browser, watched live', () => {
+  afterEach(() => vi.useRealTimers())
+
+  /** A computer whose answers to each watch come from `answer`, on view streams the test can reach. */
+  function computer(answer: (watch: Record<string, unknown>, stream: ServerStream) => void = (_watch, stream) => stream.send({ t: 'view', browser: BROWSER_OPEN, acks: true })) {
+    const connection = new FakeConnection((stream, message) => {
+      if (message.header.t === 'browser.watch') answer(message.header, stream)
+    })
+    const panels = new SessionThreadPanels(new RoutedSessionLink(new EngineClient(connection)))
+    const seen: LiveBrowser[] = []
+    const views = () => connection.opened.filter((open) => open.label === 'mousse.rpc').map((open) => open.server)
+    return { connection, panels, seen, views, listen: (live: LiveBrowser) => seen.push(live) }
+  }
+  const BROWSER_OPEN = { open: true, control: 'bot', loading: true }
+  const frame = { mimeType: 'image/jpeg', width: 400, height: 250, at: 9 }
+
+  it('shows the page’s address and title from the first picture, which the state alone lacks', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 2000, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(views()[0]!.received[0]!.header).toEqual({ t: 'browser.watch', threadId: 't1', watchId: expect.stringMatching(/^w[a-z0-9]+$/), width: 1280, fps: 5, acks: 1 })
+    expect(seen.at(-1)).toEqual({ state: { open: true, control: 'bot', tabs: [], loading: true, windowed: false }, live: true })
+    // The computer learns the tab from a picture of it: the first one comes with it.
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', tab: { url: 'https://example.com/', title: 'Example Domain' }, loading: false, frame }, pieces: 1, n: 1 }, [new Uint8Array([7])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toEqual({
+      state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false },
+      picture: { bytes: new Uint8Array([7]), type: 'image/jpeg', width: 400, height: 250, at: 9, pageKey: pageIdentity({ tab: { url: 'https://example.com/' } }) },
+      live: true,
+    })
+    expect(showsOtherPage(seen.at(-1)!.state!, seen.at(-1)!.picture!)).toBe(false)
+    watch.stop()
+  })
+
+  it('takes each answer over the updates sent before it, keeping their picture as one of the page it showed', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, listen } = computer((_watch, stream) => {
+      // An update the computer sent before it read the watch, then the answer it made on reading it: one read here.
+      stream.send({ t: 'update', event: { watchId: 'w', loading: true, tab: { url: 'https://a.test/', title: 'A' }, frame }, pieces: 1, n: 1 }, [new Uint8Array([3])])
+      stream.send({ t: 'view', browser: { open: true, control: 'bot', loading: false, tab: { url: 'https://b.test/', title: 'B' } } })
+    })
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    const live = seen.at(-1)!
+    expect(live).toEqual({
+      state: { open: true, control: 'bot', tab: { url: 'https://b.test/', title: 'B' }, tabs: [], loading: false, windowed: false },
+      picture: { bytes: new Uint8Array([3]), type: 'image/jpeg', width: 400, height: 250, at: 9, pageKey: pageIdentity({ tab: { url: 'https://a.test/' } }) },
+      live: true,
+    })
+    // The picture is of page A, the state of page B: the panel waits for B's picture.
+    expect(showsOtherPage(live.state!, live.picture!)).toBe(true)
+    watch.stop()
+  })
+
+  it('knows when an answer names another page than the picture, and keeps a late picture of the page before out', async () => {
+    vi.useFakeTimers()
+    let tab = { url: 'https://a.test/', title: 'A', pageKey: 'kA' }
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { open: true, control: 'bot', tab } }))
+    const picture = (key: string, byte: number) => views()[0]!.send({ t: 'update', event: { watchId: 'w', frame: { ...frame, pageKey: key } }, pieces: 1, n: byte }, [new Uint8Array([byte])])
+    const other = () => showsOtherPage(seen.at(-1)!.state!, seen.at(-1)!.picture!)
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    picture('kA', 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other()).toBe(false)
+    // The agent went on to page B: the renewal's answer says so before B's picture comes.
+    tab = { url: 'https://b.test/', title: 'B', pageKey: 'kB' }
+    await vi.advanceTimersByTimeAsync(THREAD_VIEW_RENEW_MS)
+    expect(seen.at(-1)).toMatchObject({ state: { tab: { pageKey: 'kB' } }, picture: { pageKey: 'kA' } })
+    expect(other()).toBe(true)
+    picture('kB', 2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(other()).toBe(false)
+    // A late picture of page A never replaces B's.
+    picture('kA', 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.picture).toMatchObject({ bytes: new Uint8Array([2]), pageKey: 'kB' })
+    watch.stop()
+  })
+
+  it('applies an update read together with the answer before it on top of that answer', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer(() => undefined)
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    // The answer for page A, then the update for page B the computer sent after it: one read on the phone.
+    views()[0]!.sendTogether([
+      { header: { t: 'view', browser: { open: true, control: 'bot', loading: false, tab: { url: 'https://a.test/', title: 'A' } } } },
+      { header: { t: 'update', event: { watchId: 'w', loading: true, tab: { url: 'https://b.test/', title: 'B' }, frame }, pieces: 1, n: 1 }, parts: [new Uint8Array([4])] },
+    ])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ state: { loading: true, tab: { url: 'https://b.test/', title: 'B' } }, picture: { bytes: new Uint8Array([4]) }, live: true })
+    watch.stop()
+  })
+
+  it('shows a browser the agent opened after the panel did with its first picture, not at the next answer', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { open: false, control: 'bot' } }))
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ state: { open: false }, live: false })
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', tab: { url: 'https://example.com/', title: 'Example Domain' }, frame }, pieces: 1, n: 1 }, [new Uint8Array([5])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ state: { open: true, windowed: false, tab: { url: 'https://example.com/' } }, picture: { bytes: new Uint8Array([5]) }, live: true })
+    watch.stop()
+  })
+
+  it('hears when the followed tab goes behind another and comes back to the front', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { ...BROWSER_OPEN, behind: true } }))
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.state!.behind).toBe(true)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', behind: false } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.state).not.toHaveProperty('behind')
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', behind: true } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.state!.behind).toBe(true)
+    watch.stop()
+  })
+
+  it('renews its watch on the desktop’s interval, asks the new size when the panel resizes, and ends with stop', async () => {
+    vi.useFakeTimers()
+    // Each answer takes 10 ms, so a resize can come while a renewal waits for its answer.
+    const { panels, views, listen } = computer((_watch, stream) => { setTimeout(() => stream.send({ t: 'view', browser: BROWSER_OPEN, acks: true }), 10) })
+    const widths = () => views()[0]!.received.map((message) => message.header.width)
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(10 + THREAD_VIEW_RENEW_MS)
+    expect(widths()).toEqual([600, 600])
+    watch.resize({ width: 720, fps: 5 })
+    expect(widths()).toEqual([600, 600, 720])
+    // Still one renewal every interval after the resize.
+    await vi.advanceTimersByTimeAsync(20 + THREAD_VIEW_RENEW_MS)
+    expect(widths()).toEqual([600, 600, 720, 720])
+    watch.stop()
+    expect(views()[0]!.ended).toBe(true)
+    await vi.advanceTimersByTimeAsync(THREAD_VIEW_RENEW_MS * 3)
+    expect(views()).toHaveLength(1)
+    expect(widths()).toHaveLength(4)
+  })
+
+  it('says it is not updating while a lost view opens again, and is live with its next picture', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', stalled: 'The browser closed.' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: false, state: { stalled: 'The browser closed.' } })
+    views()[0]!.reset('internal')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: false })
+    expect(seen.at(-1)!.error).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(views()).toHaveLength(2)
+    views()[1]!.send({ t: 'update', event: { watchId: 'w', live: true, frame }, pieces: 1, n: 1 }, [new Uint8Array([1])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: true, picture: { width: 400 } })
+    watch.stop()
+  })
+
+  it('keeps the last picture marked stale after a lost view until the next stream sends one', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', frame }, pieces: 1, n: 1 }, [new Uint8Array([1])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: true, picture: { bytes: new Uint8Array([1]) } })
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    views()[0]!.reset('internal')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: false, stale: true, picture: { bytes: new Uint8Array([1]) } })
+    // The next stream's answer says pictures can come again: the old one is still what the page was.
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(seen.at(-1)).toMatchObject({ live: true, stale: true, picture: { bytes: new Uint8Array([1]) } })
+    views()[1]!.send({ t: 'update', event: { watchId: 'w', frame }, pieces: 1, n: 1 }, [new Uint8Array([2])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: true, picture: { bytes: new Uint8Array([2]) } })
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    watch.stop()
+  })
+
+  it('leaves the panel to read the state from a Mousse too old for live views, or a link without them', async () => {
+    const { panels, seen, listen } = computer((_watch, stream) => {
+      stream.send({ t: 'error', error: { code: 'bad_request' } })
+      stream.reset('bad_request')
+    })
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: BROWSER_LIVE_OUTDATED }))
+    watch.stop()
+
+    const plain = new SessionThreadPanels(fakeLink({}).link)
+    const heard: LiveBrowser[] = []
+    plain.watchBrowser('t1', { width: 600, fps: 5 }, (live) => heard.push(live))
+    await vi.waitFor(() => expect(heard).toEqual([{ live: false, unsupported: BROWSER_LIVE_ELSEWHERE }]))
+  })
+
+  it('words a refusal of this phone as the panel words it', async () => {
+    const { panels, seen, listen } = computer((_watch, stream) => {
+      stream.send({ t: 'error', error: { code: 'forbidden', reason: 'work_off' } })
+      stream.reset('forbidden')
+    })
+    panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: 'This computer lets this phone view threads only.' }))
   })
 })

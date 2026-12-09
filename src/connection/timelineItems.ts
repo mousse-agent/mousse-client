@@ -161,6 +161,87 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** What a row's activity item says of its call: the card it draws as, its arguments, its output and its status. */
+interface ActivityTool {
+  /** The card a typed item draws as (`tool-Bash` for a command, whatever the runtime named the tool). */
+  name?: string
+  input?: Record<string, unknown>
+  output?: Record<string, unknown>
+  /** A typed item's own status: it, not the row's tool call, says whether the call runs, failed or was stopped. */
+  status?: 'running' | 'failed' | 'interrupted' | 'done'
+}
+
+/**
+ * What a row's activity item says of its call (desktop's mousseToUI `toolPart` and `activityPart`). The runtime's
+ * boundary keeps a call's arguments there, so a row whose `toolCall` carries none still names its command, file,
+ * search or subagent. A typed item (a command, a file change, a search, a web search, a to-do list, a subagent) also
+ * names the card the row draws as and its status, as on the desktop: Codex's `shell` is a command, and a command
+ * stopped part way says so. A generic item gives only its arguments. Undefined when the item says nothing a card reads.
+ */
+function activityTool(activity: unknown): ActivityTool | undefined {
+  if (!isObject(activity)) return undefined
+  const status = activity.status === 'running' ? 'running' : activity.status === 'failed' ? 'failed' : activity.status === 'interrupted' ? 'interrupted' : activity.status === 'completed' ? 'done' : undefined
+  const running = status === 'running'
+  const typed = (name: string, input: Record<string, unknown> | undefined, output?: Record<string, unknown>): ActivityTool => ({
+    name,
+    ...(input ? { input } : {}),
+    ...(output ? { output } : {}),
+    ...(status ? { status } : {}),
+  })
+  switch (activity.kind) {
+    case 'command': {
+      const command = str(activity.command)
+      const cwd = str(activity.cwd)
+      const text = str(activity.output)
+      const exitCode = !running && typeof activity.exitCode === 'number' ? activity.exitCode : undefined
+      const output = {
+        ...(text ? { stdout: text } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(!running && typeof activity.durationMs === 'number' ? { durationMs: activity.durationMs } : {}),
+        ...(activity.outputTruncated === true ? { truncated: true } : {}),
+        ...(typeof activity.outputBytes === 'number' ? { bytes: activity.outputBytes } : {}),
+      }
+      return typed('Bash', command ? { command, ...(cwd ? { cwd } : {}) } : undefined, text || exitCode !== undefined ? output : undefined)
+    }
+    case 'file_change': {
+      const changes = Array.isArray(activity.changes) ? activity.changes.filter(isObject) : []
+      const first = changes[0] ? str(changes[0].path) : ''
+      const write = changes.length > 0 && changes.every((change) => change.change === 'add')
+      return typed(write ? 'Write' : 'Edit', first ? { file_path: first } : undefined)
+    }
+    case 'search': {
+      const query = str(activity.query)
+      const path = str(activity.path)
+      return typed(activity.scope === 'code' ? 'Grep' : 'Glob', query ? { pattern: query, query, ...(path ? { path } : {}) } : undefined)
+    }
+    case 'web_search':
+      return typed('WebSearch', str(activity.query) ? { query: str(activity.query) } : undefined)
+    case 'todo':
+      return typed('TodoWrite', Array.isArray(activity.items) ? { todos: activity.items } : undefined)
+    case 'subagent': {
+      // The fields a subagent card reads (desktop's `nativeSubagentInput`): a helper named only on its item still
+      // shows its card, with its name, while it works.
+      const input: Record<string, unknown> = {}
+      if (str(activity.agentType)) input.subagent_type = str(activity.agentType)
+      if (str(activity.model)) input.model = str(activity.model)
+      if (str(activity.description)) input.description = str(activity.description)
+      if (str(activity.prompt)) input.prompt = str(activity.prompt)
+      if (str(activity.nativeId)) input.task_id = str(activity.nativeId)
+      if (activity.background === true) input.run_in_background = true
+      return typed(normalizeToolName(str(activity.toolName)) === 'Task' ? 'Task' : 'Agent', Object.keys(input).length ? input : undefined)
+    }
+    case 'generic':
+      return isObject(activity.input) ? { input: activity.input } : undefined
+    default:
+      return undefined
+  }
+}
+
+/** The status of a typed activity item, when the row has one (`activityTool`). */
+export function activityStatusOf(message: DesktopMessage): ActivityTool['status'] {
+  return activityTool(message.activity)?.status
+}
+
 function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefined {
   const raw = message.toolCall
   if (!isObject(raw)) return undefined
@@ -178,7 +259,10 @@ function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefin
     rawName = mcpName.tool
   } else if ((kind === 'mcp_tool_call' || kind === 'mcp_tool_result') && (server || (!RICH_TOOLS.has(name) && !BUILTIN_TOOL_NAMES.has(rawName ?? '')))) name = 'Mcp'
   const response = str(raw.response)
-  const structured = isObject(raw.input) ? raw.input : parseJsonObject(response)
+  const typed = activityTool(message.activity)
+  // A typed item names the card the row draws as, whatever the runtime called the tool (desktop's `activityPart`).
+  if (typed?.name) name = typed.name
+  const structured = isObject(raw.input) ? raw.input : (typed?.input ?? parseJsonObject(response))
   let input: Record<string, unknown> = structured ? { ...structured } : {}
   if (!structured) {
     const detail = (prefix: string) => details.find((line) => line.startsWith(prefix))?.slice(prefix.length).trim()
@@ -191,9 +275,10 @@ function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefin
       input = { pattern: query, query }
     }
   }
-  // A running call's response is its arguments, never its output.
+  // A running call's response is its arguments, never its output. A command's own item holds its output, as the
+  // desktop shows it.
   const argsOnly = !!structured && raw.status === 'processing'
-  const output = argsOnly || !response ? undefined : parseJson(response)
+  const output = typed?.output ?? (argsOnly || !response ? undefined : parseJson(response))
   return {
     name,
     ...(rawName ? { rawName } : {}),
@@ -203,6 +288,8 @@ function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefin
     details,
     input,
     ...(output !== undefined ? { output } : {}),
+    // A call stopped part way says so, as the desktop's `withInterruption` does.
+    ...(typed?.status === 'interrupted' ? { interrupted: true } : {}),
   }
 }
 
@@ -383,8 +470,10 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     const tool = toolCall(message, kind)
     if (tool) {
       const raw = message.toolCall!
-      const failed = /returned an error/i.test(tool.summary) || raw.status === 'error' || raw.status === 'failed'
-      const running = raw.status === 'processing' || raw.status === 'running' || raw.status === 'pending' || streaming
+      // A typed item's own status wins over the row's tool call, as on the desktop.
+      const typedStatus = activityStatusOf(message)
+      const failed = typedStatus ? typedStatus === 'failed' : /returned an error/i.test(tool.summary) || raw.status === 'error' || raw.status === 'failed'
+      const running = typedStatus ? typedStatus === 'running' : raw.status === 'processing' || raw.status === 'running' || raw.status === 'pending' || streaming
       return {
         ...base,
         role: 'tool',

@@ -289,6 +289,9 @@ describe('voice chat', () => {
 
   it('asks for the missing models before it starts, and ends when the chooser is closed', async () => {
     const ctx = setup({ models: false })
+    // Nothing the computer could pick for dictation: no provider model, and no recommended local one named.
+    ctx.speech.providers.dictation.length = 0
+    ctx.speech.recommendedDictation = null
     await ctx.voice.start()
     expect(ctx.voice.get()).toMatchObject({ phase: 'starting', chooser: 'dictation' })
     ctx.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'x' }
@@ -296,6 +299,43 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.voice.get().chooser).toBe('readAloud'))
     ctx.voice.closeChooser()
     expect(ctx.voice.get().phase).toBe('off')
+    expect(ctx.mic.takes).toBe(0)
+  })
+
+  it('picks the first provider dictation model on first use without asking, as the desktop does', async () => {
+    const ctx = setup({ models: false })
+    ctx.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
+    await ctx.voice.start()
+    expect(ctx.voice.get()).toMatchObject({ phase: 'listening', chooser: null })
+    expect(ctx.speech.selections.dictation).toMatchObject({ source: 'provider', modelId: 'gpt-4o-transcribe' })
+    ctx.voice.exit()
+  })
+
+  it('downloads the recommended dictation model on first use, showing how far, then listens', async () => {
+    const ctx = setup({ models: false })
+    ctx.speech.providers.dictation.length = 0
+    ctx.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
+    const shown: string[] = []
+    const off = ctx.voice.subscribe(() => { const { preparing } = ctx.voice.get(); if (preparing && shown.at(-1) !== preparing) shown.push(preparing) })
+    await ctx.voice.start()
+    off()
+    expect(shown[0]).toMatch(/Downloading Parakeet TDT 110M on the computer$/)
+    expect(shown).toContain('50% · Downloading Parakeet TDT 110M on the computer')
+    expect(ctx.voice.get()).toMatchObject({ phase: 'listening', chooser: null, preparing: null })
+    expect(ctx.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'parakeet-tdt-110m' })
+    ctx.voice.exit()
+  })
+
+  it('cancels the first-use download on the computer when voice chat ends while it runs', async () => {
+    const ctx = setup({ models: false })
+    ctx.speech.providers.dictation.length = 0
+    // End (the bar's X) is tapped once the download is under way.
+    const off = ctx.voice.subscribe(() => { if (ctx.voice.get().preparing?.startsWith('25%')) ctx.voice.exit() })
+    await ctx.voice.start()
+    off()
+    expect(ctx.voice.get()).toMatchObject({ phase: 'off', chooser: null, preparing: null })
+    expect(ctx.speech.states['parakeet-tdt-110m']).toEqual({ status: 'not-downloaded' })
+    expect(ctx.speech.selections.dictation).toBeNull()
     expect(ctx.mic.takes).toBe(0)
   })
 

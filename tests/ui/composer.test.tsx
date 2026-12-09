@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { installMatchMedia, renderApp } from './helpers'
+import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
 
@@ -69,6 +69,59 @@ describe('composer controls', () => {
     fireEvent.click(within(levels).getByRole('radio', { name: 'Extra high' }))
     expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, Extra high effort/ })).toBeInTheDocument()
     await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toBe('gpt-5.5:xhigh'))
+  })
+
+  it('saves a model picked under the second account of a provider on that account, and marks it there alone', async () => {
+    const { session } = await open()
+    openModelSheet()
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' }))
+
+    openModelSheet()
+    const models = await screen.findByRole('menu', { name: 'Models' })
+    await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })).toBeEnabled())
+    expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    // Another reasoning level keeps the account.
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })).getByRole('radio', { name: 'Low' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:low' }))
+  })
+
+  it('keeps a pick on screen when a read that started during its save answers from before it', async () => {
+    const { session } = await open()
+    const save = session().setThreadModel.bind(session())
+    let release: () => void = () => undefined
+    vi.spyOn(session(), 'setThreadModel').mockImplementation((id, model) => new Promise((resolve, reject) => { release = () => save(id, model).then(resolve, reject) }))
+    openModelSheet()
+    const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })
+    await waitFor(() => expect(row).toBeEnabled())
+    fireEvent.click(row)
+    // The thread settings open again while the pick is still being saved: their read answers with the old model.
+    fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Model, / }))
+    const models = await screen.findByRole('menu', { name: 'Models' })
+    await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })).toBeEnabled())
+    expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    // Meanwhile another device gives the thread Full access: the skipped read is made again once the save is in.
+    await session().setThreadPermissionMode!('t-voices', 'full')
+    const reads = vi.spyOn(session(), 'getThread')
+    release()
+    await waitFor(async () => expect((await session().getThread('t-voices')).model?.instanceId).toBe('claude:work'))
+    expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
+    await waitFor(() => expect(reads).toHaveBeenCalled())
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, High effort, Full access/ })).toBeInTheDocument()
+  })
+
+  it('reads the thread again when a picked model cannot be saved', async () => {
+    const { session } = await open()
+    vi.spyOn(session(), 'setThreadModel').mockRejectedValue(new Error('That model is no longer offered.'))
+    openModelSheet()
+    const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
+    await waitFor(() => expect(row).toBeEnabled())
+    const reads = vi.spyOn(session(), 'getThread')
+    fireEvent.click(row)
+    await waitFor(() => expect(reads).toHaveBeenCalledWith('t-voices'))
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
   })
 
   it('reads the models and the thread again when the model sheet opens, and takes no pick until they are in', async () => {
@@ -160,7 +213,7 @@ describe('composer controls', () => {
     expect(await screen.findByRole('button', { name: /^Thread settings: Sonnet 4\.6 · 1M/ })).toBeInTheDocument()
 
     openModelSheet()
-    fireEvent.change(await screen.findByLabelText('Search models'), { target: { value: 'mini' } })
+    fireEvent.change(await screen.findByLabelText('Search models'), { target: { value: '5.5 mini' } })
     expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio').map((row) => row.getAttribute('aria-label'))).toEqual(['GPT 5.5 mini, OpenAI'])
     fireEvent.change(screen.getByLabelText('Search models'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add Claude Haiku 4.5 to favorites' }))
@@ -333,8 +386,8 @@ describe('composer controls', () => {
     let height = 2000
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
-    scroller.scrollTop = 600
-    fireEvent.scroll(scroller)
+    scroller.scrollTop = 1500
+    dragConversation(scroller, 900)
     expect(await screen.findByRole('button', { name: /latest/i })).toBeInTheDocument()
     type('Hello')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -377,8 +430,7 @@ describe('composer controls', () => {
       grow(2400)
       expect(scroller.scrollTop).toBe(2400)
       // A reader who scrolled up stays where they are.
-      scroller.scrollTop = 1000
-      fireEvent.scroll(scroller)
+      dragConversation(scroller, 1400)
       grow(2800)
       expect(scroller.scrollTop).toBe(1000)
     } finally {

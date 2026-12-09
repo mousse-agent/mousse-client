@@ -1,0 +1,162 @@
+// Following the end of a conversation. While the reader is at the end, the view stays there as the reply grows; once
+// they move toward earlier messages, even a little, nothing moves them until they come back to the end or ask for the
+// latest. What the reader does decides it (a finger dragging the conversation down, a wheel turned up, a paging key, a
+// press on the scrollbar), never a scroll position alone: the view also moves when a turn is drawn at its real height
+// for the first time, a picture loads or the browser keeps what is on screen in place, and none of those is the
+// reader leaving. Like the desktop's follow mode (virtual/follow-mode.ts), without its 80px "near the end": a reader
+// who scrolls up a little is left there.
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+
+/** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
+export const END_SLACK = 2
+
+/** How far a finger moves before it counts as a drag, as the overscroll stretch's. */
+const SLOP = 8
+
+const AWAY_KEYS = new Set(['PageUp', 'Home', 'ArrowUp'])
+
+export function atEnd(element: HTMLElement): boolean {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= END_SLACK
+}
+
+/**
+ * Whether a box inside `element`, under `target`, takes a move toward its start itself: a box that scrolls on its own
+ * (an open group of work rows) and can still go that way, or keeps every scroll to itself.
+ */
+function innerTakes(target: EventTarget | null, element: HTMLElement): boolean {
+  for (let node = target instanceof Element ? target : null; node && node !== element; node = node.parentElement) {
+    if (!(node instanceof HTMLElement) || node.scrollHeight <= node.clientHeight + 1) continue
+    const style = getComputedStyle(node)
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue
+    if (node.scrollTop > 0 || style.overscrollBehaviorY === 'contain' || style.overscrollBehaviorY === 'none') return true
+  }
+  return false
+}
+
+/**
+ * Watches `element` for the reader moving it toward its start and calls `onLeave` then. `pulling()` says whether a
+ * finger on it is moving that way now, so a scroll it makes is not taken for arriving at the end.
+ */
+export function watchLeaving(element: HTMLElement, onLeave: () => void): { pulling(): boolean; stop(): void } {
+  // The finger: where it started across, and the highest it went (the conversation follows it down from there), and
+  // what it touched.
+  let finger: { x: number; top: number; y: number; target: EventTarget | null } | undefined
+  let pulling = false
+  // Content that fits has nothing to leave.
+  const overflowing = () => element.scrollHeight > element.clientHeight
+  const onTouchStart = (event: TouchEvent) => {
+    const touch = event.touches[0]
+    finger = event.touches.length === 1 && touch ? { x: touch.clientX, top: touch.clientY, y: touch.clientY, target: event.target } : undefined
+    pulling = false
+  }
+  const onTouchMove = (event: TouchEvent) => {
+    const touch = event.touches[0]
+    if (!finger || !touch || event.touches.length !== 1) return
+    pulling = touch.clientY > finger.y
+    finger.y = touch.clientY
+    finger.top = Math.min(finger.top, touch.clientY)
+    // A finger moving down brings earlier messages into view; one moving sideways swipes a message or a row.
+    const down = touch.clientY - finger.top
+    if (down > SLOP && down > Math.abs(touch.clientX - finger.x) && overflowing() && !innerTakes(finger.target, element)) onLeave()
+  }
+  const onTouchEnd = (event: TouchEvent) => {
+    if (event.touches.length > 0) return
+    finger = undefined
+    pulling = false
+  }
+  const onWheel = (event: WheelEvent) => {
+    if (event.deltaY < 0 && !event.ctrlKey && !event.metaKey && overflowing() && !innerTakes(event.target, element)) onLeave()
+  }
+  // A press on the scrollbar, not on what it scrolls.
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.target === element && event.offsetX >= element.clientWidth && overflowing()) onLeave()
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || !AWAY_KEYS.has(event.key) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    const focus = document.activeElement
+    if (focus instanceof HTMLElement && (focus.isContentEditable || focus.matches('input, textarea, select'))) return
+    if (focus && focus !== document.body && !element.contains(focus)) return
+    if (overflowing()) onLeave()
+  }
+  const passive = { passive: true }
+  element.addEventListener('touchstart', onTouchStart, passive)
+  element.addEventListener('touchmove', onTouchMove, passive)
+  element.addEventListener('touchend', onTouchEnd, passive)
+  element.addEventListener('touchcancel', onTouchEnd, passive)
+  element.addEventListener('wheel', onWheel, passive)
+  element.addEventListener('pointerdown', onPointerDown, passive)
+  document.addEventListener('keydown', onKeyDown)
+  return {
+    pulling: () => pulling,
+    stop() {
+      element.removeEventListener('touchstart', onTouchStart)
+      element.removeEventListener('touchmove', onTouchMove)
+      element.removeEventListener('touchend', onTouchEnd)
+      element.removeEventListener('touchcancel', onTouchEnd)
+      element.removeEventListener('wheel', onWheel)
+      element.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    },
+  }
+}
+
+export interface FollowEnd {
+  /** Whether the view follows the end now. */
+  following: RefObject<boolean>
+  /** The reader is away from the end: Go to latest shows. */
+  away: boolean
+  /** Starts or stops following, as the reader asked (Go to latest, a quote opened). */
+  setFollowing(on: boolean): void
+  /** Follows the end and goes there at once: a smooth scroll would end short of an end that moves meanwhile. */
+  toEnd(): void
+  /** Puts a view that follows the end back on it, after something in it changed. */
+  land(): void
+}
+
+/**
+ * Follows the end of `scroller`. The view lands on the end whenever `scroller` or `content` changes size while it
+ * follows, and the caller lands it after each change it draws (`land`).
+ */
+export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObject<HTMLElement>): FollowEnd {
+  const following = useRef(true)
+  const [away, setAway] = useState(false)
+  const setFollowing = useCallback((on: boolean) => {
+    following.current = on
+    setAway(!on)
+  }, [])
+  const land = useCallback(() => {
+    const element = scroller.current
+    if (element && following.current) element.scrollTop = element.scrollHeight
+  }, [scroller])
+  const toEnd = useCallback(() => {
+    setFollowing(true)
+    land()
+  }, [setFollowing, land])
+
+  useEffect(() => {
+    const element = scroller.current
+    if (!element) return undefined
+    const watch = watchLeaving(element, () => { if (following.current) setFollowing(false) })
+    // Back at the end, the view follows it again: only when the view moved down to it. A view made taller (the keyboard
+    // closing) is pulled back to the end too, which is not the reader coming back; nor is a finger still pulling away.
+    let last = element.scrollTop
+    const onScroll = () => {
+      const down = element.scrollTop > last
+      last = element.scrollTop
+      if (!following.current && down && atEnd(element) && !watch.pulling()) setFollowing(true)
+    }
+    element.addEventListener('scroll', onScroll, { passive: true })
+    // The view shrinks (the composer grows, the keyboard opens) or the conversation grows after it is drawn (a turn
+    // drawn at its real height, a picture, a card opening): a view that follows the end stays on it.
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => land())
+    observer?.observe(element)
+    if (content.current) observer?.observe(content.current)
+    return () => {
+      watch.stop()
+      element.removeEventListener('scroll', onScroll)
+      observer?.disconnect()
+    }
+  }, [scroller, content, land, setFollowing])
+
+  return { following, away, setFollowing, toEnd, land }
+}

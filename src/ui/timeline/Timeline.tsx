@@ -2,11 +2,12 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react'
 import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
-import { PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
+import { keepInPlace } from '../lib/keepInPlace'
+import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
 import {
   describeTurnProgress,
   foldTurnWork,
@@ -23,10 +24,14 @@ import {
   isLiveThought,
   isRunningCall,
   isSteered,
+  isWorkNotice,
+  liveRunOf,
+  liveThoughtText,
   recoveredFailures,
   segmentReplies,
   settleFinishedTurn,
   shortPath,
+  thoughtHeadline,
   threadImages,
   toolFailed,
   turnEdits,
@@ -473,24 +478,121 @@ function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd
 }
 
 /**
- * The live line at the end of a running turn (turn-progress.tsx): what it does now, in a few words. Thinking shows
- * the pulsing brain; a running tool its own icon, pulsing; anything else three small dots.
+ * The live row at the end of a running turn (turn-progress.tsx): one element for the whole turn that stands for its
+ * current run of work (`run`, its thoughts and calls since the last text), which has no group line of its own while
+ * it runs and takes one when text starts or the turn ends.
+ *
+ * - Line 1, while the run has a thought: the thinking icon and the latest thought's headline, shimmering, cut at the
+ *   row's width.
+ * - Line 2: what the turn does now (`describeTurnProgress`), and "· 1 failed" while a call of the run failed and
+ *   nothing has got past it. Thinking shows the pulsing brain; a running tool its own icon, pulsing; anything else
+ *   three small dots.
+ * - A chevron (or a tap on the lines) opens the run's rows under it, in the box a group uses, which keeps its newest
+ *   row in view as rows arrive.
  */
-function TurnProgressRow({ replies, phase, waiting }: { replies: ChatItem[]; phase?: string; waiting: boolean }) {
+function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenChange }: {
+  replies: ChatItem[]
+  phase?: string
+  waiting: boolean
+  run?: ChatItem[]
+  nested: Map<string, ChatItem[]>
+  /** Whether the current run's steps show; kept by the turn per run, so the next run starts closed. */
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   const progress = describeTurnProgress(replies, phase, waiting)
-  if (!progress) return null
-  const thinking = progress.kind === 'thinking' || progress.kind === 'starting' || progress.kind === 'finishing'
+  const rows = run ?? []
+  // The run's latest thought: while it is written, its headline keeps the paragraph before a new one's first words.
+  const thought = [...rows].reverse().find((item) => item.kind === 'thinking')
+  const headline = thought ? thoughtHeadline(thought.text, { live: isLiveThought(thought) }) : ''
+  // While the turn runs, a failure nothing has got past yet counts, as it will if the turn ends there.
+  const failed = useMemo(() => {
+    const recovered = recoveredFailures(replies, true)
+    return rows.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
+  }, [replies, rows])
+  const shown = open && rows.length > 0
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const atEndRef = useRef(true)
+  const rowsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const box = scrollRef.current
+    if (box && shown && atEndRef.current) box.scrollTop = box.scrollHeight
+  }, [rows.length, shown])
+  // A row can grow without a row arriving (an open thought as it is written, a command's output): while the steps
+  // show, the box follows its rows' size too, unless the reader scrolled up in it (turn-progress.tsx).
+  useEffect(() => {
+    const box = scrollRef.current
+    const list = rowsRef.current
+    if (!shown || !box || !list || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (atEndRef.current) box.scrollTop = box.scrollHeight
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [shown])
+  if (!progress && !headline && !shown) return null
+  const thinking = progress?.kind === 'thinking' || progress?.kind === 'starting' || progress?.kind === 'finishing'
+  const toggle = rows.length ? () => onOpenChange(!shown) : undefined
   return (
-    <div className="m-tl-progress-line" role="status" data-testid="turn-progress" data-kind={progress.kind}>
-      {thinking ? (
-        <span className="m-tl-icon"><ThinkingIcon size={18} active /></span>
-      ) : progress.tool ? (
-        <ToolIcon name={progress.tool} state="running" />
-      ) : (
-        <span className="m-tl-dots" aria-hidden><span /><span /><span /></span>
+    <div className="m-tl-live" data-testid="turn-live">
+      <div className="m-tl-live__lines" data-toggles={toggle ? '' : undefined} onClick={toggle}>
+        <div className="m-tl-live__text">
+          {headline && (
+            <div className="m-tl-live__thought" title={liveThoughtText(thought?.text) || headline}>
+              <span className="m-tl-icon"><ThinkingIcon size={18} /></span>
+              <Shimmer active className="m-tl-live__headline">{headline}</Shimmer>
+            </div>
+          )}
+          {progress && (
+            <div className="m-tl-progress-line" role="status" data-testid="turn-progress" data-kind={progress.kind}>
+              {thinking ? (
+                <span className="m-tl-icon"><ThinkingIcon size={18} active /></span>
+              ) : progress.tool ? (
+                <ToolIcon name={progress.tool} state="running" />
+              ) : (
+                <span className="m-tl-dots" aria-hidden><span /><span /><span /></span>
+              )}
+              <span className="m-tl-progress-line__label">{progress.label}</span>
+              {progress.detail && <span className="m-tl-progress-line__detail">{progress.detail}</span>}
+              {failed > 0 && <span className="m-tl-row__failed m-tl-live__failed">· {failed} failed</span>}
+            </div>
+          )}
+        </div>
+        {toggle && (
+          <button
+            type="button"
+            className="m-tl-live__toggle"
+            aria-expanded={shown}
+            aria-label={shown ? "Hide this run's steps" : "Show this run's steps"}
+            onClick={(event) => {
+              event.stopPropagation()
+              toggle()
+            }}
+          >
+            <ChevronRight size={14} className="m-tl-row__chevron" />
+          </button>
+        )}
+      </div>
+      {rows.length > 0 && (
+        <Collapse open={shown}>
+          <div
+            ref={scrollRef}
+            className="m-tl-group-scroll"
+            onScroll={(event) => {
+              const box = event.currentTarget
+              atEndRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4
+            }}
+          >
+            <div ref={rowsRef} className="m-tl-group">
+              <LiveRunBodyContext.Provider value>
+                {rows.map((item) => (
+                  <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
+                ))}
+              </LiveRunBodyContext.Provider>
+            </div>
+          </div>
+        </Collapse>
       )}
-      <span className="m-tl-progress-line__label">{progress.label}</span>
-      {progress.detail && <span className="m-tl-progress-line__detail">{progress.detail}</span>}
     </div>
   )
 }
@@ -551,7 +653,9 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   const item = segment.item
   if (isSteered(item)) return { kind: 'steer' }
   if (isActivity(item)) return { kind: 'message', toolsOnly: true, keep: unrecovered(item) }
-  // Errors, questions, plans, quick actions, notices, Mousse's own markers and applets stay in view.
+  // What the thread's monitors, background commands and holds reported folds with the work (message-list.tsx foldRowOf).
+  if (isWorkNotice(item)) return { kind: 'message', work: true }
+  // Errors, questions, plans, quick actions, other notices, Mousse's own markers and applets stay in view.
   if (item.role !== 'assistant' || item.kind !== 'message' || item.error || item.parts) return { kind: 'message', keep: true }
   return { kind: 'message', text: !!item.text.trim() }
 }
@@ -583,6 +687,25 @@ const TurnView = memo(function TurnView({
   // A finished turn ends on its answer: the work that led to it comes above it. A cut-off one keeps its order.
   const ordered = useMemo(() => (live ? flow : settleFinishedTurn(flow, cutOff)), [flow, live, cutOff])
   const segments = useMemo(() => segmentReplies(ordered, live), [ordered, live])
+  // The turn's current run of work is the live row's while the turn runs: it has no group line of its own yet. While
+  // the turn waits on the person (an approval, a question) there is no live row, so the work stays a group to read.
+  const waitingOnPerson = waiting || phase === 'awaiting_input'
+  const liveRun = useMemo(() => (waitingOnPerson ? undefined : liveRunOf(segments, live)), [segments, live, waitingOnPerson])
+  // The runs whose steps are open, each by its first row, whether the live row or a group line shows them: a run keeps
+  // its state as it changes from one to the other, and a new run starts closed (tool-calls-group.tsx shares the open
+  // key the same way). Opening one run never closes another.
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set())
+  const setRunOpen = useCallback((run: string | undefined, open: boolean) => {
+    if (!run) return
+    setOpenRuns((current) => {
+      if (current.has(run) === open) return current
+      const next = new Set(current)
+      if (open) next.add(run)
+      else next.delete(run)
+      return next
+    })
+  }, [])
+  const liveRunKey = liveRun?.items[0]?.id
   // A failure is loud only when nothing came after it and the turn failed or was cut off.
   const recovered = useMemo(() => recoveredFailures(replies, !live && cutOff), [replies, live, cutOff])
   // Only a turn with a prompt has a Worked line to open its work from.
@@ -605,35 +728,30 @@ const TurnView = memo(function TurnView({
   const [workOpen, setWorkOpen] = useState(false)
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
-  const renderGroup = (items: ChatItem[]) => {
-    // A thought still being written stays out of the group: its own row is the turn's live line.
-    const liveThought = live && isLiveThought(items[items.length - 1]) ? items[items.length - 1] : undefined
-    const grouped = liveThought ? items.slice(0, -1) : items
+  const renderGroup = (grouped: ChatItem[]) => {
     const unrecovered = grouped.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
-    // One finished call left beside the live thought is its own row: it says more than "Read 1 file".
+    // A run of one finished call is its own row: it says more than "Read 1 file".
     const single = grouped.length === 1 && !isRunningCall(grouped[0]) ? grouped[0] : undefined
     const icon = workGroupIcon(grouped)
     const heading = workGroupHeading(grouped)
-    return (
-      <>
-        {single ? (
-          <ToolItem item={single} live={live} nested={nested.get(single.id)} />
-        ) : grouped.length ? (
-          <ToolGroup
-            title={heading.title}
-            summary={heading.summary}
-            icon={heading.thought || icon === 'Thinking' ? <ThinkingIcon size={18} /> : <ToolIcon name={icon} state="done" />}
-            count={grouped.length}
-            failed={unrecovered}
-            live={live}
-          >
-            {grouped.map((item) => (
-              <ToolItem key={item.id} item={item} live={live} nested={nested.get(item.id)} />
-            ))}
-          </ToolGroup>
-        ) : null}
-        {liveThought && <ToolItem item={liveThought} live={live} />}
-      </>
+    return single ? (
+      <ToolItem item={single} live={live} nested={nested.get(single.id)} />
+    ) : (
+      <ToolGroup
+        title={heading.title}
+        summary={heading.summary}
+        icon={heading.thought || icon === 'Thinking' ? <ThinkingIcon size={18} /> : <ToolIcon name={icon} state="done" />}
+        count={grouped.length}
+        failed={unrecovered}
+        live={live}
+        initialOpen={!!grouped[0] && openRuns.has(grouped[0].id)}
+        // A group opened while the turn waits on the person stays open as the live row when the turn goes on.
+        onOpenChange={(open) => setRunOpen(grouped[0]?.id, open)}
+      >
+        {grouped.map((item) => (
+          <ToolItem key={item.id} item={item} live={live} nested={nested.get(item.id)} />
+        ))}
+      </ToolGroup>
     )
   }
   return (
@@ -653,7 +771,8 @@ const TurnView = memo(function TurnView({
         )}
         <div className="m-tl-answer">
           {(() => {
-            const drawSegment = (segment: (typeof segments)[number]) => {
+            const drawSegment = (segment: (typeof segments)[number], index: number) => {
+              if (index === liveRun?.index) return null
               if (segment.kind === 'cards')
                 return (
                   <div key={`${segment.items[0].id}-subagents`} data-testid="chat-item" data-role="tool">
@@ -672,14 +791,24 @@ const TurnView = memo(function TurnView({
             const first = folded.indexOf(true)
             const last = folded.lastIndexOf(true)
             const oneRun = first >= 0 && folded.slice(first, last + 1).every(Boolean)
-            if (!oneRun) return segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment)))
+            if (!oneRun) return segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment, index)))
             return [
-              ...segments.slice(0, first).map(drawSegment),
-              <Collapse key="worked-fold" open={workOpen}>{segments.slice(first, last + 1).map(drawSegment)}</Collapse>,
-              ...segments.slice(last + 1).map(drawSegment),
+              ...segments.slice(0, first).map((segment, index) => drawSegment(segment, index)),
+              <Collapse key="worked-fold" open={workOpen}>{segments.slice(first, last + 1).map((segment, index) => drawSegment(segment, first + index))}</Collapse>,
+              ...segments.slice(last + 1).map((segment, index) => drawSegment(segment, last + 1 + index)),
             ]
           })()}
-          {live && <TurnProgressRow replies={flow} phase={phase} waiting={waiting} />}
+          {live && (
+            <TurnProgressRow
+              replies={flow}
+              phase={phase}
+              waiting={waiting}
+              run={liveRun?.items}
+              nested={nested}
+              open={!!liveRunKey && openRuns.has(liveRunKey)}
+              onOpenChange={(open) => setRunOpen(liveRunKey, open)}
+            />
+          )}
         </div>
         {!live && <EditSummary replies={turn.replies} />}
       </div>
@@ -699,6 +828,21 @@ export interface TimelineProps {
   onDismiss?: (requestId: string) => Promise<void>
   /** Which conversation this is: message selection starts over when it changes. */
   selectionKey?: string
+  /** Lets the thread draw older turns as the reader scrolls up, and drop them again at the latest. */
+  windowRef?: Ref<TurnWindow>
+}
+
+/** The turns a long transcript draws: its newest ones, and older ones as the reader scrolls up to them. */
+export interface TurnWindow {
+  /**
+   * Draws older turns the phone holds, keeping what the reader sees in place: the first turn drawn, or the row `keep`
+   * at its top on screen. False when every one is drawn.
+   */
+  showEarlier(keep?: { row: Element; at: number }): boolean
+  /** Draws the newest turns only again: the reader went to the latest, and older turns drawn on the way up go. */
+  showLatest(): void
+  /** Stops keeping the turn the reader saw in place: the view is sent elsewhere (a quote shown). */
+  letGo(): void
 }
 
 /**
@@ -742,6 +886,14 @@ function useStable<T>(value: T, same: (a: T, b: T) => boolean): T {
   return ref.current
 }
 
+/** The same item, field for field: a copy made again with nothing changed (two thoughts merged anew on every update). */
+function sameItem(a: ChatItem | undefined, b: ChatItem | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keys = Object.keys(a) as Array<keyof ChatItem>
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key])
+}
+
 /**
  * Turns whose items did not change keep their object, so a streaming token re-renders only the
  * turn it lands in (TurnView is memoized on `turn`).
@@ -752,7 +904,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
     const next = new Map<string, Turn>()
     const turns = groupTurns(items).map((turn) => {
       const old = previous.current.get(turn.key)
-      const same = old && old.user === turn.user && old.replies.length === turn.replies.length && old.replies.every((item, index) => item === turn.replies[index])
+      const same = old && sameItem(old.user, turn.user) && old.replies.length === turn.replies.length && old.replies.every((item, index) => sameItem(item, turn.replies[index]))
       const kept = same ? old : turn
       next.set(turn.key, kept)
       return kept
@@ -762,10 +914,24 @@ function useStableTurns(items: ChatItem[]): Turn[] {
   }, [items])
 }
 
-/** A transcript longer than this many turns draws its newest ones first, with a button for earlier ones. */
-export const TURN_WINDOW = 60
+/**
+ * A transcript longer than this many turns draws its newest ones first; older ones come TURN_STEP at a time as the
+ * reader scrolls up (or taps Show earlier messages). Every turn drawn costs time to draw and memory to keep, so only
+ * as many as the reader reaches are, as the native app's list does.
+ */
+export const TURN_WINDOW = 20
+export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey }: TimelineProps) {
+/** The box that scrolls `element`. */
+function scrollerOf(element: HTMLElement | null): HTMLElement | null {
+  for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY
+    if (overflow === 'auto' || overflow === 'scroll') return node
+  }
+  return null
+}
+
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey, windowRef }: TimelineProps) {
   const turns = useStableTurns(items)
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -798,10 +964,15 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     () => (selection.selecting ? items.filter((item) => selection.ids.has(item.id) && eligible.has(item.id)).map((item) => ({ id: item.id, text: item.text })) : []),
     [items, selection, eligible],
   )
-  // Long transcripts: the newest TURN_WINDOW turns, plus any older turn holding a selected message.
-  const [shownTurns, setShownTurns] = useState(TURN_WINDOW)
-  useEffect(() => setShownTurns(TURN_WINDOW), [selectionKey])
-  const firstShown = Math.max(0, turns.length - shownTurns)
+  // Long transcripts: the newest TURN_WINDOW turns, or from the oldest turn the reader reached (by its key, and how many
+  // were drawn then, for a key that went away), plus any older turn holding a selected message.
+  const [from, setFrom] = useState<{ key: string; count: number }>()
+  useEffect(() => {
+    revealing.current = undefined
+    setFrom(undefined)
+  }, [selectionKey])
+  const fromIndex = from ? turns.findIndex((turn) => turn.key === from.key) : -1
+  const firstShown = from ? (fromIndex >= 0 ? fromIndex : Math.max(0, turns.length - from.count)) : Math.max(0, turns.length - TURN_WINDOW)
   const keepMounted = useMemo(() => {
     const keep = new Set<number>()
     if (!firstShown) return keep
@@ -813,6 +984,41 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     })
     return keep
   }, [turns, firstShown, selection.ids, selection.textOf])
+  // The turn the reader saw at the top before older ones were drawn above it, and where it was: it stays there.
+  const revealing = useRef<{ element: Element; top: number }>()
+  const windowState = useRef({ turns, firstShown, kept: keepMounted.size })
+  windowState.current = { turns, firstShown, kept: keepMounted.size }
+  const showEarlier = useCallback((keep?: { row: Element; at: number }): boolean => {
+    const { turns: all, firstShown: first, kept } = windowState.current
+    if (first === 0) return false
+    if (revealing.current) return true
+    const element = timelineRef.current?.querySelectorAll('.m-tl-turn')[kept]
+    if (keep) revealing.current = { element: keep.row, top: keep.at }
+    else if (element) revealing.current = { element, top: element.getBoundingClientRect().top }
+    const next = Math.max(0, first - TURN_STEP)
+    setFrom({ key: all[next]!.key, count: all.length - next })
+    return true
+  }, [])
+  // The turn the reader saw at the top stays where it was while the older turns are drawn above it (keepInPlace): the
+  // browser does that itself, except at the very top, and except when it holds on to one of the new turns instead.
+  const holding = useRef<() => void>()
+  useEffect(() => () => holding.current?.(), [])
+  const letGo = useCallback(() => holding.current?.(), [])
+  const showLatest = useCallback(() => {
+    letGo()
+    // Older turns about to be drawn are not: nothing is waiting on them any more.
+    revealing.current = undefined
+    setFrom(undefined)
+  }, [letGo])
+  useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo }), [showEarlier, showLatest, letGo])
+  useLayoutEffect(() => {
+    const held = revealing.current
+    revealing.current = undefined
+    const scroller = scrollerOf(timelineRef.current)
+    if (!held?.element.isConnected || !scroller) return
+    holding.current?.()
+    holding.current = keepInPlace(scroller, held.element, held.top, timelineRef.current)
+  }, [from, firstShown])
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')
   const stoppedAfterLast = display.phase === 'stopped' && !active
@@ -825,7 +1031,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <ImageGalleryContext.Provider value={images}>
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
         {firstShown > 0 && (
-          <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => setShownTurns((count) => count + TURN_WINDOW)}>
+          <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => showEarlier()}>
             Show earlier messages ({firstShown})
           </button>
         )}

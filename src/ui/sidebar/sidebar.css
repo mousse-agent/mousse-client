@@ -163,9 +163,9 @@ html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); }
   line-height: 1;
 }
 html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar--empty):not(.m-sb-avatar--check) { color: color-mix(in srgb, var(--avatar-hue) 55%, #000); }
-.m-sb-avatar--image { background: color-mix(in srgb, var(--text-primary) 6%, var(--app-window-bg)); }
+.m-sb-avatar--image { background: color-mix(in srgb, var(--ui-ink) 6%, var(--app-window-bg)); }
 .m-sb-avatar--image img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.m-sb-avatar--empty { background: color-mix(in srgb, var(--text-primary) 6%, var(--app-window-bg)); color: var(--text-secondary); }
+.m-sb-avatar--empty { background: color-mix(in srgb, var(--ui-ink) 6%, var(--app-window-bg)); color: var(--text-secondary); }
 .m-sb-avatar--check { background: transparent; }
 
 .m-sb-card__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -400,7 +400,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   padding: 8px 10px 8px 12px;
   border: 1px solid var(--ui-line);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  background: color-mix(in srgb, var(--ui-ink) 3%, transparent);
   color: var(--text-secondary);
   font-size: 13px;
 }

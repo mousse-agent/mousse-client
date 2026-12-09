@@ -11,7 +11,6 @@ import {
   formatWorkingFor,
   groupLabel,
   hunks,
-  liveThoughtLine,
   mcpArgs,
   mcpTitle,
   plainResultText,
@@ -22,7 +21,8 @@ import {
   subagentReport,
   subagentStarted,
   subagentState,
-  thoughtHeading,
+  thoughtHeadline,
+  toolFailed,
   toolState,
   turnEdits,
   workGroupHeading,
@@ -69,7 +69,7 @@ describe('timeline format', () => {
     expect(mcpTitle(mcp, 'done')).toBe('Listed issues')
     expect(mcpTitle(mcp, 'interrupted')).toBe('List issues interrupted')
     expect(mcpArgs(mcp.input)).toBe('query: bug  repo: r')
-    expect(thoughtHeading('## **Checking** the `relay`\nmore')).toBe('Checking the relay')
+    expect(thoughtHeadline('## **Checking** the `relay`\nmore')).toBe('Checking the relay')
   })
 
   it('groups activity runs and counts the turn edits', () => {
@@ -100,6 +100,14 @@ describe('timeline format', () => {
     expect(toolState(running, true)).toBe('running')
     expect(toolState(running, false)).toBe('interrupted')
     expect(toolState(item('y', { tool: tool('Bash', { output: { success: false } }) }), false)).toBe('error')
+    // A call the runtime stopped part way is interrupted, live or not, and is no failure even with an exit code.
+    const stopped = item('st', { kind: 'tool', tool: tool('Bash', { interrupted: true, output: { stdout: '', exitCode: 130 } }) })
+    expect(toolState(stopped, true)).toBe('interrupted')
+    expect(toolFailed(stopped)).toBe(false)
+    // Stopped is stopped whatever the output says, as `toolFailed` reads it.
+    const stoppedSearch = item('ss', { kind: 'tool', tool: tool('Grep', { interrupted: true, output: { success: false } }) })
+    expect(toolState(stoppedSearch, false)).toBe('interrupted')
+    expect(toolFailed(stoppedSearch)).toBe(false)
   })
 
   it('titles work groups by what they did and folds a finished turn', () => {
@@ -146,10 +154,10 @@ describe('timeline format', () => {
     const spawning = item('s', { kind: 'tool', role: 'tool', status: 'streaming', tool: tool('Task', { input: {} }) })
     expect(describeTurnProgress([spawning], 'tool_running', false)?.label).toBe('Starting subagent…')
     expect(describeTurnProgress([spawning, { ...spawning, id: 's2' }, bash], 'tool_running', false)?.label).toBe('Starting 2 subagents…')
-    expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toBeNull()
+    // A thought being written is part of the live row's run: the row says Thinking.
+    expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toEqual({ kind: 'thinking', label: 'Thinking…' })
     expect(describeTurnProgress([], 'queued', false)?.label).toBe('Thinking…')
     expect(describeTurnProgress([bash], 'tool_running', true)).toBeNull()
-    expect(liveThoughtLine('First.\n\n**Now** checking the `relay`')).toBe('Now checking the relay')
   })
 
   it('reads a subagent report with its line breaks and as one plain line', () => {

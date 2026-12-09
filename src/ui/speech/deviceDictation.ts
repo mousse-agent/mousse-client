@@ -25,6 +25,8 @@ export interface DeviceDictation {
    * when it fails or is denied first. Absent: it listens as soon as start() returns.
    */
   readonly listening?: Promise<void>
+  /** The microphone's loudness now, 0 (silent) to 1, for the recording wave. Absent: the recognizer gives none. */
+  readonly levels?: () => readonly number[]
 }
 
 /** A promise that settles once, when `open` is first called. */
@@ -186,9 +188,15 @@ interface MousseSpeechPlugin {
   start(options: { language: string; onDevice: boolean }): Promise<{ text: string; cancelled?: boolean }>
   stop(): Promise<void>
   cancel(): Promise<void>
-  /** `partial`: words heard so far. `listening`: the recognizer opened the microphone (onReadyForSpeech), after any permission prompt. */
-  addListener(event: 'partial' | 'listening', listener: (data: { text?: string }) => void): Promise<PluginListenerHandle>
+  /**
+   * `partial`: words heard so far. `listening`: the recognizer opened the microphone (onReadyForSpeech), after any
+   * permission prompt. `level`: the microphone's loudness, 0 to 1, a few times a second (Android's onRmsChanged).
+   */
+  addListener(event: 'partial' | 'listening' | 'level', listener: (data: { text?: string; level?: number }) => void): Promise<PluginListenerHandle>
 }
+
+/** A loudness older than this has gone quiet: the recognizer stopped sending levels. */
+const LEVEL_STALE_MS = 400
 
 let plugin: MousseSpeechPlugin | null = null
 const nativeSpeech = (): MousseSpeechPlugin => (plugin ??= registerPlugin<MousseSpeechPlugin>('MousseSpeech'))
@@ -204,16 +212,29 @@ export function nativeError(error: unknown): DeviceDictationError {
 /** Exposed for tests: drives a plugin with the MousseSpeech contract. */
 export async function startNative(speech: MousseSpeechPlugin, options: DeviceDictationOptions): Promise<DeviceDictation> {
   let heard = ''
+  let loudness = 0
+  let loudAt = 0
   let partial: PluginListenerHandle | null = null
   let ready: PluginListenerHandle | null = null
+  let level: PluginListenerHandle | null = null
   const live = opened()
-  const end = ending(() => { void partial?.remove(); void ready?.remove() })
-  ready = await speech.addListener('listening', () => live.open())
-  partial = await speech.addListener('partial', (data) => {
-    live.open()
-    heard = data.text ?? ''
-    options.onPartial?.(heard.trim())
-  })
+  const end = ending(() => { void partial?.remove(); void ready?.remove(); void level?.remove() })
+  try {
+    ready = await speech.addListener('listening', () => live.open())
+    partial = await speech.addListener('partial', (data) => {
+      live.open()
+      heard = data.text ?? ''
+      options.onPartial?.(heard.trim())
+    })
+  } catch (error) {
+    void ready?.remove()
+    throw error
+  }
+  // The wave's level is optional: dictation runs without it.
+  level = await speech.addListener('level', (data) => {
+    loudness = Math.min(1, Math.max(0, Number(data.level) || 0))
+    loudAt = Date.now()
+  }).catch(() => null)
   speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
     (result) => (result.cancelled ? end.cancel() : end.text(result.text || heard)),
     (error: unknown) => end.fail(nativeError(error)),
@@ -229,6 +250,7 @@ export async function startNative(speech: MousseSpeechPlugin, options: DeviceDic
     },
     done: end.done,
     listening: live.promise,
+    levels: () => [Date.now() - loudAt < LEVEL_STALE_MS ? loudness : 0],
   }
 }
 
