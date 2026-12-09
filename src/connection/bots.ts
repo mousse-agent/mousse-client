@@ -787,7 +787,7 @@ export interface ComputerBots {
   systemInstructions?(botId: string): Promise<BotSystemInstructions>
   /**
    * Saves an edit of them, or with null puts back Mousse's text (`bots.systemInstructions.set`). `expectedRevision`: the
-   * text the edit was made on, sent where the computer takes it (version 2); throws `BotStaleError` when they changed since.
+   * revision the read gave the text the edit was made on, if any; throws `BotStaleError` when they changed since.
    */
   setSystemInstructions?(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions>
   /**
@@ -2226,9 +2226,9 @@ export class SessionBots implements ComputerBots {
   }
 
   async setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions> {
-    // Version 2 takes the text the edit was made on; an older computer refuses a key it doesn't know, so it gets none.
-    const guarded = expectedRevision !== undefined && (await this.botVersion('bots.systemInstructions.set')) >= 2
-    const params = { botId, text, ...BOT_PERSON, ...(guarded ? { expectedRevision } : {}) }
+    // Sent whenever the read gave a revision: only a computer that takes it back gives one (mousse-agent/mousse#2974).
+    // One that gave none gets none, as it would refuse a key it doesn't know.
+    const params = { botId, text, ...BOT_PERSON, ...(expectedRevision !== undefined ? { expectedRevision } : {}) }
     const value = parseSystemInstructions(await this.call('bots.systemInstructions.set', params, true))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.systemInstructions.set.')
     return value

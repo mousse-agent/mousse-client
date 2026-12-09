@@ -147,22 +147,30 @@ describe('a bot’s settings on the phone', () => {
       for (const call of calls) expect(Boolean(call.idem)).toBe(['bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.forward', 'bots.fileAccess.set'].includes(call.method))
     })
 
-    it('sends the text an edit was made on only to a computer that takes it (version 2)', async () => {
-      const v2 = computer({ 'net.info': { bots: { 'bots.systemInstructions.set': 2 } }, 'bots.systemInstructions.set': { ...instructions, revision: 'r2' } })
-      expect((await v2.bots.setSystemInstructions!('b1', 'Be brief.', 'r1')).revision).toBe('r2')
-      await v2.bots.setSystemInstructions!('b1', null, 'r2')
-      expect(v2.calls.filter((call) => call.method === 'bots.systemInstructions.set').map((call) => call.params)).toEqual([
+    it('sends the revision a read gave, whatever net.info says, and none after a read that gave none', async () => {
+      // The version probe fails: the revision the read gave is still sent, and the save never waits on the probe.
+      const newer = computer({
+        'net.info': () => { throw new NetError('deadline_exceeded') },
+        'bots.systemInstructions.get': { ...instructions, revision: 'r1' },
+        'bots.systemInstructions.set': { ...instructions, revision: 'r2' },
+      })
+      const read = await newer.bots.systemInstructions!('b1')
+      expect(read.revision).toBe('r1')
+      expect((await newer.bots.setSystemInstructions!('b1', 'Be brief.', read.revision)).revision).toBe('r2')
+      await newer.bots.setSystemInstructions!('b1', null, 'r2')
+      expect(newer.calls.filter((call) => call.method === 'bots.systemInstructions.set').map((call) => call.params)).toEqual([
         { botId: 'b1', text: 'Be brief.', window: 'person', expectedRevision: 'r1' },
         { botId: 'b1', text: null, window: 'person', expectedRevision: 'r2' },
       ])
-      // Version 1, or a computer that names no versions, gets none: it would refuse a key it doesn't know.
-      for (const answers of [{ 'net.info': { bots: { 'bots.systemInstructions.set': 1 } } }, {}]) {
-        const older = computer({ ...answers, 'bots.systemInstructions.set': instructions })
-        await older.bots.setSystemInstructions!('b1', 'Be brief.', 'r1')
-        expect(older.calls.find((call) => call.method === 'bots.systemInstructions.set')?.params).toEqual({ botId: 'b1', text: 'Be brief.', window: 'person' })
-      }
+      expect(newer.calls.some((call) => call.method === 'net.info')).toBe(false)
+      // A computer whose read gives no revision gets none: it would refuse a key it doesn't know.
+      const older = computer({ 'bots.systemInstructions.get': instructions, 'bots.systemInstructions.set': instructions })
+      const old = await older.bots.systemInstructions!('b1')
+      expect(old).not.toHaveProperty('revision')
+      await older.bots.setSystemInstructions!('b1', 'Be brief.', old.revision)
+      expect(older.calls.find((call) => call.method === 'bots.systemInstructions.set')?.params).toEqual({ botId: 'b1', text: 'Be brief.', window: 'person' })
       // Changed since: refused, and said as stale.
-      const stale = computer({ 'net.info': { bots: { 'bots.systemInstructions.set': 2 } }, 'bots.systemInstructions.set': () => { throw conflict('stale') }, 'bots.sandbox.install': () => { throw conflict('stale') } })
+      const stale = computer({ 'bots.systemInstructions.set': () => { throw conflict('stale') }, 'bots.sandbox.install': () => { throw conflict('stale') } })
       await expect(stale.bots.setSystemInstructions!('b1', 'x', 'r1')).rejects.toBeInstanceOf(BotStaleError)
       await expect(stale.bots.installSandbox!('b1')).rejects.toBeInstanceOf(BotStaleError)
       // An answer lost on the way is uncertain; a refusal is not.
@@ -252,6 +260,8 @@ describe('a bot’s settings on the phone', () => {
       await waitFor(() => expect(within(again).getByRole('textbox')).toHaveValue('You are a personal bot in Mousse.'))
       expect(within(again).getByRole('button', { name: 'Reset to default' })).toBeDisabled()
       expect(calls.filter((call) => call.method === 'bots.systemInstructions.set').map((call) => call.params.text)).toEqual(['Be brief.', null])
+      // Its reads gave no revision, so none is sent back.
+      for (const call of calls.filter((entry) => entry.method === 'bots.systemInstructions.set')) expect(call.params).not.toHaveProperty('expectedRevision')
     })
 
     it('keeps the focus in the text box while typing', async () => {
@@ -271,7 +281,8 @@ describe('a bot’s settings on the phone', () => {
     it('a save or reset made on text another device changed since keeps the draft and offers the current text', async () => {
       let there = { ...instructions, revision: 'r1' }
       const { bots, calls } = computer({
-        'net.info': { bots: { 'bots.systemInstructions.set': 2 } },
+        // The version probe fails: the revision the read gave is sent all the same.
+        'net.info': () => { throw new NetError('deadline_exceeded') },
         'bots.sandbox.get': sandboxView(),
         'bots.systemInstructions.get': () => there,
         'bots.systemInstructions.set': (params: Params) => {
