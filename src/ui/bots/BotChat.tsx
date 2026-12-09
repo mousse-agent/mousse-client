@@ -67,7 +67,7 @@ import { BotAskReplies } from './BotAskReplies'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { BotImageFiles, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
+import { BotImageFiles, BotImageMessage, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
 import { workDoing, workElapsed } from './BotPresenceSheet'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
@@ -431,7 +431,7 @@ const Message = memo(function Message({
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <WithSentQuotes text={message.text} render={(part) => <Markdown text={part} />} />
+                <BotImageMessage.Provider value={message.id}><WithSentQuotes text={message.text} render={(part) => <Markdown text={part} />} /></BotImageMessage.Provider>
                 {marks?.reaction && (
                   <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}
@@ -517,7 +517,7 @@ const Message = memo(function Message({
         ) : message.actionSentAt ? (
           <p className="bot-question-settled" role="note">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p>
         ) : (
-          words && <Markdown text={words} className="bot-msg__text" />
+          words && <BotImageMessage.Provider value={message.id}><Markdown text={words} className="bot-msg__text" /></BotImageMessage.Provider>
         )}
         {cards && (
           <BotCards

@@ -6,7 +6,7 @@
 // files folder is read from there the same way (`bots.chat.file`); a path anywhere else shows its name.
 // A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
 // tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { botFileRef, isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
@@ -359,13 +359,17 @@ function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots
  * bytes the computer says are a PNG, JPEG, GIF or WebP show; anything else shows its name in the box.
  */
 function FolderThumb({ bots, botId, fileRef, name }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; fileRef: string; name: string }) {
+  const messageId = useContext(BotImageMessage) ?? ''
   const read = useCallback(async () => {
-    const file = await bots.file(botId, fileRef)
-    if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file is not a picture.')
+    // A file of another type is refused after its first page, not read whole.
+    const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES)
+    if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
     return { mimeType: file.mime, bytes: file.bytes }
   }, [bots, botId, fileRef])
-  // The first part is never a number, so these keys never meet an attached image's.
-  return <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${fileRef}`} read={read} name={name} className="is-inline" />
+  // Kept per message: a bot that writes a new picture at the same place and names it again in a new reply shows the
+  // new one there, while the old reply keeps what it showed. The first part is never a number, so these keys never
+  // meet an attached image's.
+  return <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}`} read={read} name={name} className="is-inline" />
 }
 
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */
@@ -470,6 +474,9 @@ export function BotMarkdownImage({ src, alt, bots, botId }: { src: string; alt?:
   }
   return <span className="bot-image-link is-blocked" title="This image can't be shown here"><ImageIcon size={13} aria-hidden /><span>{alt?.trim() || 'Image'}</span></span>
 }
+
+/** The message whose words are drawn inside it, so a picture from the files folder is kept per message. */
+export const BotImageMessage = createContext<string | undefined>(undefined)
 
 /** The renderer to put in `MarkdownImageRenderer` for the chat of `botId`, whose files folder `bots` reads. */
 export function useBotImageRenderer(bots: ComputerBots, botId: string) {

@@ -4,7 +4,7 @@ import { appletSourceHash } from '../../src/connection/applets'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
 import { isBotFileRef, parseAppletRef, parseBotMessage, SessionBots } from '../../src/connection/bots'
 import { DEMO_BOT_APPLET } from '../../src/ui/dev/fakeBots'
-import { BotMarkdownImage, formatFileSize, resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { BotImageMessage, BotMarkdownImage, formatFileSize, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import type { ComputerBots } from '../../src/connection/bots'
 import { renderApp } from './helpers'
 
@@ -46,6 +46,17 @@ describe('bot applets and files on the wire', () => {
     const huge = new SessionBots(async () => ({ size: 26 * 1024 * 1024, offset: 0, mime: 'video/mp4', dataB64: '' }))
     await expect(huge.file('bot-1', 'big.mp4')).rejects.toThrow(/larger than 25 MB/)
     await expect(huge.file('bot-1', '../x')).rejects.toThrow(/files folder/)
+  })
+
+  it('stops reading a file after its first page when its type is not one asked for', async () => {
+    let calls = 0
+    const bots = new SessionBots(async (_method, params) => {
+      calls += 1
+      const offset = (params.offset as number | undefined) ?? 0
+      return { size: 100 * 1024, offset, mime: 'application/octet-stream', dataB64: b64(new Uint8Array(40 * 1024)) }
+    })
+    await expect(bots.file('bot-1', 'shots/fake.png', new Set(['image/png']))).rejects.toThrow(/can’t be shown here/)
+    expect(calls).toBe(1)
   })
 
   it('reads an applet’s source with bots.applets.get and checks its hash', async () => {
@@ -141,10 +152,29 @@ describe('bot applets and files in the chat', () => {
       <BotMarkdownImage src="/home/me/elsewhere/a.png" alt="Elsewhere" bots={bots} botId="bot-1" />
     </>)
     expect(await within(container).findByRole('button', { name: 'Open image: Home' })).toBeInTheDocument()
-    expect(file).toHaveBeenCalledWith('bot-1', 'shots/home.png')
+    expect(file).toHaveBeenCalledWith('bot-1', 'shots/home.png', expect.any(Set))
     // Bytes the computer doesn't call a picture show the name in the box; a path outside the folder is never read.
     expect(await within(container).findByRole('img', { name: "Fake (can't be shown)" })).toBeInTheDocument()
     expect(within(container).getByTitle("This image can't be shown here")).toHaveTextContent('Elsewhere')
+    expect(file).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a folder picture once per message, so a new reply shows the file as it is now', async () => {
+    const { render } = await import('@testing-library/react')
+    resetBotFileImages()
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:shot'), revokeObjectURL: vi.fn() })
+    const file = vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) }))
+    const bots = { file } as unknown as ComputerBots
+    const src = '/home/me/.mousse/profiles/p1/bots/files/bot-1/charts/week.png'
+    const { container } = render(<>
+      <BotImageMessage.Provider value="m1">
+        <BotMarkdownImage src={src} alt="Old" bots={bots} botId="bot-1" />
+        <BotMarkdownImage src={src} alt="Old again" bots={bots} botId="bot-1" />
+      </BotImageMessage.Provider>
+      <BotImageMessage.Provider value="m2"><BotMarkdownImage src={src} alt="New" bots={bots} botId="bot-1" /></BotImageMessage.Provider>
+    </>)
+    expect(await within(container).findByRole('button', { name: 'Open image: New' })).toBeInTheDocument()
+    expect(await within(container).findByRole('button', { name: 'Open image: Old again' })).toBeInTheDocument()
     expect(file).toHaveBeenCalledTimes(2)
   })
 

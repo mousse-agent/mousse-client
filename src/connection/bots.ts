@@ -542,8 +542,11 @@ export interface ComputerBots {
   editMemory?(botId: string, id: string, text: string): Promise<BotMemoryItem | undefined>
   /** The image at `index` of message `messageId`'s files. */
   attachment(botId: string, messageId: string, index: number): Promise<BotAttachmentImage>
-  /** The file at `path` in the bot's files folder (`bots.chat.file`), whole. */
-  file?(botId: string, path: string): Promise<BotFile>
+  /**
+   * The file at `path` in the bot's files folder (`bots.chat.file`), whole. `types`: only a file the computer calls one
+   * of these types is read; any other is refused after its first page.
+   */
+  file?(botId: string, path: string, types?: ReadonlySet<string>): Promise<BotFile>
   /** The source of an applet message `messageId` published (`bots.applets.get`), checked against its hash. */
   appletSource?(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission>
   /** About → Automations → Remove. */
@@ -1331,8 +1334,17 @@ export function parsePage(value: unknown, limit: number): { size: number; offset
   return { size, offset, bytes, ...(str(value.mime) ? { mime: (value.mime as string).slice(0, 128) } : {}) }
 }
 
-/** Reads pages from the start to the size the first one names; `read` asks for the page at an offset. */
-async function readPages(read: (offset: number) => Promise<unknown>, limit: number, tooLarge: string, broken: string): Promise<{ mime?: string; bytes: Uint8Array }> {
+/**
+ * Reads pages from the start to the size the first one names; `read` asks for the page at an offset. `refused`: why a
+ * file is not read on, from its first page's type, or undefined to read it whole.
+ */
+async function readPages(
+  read: (offset: number) => Promise<unknown>,
+  limit: number,
+  tooLarge: string,
+  broken: string,
+  refused?: (mime: string | undefined) => string | undefined,
+): Promise<{ mime?: string; bytes: Uint8Array }> {
   const parts: Uint8Array[] = []
   let offset = 0
   let first: { size: number; mime?: string } | undefined
@@ -1344,6 +1356,10 @@ async function readPages(read: (offset: number) => Promise<unknown>, limit: numb
     if (isObject(raw) && typeof raw.size === 'number' && raw.size > limit) throw new Error(tooLarge)
     const page = parsePage(raw, limit)
     if (!page || page.offset !== offset || (first && (page.size !== first.size || page.mime !== first.mime))) throw new Error(broken)
+    if (!first) {
+      const why = refused?.(page.mime)
+      if (why) throw new Error(why)
+    }
     first ??= { size: page.size, mime: page.mime }
     parts.push(page.bytes)
     offset += page.bytes.length
@@ -1661,13 +1677,14 @@ export class SessionBots implements ComputerBots {
     throw new Error('This file can’t be shown here.')
   }
 
-  async file(botId: string, path: string): Promise<BotFile> {
+  async file(botId: string, path: string, types?: ReadonlySet<string>): Promise<BotFile> {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     const read = await readPages(
       (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false),
       MAX_BOT_READ_BYTES,
       `This file is larger than ${MAX_BOT_READ_BYTES / 1024 / 1024} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
+      types ? (mime) => (mime && types.has(mime) ? undefined : 'This file can’t be shown here.') : undefined,
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
   }
