@@ -166,13 +166,15 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           // A computer that made the thread but could not take its first message says so in its own words.
           throw new Error(failed instanceof NetError && failed.code === 'upgrade_required' ? failed.message : failure(failed, 'Couldn’t start the thread.'))
         }
-        // The thread is there: a refusal of its message offers it, to send from, rather than a retry starting another,
-        // also when the refusal comes after the send resolved (and after the panel was left).
+        // The thread is there: a refusal of its message offers it, to send from, rather than a retry starting another.
+        // So does a failure the computer reports after the send resolved (the older link answers a send only when its
+        // turn ends), also after the panel was left.
         const unsent = (failed: unknown) => `Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`
+        const failedLate = (failed: unknown) => `Started “${created.title}”, but its reply failed. ${failure(failed, 'Check the thread.')}`
         try {
           await session.send(created.id, payload, {
             untilAccepted: true,
-            onLateFailure: (failed) => reportLateFailure(nodeId, key, unsent(failed), { thread: created.id }),
+            onLateFailure: (failed) => reportLateFailure(nodeId, key, failedLate(failed), { thread: created.id }),
           })
         } catch (failed) {
           throw new QuickActionError(unsent(failed), { thread: created.id })
@@ -182,7 +184,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
       }
       // As the desktop: sent, or queued while a turn runs, in one step on the computer, so a turn that ends meanwhile
       // never leaves the message waiting for nothing. A refusal after the send resolved replaces the done check.
-      const options = { untilAccepted: true, onLateFailure: (failed: Error) => reportLateFailure(nodeId, key, failure(failed, 'Couldn’t send the message.')) }
+      const options = { untilAccepted: true, onLateFailure: (failed: Error) => reportLateFailure(nodeId, key, `The reply failed. ${failure(failed, 'Check the thread.')}`) }
       try {
         if (session.sendOrQueue) await session.sendOrQueue(threadId, payload, options)
         else if (await session.isTurnActive(threadId).catch(() => false)) await session.enqueue(threadId, payload)

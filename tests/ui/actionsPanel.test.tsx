@@ -190,7 +190,7 @@ describe('the Actions panel', () => {
     refuseLate!(new Error('The thread is busy.'))
     unmount()
     renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
-    expect(await screen.findByRole('alert')).toHaveTextContent('Started “Review the branch”, but its message wasn’t sent. The thread is busy.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Started “Review the branch”, but its reply failed. The thread is busy.')
     expect(screen.getByRole('button', { name: 'Open the thread' })).toBeInTheDocument()
   })
 
@@ -204,7 +204,7 @@ describe('the Actions panel', () => {
     // One step on the computer: sent, or queued behind a running turn.
     expect(sendOrQueue).toHaveBeenCalledWith('t-icons', 'Commit and push your changes feature wise', expect.objectContaining({ untilAccepted: true }))
     refuseLate!(new Error('The computer refused the message.'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The computer refused the message.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('The reply failed. The computer refused the message.')
     expect(screen.queryByRole('img', { name: 'Done' })).toBeNull()
   })
 
