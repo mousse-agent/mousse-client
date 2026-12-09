@@ -270,6 +270,28 @@ describe('a thread’s browser, watched live', () => {
     watch.stop()
   })
 
+  it('keeps the last picture marked stale after a lost view until the next stream sends one', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', frame }, pieces: 1, n: 1 }, [new Uint8Array([1])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: true, picture: { bytes: new Uint8Array([1]) } })
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    views()[0]!.reset('internal')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: false, stale: true, picture: { bytes: new Uint8Array([1]) } })
+    // The next stream's answer says pictures can come again: the old one is still what the page was.
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(seen.at(-1)).toMatchObject({ live: true, stale: true, picture: { bytes: new Uint8Array([1]) } })
+    views()[1]!.send({ t: 'update', event: { watchId: 'w', frame }, pieces: 1, n: 1 }, [new Uint8Array([2])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: true, picture: { bytes: new Uint8Array([2]) } })
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    watch.stop()
+  })
+
   it('leaves the panel to read the state from a Mousse too old for live views, or a link without them', async () => {
     const { panels, seen, listen } = computer((_watch, stream) => {
       stream.send({ t: 'error', error: { code: 'bad_request' } })

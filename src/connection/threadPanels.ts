@@ -118,6 +118,11 @@ export interface LiveBrowser {
   state?: BrowserState
   /** The latest whole picture of its page. */
   picture?: BrowserPicture
+  /**
+   * The picture came before the view last opened again (its stream was lost, or the panel watches anew): it shows what
+   * the page was, until a new one comes.
+   */
+  stale?: boolean
   /** Pictures can arrive now. */
   live: boolean
   /** Why there is no live view (an older Mousse, a link without one): the panel reads the state instead. */
@@ -549,7 +554,10 @@ export class ThreadBrowserWatch implements BrowserWatch {
     // A picture is of an open browser, and one shown here (not in a window on the computer): an agent that opened its
     // browser after the panel did shows it at once, not at the next answer.
     if (picture && next.state) next.state = { ...next.state, open: true, windowed: false }
-    if (picture) next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at }
+    if (picture) {
+      next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at }
+      delete next.stale
+    }
     // Only the computer's word, or a new picture, changes whether pictures can arrive.
     if (typeof event.stalled === 'string') next.live = false
     else if (event.live === true || picture) next.live = true
@@ -569,7 +577,13 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (code === 'stream_unknown') return this.set({ ...this.current, live: false, unsupported: BROWSER_LIVE_ELSEWHERE })
     if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
       return this.set({ ...this.current, live: false, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
-    this.set({ ...this.current, live: false, ...(this.current.state ? {} : { error: panelMessage(error, 'Couldn’t watch the thread’s browser.') }) })
+    // The picture stays, as what the page was: it is current again only once the next stream sends one.
+    this.set({
+      ...this.current,
+      live: false,
+      ...(this.current.picture ? { stale: true } : {}),
+      ...(this.current.state ? {} : { error: panelMessage(error, 'Couldn’t watch the thread’s browser.') }),
+    })
     this.retryTimer = setTimeout(() => this.start(), this.retryMs)
     this.retryMs = Math.min(THREAD_VIEW_RENEW_MS, this.retryMs * 2)
   }

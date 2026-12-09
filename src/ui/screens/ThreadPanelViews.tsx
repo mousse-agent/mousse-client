@@ -336,14 +336,15 @@ function usePictureUrl(picture: BrowserPicture | undefined): string | undefined 
 const onAnotherTab = (state: BrowserState): boolean => state.behind === true && state.control !== 'owner'
 
 /** What the view says of the browser in a word or two, as the desktop's view says it. */
-function browserStatus(state: BrowserState, live: boolean | undefined, pictured: boolean): string {
+function browserStatus(state: BrowserState, live: boolean | undefined, current: boolean): string {
   if (state.windowed) return 'In a window on the computer'
   if (live === false) return 'Not updating'
   if (onAnotherTab(state)) return 'On another tab'
   if (state.loading) return 'Loading…'
   if (state.control === 'owner') return 'Someone took it over'
-  // Live only over a picture: a watch can be answered before any picture comes, and on a still page none may for a while.
-  return live && pictured ? 'Live' : ''
+  // Live only over a current picture: a watch can be answered before any picture comes (or before a new one after the
+  // view opened again), and on a still page none may come for a while.
+  return live && current ? 'Live' : ''
 }
 
 /** How long the panel waits for the first picture before it says why there is none yet. */
@@ -376,8 +377,8 @@ function PagePicture({ picture, live, title }: { picture?: BrowserPicture; live:
   )
 }
 
-function BrowserView({ state, live, picture, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; note?: string; error?: string }) {
-  const status = browserStatus(state, live, Boolean(picture))
+function BrowserView({ state, live, picture, stale, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string }) {
+  const status = browserStatus(state, live, Boolean(picture) && !stale)
   const title = state.tab?.title || state.tab?.url || ''
   return (
     <div className="m-pr">
@@ -390,7 +391,7 @@ function BrowserView({ state, live, picture, note, error }: { state: BrowserStat
           {state.control === 'bot' && <span>The agent uses it</span>}
         </p>
       </div>
-      {live !== undefined && !state.windowed && <PagePicture live={live && !onAnotherTab(state)} title={title} {...(picture ? { picture } : {})} />}
+      {live !== undefined && !state.windowed && <PagePicture live={live && !stale && !onAnotherTab(state)} title={title} {...(picture ? { picture } : {})} />}
       {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
       {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
       {state.problem && <Notice>{state.problem}</Notice>}
@@ -447,7 +448,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: T
     else if (!value.open) body = closed
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
-    body = live.state.open ? <BrowserView state={live.state} live={live.live} {...(live.picture ? { picture: live.picture } : {})} /> : closed
+    body = live.state.open ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} {...(live.picture ? { picture: live.picture } : {})} /> : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
   return (

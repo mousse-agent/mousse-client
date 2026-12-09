@@ -207,6 +207,14 @@ describe('a thread’s page', () => {
       }
     })
 
+    it('does not say Live over a picture from before the view opened again, and dims it', async () => {
+      liveAs((live) => ({ ...live, stale: true }))
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      const picture = await screen.findByRole('img', { name: /Example Domain/ })
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(picture.closest('.m-browser__frame')).not.toHaveAttribute('data-live')
+    })
+
     it('reads the state instead only while the app is in front, and again as it comes back', async () => {
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
         queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
