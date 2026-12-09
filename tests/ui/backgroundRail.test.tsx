@@ -196,6 +196,39 @@ describe('the background work rail', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).toBeInTheDocument()
   })
 
+  it('opens a subagent on another computer there, not its stand-in here, and says when it has nothing to open yet', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const far = { node: 'nod_abcdefghjkmnpqrstvwxyz0123', name: 'Studio PC', online: true }
+    const now = new Date().toISOString()
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [
+        // Its thread there is one this phone has (the link finds the computer that holds it); its stand-in here is not opened.
+        { childThreadId: 't-relay', title: 'Far work', state: 'working', computer: { ...far, ref: `${far.node}:t-voices` }, createdAt: now, tasks: [] },
+        { childThreadId: 't-landing', title: 'Not yet there', state: 'working', computer: far, createdAt: now, tasks: [] },
+        { childThreadId: 't-private', title: 'Unpaired', state: 'working', computer: { ...far, ref: `${far.node}:t-unknown` }, createdAt: now, tasks: [] },
+      ],
+      work: { providerWork: false, items: [] },
+    })
+    await waitFor(() => expect(pills(region)).toHaveLength(3))
+    fireEvent.click(pills(region)[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    const [there, starting] = within(list).getAllByRole('listitem')
+    expect(there).toHaveTextContent('On Studio PC')
+    // Until that computer has made its thread: Open is off, and the row says why.
+    expect(starting).toHaveTextContent('Starting on Studio PC')
+    expect(within(starting!).getByRole('button', { name: 'Open Not yet there: not started on Studio PC yet' })).toBeDisabled()
+    // A thread there this phone can't reach: the note a link to it gives.
+    fireEvent.click(within(list).getByRole('button', { name: 'Open Unpaired on Studio PC' }))
+    expect(await screen.findByText(/on one of your computers this phone isn.t paired with/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // One it can: that thread, not the stand-in (Relay reconnect backoff).
+    fireEvent.click(pills(region)[0]!)
+    fireEvent.click(within(await screen.findByRole('list', { name: 'What runs in the background' })).getByRole('button', { name: 'Open Far work on Studio PC' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Fetch extra Kokoro voices on first use' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
+  })
+
   it('says why a Stop failed', async () => {
     const { connection } = renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(pills(await rail())[0]!)

@@ -52,8 +52,12 @@ export interface BackgroundJob {
    * runs it); absent when it runs on its parent thread's, or on another computer's default.
    */
   provider?: string
-  /** A subagent that runs on another computer: that computer (its Net node id and name), whose ids its `provider` names. */
-  computer?: { node: string; name: string }
+  /**
+   * A subagent that runs on another computer: that computer (its Net node id and name), whose ids its `provider` names,
+   * and its thread there as a qualified id (`<node>:<id>`) once that computer has made it. Its `childThreadId` is only
+   * a stand-in on this computer.
+   */
+  computer?: { node: string; name: string; ref?: string }
 }
 
 /** What this phone may do with a thread's background work, as the computer says. */
@@ -114,6 +118,7 @@ function subagentJobs(value: unknown): BackgroundJob[] {
     const provider = text(entry.provider)
     const computer = isObject(entry.computer) ? entry.computer : undefined
     const node = text(computer?.node)
+    const ref = text(computer?.ref)
     return [{
       key: `subagent:${entry.childThreadId}`,
       kind: 'subagent',
@@ -125,7 +130,7 @@ function subagentJobs(value: unknown): BackgroundJob[] {
       ...(entry.state === 'needs_input' ? { asks: true } : {}),
       childThreadId: entry.childThreadId,
       ...(provider ? { provider } : {}),
-      ...(node ? { computer: { node, name: text(computer?.name) ?? node } } : {}),
+      ...(node ? { computer: { node, name: text(computer?.name) ?? node, ...(ref ? { ref } : {}) } } : {}),
     }]
   })
 }
