@@ -12,7 +12,8 @@ export const ENGINE_LIMITS = {
   helloDeadlineMs: 10_000,
   rpcDeadlineMs: 30_000,
   cancelDeadlineMs: 5_000,
-  blobDeadlineMs: 60_000,
+  /** A blob read gives up after this long with no bytes, not after a fixed total: a large one on a slow link keeps going. */
+  blobIdleMs: 60_000,
   uploadIdleMs: 60_000,
   snapshotIdleMs: 60_000,
   blobChunkBytes: 48 * 1024,
@@ -229,7 +230,8 @@ export class EngineClient {
     const chunks: Uint8Array[] = []
     let size = -1
     await this.exchange('mousse.blob', { t: 'get', stream, blob }, [], {
-      deadlineMs: ENGINE_LIMITS.blobDeadlineMs,
+      deadlineMs: ENGINE_LIMITS.blobIdleMs,
+      idle: true,
       ...(options.signal ? { signal: options.signal } : {}),
       priority: PIPE_PRIORITY.BULK,
       until: 'done',

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EngineClient } from '../../../src/net/engine/client'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
-import { FakeConnection, flush, record, type Handler } from './harness'
+import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
 
 const make = (handler: Handler) => {
   const connection = new FakeConnection(handler)
@@ -192,6 +192,31 @@ describe('EngineClient', () => {
     const sent = opened.server.received.filter((m) => m.header.t === 'bytes').reduce((n, m) => n + m.parts[0]!.byteLength, 0)
     expect(sent).toBe(100_000)
     expect(held).toHaveBeenCalledWith(10)
+  })
+
+  it('keeps reading a blob while bytes keep coming, and gives up after a minute with none', async () => {
+    vi.useFakeTimers()
+    try {
+      let server: ServerStream | undefined
+      const { client } = make((stream) => {
+        server = stream
+        stream.send({ t: 'blob', bytes: 3 })
+      })
+      // A large stored result on a slow link: bytes keep coming for longer than a minute in all.
+      const read = client.getBlob('s', 'b')
+      await vi.advanceTimersByTimeAsync(50_000)
+      server!.send({ t: 'bytes' }, [new Uint8Array([1])])
+      await vi.advanceTimersByTimeAsync(50_000)
+      server!.send({ t: 'bytes' }, [new Uint8Array([2, 3])])
+      await vi.advanceTimersByTimeAsync(50_000)
+      server!.send({ t: 'done' })
+      expect([...(await read)]).toEqual([1, 2, 3])
+      const stalled = expect(client.getBlob('s', 'b')).rejects.toMatchObject({ code: 'deadline_exceeded' })
+      await vi.advanceTimersByTimeAsync(61_000)
+      await stalled
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads a blob over mousse.blob', async () => {
