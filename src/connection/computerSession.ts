@@ -245,6 +245,13 @@ type ItemsListener = (items: ChatItem[], state?: ThreadDisplayState) => void
 
 /** Saved copies of this many recent threads are read into memory once the lists arrive. */
 const WARM_THREADS = 8
+/** Shared thread streams only: on a direct path, this many recent threads are brought up to date in the background. */
+export const PREFETCH_THREADS = 3
+/** When to look for a direct path again, after the lists arrive over the relay. */
+const PREFETCH_CHECKS_MS = [5_000, 15_000]
+const PREFETCH_TIMEOUT_MS = 10_000
+/** A thread is read ahead at most this often. */
+const READ_AHEAD_EVERY_MS = 3 * 60_000
 
 /** The longest an open waits for the phone's storage before asking the computer instead. */
 const SAVED_READ_TIMEOUT_MS = 400
@@ -317,6 +324,9 @@ function reason(error: unknown): string {
 /** One thread's display stream, shared by every open view of that thread. */
 class ThreadWatch {
   readonly projection: ThreadProjection
+  /** Settles once the thread is current (its snapshot applied, or the resumed stream caught up), or given up. */
+  readonly ready: Promise<void>
+  private markReady!: () => void
   private readonly listeners = new Set<ItemsListener>()
   private stream?: string
   /** The last record applied; the projection's state is current through it. */
@@ -345,6 +355,10 @@ class ThreadWatch {
   private wake?: () => void
   /** When the stream was opened again lately, after it ended under the thread. */
   private reopens: number[] = []
+  /** Capacity refusals in a row; the wait before the next try grows with it. A live subscription starts it again. */
+  private capacityTries = 0
+  /** A stream end that came while a recovery ran: handled once that recovery settles. */
+  private missed?: { error: unknown }
 
   constructor(
     private readonly leaf: SessionLink,
@@ -352,8 +366,14 @@ class ThreadWatch {
     private readonly cache?: ThreadCacheScope,
     /** Gets the notes the stream carries besides the transcript, and when it (re)opens (`STREAM_OPENED`). */
     private readonly onNote?: (note: ThreadNote) => void,
+    /**
+     * The stream is this phone's own (`privateThreadStreams`), which the computer may drop at any time: a stream that
+     * ends opens the thread again. A shared stream reads its snapshot again instead.
+     */
+    private readonly fresh = false,
   ) {
     this.projection = new ThreadProjection(threadId)
+    this.ready = new Promise<void>((resolve) => (this.markReady = resolve))
   }
 
   get size(): number {
@@ -379,22 +399,51 @@ class ThreadWatch {
   }
 
   private async openQuietly(reopen: boolean): Promise<void> {
-    for (let attempt = 0; !this.closed; attempt++) {
+    while (!this.closed) {
       try {
+        // Catching up ends once the live subscription caught up, which the computer may still refuse for room.
         await this.open(reopen)
-        this.setCatchingUp(false)
         return
-      } catch (error) {
+      } catch (raw) {
         if (this.closed) return
-        if (!(error instanceof NetError && error.code === 'rate_limited')) throw error
-        // Make room: the computer may still hold streams of threads this phone left.
-        void Promise.resolve()
-          .then(() => (this.leaf as { releaseHeldThreads?(): unknown }).releaseHeldThreads?.())
-          .catch(() => undefined)
-        this.setCatchingUp(true)
-        await this.retryWait(CATCH_UP_RETRY_MS[Math.min(attempt, CATCH_UP_RETRY_MS.length - 1)]!)
+        const read = raw instanceof StreamReadFailed
+        const error = read ? raw.failure : raw
+        if (isCapacity(error)) {
+          await this.backOff()
+          continue
+        }
+        // The first snapshot of a stream the computer no longer serves this phone: open again, within the budget.
+        if (read && this.fresh && isBareForbidden(error) && this.spendReopen()) {
+          reopen = true
+          continue
+        }
+        // A final error: nothing is catching up any more.
+        this.setCatchingUp(false)
+        throw error
       }
     }
+  }
+
+  /**
+   * The computer has no room for this stream now: make room (it may still hold streams of threads this phone left),
+   * show the thread as catching up, and wait {@link CATCH_UP_RETRY_MS} before the next try.
+   */
+  private async backOff(): Promise<void> {
+    void Promise.resolve()
+      .then(() => (this.leaf as { releaseHeldThreads?(): unknown }).releaseHeldThreads?.())
+      .catch(() => undefined)
+    this.setCatchingUp(true)
+    const tries = this.capacityTries++
+    await this.retryWait(CATCH_UP_RETRY_MS[Math.min(tries, CATCH_UP_RETRY_MS.length - 1)]!)
+  }
+
+  /** Counts one reopen of the stream; false once {@link REOPENS_PER_WINDOW} were spent in the window. */
+  private spendReopen(): boolean {
+    const now = Date.now()
+    this.reopens = this.reopens.filter((at) => now - at < REOPEN_WINDOW_MS)
+    if (this.reopens.length >= REOPENS_PER_WINDOW) return false
+    this.reopens.push(now)
+    return true
   }
 
   /** Resolves after `ms`, at once when the link opens again, or when the thread is left. */
@@ -422,7 +471,7 @@ class ThreadWatch {
   private setCatchingUp(value: boolean): void {
     if (this.catchingUp === value) return
     this.catchingUp = value
-    if (value || this.shown) this.emit()
+    this.emit()
   }
 
   /**
@@ -455,7 +504,11 @@ class ThreadWatch {
       return
     }
     this.stream = stream
-    await this.load()
+    try {
+      await this.load()
+    } catch (error) {
+      throw new StreamReadFailed(error)
+    }
   }
 
   /** Adds a listener; it is called at once when there is something to show (a saved copy, a snapshot, catching up). */
@@ -484,6 +537,8 @@ class ThreadWatch {
    * showing a running turn it cannot confirm, then says why.
    */
   giveUp(text: string): void {
+    this.markReady()
+    this.setCatchingUp(false)
     this.save()
     this.projection.stopRun()
     this.report(text)
@@ -502,9 +557,16 @@ class ThreadWatch {
     clearTimeout(this.refollowTimer)
     this.refollowTimer = undefined
     this.wake?.()
+    this.markReady()
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.listeners.clear()
+    // The transport counts the thread as on screen from the start of its open until now.
+    try {
+      ;(this.leaf as { threadLeft?(threadId: string): unknown }).threadLeft?.(this.threadId)
+    } catch {
+      // Only a hint to the link.
+    }
   }
 
   /** Reads the snapshot, then follows the stream from the snapshot's end. */
@@ -522,11 +584,15 @@ class ThreadWatch {
     const first = !this.shown
     this.shown = true
     if (changed || first) this.emit()
+    // A listener may have left the thread in the emit (the Actions panel's first-message check does).
+    if (this.closed) return
+    this.markReady()
     this.follow(this.head, false)
     this.onNote?.({ type: STREAM_OPENED })
   }
 
   private follow(after: StreamHead, resumed: boolean): void {
+    if (this.closed) return
     const stream = this.stream!
     this.early.clear()
     this.caught = false
@@ -538,9 +604,12 @@ class ThreadWatch {
       },
       caughtUp: () => {
         this.caught = true
+        this.capacityTries = 0
+        this.setCatchingUp(false)
         markThreadOpen(this.threadId, 'caughtUp')
         // A gap the replay did not fill: records are missing, so the state cannot follow on.
         if (this.early.size) return this.resync()
+        if (resumed) this.markReady()
       },
       snapshotRequired: () => this.resync(),
       ended: (error) => {
@@ -549,6 +618,8 @@ class ThreadWatch {
         // Only this stream's path went away (for example the relay leg retired after a direct path took over) while
         // the computer is still connected: follow on from the last record on the current path, with nothing shown.
         if (this.head && isPathLoss(error)) return this.pathLost(error)
+        // A shared stream reads its snapshot again.
+        if (!this.fresh) return this.resync()
         // A refusal by the computer's policy is final; any other end opens the thread again.
         if (isPolicyRefusal(error)) {
           return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
@@ -637,47 +708,63 @@ class ThreadWatch {
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.early.clear()
-    let retry = false
-    this.resyncing = this.load()
-      .catch((error: unknown) => {
+    let next: (() => void) | undefined
+    this.recovering(
+      this.load().catch((error: unknown) => {
         if (this.closed) return
         // A read lost with its path while the computer stays connected is read again on the current path.
         if (isPathLoss(error) && this.leaf.state === 'open' && attempt < PATH_LOSS_RETRIES) {
-          retry = true
+          next = () => this.resync(attempt + 1)
           return
         }
-        if (endsStream(error)) return this.reopen(error)
+        // This phone's stream the computer dropped or has no room for: open the thread again.
+        if (this.fresh && (isCapacity(error) || isBareForbidden(error))) {
+          next = () => this.reopen(error)
+          return
+        }
         this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
-      })
-      .finally(() => {
-        this.resyncing = undefined
-        if (retry) this.resync(attempt + 1)
-      })
+      }),
+      () => next?.(),
+    )
   }
 
   /**
    * The stream ended under the thread: open the thread again (`bridge.thread.open`), which the computer answers with a
-   * replay or a snapshot. At most {@link REOPENS_PER_WINDOW} a window; after that the thread says it stopped updating.
+   * replay or a snapshot. A capacity refusal waits as an open's does and costs nothing; other ends may reopen at most
+   * {@link REOPENS_PER_WINDOW} times a window, then the thread says it stopped updating.
    */
   private reopen(error?: unknown): void {
-    if (this.closed || this.resyncing) return
+    if (this.closed) return
+    if (this.resyncing) {
+      this.missed = { error }
+      return
+    }
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.early.clear()
-    const now = Date.now()
-    this.reopens = this.reopens.filter((at) => now - at < REOPEN_WINDOW_MS)
-    if (this.reopens.length >= REOPENS_PER_WINDOW) {
-      return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
-    }
-    this.reopens.push(now)
-    this.resyncing = this.openQuietly(true)
-      .catch((failure: unknown) => {
+    const capacity = isCapacity(error)
+    if (!capacity && !this.spendReopen()) return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
+    this.recovering(
+      (async () => {
+        if (capacity) await this.backOff()
+        await this.openQuietly(true)
+      })().catch((failure: unknown) => {
         if (this.closed) return
         this.giveUp(`This thread stopped updating: ${reason(failure)}. Open it again to reload.`)
-      })
-      .finally(() => {
-        this.resyncing = undefined
-      })
+      }),
+    )
+  }
+
+  /** Marks a recovery in flight; once it settles, runs `then` and a stream end that came meanwhile. */
+  private recovering(work: Promise<void>, then?: () => void): void {
+    const running = work.finally(() => {
+      if (this.resyncing === running) this.resyncing = undefined
+      then?.()
+      const missed = this.missed
+      this.missed = undefined
+      if (missed && !this.resyncing) this.reopen(missed.error)
+    })
+    this.resyncing = running
   }
 
   /**
@@ -738,14 +825,29 @@ export const PATH_RETRY_MS = 1_000
 /** A stream that ran this long since its last loss starts the count again. */
 export const PATH_HEALTHY_MS = 30_000
 
-/** A `forbidden` the computer gave a reason for (`blocked`, `setting_off`, ...): its policy, which a reopen won't change. */
+/**
+ * A `forbidden` the computer gave a reason for (`blocked`, `setting_off`, ...): its policy, which a reopen won't change.
+ * A routed refusal names its code as the reason when it gives none of its own.
+ */
 function isPolicyRefusal(error: unknown): boolean {
-  return error instanceof NetError && error.code === 'forbidden' && !!error.reason
+  return error instanceof NetError && error.code === 'forbidden' && !!error.reason && error.reason !== 'forbidden'
 }
 
-/** A read of the stream failed because the computer no longer serves it to this phone: the thread opens again. */
-function endsStream(error: unknown): boolean {
-  return error instanceof NetError && ((error.code === 'forbidden' && !error.reason) || error.code === 'rate_limited')
+/** A `forbidden` with no policy behind it: the computer no longer serves this stream to this phone. */
+function isBareForbidden(error: unknown): boolean {
+  return error instanceof NetError && error.code === 'forbidden' && !isPolicyRefusal(error)
+}
+
+/** The computer has no room for another stream now (`rate_limited`). */
+function isCapacity(error: unknown): boolean {
+  return error instanceof NetError && error.code === 'rate_limited'
+}
+
+/** A thread's open failed reading the stream it was given, not on `bridge.thread.open` itself. */
+class StreamReadFailed extends Error {
+  constructor(readonly failure: unknown) {
+    super(failure instanceof Error ? failure.message : 'The thread could not be read.')
+  }
 }
 
 /** The stream or read was lost with the path it ran on (`peer_offline`), not refused by the computer. */
@@ -817,12 +919,21 @@ export class RealComputerSession implements ComputerSession {
   private lists?: ListsWatch
   private readonly cache?: ThreadCacheScope
   private warmed = false
+  /** {@link RealSessionOptions.privateThreadStreams}. */
+  private readonly privateStreams: boolean
+  private prefetching = false
+  /** When each thread was last read ahead, ms. */
+  private readonly readAheadAt = new Map<string, number>()
+  private prefetchChecks = 0
+  private prefetchTimer?: ReturnType<typeof setTimeout>
+  private prefetchList: ListThread[] = []
 
   constructor(options: RealSessionOptions) {
     this.nodeId = options.nodeId
     this.leaf = options.leaf
     this.routedStop = options.routedStop === true
     this.cache = options.threadCache
+    this.privateStreams = options.privateThreadStreams === true
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache, (stream) => this.leaf.snapshot(stream))
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
@@ -854,6 +965,7 @@ export class RealComputerSession implements ComputerSession {
     })
     this.leaf.onClose(() => {
       this.lists?.close()
+      clearTimeout(this.prefetchTimer)
       for (const entry of this.watches.values()) entry.watch.close()
       this.watches.clear()
       options.onClose?.()
@@ -992,9 +1104,15 @@ export class RealComputerSession implements ComputerSession {
 
   /** Starts following a thread, from its saved copy when the phone has one. */
   private watchThread(threadId: string): WatchEntry {
-    const watch = new ThreadWatch(this.leaf, threadId, this.cache, (note) => {
-      for (const listener of [...(this.noteListeners.get(threadId) ?? [])]) listener(note)
-    })
+    const watch = new ThreadWatch(
+      this.leaf,
+      threadId,
+      this.cache,
+      (note) => {
+        for (const listener of [...(this.noteListeners.get(threadId) ?? [])]) listener(note)
+      },
+      this.privateStreams,
+    )
     const entry: WatchEntry = { watch, restored: false, holders: 0 }
     this.watches.set(threadId, entry)
     const fail = (error: unknown) => {
@@ -1390,15 +1508,65 @@ export class RealComputerSession implements ComputerSession {
     this.leaf.close()
   }
 
-  /** Reads the saved copies of the most recent threads into memory, so they draw on the first frame when opened. */
+  /**
+   * Gets the most recent threads ready to open at once: saved copies are read into memory. On a shared stream (not this
+   * phone's own) and a direct path, the newest few are also brought up to date from the computer, one at a time; this
+   * phone's own streams open a thread over the network only while it is on screen.
+   */
   private prefetch(lists: ComputerLists): void {
-    if (this.warmed) return
-    this.warmed = true
     const recent = [...lists.threads].filter((thread) => thread.started).sort((a, b) => b.updatedAt - a.updatedAt)
-    const cache = this.cache!
+    if (!this.warmed) {
+      this.warmed = true
+      const cache = this.cache!
+      void (async () => {
+        for (const thread of recent.slice(0, WARM_THREADS)) await cache.read(thread.id).catch(() => undefined)
+      })()
+    }
+    if (this.privateStreams) return
+    this.prefetchList = recent.slice(0, PREFETCH_THREADS)
+    if (this.prefetching || this.leaf.state !== 'open') return
+    this.prefetching = true
     void (async () => {
-      for (const thread of recent.slice(0, WARM_THREADS)) await cache.read(thread.id).catch(() => undefined)
+      try {
+        // The path moves to direct a few seconds after opening, when it can; look again then.
+        if ((await this.readAheadPath()) !== 'direct') {
+          if (this.prefetchChecks < PREFETCH_CHECKS_MS.length && this.prefetchTimer === undefined) {
+            this.prefetchTimer = setTimeout(() => {
+              this.prefetchTimer = undefined
+              if (this.lists?.current) this.prefetch(this.lists.current)
+            }, PREFETCH_CHECKS_MS[this.prefetchChecks++])
+          }
+          return
+        }
+        for (const thread of this.prefetchList) {
+          if (this.leaf.state !== 'open') break
+          if (this.watches.has(thread.id)) continue
+          // Each thread at most every few minutes, and only when the list says it changed since it was saved.
+          const last = this.readAheadAt.get(thread.id)
+          if (last !== undefined && Date.now() - last < READ_AHEAD_EVERY_MS) continue
+          const saved = await this.cache!.read(thread.id)
+          if (saved && saved.savedAt >= thread.updatedAt) continue
+          this.readAheadAt.set(thread.id, Date.now())
+          try {
+            const stop = await this.openThread(thread.id, () => undefined)
+            const watch = this.watches.get(thread.id)?.watch
+            let timer: ReturnType<typeof setTimeout> | undefined
+            await Promise.race([watch?.ready, new Promise<void>((resolve) => (timer = setTimeout(resolve, PREFETCH_TIMEOUT_MS)))])
+            clearTimeout(timer)
+            stop()
+          } catch {
+            // Prefetching is a convenience; opening the thread tries again.
+          }
+        }
+      } finally {
+        this.prefetching = false
+      }
     })()
+  }
+
+  /** The path the session runs on now: read ahead only where bytes are cheap. */
+  private readAheadPath(): string | undefined {
+    return (this.leaf as { path?: string }).path
   }
 
   /** The agent chat a thread belongs to: its messages are sent and stopped through the chat. */
