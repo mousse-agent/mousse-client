@@ -1081,7 +1081,18 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-attachment--file > svg { flex: none; }
 /* A picture: a large rounded thumbnail with no name, and Remove as a small accent circle on its top-right corner (its
    tap area reaches 48 through the field's ::after rule above). Chips (a skill, a file) line up with its top. */
-.m-composer__attachments:has(.m-attachment--picture) { align-items: flex-start; padding-top: 4px; }
+/* With pictures the row never wraps: it scrolls sideways, so many pictures never push the text box and Send off a short
+   screen with the keyboard up. Its height stays one tile. */
+.m-composer__attachments:has(.m-attachment--picture) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  padding-top: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.m-composer__attachments:has(.m-attachment--picture)::-webkit-scrollbar { display: none; }
+.m-composer__attachments:has(.m-attachment--picture) > .m-attachment { flex: none; }
 .m-attachment--picture {
   position: relative;
   width: 88px;
@@ -1102,6 +1113,8 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 .m-composer__field .m-attachment--picture button { position: absolute; }
+/* The 24 circle's hit area reaches 48 (12 on each side). */
+.m-composer__field .m-attachment--picture button::after { inset: -12px; }
 
 /* Slash commands above the composer (composer-command-suggestions). */
 .m-command-suggestions {
