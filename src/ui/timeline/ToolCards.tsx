@@ -2,7 +2,7 @@
 // tool's own icon (tool-icon.tsx), which pulses while the call runs and turns red when it fails. Commands, edits,
 // searches and to-do lists are rows too; a plan keeps its card. Rows are not faded: they step back from the reply by
 // size and the muted colour, as `.an-tool-chrome` does.
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ChatItem, ChatToolCall } from '../../connection/types'
 import {
   baseName,
@@ -277,7 +277,14 @@ export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
   const heading = thoughtHeadline(item.text, { live: running })
   const inLiveRun = useContext(LiveRunBodyContext)
   const [open, setOpen] = useState(() => inLiveRun && running)
-  const boxRef = useRef<HTMLDivElement>(null)
+  const boxRef = useRef<HTMLDivElement | null>(null)
+  // The box as state too: a thought that starts empty has none until its first words, and the box follows its
+  // content from then on.
+  const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const setBoxRef = useCallback((element: HTMLDivElement | null) => {
+    boxRef.current = element
+    setBox(element)
+  }, [])
   const atEndRef = useRef(true)
   // Each time it opens while it is written, its box goes to its newest words and follows them again. A finished
   // thought opens at its start.
@@ -300,7 +307,6 @@ export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
   // The Markdown may draw new words after the text changed (it parses off the main thread), so the box also follows
   // its content's size while the thought is written and open.
   useEffect(() => {
-    const box = boxRef.current
     const content = box?.firstElementChild
     if (!open || !running || !box || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
@@ -308,7 +314,7 @@ export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
     })
     observer.observe(content)
     return () => observer.disconnect()
-  }, [open, running])
+  }, [open, running, box])
   return (
     <ToolRow
       icon={<ThinkingIcon size={18} active={running} />}
@@ -325,7 +331,7 @@ export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
     >
       {item.text.trim() ? (
         <div
-          ref={boxRef}
+          ref={setBoxRef}
           className="m-tl-thought"
           onScroll={(event) => {
             const box = event.currentTarget

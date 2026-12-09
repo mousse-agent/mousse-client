@@ -292,6 +292,37 @@ describe('timeline', () => {
     }
   })
 
+  it('follows the drawn words of an open thought that started empty, from its first words on', () => {
+    const observed: Array<{ target: Element; callback: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.push({ target, callback: this.callback })
+      }
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: '', createdAt: at + 1000, status: 'streaming' }
+      const display: ThreadDisplayState = { questions: [], phase: 'thinking' }
+      const run = (text: string) => [items[0], { ...thought, text }, { ...items[2], id: 'b-live', createdAt: at + 900, status: 'streaming' as const }]
+      const { container, rerender } = render(<Timeline items={run('')} display={display} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      expect(container.querySelector('.m-tl-thought')).toBeNull()
+      rerender(<Timeline items={run('Weighing options')} display={display} active />)
+      const box = container.querySelector<HTMLElement>('.m-tl-thought')!
+      expect(box).not.toBeNull()
+      const watch = observed.filter((entry) => box.contains(entry.target))
+      expect(watch.length).toBeGreaterThan(0)
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 300 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      watch.forEach((entry) => entry.callback())
+      expect(top).toBe(300)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("caps a row's label at 70% of the whole row, so a short detail does not cut it", () => {
     const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8')
     expect(css).not.toMatch(/m-tl-row__content/)
