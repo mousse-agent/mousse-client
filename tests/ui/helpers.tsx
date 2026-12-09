@@ -1,5 +1,5 @@
 import { Profiler, StrictMode, type ReactNode } from 'react'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { App, type AppProps } from '../../src/ui/App'
 import type { Route } from '../../src/ui/state/router'
@@ -38,4 +38,38 @@ export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; j
   const app = <App connection={connection} initialRoutes={routes} joinOptions={joinOptions} />
   const utils = render(<Strict>{onCommit ? <Profiler id="app" onRender={onCommit}>{app}</Profiler> : app}</Strict>)
   return { connection, ...utils }
+}
+
+/**
+ * A finger dragging a conversation's `scroller` by `dy` px (down, positive: toward earlier messages) and `dx` across,
+ * in steps of 10 px, then lifted. jsdom has no Touch and does not scroll: the scroller moves with each step, as a
+ * browser scrolls with the finger, when the drag is more up and down than across. A finger on a box inside that
+ * scrolls on its own (`on`) moves that box instead.
+ */
+export function dragConversation(scroller: HTMLElement, dy: number, dx = 0, on: HTMLElement = scroller): void {
+  act(() => drag(on, dy, dx))
+}
+
+function drag(scroller: HTMLElement, dy: number, dx: number): void {
+  let x = 100
+  let y = 300
+  const fire = (type: string, lifted = false) => {
+    const point = { identifier: 1, clientX: x, clientY: y, target: scroller }
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'touches', { value: lifted ? [] : [point] })
+    Object.defineProperty(event, 'changedTouches', { value: [point] })
+    scroller.dispatchEvent(event)
+  }
+  fire('touchstart')
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 10))
+  for (let step = 1; step <= steps; step += 1) {
+    x += dx / steps
+    y += dy / steps
+    fire('touchmove')
+    if (Math.abs(dy) > Math.abs(dx)) {
+      scroller.scrollTop -= dy / steps
+      scroller.dispatchEvent(new Event('scroll'))
+    }
+  }
+  fire('touchend', true)
 }

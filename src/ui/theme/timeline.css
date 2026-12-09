@@ -74,8 +74,11 @@ html[data-theme='light'] {
    of a reply moves nothing. */
 .m-tl { display: flex; flex-direction: column; gap: 22px; padding-bottom: 16px; }
 .m-tl-turn { display: flex; flex-direction: column; gap: 10px; }
-/* Settled turns off screen skip layout and paint; the live tail always lays out. */
-.m-tl-turn[data-settled] { content-visibility: auto; contain-intrinsic-size: auto 160px; }
+/* Settled turns off screen skip layout and paint; the live tail always lays out. Every turn remembers the height it
+   was last drawn at, the live one too, so one that settles off screen keeps about its height instead of a 160px guess:
+   a guess far off moves the end, and a view sent there lands short of it. */
+.m-tl-turn { contain-intrinsic-size: auto 160px; }
+.m-tl-turn[data-settled] { content-visibility: auto; }
 .m-tl-earlier { align-self: center; border: 0; background: var(--surface-soft, transparent); color: var(--text-secondary, inherit); font-size: 13px; padding: 6px 12px; border-radius: 999px; }
 .m-tl-answer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 /* message-list.tsx REPLY_GAP: a small, fixed gap under the reply in progress, so the newest text sits

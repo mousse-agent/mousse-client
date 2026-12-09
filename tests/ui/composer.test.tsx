@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { installMatchMedia, renderApp } from './helpers'
+import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
 
@@ -386,8 +386,8 @@ describe('composer controls', () => {
     let height = 2000
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
-    scroller.scrollTop = 600
-    fireEvent.scroll(scroller)
+    scroller.scrollTop = 1500
+    dragConversation(scroller, 900)
     expect(await screen.findByRole('button', { name: /latest/i })).toBeInTheDocument()
     type('Hello')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -430,8 +430,7 @@ describe('composer controls', () => {
       grow(2400)
       expect(scroller.scrollTop).toBe(2400)
       // A reader who scrolled up stays where they are.
-      scroller.scrollTop = 1000
-      fireEvent.scroll(scroller)
+      dragConversation(scroller, 1400)
       grow(2800)
       expect(scroller.scrollTop).toBe(1000)
     } finally {
