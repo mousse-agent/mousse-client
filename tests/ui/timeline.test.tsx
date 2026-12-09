@@ -7,6 +7,7 @@ import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
+import { SubagentProvidersContext } from '../../src/ui/lib/subagentProvider'
 
 afterEach(() => cleanup())
 // The highlighter is a lazy chunk; load it up front so its first compile does not eat the waitFor timeout.
@@ -715,6 +716,93 @@ describe('timeline', () => {
     const failedRow = screen.getByRole('button', { name: 'Measure on Android, Failed' })
     expect(failedRow).toHaveTextContent('No device.')
     expect(failedRow).not.toHaveTextContent('Failed')
+  })
+
+  it('shows a runtime’s own subagents with the provider their turn ran on, and the generic mark where none is recorded', () => {
+    const task: ChatItem = {
+      id: 'k1',
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt: at + 1000,
+      status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: 'Survey reconnect UX' }, output: 'A pill.' },
+    }
+    const turn = [items[0], task, { ...task, id: 'k2' }]
+    const marks = (container: HTMLElement) => [...container.querySelectorAll('.m-tl-sub__avatar [data-mark]')].map((mark) => mark.getAttribute('data-mark'))
+    const { container, rerender } = render(
+      <SubagentProvidersContext.Provider value={{}}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    fireEvent.click(within(screen.getByRole('group', { name: /^2 subagents/ })).getByRole('button', { expanded: false }))
+    // The group's stack and each row.
+    expect(marks(container)).toEqual(['mousse', 'mousse', 'mousse', 'mousse'])
+    // The thread runs on OpenAI now, but nothing says this turn did: still the generic mark.
+    rerender(
+      <SubagentProvidersContext.Provider value={{ inherited: 'openai' }}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(marks(container)).toEqual(['mousse', 'mousse', 'mousse', 'mousse'])
+    // The computer recorded the turn's provider.
+    rerender(
+      <SubagentProvidersContext.Provider value={{ inherited: 'openai' }}>
+        <Timeline items={[{ ...items[0], modelProvider: 'claude' }, task, { ...task, id: 'k2' }]} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(marks(container)).toEqual(['claude', 'claude', 'claude', 'claude'])
+  })
+
+  it('shows the generic mark on an old turn before any record, not the thread’s provider now', () => {
+    const task = (id: string, createdAt: number): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: `Survey ${id}` }, output: 'A pill.' },
+    })
+    const user = (id: string, createdAt: number): ChatItem => ({ id, role: 'user', kind: 'message', text: 'Again', createdAt, status: 'done' })
+    const marker = (id: string, createdAt: number, from: string, to: string, transfer?: 'merge_back'): ChatItem => ({
+      id, role: 'system', kind: 'handoff', text: '', createdAt, status: 'done', handoff: { status: transfer ? 'Merged back' : 'Model changed', to, ...(transfer ? { transfer } : {}) }, modelProvider: to, switchedFrom: from,
+    })
+    // An older transcript: a merge back is its first record, and a later switch went from Claude to Codex.
+    const old: ChatItem[] = [
+      user('q1', at), task('k1', at + 1000),
+      user('q2', at + 5000), marker('mb', at + 5001, 'antigravity', 'claude', 'merge_back'), task('k2', at + 6000),
+      user('q3', at + 9000), marker('sw', at + 9001, 'claude', 'codex'), task('k3', at + 10_000),
+    ]
+    render(
+      <SubagentProvidersContext.Provider value={{ inherited: 'codex' }}>
+        <Timeline items={old} display={{ questions: [], phase: 'idle' }} active={false} />
+      </SubagentProvidersContext.Provider>,
+    )
+    for (const fold of screen.queryAllByRole('button', { name: /Worked for/ })) fireEvent.click(fold)
+    const markOf = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-tl-sub__avatar [data-mark]')?.getAttribute('data-mark')
+    expect(markOf(/^Survey k1/)).toBe('mousse')
+    expect(markOf(/^Survey k2/)).toBe('mousse')
+    expect(markOf(/^Survey k3/)).toBe('openai')
+  })
+
+  it('keeps an earlier turn’s subagent rows on the provider that turn ran on after the thread switches', () => {
+    const task = (id: string, createdAt: number): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status: 'done',
+      tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: `Survey ${id}` }, output: 'A pill.' },
+    })
+    const turn: ChatItem[] = [
+      { ...items[0], id: 'q1', modelProvider: 'claude' },
+      task('k1', at + 1000),
+      { id: 'q2', role: 'user', kind: 'message', text: 'Again', createdAt: at + 5000, status: 'done', modelProvider: 'codex' },
+      { id: 'sw', role: 'system', kind: 'handoff', text: '', createdAt: at + 5001, status: 'done', handoff: { status: 'Model changed', from: 'Claude', to: 'GPT' }, modelProvider: 'codex', switchedFrom: 'claude' },
+      task('k2', at + 6000),
+    ]
+    const { container } = render(
+      <SubagentProvidersContext.Provider value={{ inherited: 'codex' }}>
+        <Timeline items={turn} display={{ questions: [], phase: 'streaming' }} active />
+      </SubagentProvidersContext.Provider>,
+    )
+    for (const fold of screen.queryAllByRole('button', { name: /Worked for/ })) fireEvent.click(fold)
+    const markOf = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-tl-sub__avatar [data-mark]')?.getAttribute('data-mark')
+    expect(markOf(/^Survey k1/)).toBe('claude')
+    expect(markOf(/^Survey k2/)).toBe('openai')
+    expect(container.querySelectorAll('.m-tl-sub__avatar')).toHaveLength(2)
   })
 
   it('shows backslashes and code as written, and wraps code until Wrap is turned off', () => {

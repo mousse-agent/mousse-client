@@ -283,7 +283,16 @@ export interface ChatItem {
     /** Missing when a transfer kept the model: the row names it once. */
     from?: string
     to: string
+    /** A thread transfer, not a model switch: a fork's marker after the conversation it carries, or a merge back. */
+    transfer?: 'fork' | 'merge_back'
   }
+  /**
+   * The provider the model ran on from this message on (an `llmProvider` such as `claude`): on a user message, the one
+   * its turn ran on (`modelSelection`); on a model switch, the one it moved to. Missing where the computer recorded none.
+   */
+  modelProvider?: string
+  /** On a model switch: the provider it moved from, when the computer recorded it. */
+  switchedFrom?: string
   /** The reply stopped before it finished. */
   incomplete?: boolean
   /** A reply with applets, in order; `text` then holds only its text parts. */

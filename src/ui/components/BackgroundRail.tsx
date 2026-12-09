@@ -1,14 +1,18 @@
 // A thread's background work above its composer (the desktop's strip, BackgroundWorkRow.tsx and BackgroundWorkIsland.tsx):
 // a row of small pills that scrolls sideways, one per job (subagents, commands, monitors, holds, wake-ups, scheduled
-// jobs), each with a ring in its kind's colour that turns while it works, its title and its time. A tap opens a sheet
-// that lists them all, with Open for a subagent's thread and Stop or Cancel where the computer lets this phone.
-import { useCallback, useEffect, useState } from 'react'
+// jobs), each with a ring in its kind's colour that turns while it works, its title and its time; a subagent's ring holds
+// its provider's logo. A tap opens a sheet that lists them all, with Open for a subagent's thread and Stop or Cancel
+// where the computer lets this phone.
+import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind } from '../../connection/backgroundWork'
 import { Activity, Bell, ChevronRight, Clock, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
 import { IconButton, Notice } from './primitives'
+import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
 import { useMotionScale } from '../bots/motion'
+import { useSubagentProviderId } from '../lib/subagentProvider'
+import { LinksContext } from '../links/MousseLinks'
 
 /** The current time every second while `enabled` and the page shows, for running times and countdowns. */
 function useNow(enabled: boolean): number {
@@ -122,16 +126,32 @@ const waited = (job: BackgroundJob, now: number) => (job.due ? Math.min(1, Math.
 
 // ------------------------------------------------------------------------------------------------ Ring
 
+/** The rail's ring: a small one, or a larger one around a subagent's logo (the desktop island's provider ring). */
+const PILL_RING = 14
+const PILL_LOGO_RING = 24
+
+/**
+ * What a job's ring holds, as the desktop island's mark: a subagent's provider logo (the provider it runs on, else its
+ * thread's, else the generic mark), or its kind's icon.
+ */
+function JobMark({ job, size }: { job: BackgroundJob; size: number }) {
+  // A subagent on another computer is drawn from its own instance id only (or the generic mark), never from this one's.
+  const providerId = useSubagentProviderId(job.provider, job.computer !== undefined)
+  if (job.kind === 'subagent') return <ProviderIcon providerId={providerId} size={size} />
+  const Icon = KIND_ICONS[job.kind]
+  return <Icon size={size} aria-hidden="true" />
+}
+
 /**
  * A job's ring in its kind's colour: an arc turning while it works, a still ring while nothing of it runs (a wake-up, a
- * job, a subagent that waits), or a timed wake-up's wait still to go. `icon` puts its kind's icon inside (the sheet).
+ * job, a subagent that waits), or a timed wake-up's wait still to go. `icon` puts its mark inside: its kind's icon, or a
+ * subagent's provider logo.
  */
 function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size: number; icon?: boolean }) {
   const turning = job.working && !job.finished
   const gone = waited(job, now)
   const r = 8
   const round = 2 * Math.PI * r
-  const Icon = KIND_ICONS[job.kind]
   return (
     <span className="m-bg-ring" data-tone={toneOf(job)} data-turning={turning || undefined} style={{ width: size, height: size }} aria-hidden="true">
       <svg className="m-bg-ring__svg" viewBox="0 0 20 20" width={size} height={size}>
@@ -144,7 +164,7 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
           strokeDasharray={turning ? `${round * 0.3} ${round}` : gone !== undefined ? `${round * (1 - gone)} ${round}` : undefined}
         />
       </svg>
-      {icon && <span className="m-bg-ring__icon"><Icon size={Math.round(size * 0.5)} aria-hidden="true" /></span>}
+      {icon && <span className="m-bg-ring__icon"><JobMark job={job} size={Math.round(size * 0.5)} /></span>}
     </span>
   )
 }
@@ -206,11 +226,13 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }:
           <ul className="m-bg-rail__list">
             {shown.map((job) => {
               const meta = jobMeta(job, now)
+              // A subagent's pill leads with its provider's logo in its ring.
+              const logo = job.kind === 'subagent'
               return (
                 <li key={job.key}>
                   <button type="button" className="m-bg-pill" aria-label={jobLabel(job, now)} aria-haspopup="dialog" onClick={() => setOpen(true)}>
-                    <span className="m-bg-pill__face" data-tone={toneOf(job)}>
-                      <Ring job={job} now={now} size={14} />
+                    <span className="m-bg-pill__face" data-tone={toneOf(job)} data-logo={logo || undefined}>
+                      <Ring job={job} now={now} size={logo ? PILL_LOGO_RING : PILL_RING} icon={logo} />
                       <span className="m-bg-pill__title">{job.title}</span>
                       {job.kind === 'schedule' && job.paused && <Pause size={12} aria-hidden="true" className="m-bg-pill__meta" />}
                       {meta && <span className="m-bg-pill__meta">{meta}</span>}
@@ -240,6 +262,9 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
 }) {
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
+  // A subagent on another computer opens its thread there when this phone pairs with that computer and reaches it,
+  // else a note says why it can't open here.
+  const links = useContext(LinksContext)
   useEffect(() => { if (!open) setError(undefined) }, [open])
   const act = access?.act === true
   const stop = useCallback((job: BackgroundJob) => {
@@ -263,6 +288,9 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
           const detail = job.detail ?? job.latest
           const canStop = act && (job.childThreadId ? job.kind === 'subagent' : job.stopId !== undefined)
           const verb = job.kind === 'wake' ? 'Cancel' : 'Stop'
+          const far = job.computer
+          // Its thread there (`<node>:<id>`), once that computer has made it; until then there is nothing to open.
+          const farThread = far?.ref?.slice(far.ref.indexOf(':') + 1) || undefined
           return (
             <li key={job.key} className="m-bg-row" data-tone={toneOf(job)}>
               <Ring job={job} now={now} size={32} icon />
@@ -273,6 +301,7 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
                   <span className="m-sr-only">{`, ${stateWords(job)}`}</span>
                 </span>
                 {detail && <span className="m-bg-row__detail">{detail}</span>}
+                {far && <span className="m-bg-row__detail">{farThread ? `On ${far.name}` : `Starting on ${far.name}`}</span>}
                 {job.command && job.command !== job.title && <code className="m-bg-row__command">{job.command}</code>}
                 {gone !== undefined && (
                   <span className="m-bg-row__progress" role="progressbar" aria-label={`${job.title}: time waited`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(gone * 100)}>
@@ -282,7 +311,15 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
               </div>
               {meta && <span className="m-bg-row__meta">{meta}</span>}
               <span className="m-bg-row__actions">
-                {job.childThreadId && onOpenThread && (
+                {far ? links && (
+                  <IconButton
+                    label={farThread ? `Open ${job.title} on ${far.name}` : `Open ${job.title}: not started on ${far.name} yet`}
+                    disabled={!farThread}
+                    onClick={() => { if (farThread) { onClose(); links.openOn(far, farThread, `mousse://thread/${far.ref}`) } }}
+                  >
+                    <ChevronRight size={18} />
+                  </IconButton>
+                ) : job.childThreadId && onOpenThread && (
                   <IconButton label={`Open ${job.title}`} onClick={() => { onClose(); onOpenThread(job.childThreadId!) }}>
                     <ChevronRight size={18} />
                   </IconButton>

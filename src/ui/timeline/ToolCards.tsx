@@ -72,6 +72,7 @@ import { LiveRunBodyContext, RecoveredFailuresContext, useTimelineActions } from
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
 import { Collapse } from '../components/Collapse'
+import { useSubagentProviderId } from '../lib/subagentProvider'
 
 export function Shimmer({ active, children, className = '' }: { active: boolean; children: ReactNode; className?: string }) {
   return <span className={`m-tl-shimmer${active ? ' m-tl-shimmer--active' : ''} ${className}`.trim()}>{children}</span>
@@ -650,11 +651,15 @@ function useNow(active: boolean): number {
 const SUBAGENT_TONES: Record<SubagentState, string> = { starting: 'running', working: 'running', done: 'done', failed: 'failed', interrupted: 'failed' }
 const SUBAGENT_LABELS: Record<SubagentState, string> = { starting: 'Starting', working: 'Working', done: 'Done', failed: 'Failed', interrupted: 'Interrupted' }
 
-/** The provider's icon in a round chip, with a status dot on its corner. */
+/**
+ * The provider's icon in a round chip, with a status dot on its corner. A runtime's own subagent runs on its thread's
+ * provider, so it shows that provider's logo (the generic mark until the thread's model is known).
+ */
 function SubagentAvatar({ state }: { state?: SubagentState }) {
+  const providerId = useSubagentProviderId()
   return (
     <span className="m-tl-sub__avatar" aria-hidden>
-      <ProviderIcon providerId="claude" size={14} />
+      <ProviderIcon providerId={providerId} size={14} />
       {state && <span className="m-tl-sub__dot" data-tone={SUBAGENT_TONES[state]} />}
     </span>
   )

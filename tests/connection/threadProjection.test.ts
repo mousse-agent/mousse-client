@@ -194,7 +194,12 @@ describe('timeline items', () => {
     expect(chatItem(message('ho', 'system', 'Switched', 1, { kind: 'context_handoff', contextHandoff: { from: { provider: 'openai', model: 'gpt' }, to: { provider: 'anthropic', model: 'claude' } } }))).toMatchObject({
       kind: 'handoff',
       handoff: { status: 'Model changed', from: 'Gpt', to: 'Claude' },
+      modelProvider: 'anthropic',
+      switchedFrom: 'openai',
     })
+    // A user message names the provider its turn ran on, for that turn's subagent rows.
+    expect(chatItem(message('u1', 'user', 'Go', 1, { modelSelection: { provider: 'claude', model: 'opus', name: 'Claude Opus 5.5' } }))).toMatchObject({ role: 'user', modelProvider: 'claude' })
+    expect(chatItem(message('u2', 'user', 'Go', 1))!.modelProvider).toBeUndefined()
     expect(chatItem(message('cc', 'assistant', '', 1, { kind: 'context_compaction', streaming: true }))).toMatchObject({ kind: 'compaction', status: 'streaming' })
     expect(chatItem(message('wa', 'assistant', 'Careful', 1, { kind: 'warning' }))).toMatchObject({ kind: 'warning', role: 'system' })
     expect(chatItem(message('st', 'assistant', 'Done.\n\n(Stopped)', 1, { responseMetadata: { modelName: 'm', tokensUsed: 12, bogus: 1 } }))).toMatchObject({

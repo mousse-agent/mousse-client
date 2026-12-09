@@ -124,10 +124,56 @@ describe('the background work rail', () => {
       expect(turns(ring.querySelector(':scope > .m-bg-ring__svg')!)).toBe(true)
       expect([...ring.querySelectorAll('*')].filter(turns)).toEqual([ring.querySelector(':scope > .m-bg-ring__svg')])
     }
-    for (const icon of list.querySelectorAll('.m-bg-ring__icon')) {
+    // A kind's icon, or a subagent's provider logo (on the rail too).
+    const marks = [...list.querySelectorAll('.m-bg-ring__icon'), ...region.querySelectorAll('.m-bg-ring__icon')]
+    expect(marks.length).toBeGreaterThan(rings.length / 2)
+    for (const icon of marks) {
       expect(icon.closest('.m-bg-ring__svg')).toBeNull()
-      expect(turns(icon.querySelector('svg')!)).toBe(false)
+      expect(turns(icon.firstElementChild!)).toBe(false)
     }
+  })
+
+  it('shows a subagent’s provider logo in its ring, on the rail and in the sheet: its own provider, else its thread’s', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const markOf = (element: Element) => element.querySelector('.m-bg-ring__icon [data-mark]')?.getAttribute('data-mark')
+    // The demo subagent runs on another account than its thread (OpenAI's): that provider's logo, in a ring that turns.
+    const [subagent, command] = pills(region)
+    await waitFor(() => expect(markOf(subagent!)).toBe('openai'))
+    expect(subagent!.querySelector('.m-bg-ring')).toHaveAttribute('data-turning')
+    expect(subagent!).toHaveAccessibleName(/^Subagent: Review the tablet layout, running/)
+    // Other kinds keep their small ring, with no mark in it.
+    expect(command!.querySelector('.m-bg-ring__icon')).toBeNull()
+
+    // A subagent that inherited its thread's provider, and the provider's own helper agent, show the thread's logo.
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [{ childThreadId: 'c', title: 'Inherits', state: 'working', provider: null, createdAt: new Date().toISOString(), tasks: [] }],
+      work: { providerWork: true, items: [], providerTasks: [{ id: 'a', kind: 'agent', description: 'Explore' }] },
+    })
+    await waitFor(() => expect(pills(region).map((pill) => pill.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Inherits', 'Explore']))
+    expect(pills(region).map(markOf)).toEqual(['anthropic', 'anthropic'])
+    fireEvent.click(pills(region)[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    expect(within(list).getAllByRole('listitem').map(markOf)).toEqual(['anthropic', 'anthropic'])
+  })
+
+  it('draws a subagent on another computer from its own instance id only, never from this thread’s provider', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const markOf = (element: Element) => element.querySelector('.m-bg-ring__icon [data-mark]')?.getAttribute('data-mark')
+    const elsewhere = { node: 'node-pc', name: 'Studio PC', online: true }
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [
+        // On that computer's default, which this phone does not know: the generic mark, not this thread's Anthropic.
+        { childThreadId: 'r1', title: 'Default there', state: 'working', provider: null, computer: elsewhere, createdAt: new Date().toISOString(), tasks: [] },
+        { childThreadId: 'r2', title: 'Codex there', state: 'working', provider: 'codex', computer: elsewhere, createdAt: new Date().toISOString(), tasks: [] },
+        // An account this computer lists is not looked up here: its id names no provider, so the generic mark.
+        { childThreadId: 'r3', title: 'Account there', state: 'working', provider: 'pi-work', computer: elsewhere, createdAt: new Date().toISOString(), tasks: [] },
+      ],
+      work: { providerWork: false, items: [] },
+    })
+    await waitFor(() => expect(pills(region).map((pill) => pill.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Default there', 'Codex there', 'Account there']))
+    await waitFor(() => expect(pills(region).map(markOf)).toEqual(['mousse', 'openai', 'mousse']))
   })
 
   it('stops a command, cancels a wake-up and opens or stops a subagent from the sheet', async () => {
@@ -148,6 +194,77 @@ describe('the background work rail', () => {
     // Open shows the subagent's thread.
     fireEvent.click(within(list).getByRole('button', { name: 'Open Review the tablet layout' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).toBeInTheDocument()
+  })
+
+  it('opens a subagent on another computer there, not its stand-in here, and says when it has nothing to open yet', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    const far = { node: 'nod_abcdefghjkmnpqrstvwxyz0123', name: 'Studio PC', online: true }
+    const now = new Date().toISOString()
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [
+        // Its thread there is one this phone has (the link finds the computer that holds it); its stand-in here is not opened.
+        { childThreadId: 't-relay', title: 'Far work', state: 'working', computer: { ...far, ref: `${far.node}:t-voices` }, createdAt: now, tasks: [] },
+        { childThreadId: 't-landing', title: 'Not yet there', state: 'working', computer: far, createdAt: now, tasks: [] },
+        { childThreadId: 't-private', title: 'Unpaired', state: 'working', computer: { ...far, ref: `${far.node}:t-unknown` }, createdAt: now, tasks: [] },
+      ],
+      work: { providerWork: false, items: [] },
+    })
+    await waitFor(() => expect(pills(region)).toHaveLength(3))
+    fireEvent.click(pills(region)[0]!)
+    const list = await screen.findByRole('list', { name: 'What runs in the background' })
+    const [there, starting] = within(list).getAllByRole('listitem')
+    expect(there).toHaveTextContent('On Studio PC')
+    // Until that computer has made its thread: Open is off, and the row says why.
+    expect(starting).toHaveTextContent('Starting on Studio PC')
+    expect(within(starting!).getByRole('button', { name: 'Open Not yet there: not started on Studio PC yet' })).toBeDisabled()
+    // A thread there on a computer this phone can't tell: a note says so.
+    fireEvent.click(within(list).getByRole('button', { name: 'Open Unpaired on Studio PC' }))
+    expect(await screen.findByText("This phone can't tell which of your computers is Studio PC. Open the thread in Mousse on Studio PC.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // One it can: that thread, not the stand-in (Relay reconnect backoff).
+    fireEvent.click(pills(region)[0]!)
+    fireEvent.click(within(await screen.findByRole('list', { name: 'What runs in the background' })).getByRole('button', { name: 'Open Far work on Studio PC' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Fetch extra Kokoro voices on first use' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
+  })
+
+  it('opens a subagent on a computer this phone knows by its node id, though its lists leave the thread out, and never by name', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    const region = await rail()
+    // Computers this phone pairs with by the node ids the subagents name, and subagent threads no list holds.
+    const studio = { node: 'node-studio', name: 'Studio Mac', online: true }
+    const laptop = { node: 'node-laptop', name: 'Travel laptop', online: false }
+    // Another computer by Studio Mac's name, which this phone can't tell from it.
+    const namesake = { node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Studio Mac', online: true }
+    const now = new Date().toISOString()
+    backgroundOf(connection).set('t-redesign', {
+      subagents: [
+        { childThreadId: 't-relay', title: 'Hidden there', state: 'working', computer: { ...studio, ref: `${studio.node}:t-sub-hidden` }, createdAt: now, tasks: [] },
+        { childThreadId: 't-landing', title: 'Away', state: 'working', computer: { ...laptop, ref: `${laptop.node}:t-sub-away` }, createdAt: now, tasks: [] },
+        { childThreadId: 't-icons', title: 'Same name', state: 'working', computer: { ...namesake, ref: `${namesake.node}:t-sub-namesake` }, createdAt: now, tasks: [] },
+      ],
+      work: { providerWork: false, items: [] },
+    })
+    await waitFor(() => expect(pills(region)).toHaveLength(3))
+    const open = vi.spyOn((connection as FakeMousseConnection).sessions.get('node-studio')!, 'openThread')
+    const sheet = async () => {
+      fireEvent.click(pills(region)[0]!)
+      return screen.findByRole('list', { name: 'What runs in the background' })
+    }
+    // A computer this phone pairs with but can't reach now: why it can't open.
+    fireEvent.click(within(await sheet()).getByRole('button', { name: 'Open Away on Travel laptop' }))
+    expect(await screen.findByText(/Travel laptop is offline/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // Only the name matches a computer here: it says it can't tell, and reads nothing from Studio Mac.
+    fireEvent.click(within(await sheet()).getByRole('button', { name: 'Open Same name on Studio Mac' }))
+    expect(await screen.findByText("This phone can't tell which of your computers is Studio Mac. Open the thread in Mousse on Studio Mac.")).toBeInTheDocument()
+    expect(open).not.toHaveBeenCalledWith('t-sub-namesake', expect.anything())
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    // One it reaches: its thread there, read by its id, not its stand-in here (Relay reconnect backoff).
+    fireEvent.click(within(await sheet()).getByRole('button', { name: 'Open Hidden there on Studio Mac' }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith('t-sub-hidden', expect.any(Function)))
+    expect(screen.queryByRole('heading', { level: 1, name: 'Relay reconnect backoff' })).not.toBeInTheDocument()
   })
 
   it('says why a Stop failed', async () => {
