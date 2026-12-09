@@ -267,6 +267,32 @@ describe('a thread’s page', () => {
       expect(screen.getByText('The thread’s browser is closed. It opens when the agent browses.')).toBeInTheDocument()
     })
 
+    it('never says "Live" for a new page over the last page’s pixels, even for a moment', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const page = (key: string, title: string) => ({ open: true, control: 'bot' as const, tab: { url: `https://${key}.test/`, title, pageKey: key }, tabs: [], loading: false, windowed: false })
+      const picture = (key: string, byte: number) => ({ bytes: new Uint8Array([byte]), type: 'image/jpeg', width: 640, height: 400, at: byte, pageKey: key })
+      // What was on screen after each of React's commits, the ones an effect makes in between too.
+      const seen: Array<{ title: string; live: boolean; src: string | null }> = []
+      const look = () => seen.push({
+        title: document.querySelector('.m-pr__head h2')?.textContent ?? '',
+        live: !!document.querySelector('.m-browser__status[data-live]'),
+        src: document.querySelector('.m-browser__frame img')?.getAttribute('src') ?? null,
+      })
+      renderApp({ signedIn: true, routes: pageAt('browser'), onCommit: look })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state: page('a', 'Page A'), picture: picture('a', 1), live: true }))
+      const pictureOfA = screen.getByRole('img', { name: /Page A/ }).getAttribute('src')
+      // One update brings page B's state and its picture together.
+      act(() => listeners[0]!({ state: page('b', 'Page B'), picture: picture('b', 2), live: true }))
+      expect(screen.getByRole('img', { name: /Page B/ }).getAttribute('src')).not.toBe(pictureOfA)
+      expect(seen.some((view) => view.title === 'Page B')).toBe(true)
+      expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
+    })
+
     it('waits for the new page’s picture, as the desktop’s view does, when the agent went on to another page', async () => {
       liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
       renderApp({ signedIn: true, routes: pageAt('browser') })

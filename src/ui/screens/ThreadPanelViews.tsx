@@ -333,22 +333,30 @@ function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: Ref
   return { live, restart }
 }
 
+/** A picture the panel can show, with the address its bytes are shown from. */
+interface ShownPicture {
+  picture: BrowserPicture
+  url: string
+}
+
 /**
- * A picture's bytes as an address the page can show, given up once it is replaced. The address is made and given up
- * in one effect, so an effect that runs twice (React's StrictMode) never leaves the page an address already given up.
+ * The picture the panel shows, with its address: the newest one once its address is made, the one before until then.
+ * The address is made and given up in one effect, so an effect that runs twice (React's StrictMode) never leaves the
+ * page an address already given up. The picture comes with its own address, so what the panel says of a picture (its
+ * page, "Live") is said of the pixels it shows, never of a newer picture still on its way.
  */
-function usePictureUrl(picture: BrowserPicture | undefined): string | undefined {
-  const [url, setUrl] = useState<string>()
+function useShownPicture(picture: BrowserPicture | undefined): ShownPicture | undefined {
+  const [shown, setShown] = useState<ShownPicture>()
   useEffect(() => {
     if (!picture || typeof URL.createObjectURL !== 'function') {
-      setUrl(undefined)
+      setShown(undefined)
       return undefined
     }
-    const made = URL.createObjectURL(new Blob([picture.bytes as BlobPart], { type: picture.type }))
-    setUrl(made)
-    return () => URL.revokeObjectURL(made)
+    const url = URL.createObjectURL(new Blob([picture.bytes as BlobPart], { type: picture.type }))
+    setShown({ picture, url })
+    return () => URL.revokeObjectURL(url)
   }, [picture])
-  return url
+  return shown
 }
 
 /**
@@ -376,8 +384,7 @@ export const PICTURE_WAIT_MS = 2000
  * The live picture of the page, sized as it shows; a calm placeholder until the first one comes. The computer sends a
  * picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function PagePicture({ picture, live, title, otherPage }: { picture?: BrowserPicture; live: boolean; title: string; otherPage: boolean }) {
-  const url = usePictureUrl(picture)
+function PagePicture({ picture, shown, live, title, otherPage }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean }) {
   const [waited, setWaited] = useState(false)
   const pictured = Boolean(picture)
   useEffect(() => {
@@ -385,14 +392,14 @@ function PagePicture({ picture, live, title, otherPage }: { picture?: BrowserPic
     const timer = window.setTimeout(() => setWaited(true), PICTURE_WAIT_MS)
     return () => window.clearTimeout(timer)
   }, [pictured])
-  if (!picture || !url) {
+  if (!picture || !shown) {
     return (
       <div className="m-browser__frame m-browser__frame--wait">
         {waited && !picture ? <p className="m-pr__meta" role="status">No picture yet. It shows when the page next changes.</p> : <Spinner label="Waiting for the page’s picture" />}
       </div>
     )
   }
-  const shape = { aspectRatio: picture.width > 0 && picture.height > 0 ? `${picture.width} / ${picture.height}` : undefined }
+  const shape = { aspectRatio: shown.picture.width > 0 && shown.picture.height > 0 ? `${shown.picture.width} / ${shown.picture.height}` : undefined }
   // The agent went on to another page: its picture is awaited at the last one's shape, so the panel does not jump.
   if (otherPage) {
     return (
@@ -403,14 +410,16 @@ function PagePicture({ picture, live, title, otherPage }: { picture?: BrowserPic
   }
   return (
     <div className="m-browser__frame" data-live={live || undefined} style={shape}>
-      <img src={url} alt={title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'} draggable={false} />
+      <img src={shown.url} alt={title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'} draggable={false} />
     </div>
   )
 }
 
 function BrowserView({ state, live, picture, stale, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string }) {
-  const otherPage = picture !== undefined && showsOtherPage(state, picture)
-  const status = browserStatus(state, live, Boolean(picture) && !stale && !otherPage)
+  // The page and "Live" are read from the picture on screen: a newer one counts once it shows.
+  const shown = useShownPicture(picture)
+  const otherPage = shown !== undefined && showsOtherPage(state, shown.picture)
+  const status = browserStatus(state, live, Boolean(shown) && !stale && !otherPage)
   const title = state.tab?.title || state.tab?.url || ''
   return (
     <div className="m-pr">
@@ -423,7 +432,7 @@ function BrowserView({ state, live, picture, stale, note, error }: { state: Brow
           {state.control === 'bot' && <span>The agent uses it</span>}
         </p>
       </div>
-      {live !== undefined && !state.windowed && <PagePicture live={live && !stale && !onAnotherTab(state)} title={title} otherPage={otherPage} {...(picture ? { picture } : {})} />}
+      {live !== undefined && !state.windowed && <PagePicture live={live && !stale && !onAnotherTab(state)} title={title} otherPage={otherPage} {...(picture ? { picture } : {})} {...(shown ? { shown } : {})} />}
       {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
       {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
       {state.problem && <Notice>{state.problem}</Notice>}
