@@ -15,6 +15,7 @@ import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 
 import type { BotChatCacheScope } from './botChatCache'
+import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
@@ -469,6 +470,8 @@ export interface BotChatMessage {
   kind: BotMessageKind
   systemLine?: true
   systemTitle?: string
+  /** A quiet line for secrets the owner shared with `/secform`: the chat shows the form's chip (`bots.secrets.list`). */
+  secretShare?: { shareId: string }
   text: string
   chips: BotChip[]
   ask?: BotAskCard
@@ -855,6 +858,22 @@ export interface ComputerBots {
    * subscription is left open. Undefined when the computer tells none (an older computer, or this phone can't reach it).
    */
   talkUsage?(botId: string): Promise<BotTalkUsage | undefined>
+
+  // `/secform` (botSecrets.ts): secrets shared with the bot by the person, never kept on the phone.
+  /**
+   * Save securely: the values go to the computer (`bots.secrets.share`). Each send of one submission passes its
+   * `requestId`, so it is kept once. Throws `SecretShareUncertainError` when it may have been kept.
+   */
+  shareSecrets?(botId: string, share: BotSecretShare, requestId?: string): Promise<SecretShareView>
+  /**
+   * The answer of an earlier share by its request id, without its values. Throws `SecretShareUncertainError` while the
+   * computer can't account for it, and the refusal when it refused it.
+   */
+  secretShareResult?(requestId: string): Promise<SecretShareView>
+  /** The chips of what was shared with the bot (`bots.secrets.list`): names, times and states only. */
+  secretShares?(botId: string): Promise<SecretShareView[]>
+  /** Revoke on a chip (`bots.secrets.revoke`). */
+  revokeSecretShare?(botId: string, shareId: string): Promise<SecretShareView>
 }
 
 /** One level of a bot's models, as Runs on names it: the model by its picker label, and where it comes from. */
@@ -1355,6 +1374,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     kind: MESSAGE_KINDS.has(value.kind as BotMessageKind) ? (value.kind as BotMessageKind) : 'text',
     ...(value.systemLine === true ? { systemLine: true as const } : {}),
     ...(str(value.systemTitle) ? { systemTitle: value.systemTitle as string } : {}),
+    ...(isObject(value.secretShare) && str(value.secretShare.shareId) ? { secretShare: { shareId: value.secretShare.shareId as string } } : {}),
     text: typeof value.text === 'string' ? value.text : '',
     chips: listOf(value.chips, parseChip),
     ...(asked ? { ask: asked } : {}),
@@ -1699,7 +1719,7 @@ async function readPages(
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string }) => Promise<unknown>
+type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean }) => Promise<unknown>
 
 function refusalOf(value: unknown): void {
   if (isObject(value) && value.ok === false) throw new Error(str(value.error) ?? 'The computer refused the request.')
@@ -1984,7 +2004,13 @@ export function plainBotError(method: string, error: unknown): unknown {
 export class SessionBots implements ComputerBots {
   private versions?: Promise<Record<string, unknown>>
 
-  constructor(private readonly rpc: Rpc, readonly saved?: BotChatCacheScope, private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>) {}
+  constructor(
+    private readonly rpc: Rpc,
+    readonly saved?: BotChatCacheScope,
+    private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>,
+    /** An earlier call's result by its request id, without its params (`SessionLink.rpcResult`). */
+    private readonly results?: (id: string, method: string) => Promise<unknown>,
+  ) {}
 
   /**
    * `net.info.bots` names the version of each bot method a device may call; a computer without it is older and names
@@ -2494,6 +2520,63 @@ export class SessionBots implements ComputerBots {
       usage = talkUsageOf((await this.snapshot(stream)).records, subject, botId)
     }
     return usage
+  }
+
+  // `/secform` (botSecrets.ts): each call carries `window: 'person'`, and no error repeats a value that was sent.
+  // `requestId` is the submission's: every send of it is that request (its id and idempotency key), so the computer
+  // keeps it once, and a path lost before the answer never sends the values again by itself (`replay: false`): the
+  // answer is asked for by id (`secretShareResult`). Only a refusal says nothing was kept; any other failure is
+  // `SecretShareUncertainError`.
+  async shareSecrets(botId: string, share: BotSecretShare, requestId: string = newSecretShareRequestId()): Promise<SecretShareView> {
+    if (!secretShareFits(share, botId)) throw new Error(SECRET_SHARE_TOO_LARGE)
+    let reply: unknown
+    try {
+      reply = await this.rpc('bots.secrets.share', secretShareParams(botId, share), { id: requestId, idem: requestId, replay: false })
+    } catch (error) {
+      throw secretShareFailure(error, share.fields.map((field) => field.value))
+    }
+    return secretShareReply(reply, share.fields.map((field) => field.value))
+  }
+
+  /** The answer of an earlier `shareSecrets` by its request id, without sending its values again. */
+  async secretShareResult(requestId: string): Promise<SecretShareView> {
+    if (!this.results) throw new SecretShareUncertainError()
+    let reply: unknown
+    try {
+      reply = await this.results(requestId, 'bots.secrets.share')
+    } catch (error) {
+      throw secretShareFailure(error, [])
+    }
+    return secretShareReply(reply, [])
+  }
+
+  async secretShares(botId: string): Promise<SecretShareView[]> {
+    return secretSharesOf(await this.call('bots.secrets.list', { botId, ...BOT_PERSON }, false))
+  }
+
+  async revokeSecretShare(botId: string, shareId: string): Promise<SecretShareView> {
+    return secretShareOf('bots.secrets.revoke', await this.call('bots.secrets.revoke', { botId, shareId, ...BOT_PERSON }, true))
+  }
+}
+
+/** A failed `bots.secrets.share` (or the lookup of its answer): a refusal in plain words, else it may have been kept. */
+function secretShareFailure(error: unknown, values: readonly string[]): unknown {
+  const code = (error as { code?: unknown } | undefined)?.code
+  if (typeof code === 'string' && CERTAIN_REFUSALS.has(code)) return withoutValues(plainBotError('bots.secrets.share', error), values)
+  return new SecretShareUncertainError()
+}
+
+/** The share a `bots.secrets.share` answer holds; an answer that is not one may still mean it was kept. */
+function secretShareReply(reply: unknown, values: readonly string[]): SecretShareView {
+  try {
+    refusalOf(reply)
+  } catch (error) {
+    throw withoutValues(error, values)
+  }
+  try {
+    return secretShareOf('bots.secrets.share', reply)
+  } catch {
+    throw new SecretShareUncertainError()
   }
 }
 

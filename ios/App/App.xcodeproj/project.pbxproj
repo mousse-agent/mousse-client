@@ -15,6 +15,7 @@
 		A1D5EC010000000000000008 /* MousseNetKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000007 /* MousseNetKeys.swift */; };
 		A1D5EC01000000000000000A /* MousseNetLanBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */; };
 		A1D5EC010000000000000002 /* MousseSpeechPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000001 /* MousseSpeechPlugin.swift */; };
+		A1D5EC01000000000000000C /* MoussePrivacyPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC01000000000000000B /* MoussePrivacyPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -32,6 +33,7 @@
 		A1D5EC010000000000000007 /* MousseNetKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetKeys.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetLanBrowser.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000001 /* MousseSpeechPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseSpeechPlugin.swift; sourceTree = "<group>"; };
+		A1D5EC01000000000000000B /* MoussePrivacyPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoussePrivacyPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -87,6 +89,7 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				A1D5EC010000000000000003 /* MainViewController.swift */,
 				A1D5EC010000000000000001 /* MousseSpeechPlugin.swift */,
+				A1D5EC01000000000000000B /* MoussePrivacyPlugin.swift */,
 				A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */,
 				A1D5EC010000000000000007 /* MousseNetKeys.swift */,
 				A1D5EC010000000000000005 /* MousseNetPlugin.swift */,
@@ -227,6 +230,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				A1D5EC010000000000000004 /* MainViewController.swift in Sources */,
 				A1D5EC010000000000000002 /* MousseSpeechPlugin.swift in Sources */,
+				A1D5EC01000000000000000C /* MoussePrivacyPlugin.swift in Sources */,
 				A1D5EC01000000000000000A /* MousseNetLanBrowser.swift in Sources */,
 				A1D5EC010000000000000008 /* MousseNetKeys.swift in Sources */,
 				A1D5EC010000000000000006 /* MousseNetPlugin.swift in Sources */,

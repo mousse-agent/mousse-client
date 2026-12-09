@@ -305,6 +305,16 @@ export class RoutedSessionLink implements SessionLink {
   }
 
   /**
+   * An earlier call's result by its id (`result.get`), without sending its params again. Only a call that goes as itself
+   * (a bot call) is asked for so; a routed call's reply would need its routed twin's id.
+   */
+  async rpcResult(id: string, method: string): Promise<unknown> {
+    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    if (!isPassthroughMethod(method)) throw new NetError('outcome_uncertain')
+    return this.client.rpcResult(id, { method })
+  }
+
+  /**
    * Sends `values` ahead of a call to `method` as one send, the way desktop's routed client does: `routed.send.open`
    * with each value's size and digest, the bytes of what the computer does not hold yet on the bulk lane
    * (`stage.put` on `mousse.put`), then answers the ids the call names in `stagedValues`. `idem` is the call's own, so

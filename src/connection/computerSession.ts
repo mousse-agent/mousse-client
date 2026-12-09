@@ -960,7 +960,13 @@ export class RealComputerSession implements ComputerSession {
     this.cache = options.threadCache
     this.privateStreams = options.privateThreadStreams === true
     this.speech = new LeafComputerSpeech((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
-    this.bots = new SessionBots((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions), options.botChatCache, (stream) => this.leaf.snapshot(stream))
+    this.bots = new SessionBots(
+      (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
+      options.botChatCache,
+      (stream) => this.leaf.snapshot(stream),
+      // A call's result by its id, without its params (`/secform`'s lost answers): a link without it can't tell.
+      (id, method) => (this.leaf.rpcResult ? this.leaf.rpcResult(id, method) : Promise.reject(new NetError('outcome_uncertain'))),
+    )
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)
     this.files = new SessionFiles(this.leaf)

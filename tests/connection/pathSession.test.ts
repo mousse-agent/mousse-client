@@ -315,6 +315,25 @@ describe('path session', () => {
     expect(t.states).toEqual([])
   })
 
+  it('never sends a call with replay off again on the next path, and asks for its result by id there', async () => {
+    const t = await setup()
+    await upgrade(t)
+    const direct = t.directs[0]
+    const share = t.session.rpc('bots.secrets.share', { botId: 'b1', values: ['v'] }, { id: 'rpc_share', idem: 'rpc_share', replay: false })
+    const first = await direct.remote.next('rpc.request')
+    expect(first).toMatchObject({ id: 'rpc_share', idem: 'rpc_share', method: 'bots.secrets.share' })
+    // The Wi-Fi goes away before the answer: the call fails instead of going out again with its params.
+    direct.end.close(new NetError('route_unreachable', 'gone'))
+    await expect(share).rejects.toMatchObject({ code: 'route_unreachable' })
+    await until(() => t.relays.length === 2)
+    const relay = t.relays[1]
+    const lookup = t.session.rpcResult('rpc_share', 'bots.secrets.share')
+    expect(await relay.remote.next('rpc.result.get')).toEqual({ t: 'rpc.result.get', id: 'rpc_share' })
+    await relay.remote.send({ t: 'rpc.result', id: 'rpc_share', result: { share: { shareId: 'sh-1' } } })
+    expect(await lookup).toEqual({ share: { shareId: 'sh-1' } })
+    expect(relay.remote.has('rpc.request')).toBe(false)
+  })
+
   it('falls back to the relay when the direct path drops, resending requests and streams there', async () => {
     const t = await setup()
     await upgrade(t)
