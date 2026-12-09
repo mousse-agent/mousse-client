@@ -125,6 +125,14 @@ const MENTION_SKILLS = 5
 const MAX_HEIGHT = 168
 
 /** Grows the text box to its text, up to MAX_HEIGHT. */
+/** Where dictated words go in the text, with the text it was taken from. */
+interface DictationRange { start: number; end: number; value: string }
+
+/** Where the words land: the range taken when dictation started while the text is unchanged, else the end. */
+function dictationSpot(range: DictationRange | null, value: string): { start: number; end: number } {
+  return range && range.value === value ? range : { start: value.length, end: value.length }
+}
+
 function fitField(element: HTMLTextAreaElement): void {
   element.style.height = 'auto'
   element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`
@@ -211,9 +219,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
   // with the text it was taken from. The text shows the words there while dictating (DictationText).
-  const [dictationRange, setDictationRange] = useState<{ start: number; end: number; value: string } | null>(null)
-  // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile it goes where
-  // the caret is, or at the end when the box is not focused.
+  const [dictationRange, setDictationRange] = useState<DictationRange | null>(null)
+  // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile (before the
+  // microphone opened) it goes at the end, where the text showed it.
   const insertDictation = (transcript: string) => {
     const element = field.current
     const focused = !!element && document.activeElement === element
@@ -221,8 +229,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setDictationRange(null)
     let caret = 0
     setText((current) => {
-      const kept = range && range.value === current ? range : undefined
-      const next = insertTranscript(current, kept ? kept.start : focused ? element.selectionStart : current.length, kept ? kept.end : focused ? element.selectionEnd : current.length, transcript)
+      const spot = dictationSpot(range, current)
+      const next = insertTranscript(current, spot.start, spot.end, transcript)
       caret = next.caret
       return next.value
     })
@@ -576,6 +584,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   const closeEmoji = useCallback(() => setEmoji('closed'), [])
+  // The text takes no edits while dictating, emoji included.
+  useEffect(() => { if (dictating) setEmoji('closed') }, [dictating])
 
   /** Emoji in the keyboard's place: the keyboard goes down and the panel opens in its space. */
   function openEmoji() {
@@ -688,8 +698,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )
-  // Where the words land while dictating: the range taken at the start while the text is unchanged, else the end.
-  const spot = dictationRange && dictationRange.value === text ? dictationRange : { start: text.length, end: text.length }
+  const spot = dictationSpot(dictationRange, text)
   const input = (
     <div className="m-composer__text" data-dictating={dictating || undefined}>
       <textarea
@@ -781,7 +790,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             <div className="m-composer__field">
               {top}
               <div className="m-composer__row">
-                <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+                <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                 {input}
                 {modeButton}
                 {(controls || fileOptions) && !dictating && (
@@ -804,7 +813,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
               {input}
               {!controls && (
                 <>
-                  <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+                  <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                   {fileOptions && !dictating && (
                     <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                       <Paperclip size={18} />
@@ -830,7 +839,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 </div>
                 <div className="m-composer__tools">
                   {model.usage && !isPlanless(model.providerId) && <ContextRing usage={model.usage} onClick={() => setSheet('context')} />}
-                  <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+                  <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                   <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={18} />
                   </button>

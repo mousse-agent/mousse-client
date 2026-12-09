@@ -198,6 +198,7 @@ describe('dictation on the phone', () => {
     // The text stays, without the selection the words replace; the box takes no typing until the words are in.
     expect(screen.getByTestId('dictation-text')).toHaveTextContent(/^Fix the bug$/)
     expect(box).toHaveAttribute('readonly')
+    expect(screen.getByRole('button', { name: 'Emoji' })).toBeDisabled()
     // The recorder sits under the text, inside the field, with Cancel; Done is in send's place.
     const field = box.closest('.m-composer__field') as HTMLElement
     expect(field).toContainElement(recorder)
@@ -220,6 +221,26 @@ describe('dictation on the phone', () => {
     expect(box).not.toHaveAttribute('readonly')
     expect(screen.queryByTestId('dictation-text')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('puts the words at the end, as shown, when the text changed before the microphone opened', async () => {
+    const session = await open()
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
+    box.focus()
+    box.setSelectionRange(8, 13)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    // The chooser is up first; the draft changes meanwhile, with the caret mid-text.
+    const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
+    fireEvent.change(box, { target: { value: 'Fix the login bug now' } })
+    box.setSelectionRange(4, 4)
+    fireEvent.click(await within(sheet).findByRole('radio', { name: /GPT-4o Transcribe/ }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and record' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    expect(session.speech.selections.dictation).not.toBeNull()
+    expect(screen.getByTestId('dictation-text').firstChild?.textContent).toBe('Fix the login bug now')
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login bug now ${FAKE_TRANSCRIPT}`))
   })
 
   it('stops waiting for the text from the recorder, with the draft unchanged', async () => {
