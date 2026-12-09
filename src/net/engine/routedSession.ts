@@ -14,12 +14,15 @@ import type {
   SubscriptionHandlers,
 } from '../session'
 import type { EngineClient } from './client'
+import type { HeldThreads } from './heldThreads'
 import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
 
-/** How long a thread's subscription is kept warm after the screen leaves it. */
+/** How long a subscription (lists, terminals, bots) is kept warm after the screen leaves it. Thread streams have none. */
 export const WARM_LEASE_MS = 4 * 60_000
 /** A warm lease that buffers more than this is dropped (the next visit reads normally). */
 export const WARM_LEASE_MAX_RECORDS = 2048
+/** How long letting go of a thread stream (`routed.stream.close`) may take; an open of that thread waits for it. */
+export const THREAD_CLOSE_DEADLINE_MS = 2_000
 /** Pages of a paged routed reply fetched at once. */
 export const PAGE_CONCURRENCY = 4
 export const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
@@ -189,6 +192,8 @@ interface Lease {
   caughtUp: boolean
   ended?: Error
   timer?: ReturnType<typeof setTimeout>
+  /** A thread's private stream: no warm period. */
+  thread?: boolean
 }
 
 const after = (record: { epoch: number; seq: number }, head: StreamHead): boolean =>
@@ -196,6 +201,11 @@ const after = (record: { epoch: number; seq: number }, head: StreamHead): boolea
 
 export interface RoutedSessionOptions {
   warmLeaseMs?: number
+  /**
+   * The computer's held thread streams, kept by the connection across sessions. Given, thread streams have no warm
+   * period: leaving unsubscribes at once and the list decides when the stream is closed.
+   */
+  held?: HeldThreads
 }
 
 export class RoutedSessionLink implements SessionLink {
@@ -211,6 +221,8 @@ export class RoutedSessionLink implements SessionLink {
   private readonly warmLeaseMs: number
   /** The computer's `net.info`, read once for the routed versions a call's keys need. */
   private info?: Promise<Record<string, unknown>>
+  private readonly held?: HeldThreads
+  private detachHeld?: () => void
 
   constructor(
     readonly client: EngineClient,
@@ -218,6 +230,8 @@ export class RoutedSessionLink implements SessionLink {
   ) {
     this.warmLeaseMs = options.warmLeaseMs ?? WARM_LEASE_MS
     this.stateValue = client.state() === 'open' ? 'open' : 'closed'
+    this.held = options.held
+    if (this.held && this.stateValue === 'open') this.detachHeld = this.held.attach((threadId) => this.closeThread(threadId))
     client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
   }
 
@@ -242,6 +256,40 @@ export class RoutedSessionLink implements SessionLink {
 
   async rpc(method: string, params: unknown, options: RpcOptions = {}): Promise<unknown> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    const threadId = obj(params).threadId
+    const held = this.held
+    if (method === 'bridge.thread.open' && held && typeof threadId === 'string' && threadId)
+      return held.open(threadId, async () => {
+        const result = await this.call(method, params, options)
+        const stream = obj(obj(result).descriptor).id
+        if (typeof stream === 'string' && stream) held.noteStream(stream, threadId)
+        return result
+      })
+    return this.call(method, params, options)
+  }
+
+  /** The screen left `threadId` (its last watcher went): its stream may be closed from now on. */
+  threadLeft(threadId: string): void {
+    this.held?.threadLeft(threadId)
+  }
+
+  /** Closes every held thread stream not on screen, to make room on the computer. */
+  async releaseHeldThreads(): Promise<void> {
+    await this.held?.release()
+  }
+
+  /** Lets go of a thread's stream on the computer. A stream the computer no longer knows is let go of already. */
+  private async closeThread(threadId: string): Promise<void> {
+    if (this.stateValue !== 'open') throw new NetError('peer_offline')
+    try {
+      await this.unwrap(await this.client.rpc('routed.stream.close', { kind: 'thread', threadId }, { deadlineMs: THREAD_CLOSE_DEADLINE_MS }))
+    } catch (error) {
+      if (error instanceof NetError && ['not_found', 'stream_unknown', 'thread_not_found'].includes(error.code)) return
+      throw error
+    }
+  }
+
+  private async call(method: string, params: unknown, options: RpcOptions): Promise<unknown> {
     const call = routedCall(method, params, options)
     const value = await this.client.rpc(call.method, call.params, options)
     if (!call.routed) {
@@ -394,6 +442,7 @@ export class RoutedSessionLink implements SessionLink {
     }
     if (warm) this.drop(warm)
     const lease: Lease = { stream, unsubscribe: () => {}, handlers, from, buffered: [], caughtUp: false }
+    if (this.held?.threadOf(stream) !== undefined) lease.thread = true
     this.leases.set(stream, lease)
     try {
       lease.unsubscribe = this.client.subscribe(
@@ -460,7 +509,7 @@ export class RoutedSessionLink implements SessionLink {
       if (lease.handlers !== handlers || this.leases.get(lease.stream) !== lease) return
       lease.handlers = undefined
       lease.buffered = []
-      if (this.stateValue !== 'open' || lease.ended) return this.drop(lease)
+      if (this.stateValue !== 'open' || lease.ended || lease.thread) return this.drop(lease)
       lease.timer = setTimeout(() => this.drop(lease), this.warmLeaseMs)
     }
   }
@@ -494,6 +543,7 @@ export class RoutedSessionLink implements SessionLink {
     if (this.stateValue === 'closed') return
     this.stateValue = 'closed'
     this.closeError = error
+    this.detachHeld?.()
     for (const lease of [...this.leases.values()]) {
       const target = lease.handlers
       this.drop(lease)

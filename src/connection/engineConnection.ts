@@ -11,6 +11,7 @@ import type {
   ParsedPairingInput,
   PairingUpdateEvent,
 } from '../net/engine/contract'
+import { HeldThreads } from '../net/engine/heldThreads'
 import type { SessionLink } from '../net/session'
 import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
@@ -32,7 +33,8 @@ const REMOVED_CODES = new Set(['revoked', 'not_member'])
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
-  openSessionLink: (identity: string) => Promise<SessionLink>
+  /** `held`: the computer's held thread streams, the same for every session to it. */
+  openSessionLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
   legacyConnection?: MousseConnection
   deviceName?: string
   bootStorage?: BootStorage
@@ -62,7 +64,9 @@ function noLegacy(): never {
 
 export class EngineMousseConnection implements MousseConnection {
   private readonly plugin: MousseNetPluginInterface
-  private readonly openLink: (identity: string) => Promise<SessionLink>
+  private readonly openLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
+  /** Each computer's held thread streams: they outlive a session, so a reconnect still closes the ones left. */
+  private readonly held = new Map<string, HeldThreads>()
   private readonly legacy?: MousseConnection
   private readonly deviceName?: string
   private readonly storage?: BootStorage
@@ -125,6 +129,7 @@ export class EngineMousseConnection implements MousseConnection {
     for (const c of computers) {
       if (c.kind === 'removed') {
         this.dropSession(c.identity)
+        this.forgetHeld(c.identity)
         void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, c.identity)
       }
     }
@@ -298,7 +303,9 @@ export class EngineMousseConnection implements MousseConnection {
       if (session && session.state() !== 'closed') return session
     }
     const opening = this.span('session.open', nodeId, async () => {
-      const leaf = await this.openLink(nodeId)
+      let held = this.held.get(nodeId)
+      if (!held) this.held.set(nodeId, (held = new HeldThreads()))
+      const leaf = await this.openLink(nodeId, held)
       return new RealComputerSession({
         nodeId,
         leaf,
@@ -371,9 +378,15 @@ export class EngineMousseConnection implements MousseConnection {
     return this.span('probe.direct', identity, () => this.plugin.probeDirectNow({ identity }))
   }
 
+  private forgetHeld(identity: string): void {
+    this.held.get(identity)?.clear()
+    this.held.delete(identity)
+  }
+
   async forgetComputer(identity: string): Promise<void> {
     await this.plugin.forgetComputer({ identity })
     this.dropSession(identity)
+    this.forgetHeld(identity)
     await this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity)
     if (this.computers.delete(identity)) {
       updateBootCache((cache) => {

@@ -1,5 +1,6 @@
 // Wires the native MousseNet control-plane plugin, the loopback binary WebSocket pipe,
 // TS EngineClient, RoutedSessionLink, and EngineMousseConnection into one ready-to-use connection.
+import type { HeldThreads } from '../net/engine/heldThreads'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { Network } from '@capacitor/network'
@@ -104,12 +105,12 @@ export async function createNativeEngineConnection(
     return pipeConnecting
   }
 
-  const openSessionLink = async (identity: string): Promise<SessionLink> => {
+  const openSessionLink = async (identity: string, held: HeldThreads): Promise<SessionLink> => {
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs)
     const client = new EngineClient(conn)
     await client.hello(deviceName)
-    return new RoutedSessionLink(client)
+    return new RoutedSessionLink(client, { held })
   }
 
   const connection = new EngineMousseConnection({

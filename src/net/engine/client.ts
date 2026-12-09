@@ -39,6 +39,12 @@ export function fromEngineError(error: unknown): NetError {
   return new NetError(code, message, reason ? { reason } : undefined)
 }
 
+/**
+ * A stream the other side refused before reading it (all its places for streams are taken): the phone's pipe says
+ * `refused`, and the engine's `RefusedStream` reset comes through the native pipe by its name.
+ */
+const REFUSED = new Set(['refused', 'refused_stream', 'RefusedStream'])
+
 function linkLost(reason: string | undefined): NetError {
   // The computer removed this phone: final, never retried.
   if (reason === 'removed') return new NetError('revoked', 'This computer removed this phone.', { reason })
@@ -483,7 +489,7 @@ export class EngineClient {
           clearTimeout(timer)
           timer = setTimeout(expire, options.deadlineMs)
         })
-      opened.onEnd((reason) => finish(reason === 'refused' || reason === 'refused_stream' ? new NetError('rate_limited') : linkLost(reason)))
+      opened.onEnd((reason) => finish(reason !== undefined && REFUSED.has(reason) ? new NetError('rate_limited') : linkLost(reason)))
       opened.onMessage((message) => {
         if (settled) return
         if (options.idle) {
@@ -548,7 +554,7 @@ class LiveSubscription {
       this.fail(
         reason === undefined
           ? new NetError('cancelled')
-          : reason === 'refused' || reason === 'refused_stream'
+          : REFUSED.has(reason)
             ? new NetError('rate_limited')
             : linkLost(reason),
       )

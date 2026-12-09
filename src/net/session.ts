@@ -132,6 +132,16 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
   /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
   netInfo?(): Promise<Record<string, unknown>>
   /**
+   * Closes every thread stream the phone holds on the computer but has not on screen, to make room after a refusal
+   * for room (`rate_limited`). Absent, or a no-op, where threads have no private streams.
+   */
+  releaseHeldThreads?(): Promise<void>
+  /**
+   * The screen left a thread (its last watcher went). A thread counts as on screen from the start of its open until
+   * this is called; subscriptions do not decide it. Absent where threads have no private streams.
+   */
+  threadLeft?(threadId: string): void
+  /**
    * Opens a live view of a thread agent's browser (an engine link: a view stream of its own, `ThreadViewStream`).
    * Absent on a link that has none.
    */

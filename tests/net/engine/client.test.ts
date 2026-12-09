@@ -173,6 +173,13 @@ describe('EngineClient', () => {
     await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'revoked', reason: 'removed' })
   })
 
+  it('reads a stream the computer refused for room as busy, whichever way the pipe names it', async () => {
+    for (const reason of ['refused', 'refused_stream', 'RefusedStream']) {
+      const { client } = make((stream) => stream.reset(reason))
+      await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'rate_limited' })
+    }
+  })
+
   it('reads an empty stream as an empty snapshot', async () => {
     const { client } = make((stream, message) => {
       if (message.header.t === 'subscribe') stream.send({ t: 'subscribed', head: { epoch: 1, seq: 0 }, replayThrough: 0 })
