@@ -861,10 +861,6 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 }
 .m-composer__action:active:not(:disabled) { transform: scale(0.94); }
 
-/* The send mode while a reply runs (composer-send-mode-btn): Queue is a plain icon, Steer gets a soft fill. */
-.m-composer__mode { padding: 2px 3px; background-clip: content-box; }
-.m-composer__mode[data-steer] { color: var(--text-primary); background-color: color-mix(in srgb, var(--ui-ink) 9%, transparent); }
-
 /* Footer: the model button on the left, context, attach and send on the right (ComposerFooter). */
 .m-composer__footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; container-type: inline-size; }
 .m-composer__pills { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; overflow: hidden; }
@@ -964,11 +960,10 @@ html[data-theme='light'] .m-composer--inline { --composer-raised-shadow: var(--u
 .m-composer.m-composer--inline .m-composer__row { gap: 0; padding: 0; }
 /* Text 16/24; one line is 48, up to six lines (168), then it scrolls. */
 .m-composer--inline .m-composer__input { min-height: 48px; padding: 12px 0; font-size: 16px; line-height: 24px; }
-/* Emoji, attach, the send mode and the microphone: a 44x48 cell each, with a 20 icon. */
+/* Emoji, attach and the microphone: a 44x48 cell each, with a 20 icon. */
 .m-composer--inline .m-composer__icon { flex: none; width: 44px; height: 48px; border-radius: 24px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
 .m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
-.m-composer--inline .m-composer__mode { padding: 6px; }
 /* While the keyboard is up for the field, the microphone slides out and gives the text its room (the keyboard has
    its own); it comes back as the keyboard goes. Send stays beside the field. */
 .m-composer--inline .m-composer__dictate {

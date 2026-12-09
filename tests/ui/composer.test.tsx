@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
+import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
 function openModelSheet() {
@@ -13,7 +14,11 @@ function openModelSheet() {
 
 
 beforeEach(() => installMatchMedia())
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  setSendModeWhileReplying('queue')
+  localStorage.removeItem('mousse.composer.steerThreads.v1')
+})
 
 /**
  * An emoji button of the panel by its name. Exactly what `getByRole('button', { name })` finds, without computing the
@@ -290,16 +295,22 @@ describe('composer controls', () => {
     expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
-  it('queues a message while a turn runs and runs it after', async () => {
+  it('queues a message while a turn runs and runs it after, with no send mode button and the microphone still there', async () => {
+    // The phone once kept Steer per thread: such a choice is no longer read.
+    localStorage.setItem('mousse.composer.steerThreads.v1', JSON.stringify(['node-studio.t-voices']))
     // A clock that runs on its own but can be pushed on, so the reply streams out at once instead of tick by tick.
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const { session } = await open('t-voices', { tickMs: 40 })
     type('First')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Stop' })
+    const form = screen.getByLabelText('Message').closest('form')!
+    // Queue by default: the setting lives in Settings, not on the composer.
+    expect(screen.getByLabelText('Message')).toHaveAttribute('placeholder', 'Queue a message')
+    expect(within(form).queryByRole('button', { name: /^Send mode/ })).not.toBeInTheDocument()
+    expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     type('Second')
-    // As on the desktop, dictation waits for the reply to end; the row keeps Queue in send's place.
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(within(queue).getByText('Second')).toBeInTheDocument()
@@ -350,7 +361,7 @@ describe('composer controls', () => {
     await waitFor(async () => expect((await session().listQueue(SHOWCASE))[0].content).toBe('Mine'))
   })
 
-  it('steers by default in a thread switched to Steer, and Send now steers a queued message', async () => {
+  it('steers once Settings says Steer, follows a change at once, and Send now steers a queued message', async () => {
     const { session } = await open('t-voices', { tickMs: 200 })
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -360,9 +371,10 @@ describe('composer controls', () => {
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     await within(queue).findByRole('button', { name: 'Send now' })
 
-    // Switching the mode never sends; the send button then steers.
-    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
-    expect(screen.getByRole('button', { name: 'Send mode: Steer' })).toBeInTheDocument()
+    // Changing the setting never sends; the open composer follows it, and the send button then steers.
+    act(() => setSendModeWhileReplying('steer'))
+    expect(screen.getByLabelText('Message')).toHaveAttribute('placeholder', 'Steer the reply')
+    expect(session().sent.map((entry) => entry.kind)).toEqual(['send', 'queue'])
     type('Use the cached icons')
     fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Use the cached icons']))
@@ -373,6 +385,34 @@ describe('composer controls', () => {
     // It leaves the list at the tap.
     expect(within(queue).queryByText('Later')).not.toBeInTheDocument()
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']))
+  })
+
+  it('sends the other way with Ctrl+Enter or Cmd+Enter on a hardware keyboard, whichever way Settings says', async () => {
+    installMatchMedia((query) => query.includes('pointer: fine'))
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    const box = screen.getByLabelText('Message')
+    const sent = () => session().sent.map((entry) => [entry.kind, entry.text])
+
+    // Queue, the default: Enter queues and Ctrl+Enter steers.
+    type('Queued')
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(sent()).toContainEqual(['queue', 'Queued']))
+    type('Steered')
+    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(sent()).toContainEqual(['steer', 'Steered']))
+
+    // Steer: Enter steers and Cmd+Enter queues.
+    act(() => setSendModeWhileReplying('steer'))
+    type('Steered too')
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(sent()).toContainEqual(['steer', 'Steered too']))
+    type('Queued too')
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(sent()).toContainEqual(['queue', 'Queued too']))
+    expect(sent()).toHaveLength(5)
   })
 
   it('keeps the thread composer to one row and puts the model button in the title bar, without the context ring on a phone', async () => {
@@ -457,11 +497,11 @@ describe('composer controls', () => {
   })
 
   it('brings a reader who scrolled up to the end when they steer a running turn', async () => {
+    setSendModeWhileReplying('steer')
     await open('t-voices', { tickMs: 200 })
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Stop' })
-    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
     const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 3000 })
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })

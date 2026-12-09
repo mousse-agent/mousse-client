@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { NetError } from '../../src/net/errors'
 import type { SendOptions } from '../../src/connection/types'
 import { sendFailure, type ThreadFilesSupport } from '../../src/connection/threadFiles'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
+import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
 beforeEach(() => installMatchMedia())
 afterEach(() => {
+  setSendModeWhileReplying('queue')
   vi.restoreAllMocks()
   resetSendingDrafts()
 })
@@ -200,7 +202,7 @@ describe('a thread’s attachments', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     await waitFor(() => expect(optionsOf(session().sent.find((entry) => entry.kind === 'queue'))?.files?.map((file) => file.name)).toEqual(['Q4 report.pdf']))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
+    act(() => setSendModeWhileReplying('steer'))
     pick(mp4())
     await screen.findByRole('group', { name: 'clip.mp4, video' })
     type('Check this clip')
@@ -268,7 +270,7 @@ describe('a thread’s attachments', () => {
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Stop' })
-    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
+    act(() => setSendModeWhileReplying('steer'))
     // While the clip uploads, the reply ends and the next queued one starts.
     const enqueue = FakeSession.prototype.enqueue
     vi.spyOn(FakeSession.prototype, 'enqueue').mockImplementation(async function (this: FakeSession, threadId, text, options) {

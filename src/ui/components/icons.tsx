@@ -23,7 +23,6 @@ import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardI
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon'
 import WorkflowCircle03Icon from '@hugeicons/core-free-icons/WorkflowCircle03Icon'
 import ArrowDataTransferHorizontalIcon from '@hugeicons/core-free-icons/ArrowDataTransferHorizontalIcon'
-import Layers01Icon from '@hugeicons/core-free-icons/Layers01Icon'
 import ShuffleIcon from '@hugeicons/core-free-icons/ShuffleIcon'
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon'
 import ArrowUp01Icon from '@hugeicons/core-free-icons/ArrowUp01Icon'
@@ -168,8 +167,6 @@ export const Star = /* @__PURE__ */ createIcon('Star', StarIcon)
 export const ArrowTurnForward = /* @__PURE__ */ createIcon('ArrowTurnForward', ArrowTurnForwardIcon)
 /** The desktop's Automations icon (Settings, a bot's About). */
 export const Automations = /* @__PURE__ */ createIcon('Automations', WorkflowCircle03Icon)
-/** The Queue send mode. */
-export const Layers = /* @__PURE__ */ createIcon('Layers', Layers01Icon)
 export const Trash2 = /* @__PURE__ */ createIcon('Trash2', Delete02Icon)
 export const ArrowUp = /* @__PURE__ */ createIcon('ArrowUp', ArrowUp02Icon)
 export const Check = /* @__PURE__ */ createIcon('Check', Tick02Icon)

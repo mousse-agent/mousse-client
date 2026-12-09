@@ -7,7 +7,7 @@ import { forgetQuickActionRuns } from '../../src/ui/lib/quickActionRuns'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { installMatchMedia, renderApp } from './helpers'
 import { NetError } from '../../src/net/errors'
-import { saveSendMode } from '../../src/ui/lib/composerPrefs'
+import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { NEW_THREAD_SEND_WAIT_MS } from '../../src/ui/screens/ActionsPanel'
 import { FakeQuickActions } from '../../src/ui/dev/fakeQuickActions'
 
@@ -17,6 +17,7 @@ beforeEach(() => {
   installMatchMedia()
 })
 afterEach(() => {
+  setSendModeWhileReplying('queue')
   FakeQuickActions.defaults.older = false
   vi.restoreAllMocks()
 })
@@ -56,8 +57,8 @@ describe('the Actions panel', () => {
     expect(heading()).toBe('Actions')
   })
 
-  it('steers into the running reply when the thread’s composer is set to Steer, as a typed message would', async () => {
-    saveSendMode('node-studio.t-redesign', 'steer')
+  it('steers into the running reply when Settings says Steer, as a typed message would', async () => {
+    setSendModeWhileReplying('steer')
     const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })
     const session = studio(connection)

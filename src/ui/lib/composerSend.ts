@@ -1,6 +1,6 @@
 // What pressing Send in a thread's composer does with some words, for the thread's quick actions (ActionsPanel.tsx): a
 // "Send here" action's message goes exactly as if it were typed there and sent. It is sent, queued behind a running
-// reply or waiting messages, or steered into the reply, as the composer's send mode says, and waits for an approval the
+// reply or waiting messages, or steered into the reply, as the app's send setting says, and waits for an approval the
 // same way. The thread's composer offers it while it is on screen (ThreadComposer.tsx), under the thread's panels too.
 
 /** Sends `text` as the composer would; false when it did not go (the thread shows why). */

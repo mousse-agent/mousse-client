@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { AlertTriangle, ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
+import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -68,7 +68,7 @@ export interface SendExtras {
   images?: ImageAttachment[]
   /** Files sent as they are: a bot chat's files, or a thread's videos and documents. */
   files?: File[]
-  /** A thread's message with attachments, written in Steer mode while a reply runs: it goes into that reply. */
+  /** A thread's message with attachments, sent with the send setting on Steer while a reply runs: it goes into that reply. */
   steer?: boolean
   /** What the composer read of each of `files` (a video's poster and length), in the same order, for the chat's tiles. */
   fileDetails?: Array<{ poster?: string; durationMs?: number }>
@@ -183,10 +183,10 @@ export interface ComposerProps {
   /** `/new [title]`: a new thread. */
   onNewThread?(title: string): void
   /**
-   * The thread's send mode while a reply runs (Queue or Steer), shown as one button left of send; tapping
-   * it switches and never sends. Without it a message written during a run is queued.
+   * Where send puts a message while a reply runs: Queue or Steer, the app's choice in Settings. A hardware keyboard's
+   * Ctrl+Enter (Cmd+Enter) sends the other way. Without it a message written during a run is queued.
    */
-  sendMode?: { mode: SendMode; onSwitch(): void }
+  sendMode?: SendMode
   /** Extra slash commands when `controls` is absent (for example, a bot chat's `/stop`, `/status`, `/pause`). */
   slashCommands?: ComposerCommand[]
   /**
@@ -508,8 +508,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0
   const canSend = !disabled && hasContent
-  // Steer mode applies while a reply runs, to text alone, and in a thread to files too: pictures and skills still queue.
-  const steers = active && sendMode?.mode === 'steer' && !!onSteer
+  // Steer applies while a reply runs, to text alone, and in a thread to files too: pictures and skills still queue.
+  const steers = active && sendMode === 'steer' && !!onSteer
 
   const openSkills = (query: string) => {
     setSkillQuery(query)
@@ -629,7 +629,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       return
     }
     const sentDraft: SentDraft = { text: typed, quotes: sentQuotes, tokens: sentTokens, ...(skill ? { skill } : {}), images, files: files.map(({ refusal: _refusal, ...entry }) => entry) }
-    // In Steer mode a message with files and no pictures goes into the running reply (queued, then moved there).
+    // With Steer a message with files and no pictures goes into the running reply (queued, then moved there).
     const payload: SendExtras = { ...extras(), ...(active && onSteer && !images.length && !skill && steers !== invert ? { steer: true } : {}) }
     saveDraftSending(key, true)
     pausedSaves.current = true
@@ -821,7 +821,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
     if (event.key === 'Enter' && !event.shiftKey && finePointer && !event.nativeEvent.isComposing) {
       event.preventDefault()
-      // During a run Enter follows the send mode and Ctrl+Enter (Cmd+Enter) does the other one; Alt+Enter steers.
+      // During a run Enter follows the send setting and Ctrl+Enter (Cmd+Enter) does the other one; Alt+Enter steers.
       const steerKey = active && (event.ctrlKey || event.metaKey || event.altKey)
       void submit(undefined, steerKey && !(event.altKey && steers))
     }
@@ -1032,13 +1032,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const steersText = steers && !skill && !images.length && (!files.length || !!threadFiles)
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
-  const modeShown = !!sendMode && !!onSteer && active && !dictating
-  // As the desktop's ComposerFooter: the microphone sits left of send whenever no reply runs, with or without
-  // text, so dictation can add to a message already started. Dictating puts Done in send's place.
-  const dictateShown = !!voice && !active && !dictating
-  // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, the send mode,
-  // attach and the microphone at its end, and send as its own circle beside it. Unlike the phone app, emoji and the
-  // microphone stay while there is text: both add at the caret, as on the desktop.
+  // The microphone sits left of send, with or without text, so dictation can add to a message already started, and
+  // while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Dictating
+  // puts Done in send's place (in place of Stop during a reply).
+  const dictateShown = !!voice && !dictating
+  // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, attach and the
+  // microphone at its end, and send as its own circle beside it. Unlike the phone app, emoji and the microphone stay
+  // while there is text: both add at the caret, as on the desktop.
   const inline = oneRow
   // A thread's files (pictures aside): their count and size, shown only while near a limit.
   const fileBytes = files.reduce((sum, entry) => sum + entry.file.size, 0)
@@ -1150,22 +1150,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       onDismiss={dictation.dismissError}
     />
   )
-  const modeButton = modeShown && (
-    <button
-      type="button"
-      className="m-composer__icon m-composer__mode"
-      data-steer={sendMode.mode === 'steer' || undefined}
-      aria-label={sendMode.mode === 'steer' ? 'Send mode: Steer' : 'Send mode: Queue'}
-      title={sendMode.mode === 'steer' ? 'Steer: send goes into the running reply. Tap to queue instead.' : 'Queue: send waits for the reply to end. Tap to steer instead.'}
-      // Switching keeps the keyboard up and the caret in the box. It never sends.
-      onPointerDown={(event) => event.preventDefault()}
-      onClick={sendMode.onSwitch}
-      disabled={disabled}
-    >
-      {sendMode.mode === 'steer' ? <ArrowTurnForward size={18} /> : <Layers size={18} />}
-    </button>
-  )
-
   return (
     <div ref={wrap} className="m-composer-wrap">
       {suggestions.length > 0 && (
@@ -1201,7 +1185,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
               <div className="m-composer__row">
                 <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                 {input}
-                {modeButton}
                 {(controls || fileOptions) && !dictating && (
                   <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={attachLabel} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={20} />
@@ -1252,7 +1235,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                   <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={18} />
                   </button>
-                  {modeButton}
                   {dictateShown && <DictateButton voice={voice} />}
                   <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
                 </div>

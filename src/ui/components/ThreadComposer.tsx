@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComputerSession, SendOptions } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { NetError } from '../../net/errors'
@@ -8,7 +8,7 @@ import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { errorMessage } from '../hooks/useAsync'
 import { useRouter } from '../state/router'
-import { loadSendMode, saveSendMode, type SendMode } from '../lib/composerPrefs'
+import { sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
 import { Composer, type ComposerControls, type SendExtras, type SendResult } from './Composer'
 import { Notice } from './primitives'
@@ -27,13 +27,13 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
   const [prefill, setPrefill] = useState<{ text: string; key: number; append?: boolean }>()
-  const sendModeKey = `${session.nodeId}.${threadId}`
-  const [sendMode, setSendMode] = useState<SendMode>(() => loadSendMode(sendModeKey))
-  useEffect(() => setSendMode(loadSendMode(sendModeKey)), [sendModeKey])
+  // Where a message sent while a reply runs goes: one choice for the app, set in Settings › Messages.
+  const sendMode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
+  const scope = `${session.nodeId}.${threadId}`
   useEffect(() => {
     if (addition) setPrefill({ ...addition, append: true })
   }, [addition])
-  useEffect(() => setError(undefined), [sendModeKey])
+  useEffect(() => setError(undefined), [scope])
   const { active } = thread
 
   const controls: ComposerControls | undefined = options && { skills: options.skills, commands: options.commands }
@@ -60,7 +60,6 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   }
 
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
-  const scope = `${session.nodeId}.${threadId}`
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
   const items = useRef(thread.items)
   items.current = thread.items
@@ -105,8 +104,8 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   }
 
   // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
-  // the same handlers the composer has. During a reply the send mode decides, as in the composer: Steer sends them into
-  // it, Queue queues them.
+  // the same handlers the composer has. During a reply the send setting decides, as in the composer: Steer sends them
+  // into it, Queue queues them.
   const sendTyped = (text: string): Promise<boolean> => {
     if (active && options && sendMode === 'steer') {
       onSend?.()
@@ -123,7 +122,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     if (item.role === 'user') return [{ id: item.id, text: item.text, mine: true }]
     return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.text }] : []
   }), [thread.items])
-  // What voice chat says is marked spoken. While a reply runs it steers in steer mode and queues otherwise, as typed text does.
+  // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
     steering: active && !!options && sendMode === 'steer',
     steer: (words, steerOptions) => {
@@ -137,7 +136,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     messages: voiceMessages,
     send: sendSpoken,
     stop: () => void thread.stop(),
-  }, `${session.nodeId}.${threadId}`)
+  }, scope)
 
   const newThread = (title: string) => {
     void attempt(async () => {
@@ -151,7 +150,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       {(error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>}
       {voice.open ? <VoiceChatBar voice={voice} speech={session.speech} /> : <Composer
         active={active}
-        draftKey={`${session.nodeId}.${threadId}`}
+        draftKey={scope}
         prefill={prefill}
         controls={controls}
         speech={session.speech}
@@ -163,7 +162,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
           onSend?.()
           return attempt(() => session.steer(threadId, text))
         }}
-        sendMode={options ? { mode: sendMode, onSwitch: () => { const next = sendMode === 'steer' ? 'queue' : 'steer'; setSendMode(next); saveSendMode(sendModeKey, next) } } : undefined}
+        sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
         onDraftLength={onDraftLength}
         oneRow

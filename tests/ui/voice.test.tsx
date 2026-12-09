@@ -7,6 +7,7 @@ import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
 import { SpeechError } from '../../src/connection/speech'
 import { MAX_SILENCE_SECONDS, NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
+import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -52,13 +53,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setSendModeWhileReplying('queue')
   readAloud.stop()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
-async function open(threadId = 't-voices') {
-  const { connection } = renderApp({ signedIn: true, routes: thread(threadId) })
+async function open(threadId = 't-voices', fake: { tickMs?: number } = {}) {
+  const { connection } = renderApp({ signedIn: true, routes: thread(threadId), ...fake })
   await screen.findByLabelText('Message')
   await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
   await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
@@ -209,6 +211,34 @@ describe('dictation on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', `Then ${FAKE_TRANSCRIPT}`]]))
     expect(box).toHaveValue('')
+  })
+
+  it('dictates while a reply runs, in place of Stop until Done, and the words go as the send setting says', async () => {
+    const session = await open('t-voices', { tickMs: 200 })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Long job' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+
+    // Queue, the default: the microphone is there beside Stop, and the words heard are queued like typed text.
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(FAKE_TRANSCRIPT))
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['queue', FAKE_TRANSCRIPT]))
+
+    // Steer: the same dictation goes into the running reply.
+    act(() => setSendModeWhileReplying('steer'))
+    await waitFor(() => expect(box).toHaveValue(''))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(FAKE_TRANSCRIPT))
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', FAKE_TRANSCRIPT]))
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
   })
 
   it('never transcribes a recording thrown away while its last audio was still queued', async () => {
@@ -898,6 +928,39 @@ describe('voice chat on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
     expect(trackStop).toHaveBeenCalled()
+  }, 20_000)
+
+  it('steers what was said into a running reply when Settings says Steer, and queues it otherwise', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    micLevel = 0
+    setSendModeWhileReplying('steer')
+    const session = await open('t-voice-chat-steer', { tickMs: 200 })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    // A reply starts from elsewhere (the computer, another phone) while voice chat listens.
+    await act(() => session.send('t-voice-chat-steer', 'Long job'))
+    const said = async (kind: 'steer' | 'queue') => {
+      micLevel = 0.5
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+      micLevel = 0
+      await waitFor(() => expect(session.sent.filter((entry) => entry.text === FAKE_TRANSCRIPT).map((entry) => entry.kind)).toContain(kind), { timeout: 4000 })
+    }
+    await said('steer')
+    expect(session.sent.find((entry) => entry.kind === 'steer')).toMatchObject({ text: FAKE_TRANSCRIPT, options: { spoken: true } })
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+
+    // Queue: once the reply has ended, a turn said while the next one runs waits in the queue.
+    act(() => setSendModeWhileReplying('queue'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Voice chat' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    await act(() => session.send('t-voice-chat-steer', 'Another long job'))
+    await said('queue')
+    expect(session.sent.find((entry) => entry.kind === 'queue')).toMatchObject({ text: FAKE_TRANSCRIPT, options: { spoken: true } })
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
   }, 20_000)
 
   it('mutes the microphone and shows a denied microphone with a retry', async () => {
