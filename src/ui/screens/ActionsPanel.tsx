@@ -1,12 +1,12 @@
-// The Actions panel of a thread's page (ThreadPanels.tsx): the quick actions of the thread's project, as the desktop's
-// thread side card lists them (ActionsSection.tsx), each run with one tap and run as the desktop runs it
-// (executeQuickAction.ts). "Send here" sends its message to this thread, or queues it while a turn runs; "New thread +
-// send" starts a thread in the project named after the action, sends the message there and opens it; "Run command"
-// opens a new terminal of the thread, types the command and shows that terminal. One action runs at a time on a
-// computer, with a spinner while it runs and a check or the error after (quickActionRuns.ts). Actions are added and
-// edited in Mousse on the computer.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { quickActionKindLabel, type QuickAction, type QuickActionKind } from '../../connection/quickActions'
+// The Actions panel of a thread's page (ThreadPanels.tsx): the quick actions the desktop's thread side card shows
+// (ActionsSection.tsx), the window's own for every project and the project's, each run with one tap and run as the
+// desktop runs it (executeQuickAction.ts). "Send here" sends its message to this thread, or queues it while a turn
+// runs; "New thread + send" starts a thread named after the action (in the project, for a project's action), sends the
+// message there and opens it; "Run command" opens a new terminal of the thread, types the command and shows that
+// terminal. One action runs at a time on a computer, with a spinner while it runs and a check or the error after
+// (quickActionRuns.ts). Actions are added and edited in Mousse on the computer.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { quickActionKindLabel, type QuickAction, type QuickActionKind, type ThreadQuickActions } from '../../connection/quickActions'
 import { terminalMessage } from '../../connection/terminals'
 import { panelMessage } from '../../connection/threadPanels'
 import { NetError } from '../../net/errors'
@@ -24,14 +24,20 @@ function KindIcon({ kind }: { kind: QuickActionKind }) {
   return <MessageSquare size={22} />
 }
 
-/** Names an action among all of a computer's: its project, then its id. */
-const runKey = (projectId: string, actionId: string) => JSON.stringify([projectId, actionId])
+/** Names an action among all of a computer's: its project (none for one for every project), then its id. */
+const runKey = (action: QuickAction) => JSON.stringify([action.projectId ?? null, action.id])
 const firstLine = (text: string) => text.trim().split('\n')[0]!.trim()
 /** What to say when a run failed: the computer's reason where it gave one. */
 const failure = (error: unknown, fallback: string) => (error instanceof NetError ? panelMessage(error, fallback) : errorMessage(error))
 
 /** Why a command cannot run from this phone: it opens a terminal, and terminals are not open to it. */
 export const NO_TERMINALS = 'Terminals aren’t open to this phone'
+
+/** Why the computer's actions for every project are not in the list. */
+const MISSING: Record<NonNullable<ThreadQuickActions['missing']>, string> = {
+  outdated: 'Update Mousse on the computer to see its actions for every project here too, such as Commit and push.',
+  noWindow: 'Open Mousse on the computer to see its actions for every project here too, such as Commit and push.',
+}
 
 function Empty({ children }: { children: ReactNode }) {
   return <div className="m-files__state"><Zap size={28} aria-hidden="true" /><p>{children}</p></div>
@@ -42,6 +48,8 @@ export interface ActionsPanelProps {
   threadId: string
   threadTitle: string
   bar: PanelBar
+  /** The page is on its way out (Back was pressed): an action that ends now opens nothing. */
+  closing?: boolean
   /** Whether this phone may use the thread's terminals, which "Run command" needs. */
   terminals: boolean
   /** Shows the Terminal panel (a command just typed into a new terminal). */
@@ -50,41 +58,42 @@ export interface ActionsPanelProps {
   onOpenThread(threadId: string): void
 }
 
-export function ActionsPanel({ nodeId, threadId, threadTitle, bar, terminals: canType, onOpenTerminal, onOpenThread }: ActionsPanelProps) {
+export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = false, terminals: canType, onOpenTerminal, onOpenThread }: ActionsPanelProps) {
   const { session, lists } = useComputer(nodeId)
   const api = session?.quickActions
   const thread = lists?.threads.find((entry) => entry.id === threadId)
   const projectId = thread?.projectId
-  const projectName = projectId ? lists?.projects.find((entry) => entry.id === projectId)?.name : undefined
-  const [actions, setActions] = useState<QuickAction[]>()
+  const known = Boolean(lists)
+  const [listed, setListed] = useState<ThreadQuickActions>()
   const [error, setError] = useState<string>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    setActions(undefined)
+    setListed(undefined)
     setError(undefined)
-    if (!api || !projectId) return undefined
+    if (!api || !known) return undefined
     let live = true
-    api.list(projectId).then(
-      (listed) => { if (live) setActions(listed) },
-      (failed: unknown) => { if (live) setError(panelMessage(failed, 'Couldn’t read this project’s actions.')) },
+    api.list({ threadId, ...(projectId ? { projectId } : {}) }).then(
+      (answer) => { if (live) setListed(answer) },
+      (failed: unknown) => { if (live) setError(panelMessage(failed, 'Couldn’t read this thread’s actions.')) },
     )
     return () => { live = false }
-  }, [api, projectId, attempt])
+  }, [api, known, threadId, projectId, attempt])
   const reload = useCallback(() => setAttempt((count) => count + 1), [])
 
   const feedback = useRunFeedback(nodeId)
   const running = feedback?.phase === 'running'
-  // An action that opens a thread or a terminal does so only while this panel is still shown.
-  const shown = useRef(true)
-  useEffect(() => {
-    shown.current = true
+  // An action that opens a thread or a terminal does so only while this panel is still shown: not once it is gone, nor
+  // while it slides out after Back.
+  const shown = useRef(!closing)
+  useLayoutEffect(() => {
+    shown.current = !closing
     return () => { shown.current = false }
-  }, [])
+  }, [closing])
 
   const run = (action: QuickAction) => {
-    if (running || !session || !projectId || (action.kind === 'bash' && !canType)) return
+    if (running || closing || !session || (action.kind === 'bash' && !canType)) return
     const payload = action.payload.trim()
-    void runQuickAction(nodeId, runKey(projectId, action.id), async () => {
+    void runQuickAction(nodeId, runKey(action), async () => {
       if (action.kind === 'bash') {
         const terminals = session.terminals
         if (!terminals) throw new Error(NO_TERMINALS)
@@ -102,7 +111,9 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, terminals: ca
       if (action.kind === 'send-new-chat') {
         let created
         try {
-          created = await session.createThread({ projectId, title: action.label.slice(0, 60) })
+          // As the desktop: a project's action starts the thread in the thread's project; one for every project starts
+          // it in none.
+          created = await session.createThread({ projectId: action.projectId && projectId ? projectId : '', title: action.label.slice(0, 60) })
           await session.send(created.id, payload)
         } catch (failed) {
           throw new Error(failure(failed, 'Couldn’t start the thread.'))
@@ -120,10 +131,11 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, terminals: ca
     })
   }
 
+  const actions = listed?.actions
+  const missing = listed?.missing ? <p className="m-actions__hint">{MISSING[listed.missing]}</p> : null
   let body: ReactNode
   if (!lists) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
   else if (!api) body = <Empty>This computer does not offer actions to phones.</Empty>
-  else if (!projectId) body = <Empty>This thread isn’t in a project, so it has no actions.</Empty>
   else if (error) {
     body = (
       <div className="m-files__state" role="alert">
@@ -134,19 +146,24 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, terminals: ca
     )
   } else if (!actions) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
   else if (!actions.length) {
-    body = <Empty>{`No actions for ${projectName ?? 'this project'} yet. Add them in Mousse on the computer, in Settings → Projects → Quick actions.`}</Empty>
+    body = (
+      <>
+        <Empty>{!projectId && listed?.missing === 'outdated' ? 'This thread isn’t in a project, so it has no project actions.' : 'No actions for this thread yet. Add them in Mousse on the computer.'}</Empty>
+        {missing}
+      </>
+    )
   } else {
     body = (
       <>
         <ul className="m-files__list m-actions__list" aria-label="Actions">
           {actions.map((action) => {
-            const own = feedback?.key === runKey(projectId, action.id) ? feedback : null
+            const own = feedback?.key === runKey(action) ? feedback : null
             const noTerminal = action.kind === 'bash' && !canType
             // A row blocked by another run stays focusable: aria-disabled, with taps ignored.
             const blocked = noTerminal || (running && own?.phase !== 'running')
             const detail = noTerminal ? NO_TERMINALS : `${quickActionKindLabel(action.kind)} · ${firstLine(action.payload)}`
             return (
-              <li key={action.id}>
+              <li key={runKey(action)}>
                 <button
                   type="button"
                   className="m-files__row m-actions__row"
@@ -168,11 +185,12 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, terminals: ca
             )
           })}
         </ul>
-        <p className="m-actions__hint">Add or change actions in Mousse on the computer, in Settings → Projects → Quick actions.</p>
+        {missing}
+        <p className="m-actions__hint">Add or change actions in Mousse on the computer.</p>
       </>
     )
   }
-  const refresh = api && projectId ? <IconButton label="Refresh actions" onClick={reload}><RefreshCw size={20} /></IconButton> : null
+  const refresh = api && known ? <IconButton label="Refresh actions" onClick={reload}><RefreshCw size={20} /></IconButton> : null
   return (
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Actions" subtitle={threadTitle} trailing={<>{refresh}{bar.trailing}</>} />

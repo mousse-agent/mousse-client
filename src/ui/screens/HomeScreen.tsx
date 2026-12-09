@@ -538,19 +538,19 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
 }
 
 /**
- * Whether the computer offers the Actions panel (its project's quick actions) once the thread's page shows: asked for
- * the thread's project once the lists tell it (`known`), so a project this phone may not read says why.
+ * Whether the computer offers the Actions panel (the quick actions the thread's side card shows there) once the thread's
+ * page shows: asked once the lists tell the thread's project (`known`), so a refusal says why.
  */
-function useActionsOffer(session: ComputerSession | undefined, known: boolean, projectId: string | undefined, active: boolean): PanelOffers['actions'] {
+function useActionsOffer(session: ComputerSession | undefined, threadId: string, known: boolean, projectId: string | undefined, active: boolean): PanelOffers['actions'] {
   const [offer, setOffer] = useState<PanelOffers['actions']>()
   const api = session?.quickActions
-  useEffect(() => { setOffer(undefined) }, [api, projectId])
+  useEffect(() => { setOffer(undefined) }, [api, threadId, projectId])
   useEffect(() => {
     if (!api || !active || !known) return undefined
     let live = true
-    api.offer(projectId).then((answer) => { if (live) setOffer(answer) }, () => undefined)
+    api.offer({ threadId, ...(projectId ? { projectId } : {}) }).then((answer) => { if (live) setOffer(answer) }, () => undefined)
     return () => { live = false }
-  }, [api, known, projectId, active])
+  }, [api, threadId, known, projectId, active])
   return offer
 }
 
@@ -630,7 +630,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
   // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
   const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
-  const actionsOffer = useActionsOffer(session, Boolean(lists), thread?.projectId, swipePage.present && shownView === 'choose')
+  const actionsOffer = useActionsOffer(session, threadId, Boolean(lists), thread?.projectId, swipePage.present && shownView === 'choose')
   const offers = useMemo((): PanelOffers => ({
     ...asked,
     ...(terminalsOffered ? { terminal: true } : {}),
@@ -668,6 +668,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           onStep={(at) => step(shownView, at)}
           onOpenThread={openThread}
           onOpenInBrowser={openInBrowser}
+          closing={!panel}
         />
       </ErrorBoundary>
     </div>

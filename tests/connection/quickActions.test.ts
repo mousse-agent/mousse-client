@@ -25,62 +25,86 @@ function fakeLink(handlers: Record<string, Handler>) {
 const ok = (result: unknown) => ({ ok: true, result })
 const ACTION = { id: 'qa-1', label: ' Run tests ', kind: 'bash', payload: 'npm test', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' }
 
-describe('a project’s quick actions', () => {
-  it('reads the project’s actions and keeps only those the desktop would', async () => {
+describe('a thread’s quick actions', () => {
+  it('reads every action the thread’s side card shows, where the computer has the read', async () => {
     const { link, calls } = fakeLink({
-      'routed.projects.quickActions': () => ok({ version: 3, actions: [
-        ACTION,
-        { ...ACTION, id: 'qa-2', label: 'Ship', kind: 'send-new-chat', payload: 'Open a pull request' },
+      'net.info': () => ({ routed: { 'quickActions.list': 1, 'projects.quickActions': 1 } }),
+      'routed.quickActions.list': () => ok({ windowCopy: true, actions: [
+        { ...ACTION, id: 'built-in-commit-push', label: 'Commit and push', kind: 'send-current', payload: 'Commit and push your changes', isBuiltIn: true },
+        { ...ACTION, projectId: 'p1' },
         { ...ACTION, id: 'bad id!' },
         { ...ACTION, id: 'qa-3', kind: 'shell' },
         { ...ACTION, id: 'qa-4', payload: '   ' },
         { ...ACTION, id: 'qa-5', label: 'x'.repeat(61) },
+        { ...ACTION, id: 'qa-6', projectId: 7 },
       ] }),
     })
     const actions = new SessionQuickActions(link)
-    expect(await actions.list('p1')).toEqual([
-      { id: 'qa-1', label: 'Run tests', kind: 'bash', payload: 'npm test' },
-      { id: 'qa-2', label: 'Ship', kind: 'send-new-chat', payload: 'Open a pull request' },
-    ])
-    expect(calls).toEqual([{ method: 'routed.projects.quickActions', params: { projectId: 'p1' } }])
+    expect(await actions.list({ threadId: 't1', projectId: 'p1' })).toEqual({ actions: [
+      { id: 'built-in-commit-push', label: 'Commit and push', kind: 'send-current', payload: 'Commit and push your changes', isBuiltIn: true },
+      { id: 'qa-1', label: 'Run tests', kind: 'bash', payload: 'npm test', projectId: 'p1' },
+    ] })
+    expect(calls.map((call) => [call.method, call.params])).toEqual([['net.info', {}], ['routed.quickActions.list', { threadId: 't1' }]])
   })
 
-  it('offers the panel only when the computer has the read and lets this phone make it', async () => {
-    const older = new SessionQuickActions(fakeLink({ 'net.info': () => ({ routed: { 'review.files': 1 } }) }).link)
-    expect(await older.offer('p1')).toBeUndefined()
+  it('says when no window there has shared its actions for every project yet', async () => {
+    const actions = new SessionQuickActions(fakeLink({
+      'net.info': () => ({ routed: { 'quickActions.list': 1 } }),
+      'routed.quickActions.list': () => ok({ windowCopy: false, actions: [ACTION] }),
+    }).link)
+    expect(await actions.list({ threadId: 't1' })).toEqual({ actions: [{ id: 'qa-1', label: 'Run tests', kind: 'bash', payload: 'npm test' }], missing: 'noWindow' })
+  })
 
+  it('falls back to the project’s own actions on an older computer', async () => {
     const { link, calls } = fakeLink({
       'net.info': () => ({ routed: { 'projects.quickActions': 1 } }),
-      'routed.projects.quickActions': (params) => {
-        if (params.projectId === 'p-hidden') throw new NetError('forbidden', 'not shared')
-        if (params.projectId === 'p-view') throw new NetError('forbidden', 'needs work access', { reason: 'work_off' })
-        return ok({ version: 1, actions: [] })
+      'routed.projects.quickActions': () => ok({ version: 3, actions: [ACTION, { ...ACTION, id: 'bad id!' }] }),
+    })
+    const actions = new SessionQuickActions(link)
+    expect(await actions.list({ threadId: 't1', projectId: 'p1' })).toEqual({ actions: [{ id: 'qa-1', label: 'Run tests', kind: 'bash', payload: 'npm test', projectId: 'p1' }], missing: 'outdated' })
+    // A thread with no project has none there, with no read made.
+    expect(await actions.list({ threadId: 't2' })).toEqual({ actions: [], missing: 'outdated' })
+    expect(calls.filter((call) => call.method.startsWith('routed.')).map((call) => [call.method, call.params])).toEqual([['routed.projects.quickActions', { projectId: 'p1' }]])
+  })
+
+  it('offers the panel only when the computer has a read and lets this phone make it', async () => {
+    const none = new SessionQuickActions(fakeLink({ 'net.info': () => ({ routed: { 'review.files': 1 } }) }).link)
+    expect(await none.offer({ threadId: 't1', projectId: 'p1' })).toBeUndefined()
+
+    const { link, calls } = fakeLink({
+      'net.info': () => ({ routed: { 'quickActions.list': 1 } }),
+      'routed.quickActions.list': (params) => {
+        if (params.threadId === 't-hidden') throw new NetError('forbidden', 'not shared')
+        if (params.threadId === 't-view') throw new NetError('forbidden', 'needs work access', { reason: 'work_off' })
+        return ok({ windowCopy: true, actions: [] })
       },
     })
     const actions = new SessionQuickActions(link)
-    // A thread with no project is offered the panel, which says so, with no read made.
-    expect(await actions.offer()).toBe(true)
-    expect(calls.filter((call) => call.method.startsWith('routed.'))).toHaveLength(0)
-    expect(await actions.offer('p1')).toBe(true)
-    expect(await actions.offer('p-hidden')).toBe('This computer does not share its actions with this phone')
-    expect(await actions.offer('p-view')).toBe('This computer lets this phone view threads only')
-    // Asked once per project, and net.info once.
-    await actions.offer('p1')
+    expect(await actions.offer({ threadId: 't1' })).toBe(true)
+    expect(await actions.offer({ threadId: 't-hidden' })).toBe('This computer does not share its actions with this phone')
+    expect(await actions.offer({ threadId: 't-view' })).toBe('This computer lets this phone view threads only')
+    // Asked once per thread, and net.info once.
+    await actions.offer({ threadId: 't1' })
     expect(calls.filter((call) => call.method === 'net.info')).toHaveLength(1)
-    expect(calls.filter((call) => call.method === 'routed.projects.quickActions' && call.params.projectId === 'p1')).toHaveLength(1)
+    expect(calls.filter((call) => call.method === 'routed.quickActions.list' && call.params.threadId === 't1')).toHaveLength(1)
+
+    // An older computer offers a thread with no project the panel, which says so, with no read made.
+    const older = fakeLink({ 'net.info': () => ({ routed: { 'projects.quickActions': 1 } }) })
+    expect(await new SessionQuickActions(older.link).offer({ threadId: 't1' })).toBe(true)
+    expect(older.calls.filter((call) => call.method.startsWith('routed.'))).toHaveLength(0)
   })
 
   it('asks again after a failure that was not a refusal', async () => {
     let fail = true
     const actions = new SessionQuickActions(fakeLink({
-      'net.info': () => ({ routed: { 'projects.quickActions': 1 } }),
-      'routed.projects.quickActions': () => {
+      'net.info': () => ({ routed: { 'quickActions.list': 1 } }),
+      'routed.quickActions.list': () => {
         if (fail) { fail = false; throw new NetError('peer_offline') }
-        return ok({ version: 1, actions: [] })
+        return ok({ windowCopy: true, actions: [] })
       },
     }).link)
-    await expect(actions.offer('p1')).rejects.toMatchObject({ code: 'peer_offline' })
-    expect(await actions.offer('p1')).toBe(true)
+    await expect(actions.offer({ threadId: 't1' })).rejects.toMatchObject({ code: 'peer_offline' })
+    expect(await actions.offer({ threadId: 't1' })).toBe(true)
   })
 
   it('names each kind as the desktop does', () => {

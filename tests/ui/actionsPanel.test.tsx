@@ -4,6 +4,8 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { MousseConnection } from '../../src/connection/types'
 import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
 import { forgetQuickActionRuns } from '../../src/ui/lib/quickActionRuns'
+import { FakeQuickActions } from '../../src/ui/dev/fakeQuickActions'
+import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -11,7 +13,10 @@ beforeEach(() => {
   forgetQuickActionRuns()
   installMatchMedia()
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  Object.assign(FakeQuickActions.defaults, { older: false, windowCopy: true })
+})
 
 const pageAt = (threadId: string, panel: string) => [
   { name: 'home' as const },
@@ -98,13 +103,50 @@ describe('the Actions panel', () => {
     expect(studio(connection).terminals.typed).toEqual([{ id: 'pty-2', text: 'git status\r' }])
   })
 
-  it('says so for a thread with no project', async () => {
-    renderApp({ signedIn: true, routes: pageAt('t-scratch', 'actions') })
-    expect(await screen.findByText('This thread isn’t in a project, so it has no actions.')).toBeInTheDocument()
+  it('does not open the terminal of a command that ends after Back', async () => {
+    let created!: (id: string) => void
+    vi.spyOn(FakeTerminals.prototype, 'create').mockImplementation(() => new Promise<string>((resolve) => { created = resolve }))
+    const type = vi.spyOn(FakeTerminals.prototype, 'type').mockResolvedValue()
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Git status'))
+    await waitFor(() => expect(created).toBeTypeOf('function'))
+    // Back while the command is on its way: the page slides out, and the command still runs.
+    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    created('pty-1')
+    await waitFor(() => expect(type).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const layer = document.querySelector('.thread-page-layer')
+    if (layer) fireEvent.animationEnd(layer)
+    expect(document.querySelector('.thread-page-layer')).toBeNull()
+    expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
   })
 
-  it('says how to add actions to a project that has none', async () => {
+  it('lists the actions for every project in a thread with no project', async () => {
+    renderApp({ signedIn: true, routes: pageAt('t-scratch', 'actions') })
+    const actions = await screen.findByRole('list', { name: 'Actions' })
+    expect(within(actions).getAllByRole('button').map((entry) => entry.textContent)).toEqual(['Commit and pushSend here · Commit and push your changes feature wise'])
+  })
+
+  it('says when no window on the computer has shared its actions for every project', async () => {
+    FakeQuickActions.defaults.windowCopy = false
     renderApp({ signedIn: true, routes: pageAt('t-relay', 'actions') })
-    expect(await screen.findByText(/^No actions for mousse yet\./)).toBeInTheDocument()
+    expect(await screen.findByText('No actions for this thread yet. Add them in Mousse on the computer.')).toBeInTheDocument()
+    expect(screen.getByText(/^Open Mousse on the computer to see its actions for every project here too/)).toBeInTheDocument()
+  })
+
+  it('shows a project’s own actions from an older computer, and says what updating it adds', async () => {
+    FakeQuickActions.defaults.older = true
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    const actions = await screen.findByRole('list', { name: 'Actions' })
+    expect(within(actions).getAllByRole('button').map((entry) => entry.textContent?.split('·')[0])).toEqual(['Review the branchNew thread + send ', 'Git statusRun command '])
+    expect(screen.getByText(/^Update Mousse on the computer to see its actions for every project here too/)).toBeInTheDocument()
+  })
+
+  it('says a thread with no project has none on an older computer', async () => {
+    FakeQuickActions.defaults.older = true
+    renderApp({ signedIn: true, routes: pageAt('t-scratch', 'actions') })
+    expect(await screen.findByText('This thread isn’t in a project, so it has no project actions.')).toBeInTheDocument()
   })
 })
