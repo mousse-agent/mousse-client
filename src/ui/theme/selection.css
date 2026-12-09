@@ -6,7 +6,18 @@
 :root[data-input="touch"] .m-msg-selectable:not(.is-picking) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .m-msg-selectable.is-picking { -webkit-user-select: text; user-select: text; box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.45); }
 .m-msg-selectable.is-selecting { cursor: pointer; }
-.m-msg-selectable.is-selected { background-color: rgba(var(--accent-rgb), 0.14); box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.32); }
+/* A selected message is a flat band across the whole screen, as in a messenger: the shadow carries the tint past the
+   transcript's side padding, and the clip keeps it off the rows above and below. */
+.m-msg-selectable.is-selected {
+  --selected-tint: rgba(var(--accent-rgb), 0.14);
+  border-radius: 0;
+  background-color: var(--selected-tint);
+  box-shadow: 0 0 0 100vmax var(--selected-tint);
+  clip-path: inset(0 -100vmax);
+}
+/* A thread's turn skips drawing while off screen (content-visibility), which also clips what it draws to its own box;
+   a turn holding a selected message is on screen, so it draws normally and the band reaches the screen's edges. */
+.m-tl-turn:has(.m-msg-selectable.is-selected) { content-visibility: visible; }
 
 .m-msg-selectable.is-swiping > * { transform: translateX(var(--swipe, 0)); }
 .m-msg-selectable:not(.is-swiping) > * { transition: transform 0.18s ease; }

@@ -1,5 +1,5 @@
 /* Bots on the phone, after the desktop's mousse/src/renderer/styles/bots.css, sized for touch:
- * buttons are at least 36px, Reply and Copy show without hover, and side panels / dialogs open as bottom sheets. */
+ * buttons are at least 36px, a long press selects a message, and side panels / dialogs open as bottom sheets. */
 
 /* Bot buttons draw their own look: no browser border or fill. */
 :where(.bot-list, .bot-chat, .bot-about, .bot-new, .bot-memory-sheet, .bot-presence-sheet, .bot-tasks-sheet, .bot-header, .bot-thread-banner) button:where(:not(.m-button):not(.m-icon-button)) {
@@ -183,10 +183,18 @@
 .bot-msg__text { font-size: var(--bot-text); line-height: var(--chat-line-height); }
 .bot-msg__meta { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-bottom: 3px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); }
 .bot-msg__meta strong { font-weight: 600; color: var(--text-primary); }
-/* A follow-on message's icons get their own row above the words: laid over the first line, they covered its text. */
-/* The 32px buttons stand 5px past the 22px row each way; 6px keeps their tap area off a quote or picture below. */
-.bot-msg__meta--later { margin-bottom: 6px; }
-.bot-msg__tools { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+/* Copy, React, Reply and Select. A phone has no hover, so on every message they were noise: hidden, they take no space
+   and a long press selects instead, yet screen readers and the keyboard still reach them. Focused, or hovered with a
+   mouse as on the desktop, they float over the message's top right, centred on a 22px name row. */
+.bot-msg__tools {
+  position: absolute; top: -7px; right: 0; z-index: 1;
+  display: inline-flex; align-items: center; gap: 2px; padding: 1px;
+  border-radius: 10px; border: 1px solid var(--ui-line); background: var(--ui-raised);
+}
+.bot-msg__tools:not(:focus-within) { clip-path: inset(50%); }
+@media (hover: hover) and (pointer: fine) {
+  .bot-msg:hover .bot-msg__tools { clip-path: none; }
+}
 .bot-msg--bot { position: relative; }
 .bot-msg.is-report .bot-msg__body { padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
 
@@ -207,7 +215,7 @@
 /* Where matches are painted in the text, the message holding the current one is only outlined. */
 @supports selector(::highlight(a)) {
   .bot-msg.is-found { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); background: none; }
-  /* Your own message is outlined round its bubble, not the whole row with its tools. */
+  /* Your own message is outlined round its bubble, not the whole row. */
   .bot-msg.bot-you.is-found { box-shadow: none; }
   .bot-you.is-found .bot-you-bubble { box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.35); }
 }
@@ -261,7 +269,7 @@
 /* The owner's bubbles. */
 .bot-msg.bot-you { flex-direction: column; align-items: flex-end; gap: 3px; padding-left: 10%; }
 .bot-msg.bot-you.is-pending { opacity: .7; }
-.bot-you-line { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.bot-you-line { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .bot-you-content { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0; max-width: 100%; }
 .bot-you-bubble { position: relative; max-width: 100%; padding: 7px 13px; border-radius: 18px 18px 5px 18px; background: rgba(var(--accent-rgb), .2); color: var(--text-primary); font-size: var(--bot-text); line-height: 1.5; overflow-wrap: anywhere; }
 .bot-you:not(.is-group-start) .bot-you-bubble { border-top-right-radius: 6px; }
@@ -330,8 +338,11 @@ button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: po
 .bot-you > .bot-reply-quote { margin-bottom: 3px; }
 .bot-reply-quote:not(:disabled):active { background: var(--quote-bg-pressed); }
 .bot-reply-quote:disabled > span { font-style: italic; color: var(--text-secondary); }
-.bot-reply-button { flex: none; display: grid; place-items: center; width: 32px; height: 32px; margin: -6px 0; border-radius: 8px; color: var(--text-secondary); opacity: .55; }
-.bot-reply-button:active { opacity: 1; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.bot-reply-button { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--text-secondary); }
+.bot-reply-button:active { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+@media (hover: hover) and (pointer: fine) {
+  .bot-reply-button:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+}
 .bot-replying { padding: 4px 4px 4px 10px; border-radius: 12px; }
 .bot-replying button { flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--text-secondary); }
 .bot-replying button:active { background: var(--quote-bg-pressed); color: var(--text-primary); }

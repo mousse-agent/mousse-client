@@ -23,6 +23,9 @@ export const SWIPE_REPLY_DISTANCE = 64
 const SWIPE_MAX = 96
 /** A drag that starts this close (px) to either edge belongs to the system's back gesture, not to a reply. */
 export const EDGE_ZONE = 24
+/** Marks a part of a message row that keeps its own taps and presses while messages are selected (a reaction strip). */
+export const OWN_TAPS_ATTRIBUTE = 'data-own-taps'
+const ownsTaps = (target: EventTarget | null) => !!(target as Element | null)?.closest?.(`[${OWN_TAPS_ATTRIBUTE}]`)
 
 export interface MessageSelection {
   /** Selected message ids. */
@@ -181,15 +184,16 @@ export function useMessageRow(id: string): MessageRowProps {
         reset()
         return
       }
-      // Words are being picked (this message's, or a selection the handles hold): the touch is the system's, not a
-      // press that selects the message or a swipe that replies to it.
-      if (latest.current.picking || picksText(event.target)) {
+      // A long press the browser sent no click after (Android often does not) must not swallow this touch's click.
+      swallowClick = false
+      // Words are being picked (this message's, or a selection the handles hold), or the touch is on a part that keeps
+      // its own presses: not a press that selects the message or a swipe that replies to it.
+      if (latest.current.picking || picksText(event.target) || ownsTaps(event.target)) {
         start = undefined
         return
       }
       const touch = event.touches[0]!
       start = { x: touch.clientX, y: touch.clientY, touch: touch.identifier }
-      swallowClick = false
       swiping = false
       pulled = 0
       stopTimer()
@@ -253,7 +257,7 @@ export function useMessageRow(id: string): MessageRowProps {
         return
       }
       const current = latest.current.context
-      if (!current?.selection.selecting) return
+      if (!current?.selection.selecting || ownsTaps(event.target)) return
       // A control activated from the keyboard or a screen reader (no pointer: detail 0) keeps its own action.
       if (event.detail === 0 && (event.target as Element | null)?.closest?.('button, a, input, textarea, select, summary, [role="button"]')) return
       event.preventDefault()
@@ -299,6 +303,12 @@ export function useMessageRow(id: string): MessageRowProps {
     ...(picking ? { picking } : {}),
     ...(offset ? { style: { '--swipe': `${-offset}px`, '--swipe-ready': offset >= SWIPE_REPLY_DISTANCE ? 1 : 0.4 } as CSSProperties } : {}),
   }
+}
+
+/** While this message alone is selected, the function that ends the selection; otherwise undefined. */
+export function useSoleSelection(id: string): (() => void) | undefined {
+  const selection = useContext(MessageSelectionContext)?.selection
+  return selection?.ids.size === 1 && selection.ids.has(id) ? selection.clear : undefined
 }
 
 /** The named Select action beside a message's Copy, for screen readers and keyboards (and anyone without a long press). */
