@@ -12,7 +12,12 @@ export const ENGINE_LIMITS = {
   helloDeadlineMs: 10_000,
   rpcDeadlineMs: 30_000,
   cancelDeadlineMs: 5_000,
-  blobDeadlineMs: 60_000,
+  /** A blob read gives up after this long with no bytes, not after a fixed total: a large one on a slow link keeps going. */
+  blobIdleMs: 60_000,
+  /** However slowly bytes keep coming, a blob read ends after this long. */
+  blobBudgetMs: 10 * 60_000,
+  /** The largest blob read, as the computer serves them (desktop's `DEFAULT_MAX_BLOB_BYTES`). */
+  maxBlobBytes: 25 * 1024 * 1024,
   uploadIdleMs: 60_000,
   snapshotIdleMs: 60_000,
   blobChunkBytes: 48 * 1024,
@@ -46,11 +51,13 @@ function linkLost(reason: string | undefined): NetError {
 export class Channel {
   private readonly reader = new MessageReader()
   private readonly listeners = new Set<(message: EngineMessage) => void>()
+  private readonly byteListeners = new Set<() => void>()
   private readonly endListeners = new Set<(reason?: string) => void>()
   private ended = false
   private writable = true
   constructor(readonly stream: EngineStream) {
     stream.onData((bytes) => {
+      for (const listener of [...this.byteListeners]) listener()
       let messages: EngineMessage[]
       try {
         messages = this.reader.push(bytes)
@@ -76,6 +83,10 @@ export class Channel {
   }
   onMessage(listener: (message: EngineMessage) => void): void {
     this.listeners.add(listener)
+  }
+  /** Called as bytes arrive, before they make up a whole message: a message that arrives slowly still shows progress. */
+  onBytes(listener: () => void): void {
+    this.byteListeners.add(listener)
   }
   onEnd(listener: (reason?: string) => void): void {
     this.endListeners.add(listener)
@@ -123,6 +134,11 @@ interface ExchangeOptions {
   keepOpen?: boolean
   priority?: PipePriority
   idle?: boolean
+  /**
+   * With `idle`: count bytes that are not yet a whole message as progress too. Only for a read that has a total
+   * budget of its own (`getBlob`): elsewhere a slow, incomplete message must not hold the exchange past its idle deadline.
+   */
+  idleOnBytes?: boolean
   after?: (channel: Channel) => void | Promise<void>
 }
 
@@ -225,22 +241,51 @@ export class EngineClient {
     await this.exchange(rpcLabel(method), { t: 'cancel', id, deadline: deadlineMs }, [], { deadlineMs })
   }
 
+  /**
+   * Reads a blob whole. It gives up after a minute with no bytes and after ten minutes in all, and refuses one larger
+   * than the computer serves or one that sends more bytes than it said it has.
+   */
   async getBlob(stream: string, blob: string, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
     const chunks: Uint8Array[] = []
     let size = -1
-    await this.exchange('mousse.blob', { t: 'get', stream, blob }, [], {
-      deadlineMs: ENGINE_LIMITS.blobDeadlineMs,
-      ...(options.signal ? { signal: options.signal } : {}),
-      priority: PIPE_PRIORITY.BULK,
-      until: 'done',
-      onMessage: (message) => {
-        if (message.header.t === 'blob') size = Number(message.header.bytes)
-        else if (message.header.t === 'bytes' && message.parts[0]) chunks.push(message.parts[0])
-      },
-    })
-    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
-    if (total !== size) throw new NetError('bad_request')
-    const out = new Uint8Array(total)
+    let received = 0
+    const budget = new AbortController()
+    let spent = false
+    const timer = setTimeout(() => {
+      spent = true
+      budget.abort()
+    }, ENGINE_LIMITS.blobBudgetMs)
+    const stop = (): void => budget.abort()
+    options.signal?.addEventListener('abort', stop, { once: true })
+    if (options.signal?.aborted) budget.abort()
+    try {
+      await this.exchange('mousse.blob', { t: 'get', stream, blob }, [], {
+        deadlineMs: ENGINE_LIMITS.blobIdleMs,
+        idle: true,
+        idleOnBytes: true,
+        signal: budget.signal,
+        priority: PIPE_PRIORITY.BULK,
+        until: 'done',
+        onMessage: (message) => {
+          if (message.header.t === 'blob') {
+            const bytes = Number(message.header.bytes)
+            if (size >= 0 || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > ENGINE_LIMITS.maxBlobBytes) throw new NetError('bad_request')
+            size = bytes
+          } else if (message.header.t === 'bytes' && message.parts[0]) {
+            received += message.parts[0].byteLength
+            if (size < 0 || received > size) throw new NetError('bad_request')
+            chunks.push(message.parts[0])
+          }
+        },
+      })
+    } catch (error) {
+      throw spent && error instanceof NetError && error.code === 'cancelled' ? new NetError('deadline_exceeded') : error
+    } finally {
+      clearTimeout(timer)
+      options.signal?.removeEventListener('abort', stop)
+    }
+    if (received !== size) throw new NetError('bad_request')
+    const out = new Uint8Array(received)
     let at = 0
     for (const chunk of chunks) {
       out.set(chunk, at)
@@ -429,6 +474,13 @@ export class EngineClient {
         return finish(error instanceof Error ? error : new NetError('internal'))
       }
       const opened = channel
+      // An idle deadline counts from the last whole message, or with `idleOnBytes` from the last bytes that came.
+      if (options.idle && options.idleOnBytes)
+        opened.onBytes(() => {
+          if (settled) return
+          clearTimeout(timer)
+          timer = setTimeout(expire, options.deadlineMs)
+        })
       opened.onEnd((reason) => finish(reason === 'refused' || reason === 'refused_stream' ? new NetError('rate_limited') : linkLost(reason)))
       opened.onMessage((message) => {
         if (settled) return

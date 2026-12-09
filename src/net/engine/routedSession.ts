@@ -320,8 +320,30 @@ export class RoutedSessionLink implements SessionLink {
       throw new NetError('profile_unsupported', 'Update Mousse on this computer to send images from the phone.', { reason: 'not_supported' })
   }
 
-  /** A routed reply's result: a paged one is fetched and checked, a refusal thrown. */
+  /**
+   * A durable call's result too large for one RPC reply (over 63 KB, or too many nodes) comes as a pointer to a
+   * request artifact the computer published for this caller (desktop's `BridgeArtifacts.prepareResult`): its blob is
+   * the canonical JSON of the routed reply. It is fetched, checked against its digest and read as that reply.
+   */
+  private async resolveArtifact(value: unknown, signal?: AbortSignal): Promise<unknown> {
+    const result = obj(value)
+    if (result.kind !== 'bridge.artifact.result.v1') return value
+    const ref = obj(result.artifact)
+    const { stream, blob } = ref
+    if (typeof stream !== 'string' || typeof blob !== 'string' || !/^blb_[0-9a-f]{64}$/.test(blob))
+      throw new NetError('bad_request', 'The computer sent an unreadable reply.')
+    const bytes = await this.client.getBlob(stream, blob, signal ? { signal } : {})
+    if (`blb_${hexOf(sha256(bytes))}` !== blob) throw new NetError('bad_request', 'The computer sent a damaged reply.')
+    try {
+      return JSON.parse(fromUtf8(bytes)) as unknown
+    } catch {
+      throw new NetError('bad_request', 'The computer sent an unreadable reply.')
+    }
+  }
+
+  /** A routed reply's result: one sent as an artifact or paged is fetched and checked, a refusal thrown. */
   async unwrap(value: unknown, signal?: AbortSignal): Promise<unknown> {
+    value = await this.resolveArtifact(value, signal)
     let reply = obj(value)
     if (value === null || typeof value !== 'object') throw new NetError('bad_request', 'Not a routed reply.')
     const paged = pagedOf(reply)
