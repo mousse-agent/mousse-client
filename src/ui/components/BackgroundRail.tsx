@@ -302,7 +302,8 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
                   {job.title}
                   <span className="m-sr-only">{`, ${stateWords(job)}`}</span>
                 </span>
-                {detail && <span className="m-bg-row__detail">{detail}</span>}
+                {/* What a wake-up waits for shows whole here, on as many lines as it takes: the pill cuts it short. */}
+                {detail && <span className="m-bg-row__detail" data-wrap={(job.waitsFor !== undefined && detail === job.waitsFor) || undefined}>{detail}</span>}
                 {far && <span className="m-bg-row__detail">{farThread ? `On ${far.name}` : `Starting on ${far.name}`}</span>}
                 {job.command && job.command !== job.title && <code className="m-bg-row__command">{job.command}</code>}
                 {gone !== undefined && (

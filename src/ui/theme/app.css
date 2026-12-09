@@ -2095,6 +2095,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-bg-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .m-bg-row__title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-bg-row__detail { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__detail[data-wrap] { white-space: normal; overflow-wrap: anywhere; }
 .m-bg-row__command { font-family: var(--font-mono); font-size: 12px; font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-bg-row__progress { display: block; height: 4px; margin-top: 4px; border-radius: 2px; background: color-mix(in srgb, var(--bg-tone) 20%, transparent); overflow: hidden; }
 .m-bg-row__progress > span { display: block; height: 100%; border-radius: inherit; background: var(--bg-tone); }

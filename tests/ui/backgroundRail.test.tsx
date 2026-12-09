@@ -171,6 +171,11 @@ describe('the background work rail', () => {
     expect(within(row).getAllByText('when acme/mobile-app#128 merges')).toHaveLength(1)
     expect(row.querySelector('.m-bg-row__detail')).toHaveTextContent('when acme/mobile-app#128 merges')
     expect(row.querySelector('.m-bg-row__meta')).toBeNull()
+    // Whole, on as many lines as it takes (the pill may cut it short); other details keep to one line.
+    expect(row.querySelector('.m-bg-row__detail')).toHaveAttribute('data-wrap')
+    expect(within(list).getAllByRole('listitem')[2]!.querySelector('.m-bg-row__detail')).not.toHaveAttribute('data-wrap')
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
+    expect(css).toMatch(/\.m-bg-row__detail\[data-wrap\] \{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/)
   })
 
   it('keeps a paused job’s mark out of the shrinking text', async () => {
