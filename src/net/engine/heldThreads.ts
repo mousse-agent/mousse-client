@@ -28,8 +28,6 @@ interface Held {
   /** The open under way, shared by repeated opens. */
   inFlight?: Promise<unknown>
   closing?: Promise<void>
-  /** Its open waits for a place: it takes none yet. */
-  waiting?: boolean
 }
 
 const settle = (): undefined => undefined
@@ -135,27 +133,23 @@ export class HeldThreads {
     return entry.onScreen || entry.opening > 0
   }
 
-  /** Takes a place: an entry may be allocated, opening or closing. */
+  /** Takes a place: allocated (an open past `place` is) or closing. Opens not yet placed take none. */
   private taking(entry: Held): boolean {
-    return entry.allocated || (entry.opening > 0 && !entry.waiting) || entry.closing !== undefined
+    return entry.allocated || entry.closing !== undefined
   }
 
   /** Waits until fewer than `HELD_MAX` other threads take a place, closing the oldest left ones to make room. */
   private async place(entry: Held): Promise<void> {
-    entry.waiting = true
-    try {
-      for (;;) {
-        const others = [...this.held.values()].filter((other) => other !== entry && this.taking(other))
-        // Holding a place already, or room for one more: taken at once, before another waiting open looks.
-        if (entry.allocated || others.length < HELD_MAX || this.held.get(entry.threadId) !== entry) break
-        const left = others.filter((other) => !this.busy(other) && !other.closing && !other.closeFailed).sort((a, b) => a.leftAt - b.leftAt)
-        if (left[0]) void this.close(left[0])
-        // Nothing to wait for (all on screen, or closes failing): go on rather than wait forever.
-        if (!others.some((other) => other.closing)) break
-        await new Promise<void>((resolve) => this.waiters.push(resolve))
-      }
-    } finally {
-      entry.waiting = false
+    for (;;) {
+      const others = [...this.held.values()].filter((other) => other !== entry && this.taking(other))
+      // Holding a place already, or room for one more: taken at once, before another waiting open looks.
+      if (entry.allocated || others.length < HELD_MAX || this.held.get(entry.threadId) !== entry) break
+      const left = others.filter((other) => !this.busy(other) && !other.closing && !other.closeFailed).sort((a, b) => a.leftAt - b.leftAt)
+      if (left[0]) void this.close(left[0])
+      // An open or close under way may free a place when it settles. With nothing under way (all on screen, or
+      // closes failing), go on rather than wait forever.
+      if (!others.some((other) => other.closing || (other.opening > 0 && other.allocated))) break
+      await new Promise<void>((resolve) => this.waiters.push(resolve))
     }
     entry.allocated = true
   }

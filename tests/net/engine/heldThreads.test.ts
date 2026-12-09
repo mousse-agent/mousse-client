@@ -66,6 +66,28 @@ describe('HeldThreads', () => {
     expect(peak).toBe(5)
   })
 
+  it('a sixth open waits while five opens are still under way', async () => {
+    const held = new HeldThreads()
+    const closed: string[] = []
+    held.attach(async (id) => void closed.push(id))
+    const finish: Array<() => void> = []
+    const sent: string[] = []
+    const opens = ['t0', 't1', 't2', 't3', 't4'].map((id) =>
+      held.open(id, () => {
+        sent.push(id)
+        return new Promise<void>((resolve) => finish.push(resolve))
+      }),
+    )
+    const sixth = held.open('t5', async () => void sent.push('t5'))
+    await tick()
+    expect(sent).toEqual(['t0', 't1', 't2', 't3', 't4'])
+    held.threadLeft('t0')
+    finish.splice(0).forEach((resolve) => resolve())
+    await Promise.all([...opens, sixth])
+    expect(closed).toEqual(['t0'])
+    expect(sent.at(-1)).toBe('t5')
+  })
+
   it('a thread left mid-open is still closed', async () => {
     const held = new HeldThreads()
     const closed: string[] = []
