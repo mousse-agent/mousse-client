@@ -105,6 +105,10 @@ describe('timeline format', () => {
     const stopped = item('st', { kind: 'tool', tool: tool('Bash', { interrupted: true, output: { stdout: '', exitCode: 130 } }) })
     expect(toolState(stopped, true)).toBe('interrupted')
     expect(toolFailed(stopped)).toBe(false)
+    // Stopped is stopped whatever the output says, as `toolFailed` reads it.
+    const stoppedSearch = item('ss', { kind: 'tool', tool: tool('Grep', { interrupted: true, output: { success: false } }) })
+    expect(toolState(stoppedSearch, false)).toBe('interrupted')
+    expect(toolFailed(stoppedSearch)).toBe(false)
   })
 
   it('titles work groups by what they did and folds a finished turn', () => {

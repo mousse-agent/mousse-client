@@ -711,6 +711,8 @@ const TurnView = memo(function TurnView({
         failed={unrecovered}
         live={live}
         initialOpen={grouped[0]?.id === openRun}
+        // A group opened while the turn waits on the person stays open as the live row when the turn goes on.
+        onOpenChange={(open) => setOpenRun((current) => (open ? grouped[0]?.id : current === grouped[0]?.id ? undefined : current))}
       >
         {grouped.map((item) => (
           <ToolItem key={item.id} item={item} live={live} nested={nested.get(item.id)} />

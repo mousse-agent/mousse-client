@@ -266,6 +266,25 @@ describe('timeline', () => {
     expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
   })
 
+  it('keeps steps opened while the turn waits on the person open in the live row when it goes on', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const work = [items[0], call('a1', 'npm ci', at + 1000), call('a2', 'npm test', at + 1100)]
+    const { rerender } = render(<Timeline items={work} display={{ questions: [], phase: 'awaiting_input' }} active />)
+    fireEvent.click(screen.getByRole('button', { name: /Ran 2 commands/ }))
+    rerender(<Timeline items={[...work, call('a3', 'npm run build', at + 1200, 'streaming')]} display={{ questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }} active />)
+    expect(screen.getByRole('button', { name: "Hide this run's steps" })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(3)
+  })
+
+  it('says an edit stopped part way was interrupted, as the desktop does', () => {
+    const edit: ChatItem = { id: 'e1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Edit', title: '', summary: '', details: [], input: { file_path: '/r/src/relay.ts' }, interrupted: true } }
+    render(<Timeline items={[items[0], edit]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    expect(screen.getByTestId('tool-edit')).toHaveTextContent('Edit interrupted:relay.ts')
+  })
+
   it('keeps the live row\'s open steps with their run: its group opens, and the next run starts closed', () => {
     const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
       id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },

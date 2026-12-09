@@ -105,9 +105,10 @@ export type ToolState = 'running' | 'done' | 'error' | 'interrupted'
 /** A tool that is not finished counts as running while the turn is live, and interrupted after it. */
 export function toolState(item: ChatItem, turnLive: boolean): ToolState {
   if (item.status === 'error') return 'error'
-  if (isObject(item.tool?.output) && item.tool.output.success === false) return 'error'
-  // A call the runtime says was stopped part way (desktop's `withInterruption`).
+  // A call the runtime says was stopped part way (desktop's `withInterruption`), whatever its output says, as
+  // `toolFailed` reads it.
   if (item.tool?.interrupted) return 'interrupted'
+  if (isObject(item.tool?.output) && item.tool.output.success === false) return 'error'
   if (item.status === 'streaming') return turnLive ? 'running' : 'interrupted'
   return 'done'
 }
