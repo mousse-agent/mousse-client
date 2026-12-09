@@ -2050,16 +2050,18 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 }
 .m-bg-rail__list::-webkit-scrollbar { display: none; }
 .m-bg-rail__list > li { flex: none; }
-/* A 48-tall tap around a 32-tall filled pill. */
+/* A 48-tall tap around a filled pill: 32 tall at the usual text size, and taller, never cut, when the text is larger. */
 .m-bg-pill { display: flex; align-items: center; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
 .m-bg-pill__face {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  max-width: 220px;
-  padding: 0 12px 0 9px;
-  border-radius: 16px;
+  min-height: 32px;
+  /* About 17 characters wide at any text size, never wider than the screen, and nothing in it ever shows outside it. */
+  max-width: min(17em, calc(100vw - 32px));
+  padding: 4px 12px 4px 9px;
+  border-radius: 999px;
+  overflow: hidden;
   background: color-mix(in srgb, var(--bg-tone) 14%, var(--surface-strong, var(--app-window-bg)));
   color: var(--text-primary);
   font-size: 13px;
@@ -2069,8 +2071,14 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-bg-pill:active .m-bg-pill__face { background: color-mix(in srgb, var(--bg-tone) 22%, var(--surface-strong, var(--app-window-bg))); }
 .m-bg-pill:focus-visible { outline: none; }
 .m-bg-pill:focus-visible .m-bg-pill__face { box-shadow: 0 0 0 2px var(--accent); }
-.m-bg-pill__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-bg-pill__meta { flex: none; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/*
+ * Short of room, the title gives way first and ends in "…" (it shrinks a thousand times faster). The time or wait beside
+ * it keeps its width up to a cap, past which it ends in "…" too: a long wait ("when acme/app#12 merges") never pushes
+ * the title out or itself out of the pill.
+ */
+.m-bg-pill__title { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-pill__meta { flex: 0 1 auto; min-width: 0; max-width: min(9em, 30vw); overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.m-bg-pill__paused { flex: none; color: var(--text-secondary); }
 /* The ring: a faint track and the tone's arc, turning while the job works. */
 .m-bg-ring { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--bg-tone); }
 .m-bg-ring__svg { display: block; transform: rotate(-90deg); }
@@ -2087,10 +2095,12 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-bg-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .m-bg-row__title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-bg-row__detail { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-bg-row__detail[data-wrap] { white-space: normal; overflow-wrap: anywhere; }
 .m-bg-row__command { font-family: var(--font-mono); font-size: 12px; font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-bg-row__progress { display: block; height: 4px; margin-top: 4px; border-radius: 2px; background: color-mix(in srgb, var(--bg-tone) 20%, transparent); overflow: hidden; }
 .m-bg-row__progress > span { display: block; height: 100%; border-radius: inherit; background: var(--bg-tone); }
-.m-bg-row__meta { flex: none; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+/* A row's time or wait keeps its width up to a cap, then ends in "…": it never pushes the title or the buttons out. */
+.m-bg-row__meta { flex: 0 1 auto; min-width: 0; max-width: min(9em, 30vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .m-bg-row__actions { flex: none; display: flex; }
 .m-bg-row__stop { color: var(--danger); }
 .m-bg-note { margin: 0; font-size: 13px; color: var(--text-secondary); }

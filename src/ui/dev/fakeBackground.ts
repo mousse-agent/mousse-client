@@ -18,7 +18,7 @@ function seed(): Picture {
       items: [
         { id: 'bg-tests', kind: 'background', description: 'npm test', command: 'npm test -- --watch=false', startedAt: ago(74_000), until: ahead(3_600_000), latest: 'Test Files  64 passed (64)' },
         { id: 'mon-deploy', kind: 'url', description: 'Deploy log', url: 'wss://deploy.example/log', startedAt: ago(600_000), until: ahead(1_800_000) },
-        { id: 'wake-ci', kind: 'wake', description: 'Check CI', waitsFor: 'when checks settle', startedAt: ago(120_000), until: ahead(7_200_000) },
+        { id: 'wake-ci', kind: 'wake', description: 'Check CI', waitsFor: 'when acme/mobile-app#128 merges', startedAt: ago(120_000), until: ahead(7_200_000) },
       ],
     },
   }
