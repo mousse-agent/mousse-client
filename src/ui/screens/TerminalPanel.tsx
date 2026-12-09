@@ -48,6 +48,7 @@ function useAttachedTerminal(terminals: ThreadTerminals, threadId: string, ptyId
         model.current.write(event.text)
         show()
       } else if (event.type === 'ready') setState({ kind: 'ready', generation: event.generation })
+      else if (event.type === 'connecting') setState({ kind: 'connecting' })
       else if (event.type === 'paused') setState({ kind: 'paused', message: event.message, final: event.final })
       else setState({ kind: 'exited' })
     })

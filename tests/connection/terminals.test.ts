@@ -121,6 +121,9 @@ describe('a thread’s terminals', () => {
     subs[0].caughtUp!()
     subs[0].ended!(new NetError('peer_offline', 'peer_offline (stream ended: connection closed: closed here (path_replaced))'))
     await until(() => subs.length === 2)
+    // Input waits while it attaches again: the panel leaves the ready state at once.
+    const ready = events.findIndex((event) => event.type === 'ready')
+    expect(events.slice(ready + 1).find((event) => event.type !== 'output')).toEqual({ type: 'connecting' })
     subs[1].caughtUp!()
     expect(events.at(-1)).toEqual({ type: 'ready', generation: 2 })
     expect(events.some((event) => event.type === 'paused')).toBe(false)
@@ -129,6 +132,19 @@ describe('a thread’s terminals', () => {
     subs[1].ended!(new NetError('peer_offline'))
     await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false }))
     expect(subs.length).toBe(2)
+    terminal.stop()
+  })
+
+  it('pauses instead of attaching again unseen when typed input is still on its way', async () => {
+    const { link, subs } = fakeLink(attachHandlers({ 'routed.pty.write': () => new Promise(() => undefined) }), () => terminalSnapshot('$ ', 0))
+    const events: TerminalEvent[] = []
+    const terminal = new SessionTerminals(link).attach('t1', PTY, (event) => events.push(event))
+    await until(() => subs.length === 1)
+    subs[0].caughtUp!()
+    expect(terminal.write(1, 'ls\r')).toBe(true)
+    subs[0].ended!(new NetError('peer_offline'))
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false }))
+    expect(events.some((event) => event.type === 'connecting')).toBe(false)
     terminal.stop()
   })
 

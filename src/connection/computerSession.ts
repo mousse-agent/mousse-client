@@ -510,7 +510,8 @@ class ThreadWatch {
   private refollow(): void {
     if (this.closed || this.resyncing || this.unsubscribe || this.leaf.state !== 'open') return
     try {
-      this.follow(this.head!, false)
+      // Resumed: a watch still waiting to be ready (a restored copy lost before it caught up) gets ready on catch-up.
+      this.follow(this.head!, true)
     } catch {
       this.resync()
     }
