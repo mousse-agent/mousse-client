@@ -277,6 +277,49 @@ describe('dictation through the phone recognizer plugin', () => {
     expect(broken.plugin.start).not.toHaveBeenCalled()
   })
 
+  it('listens on through a pause: the recognizer starts again and Done gives all the words', async () => {
+    const fake = fakePlugin()
+    const onPartial = vi.fn()
+    const session = await startNative(fake.plugin, { onDevice: true, onPartial })
+    fake.partial('write a note')
+    // Android's recognizer ends its recognition at the pause, with that stretch's words.
+    fake.settle.resolve({ text: 'Write a note' })
+    await vi.waitFor(() => expect(fake.plugin.start).toHaveBeenCalledTimes(2))
+    fake.partial('about the garden')
+    expect(onPartial).toHaveBeenLastCalledWith('Write a note about the garden')
+    // A wait with no speech ends the next one with no_speech: dictation still listens on.
+    fake.settle.reject(Object.assign(new Error('No speech'), { code: 'no_speech' }))
+    await vi.waitFor(() => expect(fake.plugin.start).toHaveBeenCalledTimes(3))
+    let settled = false
+    void session.done.then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    fake.partial('today')
+    session.stop()
+    fake.settle.resolve({ text: 'today.' })
+    await expect(session.done).resolves.toBe('Write a note about the garden today.')
+    expect(fake.plugin.start).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the words of earlier stretches when a later one fails, and gives up on a recognizer that ends at once', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    fake.settle.resolve({ text: 'First part' })
+    await vi.waitFor(() => expect(fake.plugin.start).toHaveBeenCalledTimes(2))
+    fake.settle.reject(Object.assign(new Error('Speech recognition is unavailable'), { code: 'unavailable' }))
+    await expect(session.done).resolves.toBe('First part')
+
+    // Three ends in a row with nothing heard, each at once: the recognizer is not listening, so dictation settles.
+    const broken = fakePlugin()
+    const nothing = await startNative(broken.plugin, { onDevice: true })
+    for (let tries = 1; tries <= 3; tries += 1) {
+      await vi.waitFor(() => expect(broken.plugin.start).toHaveBeenCalledTimes(tries))
+      broken.settle.reject(Object.assign(new Error('No speech'), { code: 'no_speech' }))
+    }
+    await expect(nothing.done).rejects.toMatchObject({ code: 'no_speech' })
+    expect(broken.plugin.start).toHaveBeenCalledTimes(3)
+  })
+
   it('cancels while the permission prompt is still open', async () => {
     const fake = fakePlugin()
     const session = await startNative(fake.plugin, { onDevice: true })

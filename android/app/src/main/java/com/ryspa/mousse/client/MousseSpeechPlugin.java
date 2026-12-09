@@ -24,6 +24,8 @@ import java.util.ArrayList;
  * Dictation with Android's speech recognizer. One recognition at a time; its start() call settles
  * exactly once with the final text, a cancellation or an error code, after any "partial" events.
  * With onDevice set it uses the on-device recognizer (Android 12+) and never an online service.
+ * On Android 13+ it asks for a segmented session, which listens through pauses until stop(); a
+ * recognizer without that ends at a pause as before, and the app starts the next one.
  */
 @CapacitorPlugin(
     name = "MousseSpeech",
@@ -38,12 +40,27 @@ public class MousseSpeechPlugin extends Plugin {
     /** onRmsChanged's quiet room and loud voice, in dB; levels between them map to 0..1. */
     private static final float QUIET_DB = -2f;
     private static final float LOUD_DB = 10f;
+    /**
+     * Silence a segmented session listens through before it ends; Google's on-device recognizer
+     * allows at most 10 seconds. The app then starts the next one, up to its own silence limit.
+     */
+    private static final int SESSION_SILENCE_MS = 10_000;
+    /**
+     * A recognizer started right after the last one was released never opens the microphone (seen
+     * with Google's on-device recognizer): the next one waits this long after a release.
+     */
+    private static final long RELEASE_GAP_MS = 400;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private SpeechRecognizer recognizer;
     private PluginCall active;
+    /** Words of the segments a segmented session already finished. */
+    private String said = "";
+    /** Words of the segment being heard now. */
     private String heard = "";
     private Runnable stopTimeout;
+    /** When the last recognizer was released (uptime ms), for RELEASE_GAP_MS. */
+    private long releasedAt = -RELEASE_GAP_MS;
     /** True while Android's permission prompt is up: it pauses the activity, which is not a reason to stop. */
     private boolean asking;
 
@@ -94,6 +111,11 @@ public class MousseSpeechPlugin extends Plugin {
 
     private void begin(PluginCall call) {
         if (call == null || active != call || recognizer != null) return;
+        long wait = releasedAt + RELEASE_GAP_MS - SystemClock.uptimeMillis();
+        if (wait > 0) {
+            main.postDelayed(() -> begin(call), wait);
+            return;
+        }
         boolean onDevice = Boolean.TRUE.equals(call.getBoolean("onDevice", false));
         try {
             if (onDevice) {
@@ -113,6 +135,7 @@ public class MousseSpeechPlugin extends Plugin {
             finish(null, "unavailable");
             return;
         }
+        said = "";
         heard = "";
         recognizer.setRecognitionListener(new Listener(recognizer));
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -122,6 +145,12 @@ public class MousseSpeechPlugin extends Plugin {
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         if (onDevice) intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        // A pause ends a plain recognition. A segmented session hands over each stretch of speech as
+        // a segment and listens on, until stop() or this much silence.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SESSION_SILENCE_MS);
+        }
         recognizer.startListening(intent);
     }
 
@@ -131,7 +160,7 @@ public class MousseSpeechPlugin extends Plugin {
             if (recognizer != null) {
                 recognizer.stopListening();
                 if (stopTimeout == null) {
-                    stopTimeout = () -> finish(heard, null);
+                    stopTimeout = () -> finish(words(), null);
                     main.postDelayed(stopTimeout, STOP_GRACE_MS);
                 }
             }
@@ -176,6 +205,7 @@ public class MousseSpeechPlugin extends Plugin {
         if (recognizer != null) {
             recognizer.destroy();
             recognizer = null;
+            releasedAt = SystemClock.uptimeMillis();
         }
         PluginCall call = active;
         active = null;
@@ -189,6 +219,18 @@ public class MousseSpeechPlugin extends Plugin {
         result.put("text", cancelled ? "" : (text == null ? "" : text));
         result.put("cancelled", cancelled);
         call.resolve(result);
+    }
+
+    /** Everything heard in this recognition: the finished segments, then the one being heard. */
+    private String words() {
+        return join(said, heard);
+    }
+
+    /** Two stretches of speech, one after the other, with a space between them. */
+    static String join(String before, String after) {
+        if (before == null || before.trim().isEmpty()) return after == null ? "" : after;
+        if (after == null || after.trim().isEmpty()) return before;
+        return before.replaceAll("\\s+$", "") + " " + after.replaceAll("^\\s+", "");
     }
 
     private static String first(Bundle bundle) {
@@ -254,8 +296,27 @@ public class MousseSpeechPlugin extends Plugin {
             String text = first(partialResults);
             if (text == null || recognizer != owner) return;
             heard = text;
+            partial();
+        }
+
+        // A segmented session's stretch of speech is final: it joins the words and listening goes on.
+        @Override
+        public void onSegmentResults(Bundle segmentResults) {
+            if (recognizer != owner) return;
+            String text = first(segmentResults);
+            said = join(said, text != null ? text : heard);
+            heard = "";
+            partial();
+        }
+
+        @Override
+        public void onEndOfSegmentedSession() {
+            if (recognizer == owner) finish(words(), null);
+        }
+
+        private void partial() {
             JSObject event = new JSObject();
-            event.put("text", text);
+            event.put("text", words());
             notifyListeners("partial", event);
         }
 
@@ -263,15 +324,18 @@ public class MousseSpeechPlugin extends Plugin {
         public void onResults(Bundle results) {
             if (recognizer != owner) return;
             String text = first(results);
-            finish(text != null ? text : heard, null);
+            finish(join(said, text != null ? text : heard), null);
         }
 
         @Override
         public void onError(int error) {
             if (recognizer != owner) return;
             String code = code(error);
-            // Words already heard still count when the recognizer ends without a final match.
-            if ("no_speech".equals(code) && !heard.isEmpty()) finish(heard, null);
+            String words = words();
+            // Words already heard still count when the recognizer ends without a final match, and
+            // finished segments count whatever ends the session.
+            boolean keep = "no_speech".equals(code) || !said.trim().isEmpty();
+            if (keep && !words.trim().isEmpty()) finish(words, null);
             else finish(null, code);
         }
     }

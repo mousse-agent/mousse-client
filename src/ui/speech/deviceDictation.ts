@@ -74,6 +74,34 @@ export function webSpeechError(code: string): DeviceDictationError {
 }
 
 /**
+ * Words from the recognizer's pieces, one after another: a piece ends at a pause and the next one starts, so they are
+ * joined with a space unless one already ends or starts with one.
+ */
+export function joinPieces(before: string, piece: string): string {
+  if (!before.trim()) return piece
+  if (!piece.trim()) return before
+  return `${before.replace(/\s+$/, '')} ${piece.replace(/^\s+/, '')}`
+}
+
+/** A piece that ends sooner than this without words is the recognizer failing to listen, not a pause. */
+const QUICK_END_MS = 1000
+/** After this many such ends in a row, dictation settles instead of starting the recognizer again. */
+const QUICK_ENDS = 3
+
+/** Decides, each time the recognizer ends a piece, whether to listen on. */
+function continuation() {
+  let startedAt = 0
+  let quick = 0
+  return {
+    started: () => { startedAt = Date.now() },
+    again: (words: boolean) => {
+      quick = !words && Date.now() - startedAt < QUICK_END_MS ? quick + 1 : 0
+      return quick < QUICK_ENDS
+    },
+  }
+}
+
+/**
  * One recognition's ending: settles once, whichever of the final text, an error, a cancel or the
  * stop timeout comes first; anything later is ignored.
  */
@@ -93,6 +121,7 @@ function ending(onSettle: () => void) {
   }
   return {
     done,
+    get settled() { return settled },
     get cancelled() { return cancelled },
     text: (text: string) => settle(() => resolve(cancelled ? '' : text.trim())),
     fail: (error: DeviceDictationError) => settle(() => reject(error)),
@@ -139,10 +168,16 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
   recognition.continuous = true
   recognition.interimResults = true
   if (options.onDevice) recognition.processLocally = true
+  /** Words of the recognitions that already ended at a pause, then this one's final and interim results. */
+  let earlier = ''
   let finalText = ''
   let interim = ''
   let failure: DeviceDictationError | null = null
-  const heard = () => finalText + interim
+  let stopping = false
+  let pieceWords = false
+  let restarted = false
+  const pieces = continuation()
+  const heard = () => joinPieces(earlier, finalText + interim)
   const live = opened()
   recognition.onaudiostart = live.open
   const end = ending(() => {
@@ -159,6 +194,7 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
       const text = result[0]?.transcript ?? ''
       if (result.isFinal) finalText += text
       else interim += text
+      if (text.trim()) pieceWords = true
     }
     options.onPartial?.(heard().trim())
   }
@@ -166,14 +202,34 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
     if (event.error !== 'aborted') failure = webSpeechError(event.error)
   }
   recognition.onend = () => {
+    const ended = failure
+    failure = null
+    // The browser ends even a continuous recognition after a pause, or after a wait with no speech. Dictation listens
+    // on until Done or Cancel: the words so far are kept and a new recognition starts.
+    const words = pieceWords
+    pieceWords = false
+    if (!stopping && (!ended || ended.code === 'no_speech') && pieces.again(words)) {
+      earlier = heard()
+      finalText = ''
+      interim = ''
+      try {
+        recognition.start()
+        pieces.started()
+        restarted = true
+        return
+      } catch {
+        // It would not start again: settle with what was heard.
+      }
+    }
     const text = heard().trim()
-    // A pause with nothing heard ends with no-speech; any words heard still count.
-    if (failure && !(failure.code === 'no_speech' && text)) end.fail(failure)
+    // Nothing heard ends with no-speech; words heard still count then, and when a later recognition fails.
+    if (ended && !(text && (ended.code === 'no_speech' || restarted))) end.fail(ended)
     else end.text(text)
   }
   recognition.start()
+  pieces.started()
   return {
-    stop: () => { recognition.stop(); end.armStopTimeout(heard) },
+    stop: () => { stopping = true; recognition.stop(); end.armStopTimeout(heard) },
     cancel: () => { end.cancel(); recognition.abort() },
     done: end.done,
     listening: live.promise,
@@ -211,7 +267,13 @@ export function nativeError(error: unknown): DeviceDictationError {
 
 /** Exposed for tests: drives a plugin with the MousseSpeech contract. */
 export async function startNative(speech: MousseSpeechPlugin, options: DeviceDictationOptions): Promise<DeviceDictation> {
+  /** Words of the pieces the recognizer already finished, and of the one it is hearing now. */
+  let earlier = ''
   let heard = ''
+  let pieces = 0
+  let stopping = false
+  const quick = continuation()
+  const words = () => joinPieces(earlier, heard)
   let loudness = 0
   let loudAt = 0
   let partial: PluginListenerHandle | null = null
@@ -224,7 +286,7 @@ export async function startNative(speech: MousseSpeechPlugin, options: DeviceDic
     partial = await speech.addListener('partial', (data) => {
       live.open()
       heard = data.text ?? ''
-      options.onPartial?.(heard.trim())
+      options.onPartial?.(words().trim())
     })
   } catch (error) {
     void ready?.remove()
@@ -235,14 +297,43 @@ export async function startNative(speech: MousseSpeechPlugin, options: DeviceDic
     loudness = Math.min(1, Math.max(0, Number(data.level) || 0))
     loudAt = Date.now()
   }).catch(() => null)
-  speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
-    (result) => (result.cancelled ? end.cancel() : end.text(result.text || heard)),
-    (error: unknown) => end.fail(nativeError(error)),
-  )
+  // The recognizer ends a piece at each pause (Android's SpeechRecognizer hears one utterance; a wait with no speech
+  // ends with no_speech). Dictation listens on until Done or Cancel: each piece's words are kept and the next starts.
+  const listen = (): void => {
+    quick.started()
+    speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
+      (result) => {
+        if (end.settled) return
+        if (result.cancelled) return end.cancel()
+        const piece = result.text || heard
+        earlier = joinPieces(earlier, piece)
+        heard = ''
+        pieces += 1
+        if (stopping || !quick.again(!!piece.trim())) return end.text(earlier)
+        listen()
+      },
+      (error: unknown) => {
+        if (end.settled) return
+        const failure = nativeError(error)
+        if (failure.code === 'no_speech' && !stopping && quick.again(!!heard.trim())) {
+          earlier = joinPieces(earlier, heard)
+          heard = ''
+          pieces += 1
+          return listen()
+        }
+        // Words already heard count when a later piece fails, or when Done finds nothing more.
+        const said = words().trim()
+        if (said && (failure.code === 'no_speech' || pieces > 0)) return end.text(said)
+        end.fail(failure)
+      },
+    )
+  }
+  listen()
   return {
     stop: () => {
+      stopping = true
       speech.stop().catch(() => undefined)
-      end.armStopTimeout(() => heard)
+      end.armStopTimeout(words)
     },
     cancel: () => {
       end.cancel()

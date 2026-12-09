@@ -6,7 +6,7 @@ import { FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
 import { SpeechError } from '../../src/connection/speech'
-import { NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
+import { MAX_SILENCE_SECONDS, NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -395,6 +395,38 @@ describe('dictation on the phone', () => {
     expect(box).not.toHaveAttribute('readonly')
   })
 
+  it('gives the box its focus back after dictation, with the caret after the words and the keyboard down until a tap', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Fix the bug' } })
+    box.focus()
+    box.setSelectionRange(8, 8)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    // A tap on the phone can take the focus while recording.
+    box.blur()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    const caret = `Fix the ${FAKE_TRANSCRIPT}`.length
+    expect([box.selectionStart, box.selectionEnd]).toEqual([caret, caret])
+    // The keyboard was down when dictation started, so it stays down until the box is tapped.
+    expect(box).toHaveAttribute('inputmode', 'none')
+    fireEvent.pointerDown(box)
+    expect(box).not.toHaveAttribute('inputmode')
+
+    // Cancel gives it back too, with the caret where it was.
+    box.setSelectionRange(3, 3)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    box.blur()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect([box.selectionStart, box.selectionEnd]).toEqual([3, 3])
+    expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`)
+  })
+
   it('explains a denied microphone and offers a retry', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -507,6 +539,50 @@ describe('dictation with the phone recognizer', () => {
       act(() => recognition.audioStart())
       const recorder = await screen.findByRole('group', { name: 'Recording' })
       expect(within(recorder).getByRole('timer')).toHaveTextContent('0:00')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('listens on when the browser ends its recognition at a pause, until Done', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    const start = vi.spyOn(recognition, 'start')
+    act(() => recognition.audioStart())
+    await screen.findByRole('group', { name: 'Recording' })
+    act(() => recognition.hear('write a note', true))
+    // The browser ends even a continuous recognition after a pause: the same recognizer starts again.
+    act(() => recognition.onend?.())
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    act(() => recognition.hear('about the garden', true))
+    expect(within(screen.getByTestId('dictation-text')).getByText('write a note about the garden')).toHaveClass('m-dictation-text__heard')
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('write a note about the garden'))
+  })
+
+  it('keeps listening through long pauses, and stops as Done would only after minutes with no new words', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      act(() => recognition.audioStart())
+      await screen.findByRole('group', { name: 'Recording' })
+      // Words now and then, longer than the computer's recording limit in all: still listening.
+      for (let minute = 1; minute <= 6; minute += 1) {
+        act(() => { vi.advanceTimersByTime(60_000) })
+        act(() => recognition.hear(`part ${minute} `, true))
+      }
+      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime((MAX_SILENCE_SECONDS - 1) * 1000) })
+      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
+      act(() => { vi.advanceTimersByTime(1500) })
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('part 1 part 2 part 3 part 4 part 5 part 6'))
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }

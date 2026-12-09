@@ -10,6 +10,11 @@ import { dismissToastByKey, showToast } from '../toast/toastStore'
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 /** Recordings stop on their own after this long, well inside the computer's size limit. */
 export const MAX_RECORDING_SECONDS = 5 * 60
+/**
+ * The phone's recognizer listens through pauses until Done or Cancel; after this long with no new words it stops on
+ * its own, as Done would, so a forgotten microphone does not listen on.
+ */
+export const MAX_SILENCE_SECONDS = 3 * 60
 /** Opus at this rate keeps five minutes near 1.2 MB. */
 export const AUDIO_BITS_PER_SECOND = 32_000
 /** MediaRecorder hands over audio this often, so the upload runs while recording. */
@@ -272,8 +277,15 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     dismissToastByKey('dictation')
     setPartial('')
     let session: DeviceDictation
+    /** When the words last changed, for the silence limit. */
+    let wordsAt = Date.now()
+    const onPartial = (text: string) => {
+      if (!current()) return
+      wordsAt = Date.now()
+      setPartial(text)
+    }
     try {
-      session = await device.start({ onDevice: !online, onPartial: (text) => { if (current()) setPartial(text) } })
+      session = await device.start({ onDevice: !online, onPartial })
     } catch (cause) {
       if (!current()) return
       setRecordingPending(false)
@@ -287,6 +299,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const startTimer = () => {
       if (ended || !current()) return
       const startedAt = Date.now()
+      wordsAt = startedAt
       setRecordingDuration(0)
       setRecordingPending(false)
       setIsRecording(true)
@@ -294,7 +307,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       timer.current = setInterval(() => {
         const seconds = Math.floor((Date.now() - startedAt) / 1000)
         setRecordingDuration(seconds)
-        if (seconds >= MAX_RECORDING_SECONDS) session.stop()
+        // Pauses never end dictation, and it has no length limit (nothing is uploaded); minutes with no new words stop
+        // it as Done would.
+        if (Date.now() - wordsAt >= MAX_SILENCE_SECONDS * 1000) stopRef.current()
       }, 200)
     }
     if (session.listening) void session.listening.then(startTimer)
@@ -456,6 +471,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const current = capture.current
     if (current?.recorder.state === 'recording') current.recorder.stop()
   }
+  const stopRef = useRef(stop)
+  stopRef.current = stop
 
   /** Throws the recording away, or stops waiting for its text. */
   const cancel = () => {
