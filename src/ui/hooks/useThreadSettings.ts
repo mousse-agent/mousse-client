@@ -135,6 +135,10 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
       if (!waited) return
       if (saving.current.model.has(at) || saving.current.access.has(at)) reread.current.add(at)
       else loadSettings(true)
+    }, () => {
+      // A read that could not reach the thread leaves what shows unconfirmed (it may be a recovery after a failed save):
+      // a reconnect reads again.
+      if (current()) detailsRead.current = false
     })
     void Promise.allSettled([read, details]).then(() => { if (current() && loads.current === load) markReady(true) })
   }, [session, threadId, cacheKey, markReady])

@@ -5,7 +5,7 @@ import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/de
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
 import { modelSelection, useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
 import { ModelSheet, modelLabel } from '../../src/ui/components/ComposerSheets'
-import { listingFor, listingModels } from '../../src/ui/lib/providerListings'
+import { instanceBadges, listingFor, listingModels } from '../../src/ui/lib/providerListings'
 import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
 
 describe('composerSwitch', () => {
@@ -56,6 +56,24 @@ describe('threadSettingsSaves', () => {
     await waitFor(() => expect(result.current.modelId).toBe('claude-opus-4-8:high'))
     expect(result.current.instanceId).toBe('pi:anthropic')
     expect(result.current.permission?.mode).toBe('full')
+  })
+
+  it('reads the thread again on reconnect when the read after a failed pick does not get through', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
+    const session = await connection.openComputer('node-studio')
+    const states: Array<(state: string) => void> = []
+    const listen = session.onStateChange.bind(session)
+    vi.spyOn(session, 'onStateChange').mockImplementation((listener) => { states.push(listener as (state: string) => void); return listen(listener) })
+    vi.spyOn(session, 'setThreadModel').mockRejectedValue(new Error('That model is no longer offered.'))
+    const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    const read = session.getThread.bind(session)
+    const reads = vi.spyOn(session, 'getThread').mockRejectedValueOnce(new Error('offline'))
+    act(() => result.current.selectModel('openai', 'gpt-5.5:high', 'pi:openai'))
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1))
+    reads.mockImplementation(read)
+    act(() => { for (const listener of states) listener('open') })
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2))
   })
 })
 
@@ -131,6 +149,11 @@ describe('modelAccounts', () => {
       const later = screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code (CC)' })
       expect(later.querySelector('.m-listing-mark__badge')?.textContent).toBe('CC')
       expect(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code' })).toBeInTheDocument()
+    })
+
+    it('never repeats a badge under one logo', () => {
+      const triplets = [providers[1]!, { ...providers[2]!, label: 'Claude Code' }, { ...providers[2]!, instanceId: 'claude:home', label: 'Claude Code' }]
+      expect([...instanceBadges(triplets).values()]).toEqual(['CC', '3'])
     })
 
     it('shows the provider’s own icon on every row, heading and tab, whoever made the model', () => {
