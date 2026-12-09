@@ -465,13 +465,14 @@ describe('computer session', () => {
   it('names the run it saw in a Stop, and says so when another started before the Stop arrived', async () => {
     const open = async (routedStop: boolean, snapshot: Record<string, unknown>) => {
       const { session, remote } = await setup({ routedStop })
-      const opening = session.openThread('t1', () => undefined)
+      const states: Array<ThreadDisplayState | undefined> = []
+      const opening = session.openThread('t1', (_items, state) => states.push(state))
       await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
       await remote.next('snapshot.get')
       await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')], ...snapshot }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
       await opening
       await remote.next('subscribe')
-      return { session, remote }
+      return { session, remote, states }
     }
     // A computer's bridge that names the run in its snapshot takes it in the Stop.
     const named = await open(false, { activeTurn: { active: true, running: true, runId: 'run-1' } })
@@ -483,13 +484,36 @@ describe('computer session', () => {
     await stopped
     named.session.close()
 
-    // An older bridge names no run: the Stop names none either, as before.
+    // An older bridge names no run, and says nothing of a named Stop: the Stop names none either, as before.
     const older = await open(false, { activeTurn: { active: true, running: true }, turnState: { threadId: 't1', turnId: 'run-1', phase: 'running' } })
     const plain = older.session.abort('t1')
+    await older.remote.answer('net.info', {})
     const plainCall = await older.remote.answer('orchestrator.abort', { ok: true })
     expect(plainCall.params).not.toHaveProperty('runId')
     await plain
     older.session.close()
+
+    // A thread opened idle whose reply starts live: the computer says it takes a named Stop, so the Stop names the run.
+    const live = await open(false, { activeTurn: { active: false, running: false } })
+    await live.remote.events('str_t1', [live.remote.record('str_t1', 'thread.event', { threadId: 't1', type: 'turn.state', data: { threadId: 't1', turnId: 'run-live', phase: 'thinking' } })])
+    await until(() => live.states.at(-1)?.phase === 'thinking')
+    const liveStop = live.session.abort('t1')
+    await live.remote.answer('net.info', { stopRun: 1 })
+    const liveCall = await live.remote.answer('orchestrator.abort', { ok: true })
+    expect(liveCall.params).toMatchObject({ threadId: 't1', runId: 'run-live' })
+    await liveStop
+    live.session.close()
+
+    // A routed Stop of a run still being set up names it only to a computer that takes that; an older one gets none.
+    const queued = await open(true, { activeTurn: { active: false, running: false } })
+    await queued.remote.events('str_t1', [queued.remote.record('str_t1', 'thread.event', { threadId: 't1', type: 'turn.state', data: { threadId: 't1', turnId: 'run-q', phase: 'queued' } })])
+    await until(() => queued.states.at(-1)?.phase === 'queued')
+    const queuedStop = queued.session.abort('t1')
+    await queued.remote.answer('net.info', {})
+    const queuedCall = await queued.remote.answer('orchestrator.abort', { ok: true })
+    expect(queuedCall.params).not.toHaveProperty('runId')
+    await queuedStop
+    queued.session.close()
 
     // A routed Stop takes the run from every computer, from the turn state; one that ended with nothing running since is done.
     const routed = await open(true, { activeTurn: { active: true, running: true }, turnState: { threadId: 't1', turnId: 'run-2', phase: 'running' } })

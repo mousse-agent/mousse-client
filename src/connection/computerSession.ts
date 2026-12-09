@@ -61,6 +61,8 @@ export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
 const SEND_EARLY_WINDOW_MS = 1_500
 /** How long the phone waits to learn whether a Stop the computer did not confirm left the turn running. */
 export const STOP_CHECK_DEADLINE_MS = 10_000
+/** How long a Stop waits to learn whether the computer takes the run the phone saw (`net.info`), before it goes without. */
+export const NAMED_STOP_ASK_MS = 2_000
 const SEARCH_LIMIT = 50
 /** Base64 characters per `attachments.stage` request; the computer accepts up to 48 KiB. */
 export const IMAGE_CHUNK_CHARS = 48 * 1024
@@ -940,16 +942,38 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
+  /** `net.info`'s answer to whether this computer takes a Stop of a named run; a failed read is asked again next time. */
+  private namedStop?: Promise<boolean>
+
+  /**
+   * Whether this computer says its Stop takes the run the phone saw (`net.info`'s `stopRun`). A Stop waits at most
+   * {@link NAMED_STOP_ASK_MS} for the answer, which is kept for the next one; one that can't be read counts as no.
+   */
+  private async takesNamedStop(): Promise<boolean> {
+    const asked = (this.namedStop ??= this.leaf.rpc('net.info', {}, { deadlineMs: STOP_CHECK_DEADLINE_MS }).then((value) => isObject(value) && typeof value.stopRun === 'number' && value.stopRun >= 1))
+    asked.catch(() => { if (this.namedStop === asked) this.namedStop = undefined })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([asked, new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), NAMED_STOP_ASK_MS)))])
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async abort(threadId: string): Promise<void> {
     const chat = this.chatOf(threadId)
     if (chat) return this.stopChat(chat)
     // The computer stops whatever runs in the thread, whoever started it. `run` names this phone's send when there is
     // one; the routed Stop drops it, and an older computer's bridge wants an id there, so a turn from elsewhere gets a fresh one.
     const own = this.runs.get(threadId)
-    // A turn from elsewhere: the run the phone saw, so a Stop that arrives after it ended never ends one started since.
-    // The routed Stop takes it from every computer; a computer's bridge only once its snapshot named the run.
-    const projection = own ? undefined : this.watches.get(threadId)?.watch.projection
-    const seen = projection?.runId && (this.routedStop || projection.stopNamesRun) ? projection.runId : undefined
+    // The run the phone saw (this phone's own send's too), so a Stop that arrives after it ended never ends one started
+    // since: sent to a computer that says it takes it (`net.info`'s `stopRun`, or a snapshot that named the run). An older
+    // computer's routed Stop takes it too, except for a run still being set up, which it refuses; its bridge takes none.
+    const projection = this.watches.get(threadId)?.watch.projection
+    const observed = projection?.runId
+    const seen = observed && (projection.stopNamesRun || (this.routedStop && projection.phase !== 'queued') || (await this.takesNamedStop())) ? observed : undefined
     let value: unknown
     try {
       value = await this.leaf.rpc('orchestrator.abort', { threadId, run: own ?? newId('rpc'), ...(seen ? { runId: seen } : {}) }, { idem: crypto.randomUUID() })
