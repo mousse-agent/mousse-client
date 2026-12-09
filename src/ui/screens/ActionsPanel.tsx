@@ -10,12 +10,13 @@ import { quickActionKindLabel, type QuickAction, type QuickActionKind, type Thre
 import { terminalMessage } from '../../connection/terminals'
 import { panelMessage } from '../../connection/threadPanels'
 import { NetError } from '../../net/errors'
-import { SendWaitTimeout } from '../../connection/types'
+import type { ComputerSession } from '../../connection/types'
+import { composerSend } from '../lib/composerSend'
 import { useComputer } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { Check, ChevronDown, ChevronUp, MessageSquare, MessageSquarePlus, RefreshCw, Terminal, Zap } from '../components/icons'
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
-import { QuickActionError, reportLateFailure, runQuickAction, useRunFeedback, type RunLeftOpen } from '../lib/quickActionRuns'
+import { QuickActionError, runQuickAction, useRunFeedback, type RunLeftOpen } from '../lib/quickActionRuns'
 import { showTerminalNext } from './TerminalPanel'
 import type { PanelBar } from './ThreadPanelViews'
 
@@ -35,6 +36,32 @@ const summary = (text: string) => {
 }
 /** What to say when a run failed: the computer's reason where it gave one. */
 const failure = (error: unknown, fallback: string) => (error instanceof NetError ? panelMessage(error, fallback) : errorMessage(error))
+
+/** How long a "New thread + send" waits for the computer to start the new thread with its message. */
+export const NEW_THREAD_SEND_WAIT_MS = 90_000
+
+/** Whether the computer's lists show the thread started (its first message taken) within `ms`. */
+function threadStarted(session: ComputerSession, threadId: string, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let stop: (() => void) | undefined
+    let settled = false
+    const finish = (started: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      stop?.()
+      resolve(started)
+    }
+    const timer = setTimeout(() => finish(false), ms)
+    stop = session.watchLists({
+      lists: (lists) => {
+        const row = lists.threads.find((entry) => entry.id === threadId)
+        if (row?.started || lists.status[threadId]) finish(true)
+      },
+    })
+    if (settled) stop()
+  })
+}
 
 /** Why a command cannot run from this phone: it opens a terminal, and terminals are not open to it. */
 export const NO_TERMINALS = 'Terminals aren’t open to this phone'
@@ -81,7 +108,10 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   const reload = useCallback(() => setAttempt((count) => count + 1), [])
 
   const feedback = useRunFeedback(nodeId)
+  // One action runs at a time on a computer; its spinner, check and errors show in the thread it was run in only.
   const running = feedback.run?.phase === 'running'
+  const progress = feedback.run?.threadId === threadId ? feedback.run : null
+  const errorsHere = feedback.errors.filter((entry) => entry.threadId === threadId)
   // An action that opens a thread or a terminal does so only while this panel is still shown: not once it is gone, nor
   // while it slides out after Back.
   const shown = useRef(!closing)
@@ -116,7 +146,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   const run = (tapped: QuickAction) => {
     if (running || closing || !session || !api || (tapped.kind === 'bash' && !canType)) return
     const key = runKey(tapped)
-    void runQuickAction(nodeId, key, async () => {
+    void runQuickAction(nodeId, threadId, key, async () => {
       // The list may be older than the computer's: the action is read again there, and one removed or changed since is
       // not run. The list then shows the computer's actions as they are now.
       let fresh: ThreadQuickActions
@@ -144,7 +174,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           await terminals.type(threadId, ptyId, `${payload}\r`)
         } catch (failed) {
           // The terminal is open, and the command may have reached it: it is offered, not opened again by a retry.
-          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { open: { terminal: ptyId, threadId } })
+          throw new QuickActionError(`${terminalMessage(failed)} Check the new terminal before running this again.`, { terminal: ptyId, threadId })
         }
         if (!shown.current) return
         showTerminalNext(nodeId, threadId, ptyId)
@@ -162,34 +192,23 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
           throw new Error(failed instanceof NetError && failed.code === 'upgrade_required' ? failed.message : failure(failed, 'Couldn’t start the thread.'))
         }
         // The thread is there: a refusal of its message offers it, to send from, rather than a retry starting another.
-        // So does a failure the computer reports after the send resolved (the older link answers a send only when its
-        // turn ends), also after the panel was left.
-        const unsent = (failed: unknown) => `Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`
-        const failedLate = (failed: unknown) => `Started “${created.title}”, but its reply failed. ${failure(failed, 'Check the thread.')}`
         try {
-          await session.send(created.id, payload, {
-            untilAccepted: true,
-            onLateFailure: (failed) => reportLateFailure(nodeId, key, failedLate(failed), { thread: created.id }),
-          })
+          await session.send(created.id, payload)
         } catch (failed) {
-          throw new QuickActionError(unsent(failed), { open: { thread: created.id } })
+          throw new QuickActionError(`Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`, { thread: created.id })
         }
+        // The computer took the message once the new thread has started. Until then the run goes on, so a second tap
+        // cannot start a second thread; one not started after a long while is offered to check, never taken for sent.
+        if (!(await threadStarted(session, created.id, NEW_THREAD_SEND_WAIT_MS)))
+          throw new QuickActionError(`“${created.title}” is still sending its message. Check the thread.`, { thread: created.id })
         if (shown.current) onOpenThread(created.id)
         return
       }
-      // As the desktop: sent, or queued while a turn runs, in one step on the computer, so a turn that ends meanwhile
-      // never leaves the message waiting for nothing. It goes in the thread's lane, behind any message the composer sent
-      // or queued that has not reached the computer yet; one that takes too long fails this run, which sent nothing and
-      // may be tried again. A refusal after the send resolved replaces the done check.
-      const options = { untilAccepted: true, onLateFailure: (failed: Error) => reportLateFailure(nodeId, key, `The reply failed. ${failure(failed, 'Check the thread.')}`) }
-      try {
-        if (session.sendOrQueue) await session.sendOrQueue(threadId, payload, options)
-        else if (await session.isTurnActive(threadId).catch(() => false)) await session.enqueue(threadId, payload)
-        else await session.send(threadId, payload, options)
-      } catch (failed) {
-        if (failed instanceof SendWaitTimeout) throw new QuickActionError(failed.message, { retry: true })
-        throw new Error(failure(failed, 'Couldn’t send the message.'))
-      }
+      // As pressing Send with these words typed in this thread's composer: sent, queued behind a running reply or
+      // waiting messages, or steered into the reply, as the composer's send mode says (composerSend.ts).
+      const sendHere = composerSend(nodeId, threadId)
+      if (!sendHere) throw new Error('Open the thread to send this message.')
+      if (!(await sendHere(payload))) throw new Error('Couldn’t send the message. The thread says why.')
     })
   }
 
@@ -197,7 +216,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   // A run's error shows under its row, each failed run's apart; one whose action is no longer listed (removed on the
   // computer) shows above, with what the run left open still offered.
   const listedKeys = actions ? new Set(actions.map(runKey)) : undefined
-  const orphans = listedKeys ? feedback.errors.filter((entry) => !listedKeys.has(entry.key)) : []
+  const orphans = listedKeys ? errorsHere.filter((entry) => !listedKeys.has(entry.key)) : []
   let body: ReactNode
   if (!lists) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
   else if (!api) body = <Empty>This computer does not offer actions to phones.</Empty>
@@ -221,8 +240,8 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
       <>
         <ul className="m-files__list m-actions__list" aria-label="Actions">
           {actions.map((action) => {
-            const own = feedback.run?.key === runKey(action) ? feedback.run : null
-            const errors = feedback.errors.filter((entry) => entry.key === runKey(action))
+            const own = progress?.key === runKey(action) ? progress : null
+            const errors = errorsHere.filter((entry) => entry.key === runKey(action))
             const noTerminal = action.kind === 'bash' && !canType
             // A row blocked by another run stays focusable: aria-disabled, with taps ignored.
             const blocked = noTerminal || (running && own?.phase !== 'running')
@@ -262,7 +281,6 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
                   <div key={entry.id} className="m-actions__error" role="alert">
                     <p>{entry.message}</p>
                     {reopen(entry.open)}
-                    {entry.retry && <button type="button" className="m-actions__open" onClick={() => run(action)}>Retry</button>}
                   </div>
                 ))}
               </li>

@@ -429,28 +429,9 @@ export interface ImageAttachment {
   data: string
 }
 
-/**
- * A message that waited too long for the one sent or queued before it on its thread to reach the computer: nothing of
- * it was sent, so it may be tried again.
- */
-export class SendWaitTimeout extends Error {
-  constructor(message = 'Another message to this thread is still on its way. Try again in a moment.') {
-    super(message)
-    this.name = 'SendWaitTimeout'
-  }
-}
-
 export interface SendOptions {
   mode?: ChatMode
   images?: ImageAttachment[]
-  /**
-   * Resolve only once the computer took the message, where it says so (an engine link answers a send once its turn is
-   * admitted), waiting at most `SEND_LANE_WAIT_MS`. The older link answers only when the turn ends, so there the send
-   * resolves after its first moments, as any send does. A refusal after the send resolved reaches `onLateFailure`.
-   */
-  untilAccepted?: boolean
-  /** Told when the computer refuses the message after the send resolved (the thread's view shows it too, when open). */
-  onLateFailure?(error: Error): void
 }
 
 /** A message waiting in the thread's queue on the computer. */
@@ -560,12 +541,6 @@ export interface ComputerSession {
   /** Dismisses questions the computer is waiting on. False when they are no longer pending. */
   dismissQuestions?(threadId: string, requestId: string): Promise<boolean>
   send(threadId: string, text: string, options?: SendOptions): Promise<void>
-  /**
-   * Sends a message, or queues it while a turn runs, with no moment between the two for the turn to end in and leave
-   * the message waiting for nothing: what a quick action's "Send here" needs. Absent: the caller asks and then sends or
-   * queues.
-   */
-  sendOrQueue?(threadId: string, text: string, options?: SendOptions): Promise<void>
   abort(threadId: string): Promise<void>
   isTurnActive(threadId: string): Promise<boolean>
   /**

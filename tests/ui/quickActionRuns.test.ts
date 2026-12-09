@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DONE_FEEDBACK_MS, forgetQuickActionRuns, RECOVERY_FEEDBACK_MS, reportLateFailure, runQuickAction, useRunFeedback } from '../../src/ui/lib/quickActionRuns'
+import { DONE_FEEDBACK_MS, ERROR_FEEDBACK_MS, forgetQuickActionRuns, QuickActionError, RECOVERY_FEEDBACK_MS, runQuickAction, useRunFeedback } from '../../src/ui/lib/quickActionRuns'
 
 // The store behind `useRunFeedback`, read here without React.
 vi.mock('react', () => ({ useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read() }))
@@ -11,56 +11,42 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
-const errors = (nodeId = 'node') => useRunFeedback(nodeId).errors.map(({ key, message, open }) => ({ key, message, ...(open ? { open } : {}) }))
+const errors = (nodeId = 'node') => useRunFeedback(nodeId).errors.map(({ key, threadId, message, open }) => ({ key, threadId, message, ...(open ? { open } : {}) }))
+const fail = (message: string, open?: { thread: string }) => async () => { throw open ? new QuickActionError(message, open) : new Error(message) }
 
-describe('a late refusal of a quick action', () => {
-  it('replaces the done check, with what its run left open', async () => {
-    await runQuickAction('node', 'a', async () => undefined)
-    expect(useRunFeedback('node').run).toEqual({ key: 'a', phase: 'done' })
-    reportLateFailure('node', 'a', 'Started “A”, but its message wasn’t sent.', { thread: 't-new' })
-    expect(useRunFeedback('node').run).toBeNull()
-    expect(errors()).toEqual([{ key: 'a', message: 'Started “A”, but its message wasn’t sent.', open: { thread: 't-new' } }])
-    await vi.advanceTimersByTimeAsync(RECOVERY_FEEDBACK_MS)
+describe('a quick action’s run feedback', () => {
+  it('shows a run in the thread it was run in, then a check for a moment', async () => {
+    let finish!: () => void
+    const running = runQuickAction('node', 't-a', 'a', () => new Promise<void>((resolve) => { finish = resolve }))
+    expect(useRunFeedback('node').run).toEqual({ key: 'a', threadId: 't-a', phase: 'running' })
+    // One at a time on a computer, whichever thread it is tapped in.
+    await runQuickAction('node', 't-b', 'b', async () => undefined)
+    expect(useRunFeedback('node').run).toEqual({ key: 'a', threadId: 't-a', phase: 'running' })
+    finish()
+    await running
+    expect(useRunFeedback('node').run).toEqual({ key: 'a', threadId: 't-a', phase: 'done' })
+    await vi.advanceTimersByTimeAsync(DONE_FEEDBACK_MS)
     expect(useRunFeedback('node')).toEqual({ run: null, errors: [] })
   })
 
-  it('shows at once beside another action’s run, and stays after it', async () => {
-    let finish!: () => void
-    const running = runQuickAction('node', 'b', () => new Promise<void>((resolve) => { finish = resolve }))
-    reportLateFailure('node', 'a', 'The message wasn’t sent.')
-    expect(useRunFeedback('node').run).toEqual({ key: 'b', phase: 'running' })
-    expect(errors()).toEqual([{ key: 'a', message: 'The message wasn’t sent.' }])
-    finish()
-    await running
-    await vi.advanceTimersByTimeAsync(DONE_FEEDBACK_MS)
-    expect(useRunFeedback('node').run).toBeNull()
-    expect(errors()).toEqual([{ key: 'a', message: 'The message wasn’t sent.' }])
-  })
-
-  it('keeps what each failed run left open, when several fail while another runs', async () => {
-    let finish!: () => void
-    const running = runQuickAction('node', 'c', () => new Promise<void>((resolve) => { finish = resolve }))
-    reportLateFailure('node', 'a', 'Started “A”, but its reply failed.', { thread: 't-a' })
-    reportLateFailure('node', 'b', 'Started “B”, but its reply failed.', { thread: 't-b' })
-    finish()
-    await running
+  it('keeps what each failed run left open, each for its own while, with the thread it was run in', async () => {
+    await runQuickAction('node', 't-a', 'a', fail('First.', { thread: 't-1' }))
+    await vi.advanceTimersByTimeAsync(RECOVERY_FEEDBACK_MS / 2)
+    await runQuickAction('node', 't-a', 'a', fail('Second.', { thread: 't-2' }))
     expect(errors()).toEqual([
-      { key: 'a', message: 'Started “A”, but its reply failed.', open: { thread: 't-a' } },
-      { key: 'b', message: 'Started “B”, but its reply failed.', open: { thread: 't-b' } },
+      { key: 'a', threadId: 't-a', message: 'First.', open: { thread: 't-1' } },
+      { key: 'a', threadId: 't-a', message: 'Second.', open: { thread: 't-2' } },
     ])
+    await vi.advanceTimersByTimeAsync(RECOVERY_FEEDBACK_MS / 2)
+    expect(errors().map((error) => error.message)).toEqual(['Second.'])
   })
 
-  it('keeps an earlier one shown when another comes, even of the same action, each for its own while', async () => {
-    reportLateFailure('node', 'a', 'Started “A”, but its reply failed.', { thread: 't-1' })
-    await vi.advanceTimersByTimeAsync(RECOVERY_FEEDBACK_MS / 2)
-    reportLateFailure('node', 'a', 'Started “A”, but its reply failed.', { thread: 't-2' })
-    expect(errors().map((error) => error.open)).toEqual([{ thread: 't-1' }, { thread: 't-2' }])
-    await vi.advanceTimersByTimeAsync(RECOVERY_FEEDBACK_MS / 2)
-    expect(errors().map((error) => error.open)).toEqual([{ thread: 't-2' }])
-    // A plain error of an action is replaced when it runs again; one that offers what its run left open stays.
-    await runQuickAction('node', 'b', async () => { throw new Error('Couldn’t send the message.') })
-    await runQuickAction('node', 'b', async () => undefined)
-    await runQuickAction('node', 'a', async () => undefined)
-    expect(errors()).toEqual([{ key: 'a', message: 'Started “A”, but its reply failed.', open: { thread: 't-2' } }])
+  it('replaces a plain error when its action runs again in that thread only', async () => {
+    await runQuickAction('node', 't-a', 'a', fail('In A.'))
+    await runQuickAction('node', 't-b', 'a', fail('In B.'))
+    await runQuickAction('node', 't-a', 'a', async () => undefined)
+    expect(errors()).toEqual([{ key: 'a', threadId: 't-b', message: 'In B.' }])
+    await vi.advanceTimersByTimeAsync(ERROR_FEEDBACK_MS)
+    expect(errors()).toEqual([])
   })
 })

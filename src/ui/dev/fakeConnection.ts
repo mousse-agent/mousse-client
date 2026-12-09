@@ -261,6 +261,8 @@ export class FakeSession implements ComputerSession {
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
+  /** Threads made here that nothing was sent to yet: listed as not started, as the computer lists an empty draft. */
+  private readonly unstarted = new Set<string>()
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
@@ -305,7 +307,7 @@ export class FakeSession implements ComputerSession {
         order,
         pinned: !!thread.pinned,
         settled: !!thread.settled,
-        started: true,
+        started: !this.unstarted.has(thread.id),
         ...this.threadMenu.expiryOf(thread.id)
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
@@ -366,6 +368,7 @@ export class FakeSession implements ComputerSession {
     }
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
+    this.unstarted.add(thread.id)
     this.emitLists()
     return { ...thread }
   }
@@ -402,6 +405,7 @@ export class FakeSession implements ComputerSession {
     await sleep(this.opts.latencyMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
+    this.unstarted.delete(threadId)
     const now = Date.now()
     const list = this.itemsFor(threadId)
     list.push({ id: `u${this.nextId++}`, role: 'user', text, createdAt: now, status: 'done' })
@@ -414,11 +418,6 @@ export class FakeSession implements ComputerSession {
     this.emit(threadId)
     this.stream(threadId, assistantId, replyFor(text))
     this.emitLists()
-  }
-
-  async sendOrQueue(threadId: string, text: string, options?: SendOptions): Promise<void> {
-    if (this.isActive(threadId)) return this.enqueue(threadId, text, options)
-    return this.send(threadId, text, options)
   }
 
   async abort(threadId: string): Promise<void> {
@@ -471,6 +470,7 @@ export class FakeSession implements ComputerSession {
   async enqueue(threadId: string, text: string, options?: SendOptions): Promise<void> {
     await sleep(this.opts.latencyMs)
     this.sent.push({ kind: 'queue', threadId, text, ...(options ? { options } : {}) })
+    this.unstarted.delete(threadId)
     const queue = this.queues.get(threadId) ?? []
     queue.push({
       id: `q${this.nextId++}`,

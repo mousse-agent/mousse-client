@@ -11,9 +11,10 @@ export const RECOVERY_FEEDBACK_MS = 30_000
 /** What a run that failed partway left open: the thread it started, or the terminal it opened in the thread it ran in. */
 export type RunLeftOpen = { thread: string } | { terminal: string; threadId: string }
 
-/** The action running on a computer now, or done a moment ago (`key` names it). */
+/** The action running on a computer now, or done a moment ago (`key` names it), and the thread it was run in. */
 export interface RunProgress {
   key: string
+  threadId: string
   phase: 'running' | 'done'
 }
 
@@ -24,10 +25,10 @@ export interface RunProgress {
 export interface RunError {
   id: number
   key: string
+  /** The thread the action was run in: its error shows there only. */
+  threadId: string
   message: string
   open?: RunLeftOpen
-  /** Nothing of the run was done (it waited too long for its turn), so it may be run again. */
-  retry?: boolean
 }
 
 /** What a computer's actions show: the run on its way or just done, and the errors of recent runs, oldest first. */
@@ -36,19 +37,11 @@ export interface RunFeedback {
   errors: readonly RunError[]
 }
 
-/**
- * A run that failed in a way worth naming: after it started something (`open`, which can then be opened rather than
- * started again), or before it did anything (`retry`).
- */
+/** A run that failed after it started something: the error names it, so it can be opened rather than started again. */
 export class QuickActionError extends Error {
-  readonly open?: RunLeftOpen
-  readonly retry: boolean
-
-  constructor(message: string, outcome: { open?: RunLeftOpen; retry?: boolean } = {}) {
+  constructor(message: string, readonly open: RunLeftOpen) {
     super(message)
     this.name = 'QuickActionError'
-    if (outcome.open) this.open = outcome.open
-    this.retry = outcome.retry === true
   }
 }
 
@@ -100,14 +93,14 @@ function dropErrors(runs: ComputerRuns, drop: (error: RunError) => boolean): voi
  * Runs an action on a computer and reports its progress. Does nothing while another of that computer's actions is still
  * running, so one cannot start twice.
  */
-export async function runQuickAction(nodeId: string, key: string, execute: () => Promise<unknown>): Promise<void> {
+export async function runQuickAction(nodeId: string, threadId: string, key: string, execute: () => Promise<unknown>): Promise<void> {
   const runs = runsOf(nodeId)
   if (runs.inFlight) return
   runs.inFlight = true
   clearTimeout(runs.runTimer)
-  // Running an action again replaces its own earlier error, unless that one offers what its run left open.
-  dropErrors(runs, (error) => error.key === key && !error.open)
-  update(runs, { run: { key, phase: 'running' } })
+  // Running an action again replaces its own earlier error in that thread, unless that one offers what its run left open.
+  dropErrors(runs, (error) => error.key === key && error.threadId === threadId && !error.open)
+  update(runs, { run: { key, threadId, phase: 'running' } })
   let failed: { error: unknown } | undefined
   try {
     await execute()
@@ -118,27 +111,11 @@ export async function runQuickAction(nodeId: string, key: string, execute: () =>
   }
   if (failed) {
     update(runs, { run: null })
-    const named = failed.error instanceof QuickActionError ? failed.error : undefined
-    addError(runs, { key, message: errorText(failed.error), ...(named?.open ? { open: named.open } : {}), ...(named?.retry ? { retry: true } : {}) })
+    addError(runs, { key, threadId, message: errorText(failed.error), ...(failed.error instanceof QuickActionError ? { open: failed.error.open } : {}) })
     return
   }
-  update(runs, { run: { key, phase: 'done' } })
+  update(runs, { run: { key, threadId, phase: 'done' } })
   runs.runTimer = setTimeout(() => update(runs, { run: null }), DONE_FEEDBACK_MS)
-}
-
-/**
- * A refusal of an action that already reported done (the computer refused its message after the send resolved): its
- * error shows with what the run left open, beside any other's, so the message is not taken for sent. It replaces that
- * action's done check if it still shows.
- */
-export function reportLateFailure(nodeId: string, key: string, message: string, open?: RunLeftOpen): void {
-  const runs = runsOf(nodeId)
-  const run = runs.feedback.run
-  if (run?.key === key && run.phase === 'done') {
-    clearTimeout(runs.runTimer)
-    update(runs, { run: null })
-  }
-  addError(runs, { key, message, ...(open ? { open } : {}) })
 }
 
 function subscribe(listener: () => void): () => void {

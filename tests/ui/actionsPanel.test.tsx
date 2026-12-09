@@ -7,7 +7,8 @@ import { forgetQuickActionRuns } from '../../src/ui/lib/quickActionRuns'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { installMatchMedia, renderApp } from './helpers'
 import { NetError } from '../../src/net/errors'
-import { SendWaitTimeout } from '../../src/connection/types'
+import { saveSendMode } from '../../src/ui/lib/composerPrefs'
+import { NEW_THREAD_SEND_WAIT_MS } from '../../src/ui/screens/ActionsPanel'
 
 beforeEach(() => {
   forgetPanels()
@@ -53,6 +54,18 @@ describe('the Actions panel', () => {
     expect(heading()).toBe('Actions')
   })
 
+  it('steers into the running reply when the thread’s composer is set to Steer, as a typed message would', async () => {
+    saveSendMode('node-studio.t-redesign', 'steer')
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    await waitFor(() => expect(row('Commit and push')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Commit and push'))
+    expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
+    expect(session.sent).toContainEqual({ kind: 'steer', threadId: 't-redesign', text: 'Commit and push your changes feature wise' })
+    expect(session.sent.filter((entry) => entry.kind !== 'steer')).toEqual([])
+  })
+
   it('sends straight away when no turn runs', async () => {
     const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })
@@ -75,7 +88,8 @@ describe('the Actions panel', () => {
     expect(create).not.toHaveBeenCalled()
     await waitFor(() => expect(fail).toBeTypeOf('function'))
     fail(new Error('The queue is full.'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The queue is full.')
+    // The composer shows why, under the panel, as for a typed message.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t send the message. The thread says why.')
     expect(row('Review the branch')).not.toHaveAttribute('aria-disabled')
   })
 
@@ -154,7 +168,7 @@ describe('the Actions panel', () => {
     expect(create).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps that terminal on offer once the action is removed, and only in the thread it ran in', async () => {
+  it('keeps that terminal on offer once the action is removed, in the thread it ran in only', async () => {
     vi.spyOn(FakeTerminals.prototype, 'type').mockRejectedValue(new NetError('outcome_uncertain', 'Some of what you typed may not have reached the terminal.'))
     const { connection, unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })
@@ -169,78 +183,69 @@ describe('the Actions panel', () => {
     expect(screen.getByRole('button', { name: 'Open the terminal' })).toBeInTheDocument()
     unmount()
 
-    // Another thread of the same project shows the error, but not that terminal: it is not among its own.
+    // Another thread of the same project shows nothing of that run: neither its error nor its terminal.
     renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check the new terminal before running this again.')
+    await screen.findByRole('list', { name: 'Actions' })
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Open the terminal' })).toBeNull()
   })
 
-  it('turns a done send into its refusal when the computer refuses it late, and still offers the thread', async () => {
-    const { connection, unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+  it('keeps a “New thread + send” going until the new thread has started, then shows it is still sending, with the thread', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+      await screen.findByRole('list', { name: 'Actions' })
+      const session = studio(connection)
+      // The send goes out, but the computer has not started the thread with it.
+      vi.spyOn(session, 'send').mockImplementation(async () => undefined)
+      fireEvent.click(row('Review the branch'))
+      await waitFor(() => expect(session.created).toHaveLength(1))
+      await vi.advanceTimersByTimeAsync(NEW_THREAD_SEND_WAIT_MS / 2)
+      // Not taken for sent: still running, so a second tap starts no second thread.
+      expect(screen.getByRole('status', { name: 'Running' })).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: 'Done' })).toBeNull()
+      fireEvent.click(row('Review the branch'))
+      await vi.advanceTimersByTimeAsync(NEW_THREAD_SEND_WAIT_MS / 2)
+      expect(await screen.findByRole('alert')).toHaveTextContent('“Review the branch” is still sending its message. Check the thread.')
+      expect(session.created).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Open the thread' }))
+      await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a run’s outcome in the thread it was run in only', async () => {
+    const first = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    vi.spyOn(studio(first.connection), 'createThread').mockRejectedValue(new Error('No room for another thread.'))
+    fireEvent.click(row('Review the branch'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No room for another thread.')
+    first.unmount()
+    // Another thread of the same project, with the same actions: nothing of that run shows there.
+    renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps what each failed run left open, when several fail', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
     await screen.findByRole('list', { name: 'Actions' })
     const session = studio(connection)
-    let refuseLate: ((error: Error) => void) | undefined
-    vi.spyOn(session, 'send').mockImplementation(async (_threadId, _text, options) => { refuseLate = options?.onLateFailure })
+    const send = session.send.bind(session)
+    let failures = 0
+    vi.spyOn(session, 'send').mockImplementation(async (threadId, text, options) => {
+      if (threadId.startsWith('t-new-')) throw new Error(`Failure ${++failures}.`)
+      return send(threadId, text, options)
+    })
     fireEvent.click(row('Review the branch'))
-    // The send resolved: the new thread opens, as it does.
-    await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
-    expect(refuseLate).toBeTypeOf('function')
-    // The computer refuses the message after the panel was left: coming back, the action says so and offers the thread.
-    refuseLate!(new Error('The thread is busy.'))
-    unmount()
-    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
-    expect(await screen.findByRole('alert')).toHaveTextContent('Started “Review the branch”, but its reply failed. The thread is busy.')
-    expect(screen.getByRole('button', { name: 'Open the thread' })).toBeInTheDocument()
-  })
-
-  it('offers each started thread whose message the computer refused late, not only the last', async () => {
-    const refusals: Array<(error: Error) => void> = []
-    for (let round = 0; round < 2; round++) {
-      const { connection, unmount } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
-      await screen.findByRole('list', { name: 'Actions' })
-      vi.spyOn(studio(connection), 'send').mockImplementation(async (_threadId, _text, options) => { if (options?.onLateFailure) refusals.push(options.onLateFailure) })
-      fireEvent.click(row('Review the branch'))
-      await waitFor(() => expect(document.querySelector('.thread-page-layer')).toBeNull())
-      unmount()
-    }
-    expect(refusals).toHaveLength(2)
-    refusals[0]!(new Error('The first failed.'))
-    refusals[1]!(new Error('The second failed.'))
-    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })
-    await screen.findByRole('list', { name: 'Actions' })
-    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
-      expect.stringContaining('The first failed.'),
-      expect.stringContaining('The second failed.'),
-    ])
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failure 1.')
+    fireEvent.click(row('Review the branch'))
+    await waitFor(() => expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+      expect.stringContaining('Failure 1.'),
+      expect.stringContaining('Failure 2.'),
+    ]))
     expect(screen.getAllByRole('button', { name: 'Open the thread' })).toHaveLength(2)
-  })
-
-  it('turns a done “Send here” into its refusal when the computer refuses it late', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
-    await screen.findByRole('list', { name: 'Actions' })
-    let refuseLate: ((error: Error) => void) | undefined
-    const sendOrQueue = vi.spyOn(studio(connection), 'sendOrQueue').mockImplementation(async (_threadId, _text, options) => { refuseLate = options?.onLateFailure })
-    fireEvent.click(row('Commit and push'))
-    expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
-    // One step on the computer: sent, or queued behind a running turn.
-    expect(sendOrQueue).toHaveBeenCalledWith('t-icons', 'Commit and push your changes feature wise', expect.objectContaining({ untilAccepted: true }))
-    refuseLate!(new Error('The computer refused the message.'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The reply failed. The computer refused the message.')
-    expect(screen.queryByRole('img', { name: 'Done' })).toBeNull()
-  })
-
-  it('offers Retry when a “Send here” waited too long for a message before it, and sent nothing', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
-    await screen.findByRole('list', { name: 'Actions' })
-    const sendOrQueue = vi.spyOn(studio(connection), 'sendOrQueue').mockRejectedValueOnce(new SendWaitTimeout())
-    fireEvent.click(row('Commit and push'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Another message to this thread is still on its way. Try again in a moment.')
-    // Other actions are not held back meanwhile.
-    expect(row('Git status')).not.toHaveAttribute('aria-disabled')
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('img', { name: 'Done' })).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(sendOrQueue).toHaveBeenCalledTimes(2)
   })
 
   it('offers a started thread whose message was not sent', async () => {
