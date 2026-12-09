@@ -553,10 +553,12 @@ class ThreadWatch {
 
   /** A resumed thread missed the snapshot that carries pending questions; ask for them. */
   private async readQuestions(): Promise<void> {
+    // The answer must not undo a newer list: one the stream changed while the read was on its way wins.
+    const before = JSON.stringify(this.projection.state().questions)
     try {
       const value = await this.leaf.rpc('orchestrator.pendingQuestions', { threadId: this.threadId })
       const pending = isObject(value) ? pendingQuestionsOf(value.pending, this.threadId) : undefined
-      if (!pending || this.closed) return
+      if (!pending || this.closed || JSON.stringify(this.projection.state().questions) !== before) return
       this.projection.setQuestions(pending)
       this.emit()
     } catch {

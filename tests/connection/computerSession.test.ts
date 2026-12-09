@@ -434,6 +434,30 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('keeps a newer question list the stream sent while the read after a lost path was on its way', async () => {
+    const { session, remote } = await setup()
+    const states: Array<ThreadDisplayState | undefined> = []
+    const opening = session.openThread('t1', (_items, state) => states.push(state))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    const ask = await remote.next('rpc.request')
+    expect(ask).toMatchObject({ method: 'orchestrator.pendingQuestions' })
+    const question = (requestId: string) => ({ requestId, threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] })
+    await remote.delta('str_t1', { threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [question('q2')] } })
+    await until(() => states.at(-1)?.questions[0]?.requestId === 'q2')
+    // The older answer arrives last and does not undo the newer list.
+    await remote.send({ t: 'rpc.result', id: ask.id, result: { pending: [question('q1')] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions.map((entry) => entry.requestId)).toEqual(['q2'])
+    session.close()
+  })
+
   it('has the background work read again when the stream follows on after a lost path', async () => {
     const { session, remote } = await setup({ privateThreadStreams: true })
     const opening = session.openThread('t1', () => undefined)
