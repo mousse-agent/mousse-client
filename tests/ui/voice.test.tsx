@@ -193,7 +193,7 @@ describe('dictation on the phone', () => {
     await screen.findByRole('group', { name: 'Recording' })
     // Listening, as on the desktop: the recorder's Cancel, then Done in send's place; attach and the microphone step aside.
     expect(order()).toEqual(['Cancel recording', 'Done, insert the text'])
-    expect(screen.queryByRole('button', { name: 'Attach images' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Attach' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
 

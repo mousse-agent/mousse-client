@@ -544,9 +544,6 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
 .m-tl-steer .mousse-icon { flex: none; }
 .m-tl-answer > .m-tl-user { margin-block: 6px; }
-.m-tl-user__images { display: flex; gap: 6px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-.m-tl-user__image { flex: none; padding: 0; border: 1px solid var(--ui-line); border-radius: 10px; overflow: hidden; background: transparent; }
-.m-tl-user__image img { display: block; max-width: 184px; max-height: 120px; object-fit: cover; }
 .m-tl-user__pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: calc(100% - 24px); }
 .m-tl-pill {
   display: inline-flex;

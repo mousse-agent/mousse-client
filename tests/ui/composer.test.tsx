@@ -228,12 +228,12 @@ describe('composer controls', () => {
     fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [png] } })
     expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
     // A picture shows as a large thumbnail with no name: the name is only its alt text.
-    const tile = document.querySelector('.m-attachment--picture')!
+    const tile = document.querySelector('.m-tile--picture')!
     expect(tile.querySelector('img')).toHaveAttribute('alt', 'shot.png')
     expect(tile).not.toHaveTextContent('shot.png')
-    // Many pictures stay in one row that scrolls sideways, so they never push the text box off a short screen.
+    // Many attachments stay in one row that scrolls sideways, so they never push the text box off a short screen.
     const css = readFileSync('src/ui/theme/app.css', 'utf8')
-    expect(css).toMatch(/\.m-composer__attachments:has\(\.m-attachment--picture\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
+    expect(css).toMatch(/\.m-composer__attachments:has\(\.m-tile\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
     type('What is wrong here?')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
@@ -246,16 +246,22 @@ describe('composer controls', () => {
     expect(screen.queryByRole('button', { name: 'Remove shot.png' })).not.toBeInTheDocument()
   })
 
-  it('attaches from a Camera or Photos sheet, and the camera takes a picture at once', async () => {
+  it('attaches from a Camera, Photos or Files sheet, and the camera takes a picture at once', async () => {
     await open()
-    fireEvent.click(screen.getByRole('button', { name: 'Attach images' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
     const sheet = await screen.findByRole('dialog', { name: 'Attach' })
-    // A thread takes pictures only: no Files row.
-    expect(within(sheet).getAllByRole('button').map((row) => row.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Camera'), expect.stringContaining('Photos')]))
-    expect(within(sheet).queryByRole('button', { name: /Files/ })).not.toBeInTheDocument()
+    // A thread takes pictures, videos and any file, within the limits under the list.
+    expect(within(sheet).getAllByRole('button').map((row) => row.textContent)).toEqual(expect.arrayContaining([
+      'CameraTake a photo or a video',
+      'PhotosPictures and videos from your library',
+      'FilesAny file: documents, archives, code',
+    ]))
+    expect(within(sheet).getByText('Up to 10 files and 18 MB per message.')).toBeInTheDocument()
     const camera = screen.getByTestId('composer-camera-input') as HTMLInputElement
     expect(camera.getAttribute('capture')).toBe('environment')
-    expect(camera.accept).toBe('image/*')
+    expect(camera.accept).toBe('image/*,video/*')
+    expect((screen.getByTestId('composer-photo-input') as HTMLInputElement).accept).toBe('image/*,video/*')
+    expect((screen.getByTestId('composer-file-input') as HTMLInputElement).accept).toBe('')
     let opened = false
     camera.addEventListener('click', () => { opened = true })
     fireEvent.click(within(sheet).getByRole('button', { name: /Camera/ }))
@@ -379,7 +385,7 @@ describe('composer controls', () => {
     expect(within(form).queryByRole('button', { name: /^Thread settings: / })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Context / })).not.toBeInTheDocument()
     // The field holds emoji, attach and the microphone; send (voice chat while empty) is beside it.
-    for (const name of ['Emoji', 'Attach images', 'Voice input', 'Voice chat']) expect(within(form).getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['Emoji', 'Attach', 'Voice input', 'Voice chat']) expect(within(form).getByRole('button', { name })).toBeInTheDocument()
     type('Hello')
     expect(within(form).getByRole('button', { name: 'Send' })).toBeInTheDocument()
 

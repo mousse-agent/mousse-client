@@ -14,7 +14,7 @@ import {
 import { toChatItem } from '../../src/connection/timelineItems'
 import { ReplyFiles, fileIconOf, forgetReplyFileStates } from '../../src/ui/timeline/ReplyFiles'
 import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
-import { openTypeOf, replyFileFailure, resetReplyFiles } from '../../src/ui/lib/replyFiles'
+import { fetchReplyFile, openTypeOf, replyFileFailure, replyFileState, resetReplyFiles } from '../../src/ui/lib/replyFiles'
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
 const BYTES = Uint8Array.from({ length: 10 }, (_, index) => index + 1)
@@ -216,5 +216,56 @@ describe('reply file cards', () => {
     renderFiles([APK], { prefix: 'n\nt\n', computer: 'Desk' })
     expect(screen.getByText('Get it on Desk')).toBeInTheDocument()
     expect(screen.queryByRole('button')).toBeNull()
+  })
+})
+
+describe('fetched files in a browser', () => {
+  it('keeps one in memory at a time: fetching another lets the last one go', async () => {
+    const revoked: string[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:file-${urls++}`, revokeObjectURL: (url: string) => revoked.push(url) }))
+    const read = async (sink: (piece: HandedFilePiece) => Promise<void> | void) => {
+      await sink({ offset: 0, bytes: BYTES.length, size: BYTES.length, data: b64(BYTES), mimeType: 'application/octet-stream' })
+      return { size: BYTES.length, mimeType: 'video/mp4' }
+    }
+    const first = await fetchReplyFile('a', { name: 'a.mp4', size: BYTES.length }, read)
+    expect(first).toMatchObject({ step: 'ready', url: 'blob:file-0' })
+    await fetchReplyFile('b', { name: 'b.mp4', size: BYTES.length }, read)
+    // Ten 18 MB clips opened one after another never hold more than one.
+    expect(revoked).toEqual(['blob:file-0'])
+    expect(replyFileState('a').step).toBe('idle')
+    expect(replyFileState('b')).toMatchObject({ step: 'ready', url: 'blob:file-1' })
+  })
+
+  it('keeps only the newest of two fetches that overlap, whichever ends first', async () => {
+    for (const newestFirst of [true, false]) {
+      resetReplyFiles()
+      const made: string[] = []
+      const revoked: string[] = []
+      vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => { made.push(`blob:file-${urls}`); return `blob:file-${urls++}` }, revokeObjectURL: (url: string) => revoked.push(url) }))
+      const gates: Record<string, () => void> = {}
+      const read = (name: string) => async (sink: (piece: HandedFilePiece) => Promise<void> | void) => {
+        await new Promise<void>((resolve) => (gates[name] = resolve))
+        await sink({ offset: 0, bytes: BYTES.length, size: BYTES.length, data: b64(BYTES), mimeType: 'application/octet-stream' })
+        return { size: BYTES.length, mimeType: 'video/mp4' }
+      }
+      const older = fetchReplyFile('a', { name: 'a.mp4', size: BYTES.length }, read('a'))
+      const newer = fetchReplyFile('b', { name: 'b.mp4', size: BYTES.length }, read('b'))
+      await vi.waitFor(() => expect(Object.keys(gates)).toHaveLength(2))
+      if (newestFirst) {
+        gates.b!()
+        await newer
+        gates.a!()
+        await older
+      } else {
+        gates.a!()
+        await older
+        gates.b!()
+        await newer
+      }
+      // One file held, the newest: the older one is read again when tapped.
+      expect(made.filter((url) => !revoked.includes(url))).toHaveLength(1)
+      expect(replyFileState('a').step).toBe('idle')
+      expect(replyFileState('b')).toMatchObject({ step: 'ready' })
+    }
   })
 })

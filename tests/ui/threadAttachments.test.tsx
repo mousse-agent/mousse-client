@@ -1,0 +1,408 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { installMatchMedia, renderApp } from './helpers'
+import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { NetError } from '../../src/net/errors'
+import type { SendOptions } from '../../src/connection/types'
+import { sendFailure, type ThreadFilesSupport } from '../../src/connection/threadFiles'
+import { resetSendingDrafts } from '../../src/ui/components/Composer'
+
+beforeEach(() => installMatchMedia())
+afterEach(() => {
+  vi.restoreAllMocks()
+  resetSendingDrafts()
+})
+
+const MB = 1024 * 1024
+/** The thread's saved draft words. */
+const DRAFT = 'mousse.composer.draft.node-studio.t-voices'
+const takes = (support: Partial<ThreadFilesSupport>) =>
+  vi.spyOn(FakeSession.prototype, 'threadFiles').mockResolvedValue({ files: true, videos: true, maxFiles: 10, maxBytes: 18 * MB, ...support })
+
+async function open(threadId = 't-voices', options: { tickMs?: number } = {}) {
+  const { connection, unmount } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }], ...options })
+  await screen.findByRole('button', { name: /^Thread settings: / })
+  const session = () => (connection as FakeMousseConnection).lastSession!
+  // What the computer takes arrives as the thread opens.
+  await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+  return { session, unmount }
+}
+
+/** A promise settled from outside, for a send that is still uploading. */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+/** What a send or queued message went with (a steer's options carry no attachments). */
+const optionsOf = (entry: { options?: unknown } | undefined) => entry?.options as SendOptions | undefined
+const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files } })
+const type = (text: string) => fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } })
+const sized = (file: File, size: number) => Object.defineProperty(file, 'size', { value: size })
+const png = () => new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], 'shot.png', { type: 'image/png' })
+const mp4 = (name = 'clip.mp4') => new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], name, { type: 'video/mp4' })
+const pdf = (name = 'Q4 report.pdf') => new File(['%PDF-1.4'], name, { type: 'application/pdf' })
+
+describe('a thread’s attachments', () => {
+  it('shows a picture, a video and a PDF as tiles in one row, and sends the picture as an image and the rest as files', async () => {
+    const { session } = await open()
+    pick(png(), mp4(), pdf('2026-12-08 Mousse phone release checklist (final, v3).docx'))
+    // A picture is its thumbnail; a video is a tile with a play mark; a file shows its icon and a short name with its type.
+    const row = await screen.findByRole('group', { name: 'clip.mp4, video' })
+    expect(row.querySelector('.m-tile__play')).not.toBeNull()
+    expect(document.querySelector('.m-tile--picture img')).toHaveAttribute('alt', 'shot.png')
+    const doc = screen.getByRole('group', { name: '2026-12-08 Mousse phone release checklist (final, v3).docx' })
+    expect(doc).toHaveTextContent('2026-12-…v3).docx')
+    expect(doc.closest('.m-composer__attachments')).toBe(row.closest('.m-composer__attachments'))
+    // Each has Remove on its corner.
+    for (const name of ['shot.png', 'clip.mp4', '2026-12-08 Mousse phone release checklist (final, v3).docx']) expect(screen.getByRole('button', { name: `Remove ${name}` })).toBeInTheDocument()
+
+    type('All from today')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    const sent = session().sent[0]!
+    expect(sent).toMatchObject({ kind: 'send', text: 'All from today', options: { images: [{ name: 'shot.png', mimeType: 'image/png' }] } })
+    expect(optionsOf(sent)?.files?.map((file) => file.name)).toEqual(['clip.mp4', '2026-12-08 Mousse phone release checklist (final, v3).docx'])
+    // The chat finds the size of what this phone sent.
+    // Once the message is back in the thread, the chat finds what this phone sent by the path it was kept at: its size.
+    expect(await screen.findByRole('group', { name: '2026-12-08 Mousse phone release checklist (final, v3).docx, 8 B' })).toHaveTextContent('8 B')
+    // The composer's row empties; the chat shows them in the sent message.
+    expect(document.querySelector('.m-composer__attachments')).toBeNull()
+  })
+
+  it('sends files with no words, and names a video picked without a type', async () => {
+    const { session } = await open()
+    pick(new File([new Uint8Array([0, 0, 0, 24])], 'recording', { type: 'video/mp4' }))
+    expect(await screen.findByRole('group', { name: 'recording.mp4, video' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    expect(session().sent[0]).toMatchObject({ kind: 'send', text: '' })
+    expect(optionsOf(session().sent[0])?.files?.map((file) => file.name)).toEqual(['recording.mp4'])
+  })
+
+  it('keeps to 10 files and 18 MB together, and says what was left out', async () => {
+    await open()
+    pick(...Array.from({ length: 11 }, (_, index) => pdf(`page-${index + 1}.pdf`)))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Up to 10 files per message. 1 wasn’t added.')
+    expect(document.querySelectorAll('.m-tile')).toHaveLength(10)
+    expect(screen.getByText('10 of 10 files')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    for (let index = 1; index <= 9; index++) fireEvent.click(screen.getByRole('button', { name: `Remove page-${index}.pdf` }))
+
+    // Sizes count only near the limit; a file that does not fit is left out with its size.
+    pick(sized(mp4('walkthrough.mp4'), 15 * MB), sized(mp4('site-tour-4k.mov'), 64 * MB))
+    expect(await screen.findByRole('alert')).toHaveTextContent('site-tour-4k.mov wasn’t added. It’s 64 MB, and a message takes up to 18 MB of files.')
+    expect(screen.getByText('15.0 of 18 MB')).toBeInTheDocument()
+    expect(screen.getByText('2 files')).toBeInTheDocument()
+  })
+
+  it('says a computer too old for videos or files can’t receive them, and to update Mousse there', async () => {
+    takes({ videos: false })
+    const view = await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Attach' })
+    await waitFor(() => expect(within(sheet).getByRole('button', { name: /Photos/ })).toHaveTextContent('Pictures only. Update Mousse on Studio Mac to send videos'))
+    expect(within(sheet).getByRole('button', { name: /Camera/ })).toHaveTextContent('Take a photo')
+    expect(within(sheet).getByRole('button', { name: /Camera/ })).not.toHaveTextContent('video')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    pick(mp4(), pdf())
+    expect(await screen.findByRole('status', { name: '' })).toHaveTextContent('clip.mp4 wasn’t added. Studio Mac can’t receive videos. Update Mousse there to send them.')
+    // The PDF is still taken.
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf' })).toBeInTheDocument()
+    expect((screen.getByTestId('composer-photo-input') as HTMLInputElement).accept).toBe('image/*')
+    void view
+  })
+
+  it('says a computer that takes no files yet can’t receive them', async () => {
+    takes({ files: false, videos: false })
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Attach' })
+    const files = await within(sheet).findByRole('button', { name: /Files/ })
+    await waitFor(() => expect(files).toHaveTextContent('Update Mousse on Studio Mac to send files'))
+    expect(within(sheet).queryByText(/per message/)).not.toBeInTheDocument()
+    fireEvent.click(files)
+    expect(await screen.findByText(/Studio Mac can’t receive files\./)).toBeInTheDocument()
+    // A picture still goes, as before.
+    pick(png())
+    expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
+  })
+
+  it('leaves out a type the computer doesn’t take, by its name', async () => {
+    takes({ extensions: new Set(['pdf', 'mp4']) })
+    await open()
+    pick(new File(['PK'], 'mousse.apk', { type: 'application/vnd.android.package-archive' }), pdf())
+    expect(await screen.findByRole('alert')).toHaveTextContent('mousse.apk wasn’t added. Studio Mac doesn’t take .apk files.')
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf' })).toBeInTheDocument()
+  })
+
+  it('keeps the draft when the computer refuses a file, and marks that file until it is removed', async () => {
+    vi.spyOn(FakeSession.prototype, 'send').mockRejectedValue(new NetError('file_unsupported', 'Q4 report.pdf doesn’t hold what its name says.', { details: { file: 'Q4 report.pdf' } }))
+    await open()
+    pick(pdf(), mp4())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Here they are')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Q4 report.pdf wasn’t sent. Q4 report.pdf doesn’t hold what its name says. Remove it to send the rest.')
+    // Nothing is lost: the words and both files are back, and the refused one is marked.
+    expect(screen.getByLabelText('Message')).toHaveValue('Here they are')
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf, not sent' })).toHaveAttribute('data-refused')
+    expect(screen.getByRole('group', { name: 'clip.mp4, video' })).not.toHaveAttribute('data-refused')
+    // Said once, on the composer, not again as the thread's error.
+    expect(screen.getAllByText(/doesn’t hold what its name says/)).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Q4 report.pdf' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('queues files while a reply runs, and in Steer sends them into the reply', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Later')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(optionsOf(session().sent.find((entry) => entry.kind === 'queue'))?.files?.map((file) => file.name)).toEqual(['Q4 report.pdf']))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
+    pick(mp4())
+    await screen.findByRole('group', { name: 'clip.mp4, video' })
+    type('Check this clip')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    // Queued with the file, then moved into the running reply.
+    await waitFor(() => expect(session().sent.some((entry) => entry.kind === 'steer' && entry.text.startsWith('Check this clip'))).toBe(true))
+    const queued = session().sent.filter((entry) => entry.kind === 'queue').at(-1)!
+    expect(queued.text).toBe('Check this clip')
+    expect(optionsOf(queued)?.files?.map((file) => file.name)).toEqual(['clip.mp4'])
+  })
+
+  it('edits a queued message’s words and keeps its files', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Read this after')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    // The files show as a count beside the words, never as the line that names them.
+    expect(await within(queue).findByLabelText('1 file')).toBeInTheDocument()
+    expect(queue).not.toHaveTextContent('[Attached files')
+    fireEvent.click(await within(queue).findByRole('button', { name: 'Edit queued message' }))
+    const editor = within(queue).getByLabelText('Edit queued message')
+    expect(editor).toHaveValue('Read this after')
+    fireEvent.change(editor, { target: { value: 'Read this first' } })
+    fireEvent.click(within(queue).getByRole('button', { name: 'Save' }))
+    await waitFor(async () => {
+      const [item] = await session().listQueue('t-voices')
+      expect(item!.content).toMatch(/^Read this first\n\n\[Attached files: Q4 report\.pdf \(\/tmp\/mousse-attachments\/t-voices\/[a-z0-9]+-Q4 report\.pdf\)\]$/)
+    })
+  })
+
+  it('counts two quick picks of files together against the limits', async () => {
+    await open()
+    const six = (batch: string) => Array.from({ length: 6 }, (_, index) => pdf(`${batch}-${index}.pdf`))
+    pick(...six('a'))
+    pick(...six('b'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Up to 10 files per message. 2 weren’t added.')
+    expect(document.querySelectorAll('.m-composer__attachments .m-tile')).toHaveLength(10)
+  })
+
+  it('keeps pictures to their own limit of 16, beside up to 10 files', async () => {
+    const { session } = await open()
+    const pictures = (count: number, batch = 'shot') => Array.from({ length: count }, (_, index) => new File([new Uint8Array([137, 80, 78, 71, index])], `${batch}-${index}.png`, { type: 'image/png' }))
+    pick(...pictures(16), ...Array.from({ length: 10 }, (_, index) => pdf(`page-${index}.pdf`)))
+    await waitFor(() => expect(document.querySelectorAll('.m-composer__attachments .m-tile')).toHaveLength(26))
+    expect(screen.queryByRole('alert')).toBeNull()
+    // The files' count shows near their limit; the pictures are not in it.
+    expect(screen.getByText('10 of 10 files')).toBeInTheDocument()
+    // A 17th picture is refused as on any composer.
+    pick(...pictures(1, 'extra'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Up to 16 images per message.')
+    type('All of them')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    expect(optionsOf(session().sent[0])?.images).toHaveLength(16)
+    expect(optionsOf(session().sent[0])?.files).toHaveLength(10)
+  })
+
+  it('steers only into the reply that was running when Steer was pressed; once it ended, the message stays queued', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send mode: Queue' }))
+    // While the clip uploads, the reply ends and the next queued one starts.
+    const enqueue = FakeSession.prototype.enqueue
+    vi.spyOn(FakeSession.prototype, 'enqueue').mockImplementation(async function (this: FakeSession, threadId, text, options) {
+      const id = await enqueue.call(this, threadId, text, options)
+      this.switchRun(threadId)
+      return id
+    })
+    pick(mp4())
+    await screen.findByRole('group', { name: 'clip.mp4, video' })
+    type('Check this clip')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    await waitFor(async () => expect((await session().listQueue('t-voices')).map((item) => item.content.split('\n')[0])).toEqual(['Check this clip']))
+    expect(session().sent.some((entry) => entry.kind === 'steer')).toBe(false)
+    expect(screen.queryByText(/not the thread’s active run|not the thread's active run/)).not.toBeInTheDocument()
+  })
+
+  it('keeps a message whose upload is cut off by a reconnect, and puts it back in the composer that opens next, saying it may have been sent', async () => {
+    const upload = deferred<void>()
+    vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)
+    const first = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Keep me')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    // The connection drops: the thread's screen goes, and a new one opens while the upload is still on its way.
+    first.unmount()
+    // The saved draft is still the message as sent.
+    expect(localStorage.getItem(DRAFT)).toBe('Keep me')
+    await open()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    upload.reject(sendFailure(new NetError('peer_offline', 'The computer went offline.')))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Keep me'))
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('This message may have been sent. Check the chat before you send it again.')
+    expect(localStorage.getItem(DRAFT)).toBe('Keep me')
+  })
+
+  it('forgets a message once the computer took it, even when its composer went meanwhile', async () => {
+    const upload = deferred<void>()
+    vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)
+    const first = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Sent once')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    first.unmount()
+    upload.resolve()
+    await open()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(document.querySelector('.m-composer__attachments')).toBeNull()
+    expect(localStorage.getItem(DRAFT)).toBeNull()
+  })
+
+  it('sends one message with files at a time: another waits in the box until the first is there', async () => {
+    const upload = deferred<void>()
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)
+    const enqueue = vi.spyOn(FakeSession.prototype, 'enqueue')
+    await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('The report')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    pick(mp4())
+    await screen.findByRole('group', { name: 'clip.mp4, video' })
+    type('And the clip')
+    fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+    expect(await screen.findByText('A message with files is still on its way.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toHaveValue('And the clip')
+    expect(screen.getByRole('group', { name: 'clip.mp4, video' })).toBeInTheDocument()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(enqueue).not.toHaveBeenCalled()
+    // Once the first is taken, the saved draft is the box's again, ready to send.
+    upload.resolve()
+    await waitFor(() => expect(localStorage.getItem(DRAFT)).toBe('And the clip'))
+  })
+
+  it('never writes over words typed since: a refused message waits in a note with Restore', async () => {
+    const upload = deferred<void>()
+    vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)
+    await open()
+    pick(pdf(), mp4())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Here they are')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    type('Something new')
+    upload.reject(new NetError('file_unsupported', 'Studio Mac doesn’t take .pdf files.', { details: { file: 'Q4 report.pdf' } }))
+    const note = await screen.findByText('Couldn’t send:')
+    expect(note.closest('[role="status"]')).toHaveTextContent('Couldn’t send: Here they are Studio Mac doesn’t take .pdf files.')
+    // The new words and an empty row stay as they are.
+    expect(screen.getByLabelText('Message')).toHaveValue('Something new')
+    expect(document.querySelector('.m-composer__attachments')).toBeNull()
+    // Until it is restored or let go, the saved draft is the message that was not sent.
+    expect(localStorage.getItem(DRAFT)).toBe('Here they are')
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+    // Back before what was typed since, with the refused file marked and said why.
+    expect(screen.getByLabelText('Message')).toHaveValue('Here they are\n\nSomething new')
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf, not sent' })).toHaveAttribute('data-refused')
+    expect(screen.getByRole('group', { name: 'clip.mp4, video' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Q4 report.pdf wasn’t sent. Studio Mac doesn’t take .pdf files. Remove it to send the rest.')
+    expect(screen.queryByText('Couldn’t send:')).toBeNull()
+    await waitFor(() => expect(localStorage.getItem(DRAFT)).toBe('Here they are\n\nSomething new'))
+  })
+
+  it('keeps the refused file’s mark on a queued message refused after its screen went', async () => {
+    const { session, unmount } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    const upload = deferred<string>()
+    vi.spyOn(FakeSession.prototype, 'enqueue').mockReturnValue(upload.promise)
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Read this after')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    expect(session()).toBeDefined()
+    unmount()
+    upload.reject(new NetError('file_unsupported', 'Q4 report.pdf doesn’t hold what its name says.', { details: { file: 'Q4 report.pdf' } }))
+    await open()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Read this after'))
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf, not sent' })).toHaveAttribute('data-refused')
+    expect(screen.getByRole('alert')).toHaveTextContent('Q4 report.pdf wasn’t sent. Q4 report.pdf doesn’t hold what its name says.')
+  })
+
+  it('says a message may have been sent when the connection dropped before the computer answered, and never sends it again by itself', async () => {
+    const dropped = () => sendFailure(new NetError('peer_offline', 'The computer went offline.'))
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(dropped())
+    await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Maybe twice')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Maybe twice'))
+    expect(screen.getByText('This message may have been sent.')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Q4 report.pdf' })).toBeInTheDocument()
+    // Not the thread's error: said once, in the composer.
+    expect(screen.queryByText('The computer went offline.')).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(send).toHaveBeenCalledTimes(1)
+    // Sent again only when the person sends it.
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    expect(screen.queryByText('This message may have been sent.')).toBeNull()
+  })
+
+  it('shows a sent file’s details when the computer’s answer comes after the thread shows the message', async () => {
+    const original = FakeSession.prototype.send
+    vi.spyOn(FakeSession.prototype, 'send').mockImplementation(async function (this: FakeSession, threadId, text, options) {
+      const { accepted, ...rest } = options ?? {}
+      let runId: string | undefined
+      await original.call(this, threadId, text, { ...rest, accepted: (receipt) => { runId = receipt.runId } })
+      // The thread shows the message first; the computer's answer comes after, and nothing else changes meanwhile.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      accepted?.(runId ? { runId } : {})
+    })
+    await open('t-voices', { tickMs: 60_000 })
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByRole('group', { name: 'Q4 report.pdf, 8 B' })).toHaveTextContent('8 B')
+  })
+})

@@ -80,7 +80,7 @@ describe('the Actions panel', () => {
     await screen.findByRole('list', { name: 'Actions' })
     const session = studio(connection)
     let fail!: (error: Error) => void
-    vi.spyOn(session, 'enqueue').mockImplementation(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+    vi.spyOn(session, 'enqueue').mockImplementation(() => new Promise<string>((_resolve, reject) => { fail = reject }))
     const create = vi.spyOn(session, 'createThread')
     fireEvent.click(row('Commit and push'))
     expect(await screen.findByRole('status', { name: 'Running' })).toBeInTheDocument()

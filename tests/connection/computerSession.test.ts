@@ -693,3 +693,22 @@ describe('composer controls', () => {
     }
   })
 })
+
+describe('files sent with a message', () => {
+  it('reads one from the thread’s attachment folder, and never asks for another path', async () => {
+    const { session, remote, leaf } = await setup()
+    try {
+      await expect(session.attachedFile('t1', '/home/ada/.ssh/id_ed25519', () => undefined)).rejects.toMatchObject({ code: 'not_attached_file' })
+      expect(remote.has('rpc.request')).toBe(false)
+      const path = '/tmp/mousse-attachments/t1/4d-notes.pdf'
+      const pieces: string[] = []
+      const read = session.attachedFile('t1', path, (piece) => void pieces.push(piece.data))
+      const request = await remote.answer('thread.attachedFile', { name: 'notes.pdf', mime: 'application/pdf', size: 3, offset: 0, dataB64: 'YWJj', mtimeMs: 1 })
+      expect(request.params).toEqual({ threadId: 't1', path, offset: 0 })
+      expect(await read).toEqual({ size: 3, mimeType: 'application/pdf' })
+      expect(pieces).toEqual(['YWJj'])
+    } finally {
+      leaf.close()
+    }
+  })
+})

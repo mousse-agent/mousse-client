@@ -4,12 +4,15 @@ export class NetError extends Error {
   readonly retryable: boolean
   /** Why a `forbidden` refusal happened, when the computer says (`setting_off`, `capability`, ...). */
   readonly reason?: string
-  constructor(code: string, message: string = code, options?: { retryable?: boolean; cause?: unknown; reason?: string }) {
+  /** What the refusal names, when the computer says (a refused file's name as `file`). */
+  readonly details?: Readonly<Record<string, unknown>>
+  constructor(code: string, message: string = code, options?: { retryable?: boolean; cause?: unknown; reason?: string; details?: Record<string, unknown> }) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'NetError'
     this.code = code
     this.retryable = options?.retryable ?? RETRYABLE.has(code)
     if (options?.reason) this.reason = options.reason
+    if (options?.details) this.details = options.details
   }
 }
 

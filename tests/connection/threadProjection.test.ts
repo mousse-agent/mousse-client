@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { chatItem, ThreadProjection } from '../../src/connection/threadProjection'
+import { parseUserContent } from '../../src/connection/timelineItems'
 import { b64url, utf8 } from '../../src/net/bytes'
 import type { StreamRecord } from '../../src/net/session'
 import { message, snapshotBodies } from './helpers'
@@ -221,9 +222,46 @@ describe('timeline items', () => {
         ],
       }),
     )
-    expect(item).toMatchObject({ text: 'Look at this', files: ['notes.pdf'], references: [{ kind: 'file', title: 'a.ts', path: '/w/a.ts' }] })
+    expect(item).toMatchObject({ text: 'Look at this', files: [{ name: 'notes.pdf' }], references: [{ kind: 'file', title: 'a.ts', path: '/w/a.ts' }] })
     // SVG can carry script; only raster images are shown.
     expect(item?.images).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: 'aGVsbG8=' }])
+  })
+
+  it('reads each sent file’s name and path from the marker, and leaves a marker in a code block as text', () => {
+    const posix = parseUserContent(
+      'Check these\n\n[Attached files: a clip.mp4 (/tmp/mousse-attachments/t1/1a-a clip.mp4), b, final (v2).pdf (/tmp/mousse-attachments/t1/2b-b, final (v2).pdf)]',
+    )
+    expect(posix).toEqual({
+      text: 'Check these',
+      files: [
+        { name: 'a clip.mp4', path: '/tmp/mousse-attachments/t1/1a-a clip.mp4' },
+        { name: 'b, final (v2).pdf', path: '/tmp/mousse-attachments/t1/2b-b, final (v2).pdf' },
+      ],
+      references: [],
+    })
+    expect(parseUserContent('[Attached files: report.pdf (C:\\Users\\Ada\\AppData\\Local\\Temp\\mousse-attachments\\t1\\3c-report.pdf)]').files).toEqual([
+      { name: 'report.pdf', path: 'C:\\Users\\Ada\\AppData\\Local\\Temp\\mousse-attachments\\t1\\3c-report.pdf' },
+    ])
+    // An older message names the files only.
+    expect(parseUserContent('Logs\n[Attached files: a.mp4, b.pdf]').files).toEqual([{ name: 'a.mp4' }, { name: 'b.pdf' }])
+    // A path may hold `]` when the marker ends its line.
+    expect(parseUserContent('[Attached files: x.zip (/tmp/mousse-attachments/t1/[old]-x.zip)]\nthen words').files).toEqual([
+      { name: 'x.zip', path: '/tmp/mousse-attachments/t1/[old]-x.zip' },
+    ])
+    const fenced = 'This log quotes one:\n```\n[Attached files: a.mp4 (/tmp/a.mp4)]\n```\n[Attached files: real.pdf (/tmp/mousse-attachments/t1/r-real.pdf)]'
+    const parsed = parseUserContent(fenced)
+    expect(parsed.files).toEqual([{ name: 'real.pdf', path: '/tmp/mousse-attachments/t1/r-real.pdf' }])
+    expect(parsed.text).toBe('This log quotes one:\n```\n[Attached files: a.mp4 (/tmp/a.mp4)]\n```')
+  })
+
+  it('drops a sent file named like one of the message’s pictures, with or without its path', () => {
+    const item = chatItem(
+      message('u', 'user', 'Two\n\n[Attached files: shot.png (/tmp/mousse-attachments/t1/s-shot.png), clip.mov (/tmp/mousse-attachments/t1/c-clip.mov)]', 1, {
+        images: [{ name: 'shot.png', mimeType: 'image/png', data: 'aGVsbG8=' }],
+      }),
+    )
+    expect(item?.files).toEqual([{ name: 'clip.mov', path: '/tmp/mousse-attachments/t1/c-clip.mov' }])
+    expect(item?.text).toBe('Two')
   })
 
   it('merges consecutive thoughts and folds a repeated reply', () => {

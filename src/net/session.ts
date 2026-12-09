@@ -129,6 +129,8 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
   stageValues?(method: string, values: Record<string, unknown>, idem: string): Promise<Record<string, string>>
+  /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
+  netInfo?(): Promise<Record<string, unknown>>
   /**
    * Opens a live view of a thread agent's browser (an engine link: a view stream of its own, `ThreadViewStream`).
    * Absent on a link that has none.

@@ -12,8 +12,10 @@ export interface ComposerQuotesState {
  * The reply quotes of one composer: kept with its draft, and fed by the Reply button beside text selected in the
  * same conversation (SelectionReplyButton), which names this composer's text box as its target.
  */
-export function useComposerQuotes(field: RefObject<HTMLTextAreaElement>, draftKey?: string): ComposerQuotesState {
-  const [held, setHeld] = useState(() => ({ key: draftKey, quotes: draftKey ? loadDraftQuotes(draftKey) : [] as ComposerQuote[] }))
+export function useComposerQuotes(field: RefObject<HTMLTextAreaElement>, draftKey?: string, paused?: { readonly current: boolean }): ComposerQuotesState {
+  // While `paused`, the draft's saved quotes belong to a message on its way (Composer.tsx): the box starts without them
+  // and its changes are not saved.
+  const [held, setHeld] = useState(() => ({ key: draftKey, quotes: draftKey && !paused?.current ? loadDraftQuotes(draftKey) : [] as ComposerQuote[] }))
   // Another draft (another thread in the same composer) brings its own quotes.
   const quotes = held.key === draftKey ? held.quotes : draftKey ? loadDraftQuotes(draftKey) : []
   const current = useRef(quotes)
@@ -22,8 +24,8 @@ export function useComposerQuotes(field: RefObject<HTMLTextAreaElement>, draftKe
     const value = typeof next === 'function' ? next(current.current) : next
     current.current = value
     setHeld({ key: draftKey, quotes: value })
-    if (draftKey) saveDraftQuotes(draftKey, value)
-  }, [draftKey])
+    if (draftKey && !paused?.current) saveDraftQuotes(draftKey, value)
+  }, [draftKey, paused])
   useEffect(() => {
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail

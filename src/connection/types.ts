@@ -1,3 +1,4 @@
+import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
@@ -11,6 +12,7 @@ import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
+import type { AttachedFileEntry } from './attachedFilesMarker'
 
 export interface Account {
   id: string
@@ -271,8 +273,11 @@ export interface ChatItem {
   images?: ChatImage[]
   /** Files a reply hands the person (`files_attach`), shown as cards under it. */
   handedFiles?: HandedFileRef[]
-  /** Names of attached files that are not images. */
-  files?: string[]
+  /**
+   * Files sent with the message that are not images, from its `[Attached files: …]` marker: each by its name, and by
+   * its path on the computer when the marker gives one (an older message names them only).
+   */
+  files?: AttachedFileEntry[]
   references?: ChatReference[]
   /** The error the computer reported for this message. */
   error?: { message: string; code?: string }
@@ -379,6 +384,8 @@ export interface ThreadDisplayState {
   turnStartedAt?: number
   /** The turn's error, when the phase is `failed`. */
   turnError?: string
+  /** The running turn's run, as the computer names it (`turn.state`'s `turnId`), while one runs. */
+  runId?: string
   questions: PendingQuestions[]
   /** The computer could not reach its model provider. */
   connectionFailed?: string
@@ -459,6 +466,13 @@ export interface SendOptions {
    * that takes it for that call (SPOKEN_SINCE); elsewhere the message goes as typed. Typed messages never set it.
    */
   spoken?: boolean
+  /**
+   * Videos and other files, sent as they are (`files` on the routed send, staged ahead): only to a computer whose
+   * `threadFiles()` takes them.
+   */
+  files?: File[]
+  /** Called with what the computer answered once it took the message. */
+  accepted?(receipt: SendReceipt): void
 }
 
 /** How a steer is sent: `spoken` as in {@link SendOptions}. */
@@ -593,8 +607,8 @@ export interface ComputerSession {
   setThreadPermissionMode?(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
   steer(threadId: string, text: string, options?: SteerOptions): Promise<void>
-  /** Queues a message to run after the current turn. */
-  enqueue(threadId: string, text: string, options?: SendOptions): Promise<void>
+  /** Queues a message to run after the current turn; answers the queued message's id when the computer gives it. */
+  enqueue(threadId: string, text: string, options?: SendOptions): Promise<string | void>
   listQueue(threadId: string): Promise<QueuedMessage[]>
   removeQueued(threadId: string, itemId: string): Promise<void>
   reorderQueue(threadId: string, orderedIds: string[]): Promise<void>
@@ -603,8 +617,11 @@ export interface ComputerSession {
    * edit started from) it saves only if the message still has it, and otherwise answers it as it is now.
    */
   editQueued(threadId: string, itemId: string, content: string, expectedContent?: string): Promise<QueueEditResult>
-  /** Moves a queued message into the running turn. */
-  steerQueued(threadId: string, itemId: string): Promise<void>
+  /**
+   * Moves a queued message into the running turn. With `expectedRunId`, only into that run: once it has ended the
+   * computer refuses (`run_not_active`) and the message stays queued.
+   */
+  steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void>
   contextUsage(threadId: string): Promise<ContextUsage | undefined>
   /**
    * A picture file the reply `messageId` names by its path on the computer (`![…](/tmp/shot.png)`), read there
@@ -626,6 +643,22 @@ export interface ComputerSession {
   ): Promise<{ size: number; mimeType: string }>
   /** What each file the reply `messageId` hands is now (`thread.handedFileStates`), by id. */
   handedFileStates?(threadId: string, messageId: string): Promise<Map<string, HandedFileState>>
+  /**
+   * What a message to a thread here may carry besides pictures (files, videos, the limits and types), from the
+   * computer's `net.info`. Absent where the phone sends pictures only. A failed read throws; it is asked again next time.
+   */
+  threadFiles?(): Promise<ThreadFilesSupport>
+  /**
+   * Reads a file sent with a message of the thread and kept in its attachment folder (`thread.attachedFile`), whole, piece
+   * by piece into `sink`, in order. Only for a path in that folder (`isThreadAttachmentPath`); another is refused here
+   * with `not_attached_file`. A failed read throws the computer's error; an older computer refuses the call itself.
+   */
+  attachedFile?(
+    threadId: string,
+    path: string,
+    sink: (piece: HandedFilePiece) => Promise<void> | void,
+    signal?: AbortSignal,
+  ): Promise<{ size: number; mimeType: string }>
   /** Dictation and read aloud with the computer's speech models; absent when unavailable. */
   readonly speech?: ComputerSpeech
   /** The owner's personal bots on this computer. */

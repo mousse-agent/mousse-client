@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ComputerSession, QueuedMessage } from '../../connection/types'
 import { errorMessage } from './useAsync'
 
@@ -27,7 +28,8 @@ export interface ThreadQueue {
   editDraft?: QueueEditDraft
   refresh(): void
   /** Queues through `work`, with the text shown last in the queue until the computer lists it. */
-  enqueue(text: string, work: () => Promise<unknown>): Promise<boolean>
+  /** `handled` answers true for a failure the caller shows itself; it is then not the queue's error. */
+  enqueue(text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean): Promise<boolean>
   /** Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. */
   steer(itemId: string): void
   remove(itemId: string): void
@@ -116,24 +118,25 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     return next
   })
 
-  const run = async (work: () => Promise<unknown>): Promise<boolean> => {
+  const run = async (work: () => Promise<unknown>, handled?: (cause: unknown) => boolean): Promise<boolean> => {
     setError(undefined)
     try {
       await work()
       return true
     } catch (cause) {
-      if (alive.current) setError(errorMessage(cause))
+      // The caller's handler hears of the failure even once this thread's screen is gone (a refused file keeps its mark).
+      if (!handled?.(cause) && alive.current) setError(errorMessage(cause))
       return false
     } finally {
       if (alive.current) refresh()
     }
   }
 
-  const enqueue = async (text: string, work: () => Promise<unknown>) => {
+  const enqueue = async (text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean) => {
     const item: QueuedMessage = { id: `optimistic:${crypto.randomUUID()}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
     setOptimistic((current) => [...current, item])
     try {
-      return await run(work)
+      return await run(work, handled)
     } finally {
       // Dropped once the list that has the message is read (a moment later), never before.
       const asked = generation.current
@@ -217,7 +220,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     steer,
     remove,
     move,
-    startEdit: (item) => setEdit({ itemId: item.id, base: item.content, draft: item.content }),
+    // The words only: the line naming a message's files stays as it is (QueuedEditor puts it back).
+    startEdit: (item) => setEdit({ itemId: item.id, base: item.content, draft: splitAppendedFiles(item.content).text }),
     updateEdit: (patch) => { if (editDraft) setEdit({ ...editDraft, ...patch }) },
     closeEdit: () => setEdit(undefined),
     saveEdit,

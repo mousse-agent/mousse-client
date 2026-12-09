@@ -1,0 +1,67 @@
+// A picked video's poster frame and length, read on the phone before it is sent: the video is opened from its object
+// URL, sought a moment in, and that frame drawn small. A platform that cannot decode it (or takes too long) gets
+// neither, and the tile shows a film glyph instead.
+
+/** Longest side of the poster, in pixels: twice the 88 px tile. */
+const POSTER_SIDE = 176
+/** How long reading may take before the tile settles for the glyph. */
+const READ_TIMEOUT_MS = 6000
+
+export interface VideoPreview {
+  poster?: string
+  durationMs?: number
+}
+
+export function readVideoPreview(file: Blob, timeoutMs = READ_TIMEOUT_MS): Promise<VideoPreview> {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return Promise.resolve({})
+  const url = URL.createObjectURL(file)
+  const video = document.createElement('video')
+  video.muted = true
+  video.playsInline = true
+  video.preload = 'auto'
+  const found: VideoPreview = {}
+  return new Promise<VideoPreview>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = () => {
+      clearTimeout(timer)
+      video.removeAttribute('src')
+      video.load?.()
+      URL.revokeObjectURL(url)
+      resolve(found)
+    }
+    timer = setTimeout(finish, timeoutMs)
+    video.addEventListener('error', finish)
+    video.addEventListener('loadedmetadata', () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) found.durationMs = Math.round(video.duration * 1000)
+      // A moment in, past a black first frame, but never past a short clip's middle.
+      const at = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(0.5, video.duration / 2) : 0
+      try {
+        video.currentTime = at
+      } catch {
+        finish()
+      }
+    })
+    video.addEventListener('seeked', () => {
+      try {
+        const width = video.videoWidth
+        const height = video.videoHeight
+        if (width && height) {
+          const scale = POSTER_SIDE / Math.min(width, height)
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, Math.round(width * Math.min(1, scale)))
+          canvas.height = Math.max(1, Math.round(height * Math.min(1, scale)))
+          const context = canvas.getContext('2d')
+          if (context) {
+            context.drawImage(video, 0, 0, canvas.width, canvas.height)
+            const poster = canvas.toDataURL('image/jpeg', 0.72)
+            if (poster.startsWith('data:image/jpeg')) found.poster = poster
+          }
+        }
+      } catch {
+        // A frame that cannot be drawn leaves the glyph.
+      }
+      finish()
+    }, { once: true })
+    video.src = url
+  })
+}

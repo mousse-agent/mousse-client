@@ -330,8 +330,9 @@ describe('bots', () => {
       fireEvent.change(picker, { target: { files: [png, pdf, svg] } })
       expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Remove notes.pdf' })).toBeInTheDocument()
-      // The image shows a thumbnail; any other type, SVG too, is a file chip.
-      expect(document.querySelector('.m-attachment img')).toHaveAttribute('src', 'blob:thumb')
+      // The image shows a thumbnail; any other type, SVG too, is a file tile with its name.
+      expect(document.querySelector('.m-tile--picture img')).toHaveAttribute('src', 'blob:thumb')
+      expect(screen.getByRole('group', { name: 'logo.svg' })).toHaveTextContent('logo.svg')
       expect(screen.getByRole('button', { name: 'Remove logo.svg' })).toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
