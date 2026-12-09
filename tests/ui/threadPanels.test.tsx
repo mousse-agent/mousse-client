@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
+import { PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -188,6 +189,22 @@ describe('a thread’s page', () => {
       expect(screen.queryByText('Live')).not.toBeInTheDocument()
       expect(screen.getByText('The agent is using another of its tabs. This picture updates when it’s back on this one.')).toBeInTheDocument()
       expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
+    })
+
+    it('never says Live over an empty frame, and says calmly why there is no picture yet', async () => {
+      liveAs(({ picture: _picture, ...live }) => live)
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        expect(await screen.findByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+        expect(screen.getByRole('status', { name: 'Waiting for the page’s picture' })).toBeInTheDocument()
+        act(() => { vi.advanceTimersByTime(PICTURE_WAIT_MS) })
+        expect(screen.getByText('No picture yet. It shows when the page next changes.')).toBeInTheDocument()
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('reads the state instead, and says to update, when the computer has no live views', async () => {

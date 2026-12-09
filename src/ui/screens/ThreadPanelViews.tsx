@@ -337,22 +337,36 @@ function usePictureUrl(picture: BrowserPicture | undefined): string | undefined 
 const onAnotherTab = (state: BrowserState): boolean => state.behind === true && state.control !== 'owner'
 
 /** What the view says of the browser in a word or two, as the desktop's view says it. */
-function browserStatus(state: BrowserState, live: boolean | undefined): string {
+function browserStatus(state: BrowserState, live: boolean | undefined, pictured: boolean): string {
   if (state.windowed) return 'In a window on the computer'
   if (live === false) return 'Not updating'
   if (onAnotherTab(state)) return 'On another tab'
   if (state.loading) return 'Loading…'
   if (state.control === 'owner') return 'Someone took it over'
-  return live ? 'Live' : ''
+  // Live only over a picture: a watch can be answered before any picture comes, and on a still page none may for a while.
+  return live && pictured ? 'Live' : ''
 }
 
-/** The live picture of the page, sized as it shows; a calm placeholder until the first one comes. */
+/** How long the panel waits for the first picture before it says why there is none yet. */
+export const PICTURE_WAIT_MS = 2000
+
+/**
+ * The live picture of the page, sized as it shows; a calm placeholder until the first one comes. The computer sends a
+ * picture when the page paints: a still page that another view already watches sends none until it changes.
+ */
 function PagePicture({ picture, live, title }: { picture?: BrowserPicture; live: boolean; title: string }) {
   const url = usePictureUrl(picture)
+  const [waited, setWaited] = useState(false)
+  const pictured = Boolean(picture)
+  useEffect(() => {
+    if (pictured) return undefined
+    const timer = window.setTimeout(() => setWaited(true), PICTURE_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [pictured])
   if (!picture || !url) {
     return (
-      <div className="m-browser__frame m-browser__frame--wait" role="status">
-        <Spinner label="Waiting for the page’s picture" />
+      <div className="m-browser__frame m-browser__frame--wait">
+        {waited && !picture ? <p className="m-pr__meta" role="status">No picture yet. It shows when the page next changes.</p> : <Spinner label="Waiting for the page’s picture" />}
       </div>
     )
   }
@@ -364,7 +378,7 @@ function PagePicture({ picture, live, title }: { picture?: BrowserPicture; live:
 }
 
 function BrowserView({ state, live, picture, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; note?: string; error?: string }) {
-  const status = browserStatus(state, live)
+  const status = browserStatus(state, live, Boolean(picture))
   const title = state.tab?.title || state.tab?.url || ''
   return (
     <div className="m-pr">

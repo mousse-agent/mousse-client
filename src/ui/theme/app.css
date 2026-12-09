@@ -1921,6 +1921,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-browser__frame img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .m-browser__frame:not([data-live]) img { opacity: .72; transition: opacity 200ms ease; }
 .m-browser__frame--wait { aspect-ratio: 16 / 10; display: grid; place-items: center; }
+.m-browser__frame--wait > p { padding: 0 20px; justify-content: center; text-align: center; }
 .m-browser__status { display: inline-flex; align-items: center; gap: 6px; }
 .m-browser__status[data-live]::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 @media (prefers-reduced-motion: reduce) { .m-browser__frame img { transition: none; } }
