@@ -12,34 +12,144 @@
   transition: transform 80ms linear;
 }
 
-/* Recording and transcribing pills (composer-attachment-pill-recording / -transcribing). */
-.m-attachment--recording {
-  padding-left: 10px;
-  color: var(--danger-text);
-  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-  animation: m-recording-pulse 1.5s ease-in-out infinite;
+/* Dictation, "words in place" (the desktop's composer recorder): the text box stays and shows the words heard where
+   they will land, the row under it is the recorder, and Done takes send's place. */
+
+/* The text box and the words over it share one cell, so the field grows with the words. */
+.m-composer__text { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.m-composer__text > * { grid-area: 1 / 1; }
+.m-composer__text > textarea { width: 100%; }
+/* The box keeps its place and focus underneath; the words' copy of the text is what shows. */
+.m-composer__text[data-dictating] > textarea { opacity: 0; }
+.m-dictation-text {
+  position: relative;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
 }
-.m-attachment__heard { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-attachment--transcribing { padding-left: 10px; color: var(--text-secondary); }
-.m-attachment--transcribing > span { max-width: 200px; }
-@keyframes m-recording-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+.m-dictation-text__heard { color: var(--accent-text); }
+.m-dictation-text__caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.25em;
+  margin-left: 2px;
+  border-radius: 1px;
+  vertical-align: -0.25em;
+  background: var(--accent);
+  animation: m-dictation-blink 1s steps(1) infinite;
+}
+/* Transcribing: no caret (it stays as the place kept in view). */
+.m-dictation-text__caret--hidden { visibility: hidden; width: 0; margin: 0; }
+/* Words on the way. */
+.m-dictation-text__pending {
+  display: inline-block;
+  width: 92px;
+  height: 14px;
+  border-radius: 7px;
+  vertical-align: -1px;
+  background: linear-gradient(90deg, var(--ui-fill) 0%, var(--ui-fill-strong) 50%, var(--ui-fill) 100%);
+  background-size: 200% 100%;
+  animation: m-dictation-shimmer 1.2s linear infinite;
+}
+@keyframes m-dictation-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes m-dictation-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* Where attach and the microphone were while dictating. */
+.m-composer__gap { flex: none; width: 14px; }
+
+/* The recorder (composer-recorder), a strip of its own under the text and a hairline: a still red dot, the time and
+   the wave, then Cancel. The dot does not pulse; the wave already shows the microphone is live. */
+.m-recorder { display: flex; align-items: center; min-width: 0; min-height: 44px; border-top: 1px solid var(--ui-line); }
+.m-composer .m-composer__field > .m-recorder { margin: -6px 1px 1px; }
+.m-recorder__status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  /* The dot's middle is 22px in, as the emoji's in its 44px cell above. */
+  padding-left: 17px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+.m-recorder__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+.m-recorder__time { flex: none; min-width: 32px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.m-recorder__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-recorder__wave { flex: 1; margin-right: 4px; }
+.m-recorder__status > .m-speech-spin { flex: none; }
+.m-composer .m-recorder .m-recorder__cancel { height: 44px; }
+
+/* Done (composer-recorder-done): a solid circle in the text colour, with the raised surface as its ink. */
+.m-composer .m-composer__action.m-composer__action--done {
+  color: var(--ui-raised);
+  background: var(--text-primary);
+  background-image: none;
+  box-shadow: none;
+}
+.m-composer .m-composer__action.m-composer__action--done:disabled {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--ui-ink) 10%, transparent);
+  opacity: 1;
+}
+
+/* The recording wave (speech-history-wave): the last few seconds, newest on the right. The strip is anchored to the
+   right edge and overflows to the left, where the wave fades out. One bar plus its gap is 5px, the PITCH in
+   SpeechHistoryWave.tsx. */
+.m-history-wave {
+  position: relative;
+  display: block;
+  min-width: 0;
+  height: 22px;
+  overflow: hidden;
+  color: currentColor;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 18%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 18%);
+}
+.m-history-wave__strip { position: absolute; top: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 3px; will-change: transform; }
+.m-history-wave__bar { flex: none; width: 2px; height: 100%; border-radius: 1px; background: currentColor; transform: scaleY(0.12); }
+/* Reduced motion: the bars stay put, so the wave needs no fade. */
+.m-history-wave--still { -webkit-mask-image: none; mask-image: none; }
+.m-history-wave--still .m-history-wave__strip { left: 0; justify-content: space-between; will-change: auto; }
+
+/* Microphone and dictation errors, under the text: a soft red band with Retry and Dismiss. */
+.m-dictation-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px 6px 12px;
+  border-radius: 20px;
+  background: var(--danger-tint);
+  color: var(--danger-text);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.m-composer .m-composer__field > .m-dictation-error { margin: -6px 4px 4px; }
+.m-dictation-error > svg { flex: none; width: 18px; height: 18px; }
+.m-dictation-error p { flex: 1; min-width: 0; margin: 0; }
+.m-dictation-error button { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 36px; border: 0; border-radius: 18px; background: transparent; }
+.m-dictation-error button:active:not(:disabled) { background: var(--ui-pressed); }
+.m-dictation-error button:disabled { opacity: 0.45; }
+.m-dictation-error__retry { padding: 0 10px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.m-dictation-error__dismiss { width: 36px; color: var(--text-secondary); }
+.m-dictation-error__dismiss > svg { width: 18px; height: 18px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .m-dictation-text__caret, .m-dictation-text__pending { animation: none; }
+}
 
 .m-speech-spin { animation: m-speech-spin 0.9s linear infinite; will-change: transform; }
 @keyframes m-speech-spin { to { transform: rotate(360deg); } }
 
-/* Recording action (composer-action-btn-recording): a soft red fill and a red stop square in send's place. Scoped to
-   the composer so it wins over the send button's accent tint, and without an outer ring the footer would clip. */
-.m-composer .m-composer__action--recording {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 20%, transparent);
-  background-image: none;
-  box-shadow: none;
-}
-
-/* Microphone errors (composer-recording-error). */
-.m-composer__voice-error { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 0 4px; font-size: 12.5px; color: var(--danger); }
-.m-composer__voice-error p { flex-basis: 100%; }
-.m-composer__voice-error button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+/* The online recognition question and notices, above the text. */
 .m-composer__voice-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
 .m-composer__voice-consent p { flex-basis: 100%; }
 .m-composer__voice-consent button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }

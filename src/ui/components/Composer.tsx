@@ -1,10 +1,10 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Clock, FileText, Image, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Square, Stop, X, Zap } from './icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Keyboard, Layers, Loader2, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
-import { formatDuration, useDictation } from '../speech/useDictation'
+import { useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
-import { SpeechWave } from '../speech/SpeechWave'
+import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
 import { loadBotTokens, loadDraft, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
@@ -209,15 +209,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // Reply quotes from text selected in the conversation (ComposerQuotes.tsx); they go out before the typed words.
   const { quotes, setQuotes } = useComposerQuotes(field, draftKey)
 
-  // The selection (or caret) when dictation started, with the text it was taken from.
-  const dictationRange = useRef<{ start: number; end: number; value: string } | null>(null)
-  // Dictated text replaces the selection made before dictation started, even if the caret moved since; if the
-  // text changed meanwhile it goes where the caret is, or at the end when the box is not focused.
+  // Where the words go: the selection (or caret) when dictation started, or the end when the box was not focused,
+  // with the text it was taken from. The text shows the words there while dictating (DictationText).
+  const [dictationRange, setDictationRange] = useState<{ start: number; end: number; value: string } | null>(null)
+  // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile it goes where
+  // the caret is, or at the end when the box is not focused.
   const insertDictation = (transcript: string) => {
     const element = field.current
     const focused = !!element && document.activeElement === element
-    const range = dictationRange.current
-    dictationRange.current = null
+    const range = dictationRange
+    setDictationRange(null)
     let caret = 0
     setText((current) => {
       const kept = range && range.value === current ? range : undefined
@@ -230,12 +231,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
   const startDictation = () => {
     const element = field.current
-    dictationRange.current = element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value: element.value } : null
+    const value = element?.value ?? text
+    setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value } : { start: value.length, end: value.length, value })
     dictation.start()
   }
+  // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
+  const dictating = dictation.isRecording || dictation.transcribing
   const voice = dictation.available
     ? {
         recording: dictation.isRecording,
+        dictating,
         busy: dictation.recordingPending || dictation.transcribing,
         disabled: disabled || dictation.recordingPending || dictation.transcribing,
         onStart: startDictation,
@@ -368,6 +373,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
 
   async function submit(event?: FormEvent, invert = false) {
     event?.preventDefault()
+    // While dictating, Done is in send's place: the words heard are not in the text yet.
+    if (dictating) return
     if (!hasContent) { if (active) onStop(); return }
     if (!canSend) return
     const typed = text
@@ -634,10 +641,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const steersText = steers && !images.length && !files.length && !skill
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
-  const modeShown = !!sendMode && !!onSteer && active && !dictation.isRecording
+  const modeShown = !!sendMode && !!onSteer && active && !dictating
   // As the desktop's ComposerFooter: the microphone sits left of send whenever no reply runs, with or without
-  // text, so dictation can add to a message already started. Recording puts Stop recording in send's place.
-  const dictateShown = !!voice && !active && !voice.recording
+  // text, so dictation can add to a message already started. Dictating puts Done in send's place.
+  const dictateShown = !!voice && !active && !dictating
   // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, the send mode,
   // attach and the microphone at its end, and send as its own circle beside it. Unlike the phone app, emoji and the
   // microphone stay while there is text: both add at the caret, as on the desktop.
@@ -645,13 +652,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const top = (
     <>
       {error && <p className="m-composer__error" role="alert">{error}</p>}
-      {dictation.error && (
-        <div className="m-composer__voice-error" role="alert">
-          <p>{dictation.error}</p>
-          <button type="button" disabled={disabled || dictation.recordingPending || dictation.transcribing} onClick={dictation.start}>Retry microphone</button>
-          <button type="button" onClick={dictation.dismissError}>Dismiss</button>
-        </div>
-      )}
       {dictation.onlineConsent.open && (
         <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
           <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
@@ -660,23 +660,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         </div>
       )}
       {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
-      {(images.length > 0 || files.length > 0 || skill || dictation.isRecording || dictation.transcribing) && (
+      {(images.length > 0 || files.length > 0 || skill) && (
         <div className="m-composer__attachments">
-          {dictation.isRecording && (
-            <span className="m-attachment m-attachment--recording" role="status" aria-label={`Recording ${formatDuration(dictation.recordingDuration)}`}>
-              <Mic size={13} strokeWidth={2} />
-              {dictation.partial ? <span className="m-attachment__heard">{dictation.partial}</span> : <SpeechWave levels={dictation.levels} />}
-              <span>{formatDuration(dictation.recordingDuration)}</span>
-              <button type="button" aria-label="Discard recording" onClick={dictation.cancel}><X size={13} /></button>
-            </span>
-          )}
-          {dictation.transcribing && (
-            <span className="m-attachment m-attachment--transcribing" role="status">
-              <Loader2 size={13} strokeWidth={2} className="m-speech-spin" />
-              <span>{dictation.partial ? dictation.partial : 'Transcribing…'}</span>
-              <button type="button" aria-label="Stop transcribing" onClick={dictation.cancel}><X size={13} /></button>
-            </span>
-          )}
           {skill && (
             <span className="m-attachment m-attachment--skill">
               <Sparkles size={14} />
@@ -703,24 +688,48 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )
+  // Where the words land while dictating: the range taken at the start while the text is unchanged, else the end.
+  const spot = dictationRange && dictationRange.value === text ? dictationRange : { start: text.length, end: text.length }
   const input = (
-    <textarea
-      ref={field}
-      className="m-composer__input"
-      rows={1}
-      value={text}
-      placeholder={shownPlaceholder}
-      aria-label="Message"
-      enterKeyHint={finePointer ? 'send' : 'enter'}
-      disabled={disabled}
-      onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setDismissedFor(undefined) }}
-      onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-      onCompositionStart={() => { composing.current = true }}
-      onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
-      onKeyDown={onKeyDown}
-      onPaste={onPaste}
-      // A tap on the box while the emoji panel is open brings the keyboard back in its place.
-      onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
+    <div className="m-composer__text" data-dictating={dictating || undefined}>
+      <textarea
+        ref={field}
+        className="m-composer__input"
+        rows={1}
+        value={text}
+        placeholder={dictating ? undefined : shownPlaceholder}
+        aria-label="Message"
+        enterKeyHint={finePointer ? 'send' : 'enter'}
+        disabled={disabled}
+        // The words go where the text shows them: it takes no typing until they are in.
+        readOnly={dictating}
+        onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); setDismissedFor(undefined) }}
+        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onCompositionStart={() => { composing.current = true }}
+        onCompositionEnd={(event) => { composing.current = false; setCaret(event.currentTarget.selectionStart) }}
+        onKeyDown={onKeyDown}
+        onPaste={onPaste}
+        // A tap on the box while the emoji panel is open brings the keyboard back in its place.
+        onFocus={() => setEmoji((current) => (current === 'open' ? 'leaving' : current))}
+      />
+      {dictating && <DictationText text={text} start={spot.start} end={spot.end} heard={dictation.partial} pending={dictation.transcribing} />}
+    </div>
+  )
+  // The row under the text while dictating.
+  const recorder = dictating && (
+    <DictationRecorder
+      phase={dictation.isRecording ? 'recording' : 'transcribing'}
+      duration={dictation.recordingDuration}
+      levels={dictation.levels}
+      onCancel={dictation.cancel}
+    />
+  )
+  const voiceError = dictation.error && !dictating && (
+    <DictationError
+      message={dictation.error}
+      retryDisabled={disabled || dictation.recordingPending || dictation.transcribing}
+      onRetry={startDictation}
+      onDismiss={dictation.dismissError}
     />
   )
   const modeButton = modeShown && (
@@ -775,13 +784,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
                 {input}
                 {modeButton}
-                {(controls || fileOptions) && (
+                {(controls || fileOptions) && !dictating && (
                   <button type="button" className={fileOptions ? 'm-composer__icon m-composer__attach' : 'm-composer__icon'} aria-label={fileOptions ? 'Attach files' : 'Attach images'} disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                     <Paperclip size={20} />
                   </button>
                 )}
                 {dictateShown && <DictateButton voice={voice} />}
+                {dictating && <span className="m-composer__gap" aria-hidden="true" />}
               </div>
+              {recorder}
+              {voiceError}
             </div>
             <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
           </>
@@ -793,7 +805,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
               {!controls && (
                 <>
                   <EmojiButton disabled={disabled} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
-                  {fileOptions && (
+                  {fileOptions && !dictating && (
                     <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
                       <Paperclip size={18} />
                     </button>
@@ -803,6 +815,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                 </>
               )}
             </div>
+            {recorder}
+            {voiceError}
             {model && (
               <div className="m-composer__footer">
                 <div className="m-composer__pills">
@@ -959,6 +973,8 @@ function EmojiButton({ disabled, panel, open, onOpen, onKeyboard }: { disabled: 
 
 interface VoiceAction {
   recording: boolean
+  /** Recording or transcribing: Done is in send's place, usable while recording. */
+  dictating: boolean
   busy: boolean
   disabled: boolean
   onStart(): void
@@ -984,11 +1000,18 @@ function DictateButton({ voice }: { voice: VoiceAction }) {
 }
 
 function ActionButton({ label, hasContent, active, canSend, onStop, voice, onVoiceChat }: { label: string; hasContent: boolean; active: boolean; canSend: boolean; onStop(): void; voice?: VoiceAction; onVoiceChat?(): void }) {
-  // As on the desktop: recording turns the send slot into a stop square.
-  if (voice?.recording) {
+  // As the desktop's recorder: dictating turns the send slot into Done, which puts the words in the text.
+  if (voice?.dictating) {
     return (
-      <button type="button" className="m-composer__action m-composer__action--recording" aria-label="Stop recording" onPointerDown={(event) => event.preventDefault()} onClick={voice.onStop}>
-        <Square size={15} strokeWidth={2} fill="currentColor" />
+      <button
+        type="button"
+        className="m-composer__action m-composer__action--done"
+        aria-label="Done, insert the text"
+        disabled={!voice.recording}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={voice.onStop}
+      >
+        <Check size={20} strokeWidth={2.2} />
       </button>
     )
   }

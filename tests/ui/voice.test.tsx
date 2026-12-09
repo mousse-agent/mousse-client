@@ -76,27 +76,28 @@ describe('dictation on the phone', () => {
     fireEvent.click(await within(sheet).findByRole('radio', { name: /GPT-4o Transcribe/ }))
     fireEvent.click(confirm)
 
-    // The choice is saved on the computer, then recording starts.
-    expect(await screen.findByRole('status', { name: /^Recording \d:\d\d$/ })).toBeInTheDocument()
+    // The choice is saved on the computer, then recording starts: the row under the text is the recorder.
+    const recorder = await screen.findByRole('group', { name: 'Recording' })
+    expect(within(recorder).getByRole('timer')).toHaveTextContent(/^\d:\d\d$/)
     expect(session.speech.selections.dictation).toMatchObject({ source: 'provider', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' })
     expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
     expect(getUserMedia).toHaveBeenCalledWith({ audio: expect.objectContaining({ echoCancellation: true, noiseSuppression: true }) })
     expect(FakeRecorder.instances[0].mimeType).toBe('audio/webm;codecs=opus')
 
-    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Note:' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(`Note: ${FAKE_TRANSCRIPT}`))
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
     expect(session.speech.recordings).toEqual([2500])
     expect(trackStop).toHaveBeenCalled()
 
-    // The model is known now: the next tap records at once.
-    fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } })
+    // The model is known now: the next tap records at once. Cancel throws the recording away and keeps the text.
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Note:' } })
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
-    expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Discard recording' }))
-    await waitFor(() => expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
     expect(session.speech.recordings).toHaveLength(1)
+    expect(screen.getByLabelText('Message')).toHaveValue('Note:')
   })
 
   it('downloads a local model on the computer from the chooser and shows its progress', async () => {
@@ -112,7 +113,7 @@ describe('dictation on the phone', () => {
     expect(session.speech.states['moonshine-base']).toEqual({ status: 'downloaded' })
     await waitFor(() => expect(within(sheet).getByRole('radio', { name: /Moonshine Base/ })).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(within(sheet).getByRole('button', { name: 'Use model and record' }))
-    expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     expect(session.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'moonshine-base' })
   })
 
@@ -136,10 +137,11 @@ describe('dictation on the phone', () => {
     box.focus()
     box.setSelectionRange(8, 13)
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
-    await screen.findByRole('status', { name: /^Recording/ })
-    // Listening, as on the desktop: Stop recording takes send's place and the microphone steps aside.
-    expect(order()).toEqual(['Attach images', 'Stop recording'])
-    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    // Listening, as on the desktop: the recorder's Cancel, then Done in send's place; attach and the microphone step aside.
+    expect(order()).toEqual(['Cancel recording', 'Done, insert the text'])
+    expect(screen.queryByRole('button', { name: 'Attach images' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
 
     // At the caret after typed words, the dictated words get their own space.
@@ -147,7 +149,7 @@ describe('dictation on the phone', () => {
     box.focus()
     box.setSelectionRange(4, 4)
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Stop recording' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(box).toHaveValue(`Then ${FAKE_TRANSCRIPT}`))
 
     expect(order()).toEqual(['Voice input', 'Send'])
@@ -160,9 +162,9 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await screen.findByRole('status', { name: /^Recording/ })
+    await screen.findByRole('group', { name: 'Recording' })
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
       // The app is hidden before the queued chunks reach the upload.
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
       document.dispatchEvent(new Event('visibilitychange'))
@@ -173,6 +175,73 @@ describe('dictation on the phone', () => {
     expect(screen.getByLabelText('Message')).toHaveValue('')
   })
 
+  it('keeps the text in view while dictating and shows the words on their way where they will land', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    let partial!: (text: string) => void
+    let finish!: (text: string) => void
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({
+      add: () => undefined,
+      bytes: 0,
+      transcribe: (_type, options = {}) => new Promise<string>((resolve) => {
+        partial = (text) => options.onPartial?.(text)
+        finish = resolve
+      }),
+    }))
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
+    box.focus()
+    box.setSelectionRange(8, 13)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    const recorder = await screen.findByRole('group', { name: 'Recording' })
+
+    // The text stays, without the selection the words replace; the box takes no typing until the words are in.
+    expect(screen.getByTestId('dictation-text')).toHaveTextContent(/^Fix the bug$/)
+    expect(box).toHaveAttribute('readonly')
+    // The recorder sits under the text, inside the field, with Cancel; Done is in send's place.
+    const field = box.closest('.m-composer__field') as HTMLElement
+    expect(field).toContainElement(recorder)
+    expect(within(field).getByRole('button', { name: 'Cancel recording' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+
+    // Done: Transcribing in the recorder's place at once, a shimmer where the words go, and Done can't be tapped again.
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    expect(await within(field).findByText('Transcribing…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Done, insert the text' })).toBeDisabled()
+    expect(screen.getByTestId('dictation-text').querySelector('.m-dictation-text__pending')).not.toBeNull()
+    await waitFor(() => expect(partial).toBeDefined())
+    act(() => partial('the sign'))
+    expect(within(screen.getByTestId('dictation-text')).getByText('the sign')).toHaveClass('m-dictation-text__heard')
+    // Screen readers hear the words as they come; the copy over the box is hidden from them.
+    expect(within(field).getAllByRole('status').map((status) => status.textContent)).toContain('the sign')
+
+    act(() => finish('the sign-in'))
+    await waitFor(() => expect(box).toHaveValue('Fix the the sign-in bug'))
+    expect(box).not.toHaveAttribute('readonly')
+    expect(screen.queryByTestId('dictation-text')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('stops waiting for the text from the recorder, with the draft unchanged', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const transcribe = vi.fn((_type: string, options: { signal?: AbortSignal } = {}) => new Promise<string>((_resolve, reject) => {
+      options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Draft' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    // The words go at the end when the box was not focused.
+    expect(screen.getByTestId('dictation-text').firstChild?.textContent).toBe('Draft')
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop transcribing' }))
+    await waitFor(() => expect(screen.queryByText('Transcribing…')).not.toBeInTheDocument())
+    expect(box).toHaveValue('Draft')
+    expect(box).not.toHaveAttribute('readonly')
+  })
+
   it('explains a denied microphone and offers a retry', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -180,8 +249,22 @@ describe('dictation on the phone', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/Microphone access was denied/)
+    // Under the text, inside the field, as the recorder will be.
+    const field = screen.getByLabelText('Message').closest('.m-composer__field') as HTMLElement
+    expect(field.lastElementChild).toBe(alert)
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
-    expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+  })
+
+  it('dismisses a microphone error', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NotFoundError' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('No microphone was found.')
+    fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 
@@ -231,12 +314,31 @@ describe('dictation with the phone recognizer', () => {
     // No dictation model was asked for: the computer is not involved.
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     act(() => recognition.hear('hello from', false))
-    expect(await screen.findByText('hello from')).toBeInTheDocument()
+    // The words heard so far, in place in the text, in the accent.
+    expect(await within(await screen.findByTestId('dictation-text')).findByText('hello from')).toHaveClass('m-dictation-text__heard')
     act(() => recognition.hear('hello from the phone', true))
-    fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('hello from the phone'))
     expect(getUserMedia).not.toHaveBeenCalled()
     expect(session.speech.selections.dictation).toBeNull()
+  })
+
+  it('says Transcribing after Done until the recognizer gives its last words', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    // A recognizer that answers stop() a moment later.
+    recognition.stop = () => undefined
+    act(() => recognition.audioStart())
+    act(() => recognition.hear('almost', false))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    expect(await screen.findByText('Transcribing…')).toBeInTheDocument()
+    expect(within(screen.getByTestId('dictation-text')).getByText('almost')).toHaveClass('m-dictation-text__heard')
+    expect(screen.getByRole('button', { name: 'Done, insert the text' })).toBeDisabled()
+    act(() => { recognition.hear('almost there', true); recognition.onend?.() })
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('almost there'))
+    expect(screen.queryByText('Transcribing…')).not.toBeInTheDocument()
   })
 
   it('starts the timer only once the microphone opens, not while the permission prompt is up', async () => {
@@ -248,9 +350,10 @@ describe('dictation with the phone recognizer', () => {
       const recognition = FakeRecognition.instances[0]!
       // The prompt is up for a few seconds: no recording state and no time counted.
       act(() => { vi.advanceTimersByTime(4000) })
-      expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
       act(() => recognition.audioStart())
-      expect(await screen.findByRole('status', { name: 'Recording 0:00' })).toBeInTheDocument()
+      const recorder = await screen.findByRole('group', { name: 'Recording' })
+      expect(within(recorder).getByRole('timer')).toHaveTextContent('0:00')
     } finally {
       vi.useRealTimers()
     }
@@ -261,7 +364,7 @@ describe('dictation with the phone recognizer', () => {
     FakeRecognition.failWith = 'not-allowed'
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/Speech recognition was denied/)
-    expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
   })
 
   it('throws the words away when the app is hidden mid-dictation', async () => {
@@ -273,7 +376,7 @@ describe('dictation with the phone recognizer', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-    await waitFor(() => expect(screen.queryByRole('status', { name: /^Recording/ })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
     // A late result from the recognizer changes nothing.
     act(() => recognition.hear('private words later', true))
     expect(screen.getByLabelText('Message')).toHaveValue('')
@@ -309,7 +412,7 @@ describe('dictation with the phone recognizer', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     // The recognizer's own listening ends; then the computer's recording starts.
     await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
-    expect(await screen.findByRole('status', { name: /^Recording/ })).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
   })
 })
 

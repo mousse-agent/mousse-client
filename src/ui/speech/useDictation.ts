@@ -211,8 +211,17 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         finishCapture(current)
         if (current.discard || !mounted.current) return
         const type = recorder.mimeType || mimeType || 'audio/webm'
-        // Thrown away (hidden app, another thread) while the last audio was still queued: no text.
-        void current.chain.then(() => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) })
+        // Transcribing from here on, so the composer keeps the words' place while the last audio goes to the computer.
+        setTranscribing(true)
+        // Thrown away (hidden app, another thread, Stop transcribing) while the last audio was still queued: no text.
+        void current.chain.then(
+          () => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type) },
+          () => {
+            if (!mounted.current || attempt.current !== mine) return
+            setTranscribing(false)
+            setError(microphoneError(undefined))
+          },
+        )
       }
       const startedAt = Date.now()
       setRecordingDuration(0)
@@ -276,6 +285,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       setRecordingDuration(0)
       setRecordingPending(false)
       setIsRecording(true)
+      setLevels(() => session.levels ?? null)
       timer.current = setInterval(() => {
         const seconds = Math.floor((Date.now() - startedAt) / 1000)
         setRecordingDuration(seconds)
@@ -292,7 +302,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       if (mounted.current) {
         setRecordingPending(false)
         setIsRecording(false)
+        setTranscribing(false)
         setPartial('')
+        setLevels(null)
       }
     }
     try {
@@ -349,7 +361,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       if (timer.current) clearInterval(timer.current)
       timer.current = null
       setIsRecording(false)
+      setTranscribing(false)
       setPartial('')
+      setLevels(null)
     }
     setRecordingPending(false)
     cancel()
@@ -396,7 +410,16 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   }
 
   const stop = () => {
-    listening.current?.stop()
+    const session = listening.current
+    if (session) {
+      session.stop()
+      // The recognizer still has the last words to give: Transcribing until they come, with the words heard kept.
+      if (timer.current) clearInterval(timer.current)
+      timer.current = null
+      setIsRecording(false)
+      setTranscribing(true)
+      setLevels(null)
+    }
     const current = capture.current
     if (current?.recorder.state === 'recording') current.recorder.stop()
   }
@@ -407,19 +430,18 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       listening.current.cancel()
       return
     }
+    // Audio still on its way to the computer is dropped with the recording.
+    attempt.current += 1
     const current = capture.current
     if (current) {
       current.discard = true
       if (current.recorder.state !== 'inactive') current.recorder.stop()
       else finishCapture(current)
-      return
     }
-    if (transcription.current) {
-      transcription.current.abort()
-      transcription.current = null
-      setTranscribing(false)
-      setPartial('')
-    }
+    transcription.current?.abort()
+    transcription.current = null
+    setTranscribing(false)
+    setPartial('')
   }
 
   return {

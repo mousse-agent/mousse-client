@@ -144,8 +144,8 @@ describe('read aloud during voice chat', () => {
 
 /** A MousseSpeech plugin whose callbacks the test fires in the order the OS sends them. */
 function fakePlugin() {
-  let partial: ((data: { text?: string }) => void) | null = null
-  let ready: ((data: { text?: string }) => void) | null = null
+  type Event = 'partial' | 'listening' | 'level'
+  const listeners = new Map<Event, (data: { text?: string; level?: number }) => void>()
   let settle!: { resolve(value: { text: string; cancelled?: boolean }): void; reject(error: unknown): void }
   const plugin = {
     available: vi.fn(),
@@ -153,13 +153,18 @@ function fakePlugin() {
     // Like a bridge whose stop() never answers.
     stop: vi.fn(() => new Promise<void>(() => undefined)),
     cancel: vi.fn(() => Promise.resolve()),
-    addListener: vi.fn(async (event: 'partial' | 'listening', listener: (data: { text?: string }) => void) => {
-      if (event === 'listening') ready = listener
-      else partial = listener
-      return { remove: vi.fn(async () => { if (event === 'listening') ready = null; else partial = null }) }
+    addListener: vi.fn(async (event: Event, listener: (data: { text?: string; level?: number }) => void) => {
+      listeners.set(event, listener)
+      return { remove: vi.fn(async () => { listeners.delete(event) }) }
     }),
   }
-  return { plugin, partial: (text: string) => partial?.({ text }), listening: () => ready?.({}), get settle() { return settle } }
+  return {
+    plugin,
+    partial: (text: string) => listeners.get('partial')?.({ text }),
+    listening: () => listeners.get('listening')?.({}),
+    level: (level: number) => listeners.get('level')?.({ level }),
+    get settle() { return settle },
+  }
 }
 
 describe('dictation through the phone recognizer plugin', () => {
@@ -223,6 +228,28 @@ describe('dictation through the phone recognizer plugin', () => {
     await expect(refused.done).rejects.toMatchObject({ code: 'denied' })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(opened).toBe(false)
+  })
+
+  it('gives the microphone level for the recording wave, quiet once the recognizer stops sending it', async () => {
+    vi.useFakeTimers()
+    try {
+      const fake = fakePlugin()
+      const session = await startNative(fake.plugin, { onDevice: true })
+      expect(session.levels!()).toEqual([0])
+      fake.level(0.6)
+      expect(session.levels!()).toEqual([0.6])
+      fake.level(3)
+      expect(session.levels!()).toEqual([1])
+      vi.advanceTimersByTime(1000)
+      expect(session.levels!()).toEqual([0])
+      session.cancel()
+      await session.done
+      // The listener goes with the recognition.
+      fake.level(0.5)
+      expect(session.levels!()).toEqual([0])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cancels while the permission prompt is still open', async () => {
