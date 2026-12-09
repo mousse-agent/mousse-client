@@ -271,8 +271,10 @@ describe('a thread’s page', () => {
     const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
     fireEvent.click(link)
     expect(await screen.findByRole('heading', { level: 2, name: /Open pull request links in the Pull request panel/ })).toBeInTheDocument()
-    // Back, and the link again before the page's slide out ends: this opening's read fails.
-    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    // Back to the list, Back to the thread, and the link again before the page's slide out ends: this opening's read
+    // fails.
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
     view.mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
     fireEvent.click(link)
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
