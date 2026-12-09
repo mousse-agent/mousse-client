@@ -1005,12 +1005,28 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             let lasted = live.since.elapsed();
                             if !live.quic {
                                 ahead.probes.direct_ended(time::Instant::now(), lasted);
-                            } else if peer.foreground() && peer.quic.on() {
-                                // Not when the background or the switch closed it.
-                                if let Some(hold) = peer.quic.flaps.down(pin, lasted) {
-                                    crate::perf::log(&format!(
-                                        "QUIC path ended after {lasted:?}: no punch for {hold:?}"
-                                    ));
+                            } else {
+                                // Diagnostics: why a QUIC path ended, how long it lasted,
+                                // and whether the app was on screen.
+                                let ended = crate::perf::Timer::start(
+                                    "quic end",
+                                    &crate::perf::short(&peer.record.identity),
+                                );
+                                let state = if !peer.quic.on() {
+                                    "off"
+                                } else if peer.foreground() {
+                                    "foreground"
+                                } else {
+                                    "background"
+                                };
+                                let why = live.app.transport.closed_error(reason.clone());
+                                ended
+                                    .note(&format!("after {} s, {state}: {why}", lasted.as_secs()));
+                                if state == "foreground" {
+                                    // Not when the background or the switch closed it.
+                                    if let Some(hold) = peer.quic.flaps.down(pin, lasted) {
+                                        ended.note(&format!("no punch for {} s", hold.as_secs()));
+                                    }
                                 }
                             }
                             last_path = Some(MobileConnectionPath::Relay);
