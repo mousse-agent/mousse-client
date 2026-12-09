@@ -676,6 +676,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         </div>
       )}
       {dictation.notice && <p className="m-composer__voice-notice" role="status">{dictation.notice}</p>}
+      {dictation.preparing && (
+        <div className="m-composer__voice-preparing" role="status">
+          <p>{dictation.preparing}</p>
+          <button type="button" onClick={dictation.cancelPreparing}>Cancel</button>
+        </div>
+      )}
       {(images.length > 0 || files.length > 0 || skill) && (
         <div className="m-composer__attachments">
           {skill && (

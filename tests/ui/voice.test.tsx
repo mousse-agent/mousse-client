@@ -65,11 +65,61 @@ async function open(threadId = 't-voices') {
 }
 
 describe('dictation on the phone', () => {
-  it('asks for a model on first use, records, and types the transcript into the composer', async () => {
+  it('uses the first provider model on first use without asking, as the desktop does, and records', async () => {
     const session = await open()
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
 
-    // No model is chosen on the computer yet: the desktop's chooser opens as a sheet.
+    // No model is chosen on the computer yet, and a provider there offers one: it is chosen, then recording starts.
+    const recorder = await screen.findByRole('group', { name: 'Recording' })
+    expect(within(recorder).getByRole('timer')).toHaveTextContent(/^\d:\d\d$/)
+    expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
+    expect(session.speech.selections.dictation).toMatchObject({ source: 'provider', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' })
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
+  })
+
+  it('downloads the recommended model on the computer on first use, showing how far, then records', async () => {
+    const session = await open()
+    session.speech.providers.dictation.length = 0
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+
+    expect(await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(session.speech.states['parakeet-tdt-110m']).toEqual({ status: 'downloaded' })
+    expect(session.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'parakeet-tdt-110m' })
+  })
+
+  it('cancels the first-use download: nothing records and no chooser opens, even after a double tap', async () => {
+    const session = await open()
+    session.speech.providers.dictation.length = 0
+    const download = vi.spyOn(session.speech, 'download')
+    const microphone = await screen.findByRole('button', { name: 'Voice input' })
+    // A second tap before the first one's look at the computer ends starts nothing more.
+    fireEvent.click(microphone)
+    fireEvent.click(microphone)
+    await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument())
+    await waitFor(() => expect(session.speech.states['parakeet-tdt-110m']).toEqual({ status: 'not-downloaded' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    expect(session.speech.selections.dictation).toBeNull()
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(getUserMedia).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+  })
+
+  it('asks for a model only when the computer has none to pick, records, and types the transcript into the composer', async () => {
+    const session = await open()
+    // On the first look, no provider offers a model and the computer names no recommended one (an older Mousse).
+    const options = session.speech.options.bind(session.speech)
+    vi.spyOn(session.speech, 'options').mockImplementationOnce(async (kind) => ({ ...(await options(kind)), providers: [], local: [] }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+
+    // Nothing to pick on the computer: the desktop's chooser opens as a sheet.
     const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
     const confirm = within(sheet).getByRole('button', { name: 'Use model and record' })
     expect(confirm).toBeDisabled()
@@ -102,6 +152,8 @@ describe('dictation on the phone', () => {
 
   it('downloads a local model on the computer from the chooser and shows its progress', async () => {
     const session = await open()
+    session.speech.providers.dictation.length = 0
+    session.speech.recommendedDictation = null
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
     fireEvent.click(await within(sheet).findByRole('tab', { name: 'Local' }))
@@ -229,6 +281,9 @@ describe('dictation on the phone', () => {
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
     box.focus()
     box.setSelectionRange(8, 13)
+    // The computer has nothing it could pick on its own, so the chooser opens.
+    const options = session.speech.options.bind(session.speech)
+    vi.spyOn(session.speech, 'options').mockImplementationOnce(async (kind) => ({ ...(await options(kind)), providers: [], local: [] }))
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     // The chooser is up first; the draft changes meanwhile, with the caret mid-text.
     const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })

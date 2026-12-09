@@ -5,6 +5,7 @@
 // "interrupt by voice" on, speaking over it does the same.
 import { SpeechError, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
+import { downloadingText, firstDictationModel } from './firstModel'
 import { Endpointer, type EndpointerOptions } from './voiceActivity'
 import type { VoiceMic } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
@@ -26,6 +27,8 @@ export interface VoiceState {
   error: string | null
   /** A model is missing on the computer: the chooser for it is open. */
   chooser: SpeechKind | null
+  /** While starting: the computer downloads its first dictation model (what, and how far). */
+  preparing: string | null
   /** Speaking over a reply cuts it short. */
   interruptByVoice: boolean
 }
@@ -84,7 +87,7 @@ export const END_OF_TURN_MS = 800
 /** Speech over a reply must be louder and last longer than a turn's start, so the phone's own voice rarely trips it. */
 const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs: 250, noSpeechMs: Number.POSITIVE_INFINITY, maxUtteranceMs: Number.POSITIVE_INFINITY }
 
-const OFF: Omit<VoiceState, 'interruptByVoice'> = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null }
+const OFF: Omit<VoiceState, 'interruptByVoice'> = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
 
 /** The longest piece read in one request: short pieces start sooner and stay far inside the 40 KiB limit. */
 export const MAX_PIECE_CHARS = 3000
@@ -178,6 +181,8 @@ export class VoiceModeController {
   private noticeTimer: ReturnType<typeof setTimeout> | null = null
   private conversation: VoiceConversation | null = null
   private transcription: AbortController | null = null
+  /** The first use's model download on the computer, while voice chat starts. */
+  private preparation: AbortController | null = null
   private turn: ReplyTurn | null = null
   /** Bumped on every start and exit; async work of an older session does nothing. */
   private session = 0
@@ -226,7 +231,11 @@ export class VoiceModeController {
     this.set({ interruptByVoice: on })
   }
 
-  /** Starts voice chat: makes sure the computer has both models, opens the microphone, then listens. */
+  /**
+   * Starts voice chat: makes sure the computer has both models, opens the microphone, then listens.
+   * With no dictation model chosen on the computer yet, picks one as the desktop does on first use
+   * (firstDictationModel) and asks only when there is none to pick.
+   */
   start = async (): Promise<void> => {
     if (this.state.phase !== 'off' && this.state.phase !== 'error') return
     const id = ++this.session
@@ -234,7 +243,18 @@ export class VoiceModeController {
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
-      if (!dictation.selection) return this.set({ chooser: 'dictation' })
+      if (!dictation.selection) {
+        const controller = new AbortController()
+        this.preparation = controller
+        const picked = await firstDictationModel(this.deps.speech, dictation, {
+          signal: controller.signal,
+          onDownloading: (label, state) => { if (id === this.session) this.set({ preparing: downloadingText(label, state) }) },
+        })
+        if (this.preparation === controller) this.preparation = null
+        if (id !== this.session) return
+        this.set({ preparing: null })
+        if (!picked) return this.set({ chooser: 'dictation' })
+      }
       if (!readAloud.selection) return this.set({ chooser: 'readAloud' })
     } catch (cause) {
       if (id === this.session) this.fail(errorMessage(cause))
@@ -564,6 +584,9 @@ export class VoiceModeController {
 
   private teardown(): void {
     this.session++
+    // Leaving while the computer downloads its first model cancels the download there.
+    this.preparation?.abort()
+    this.preparation = null
     this.stopReplyVoice()
     this.transcription?.abort()
     this.transcription = null

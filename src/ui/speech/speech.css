@@ -154,6 +154,9 @@
 .m-composer__voice-consent p { flex-basis: 100%; }
 .m-composer__voice-consent button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
 .m-composer__voice-notice { padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
+.m-composer__voice-preparing { display: flex; align-items: center; gap: 4px 14px; padding: 0 4px; font-size: 12.5px; color: var(--text-secondary); }
+.m-composer__voice-preparing p { flex: 1; min-width: 0; }
+.m-composer__voice-preparing button { border: 0; background: transparent; padding: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
 
 /* Read aloud under assistant messages (ReadAloudButton). */
 .m-read-aloud { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-height: 28px; }
