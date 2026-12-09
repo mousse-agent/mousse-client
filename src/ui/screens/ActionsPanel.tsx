@@ -215,7 +215,7 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
         return
       }
       // As pressing Send with these words typed in this thread's composer: sent, queued behind a running reply or
-      // waiting messages, or steered into the reply, as the composer's send mode says (composerSend.ts).
+      // waiting messages, or steered into the reply, as the send setting in Settings says (composerSend.ts).
       const sendHere = composerSend(nodeId, threadId)
       if (!sendHere) throw new Error('Open the thread to send this message.')
       if (!(await sendHere(payload))) throw new Error('Couldn’t send the message. The thread says why.')

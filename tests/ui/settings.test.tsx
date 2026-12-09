@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FAKE_ID_ORIGIN } from '../../src/ui/dev/fakeConnection'
 import { interruptByVoice, setInterruptByVoice } from '../../src/ui/lib/voicePrefs'
+import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 
 describe('settings', () => {
@@ -46,6 +47,23 @@ describe('settings', () => {
     expect(within(control).getByRole('tab', { name: 'On' })).toHaveAttribute('aria-selected', 'true')
     expect(interruptByVoice()).toBe(true)
     setInterruptByVoice(false)
+  })
+
+  it('keeps where messages go while the agent replies under Messages, Queue by default, and remembers the choice', () => {
+    setSendModeWhileReplying('queue')
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    const messages = screen.getByRole('region', { name: 'Messages' })
+    const control = within(messages).getByRole('tablist', { name: 'While the agent replies, send messages to' })
+    expect(within(control).getByRole('tab', { name: 'Queue' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(within(control).getByRole('tab', { name: 'Steer' }))
+    expect(within(control).getByRole('tab', { name: 'Steer' })).toHaveAttribute('aria-selected', 'true')
+    expect(sendModeWhileReplying()).toBe('steer')
+    // Kept on the phone for every thread, across restarts.
+    expect(localStorage.getItem('mousse.composer.sendMode.v1')).toBe('steer')
+    fireEvent.click(within(control).getByRole('tab', { name: 'Queue' }))
+    expect(sendModeWhileReplying()).toBe('queue')
+    expect(localStorage.getItem('mousse.composer.sendMode.v1')).toBeNull()
   })
 
   it('handles a Mousse ID without an email', async () => {

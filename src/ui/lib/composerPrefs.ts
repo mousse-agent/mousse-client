@@ -81,28 +81,25 @@ export function saveProjectComputer(groupKey: string, nodeId: string): void {
 /** What the composer's send does while a reply runs: queue the message, or steer it into the reply. */
 export type SendMode = 'queue' | 'steer'
 
-const STEER_THREADS = 'mousse.composer.steerThreads.v1'
-/** More threads than anyone keeps in Steer; past it the oldest choice is dropped. */
-const MAX_STEER_THREADS = 500
+// One choice for the whole app, set in Settings › Messages. The phone once kept it per thread
+// (`mousse.composer.steerThreads.v1`); those choices are no longer read.
+const SEND_MODE = 'mousse.composer.sendMode.v1'
+const sendModeListeners = new Set<() => void>()
 
-function steerThreads(): string[] {
-  try {
-    const parsed: unknown = JSON.parse(read(STEER_THREADS) ?? '[]')
-    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : []
-  } catch {
-    return []
-  }
+/** Where a message sent while a reply runs goes. Queue until it is changed in Settings. */
+export function sendModeWhileReplying(): SendMode {
+  return read(SEND_MODE) === 'steer' ? 'steer' : 'queue'
 }
 
-/** The thread's send mode, as the desktop keeps it per thread; a thread queues until it is switched. */
-export function loadSendMode(key: string): SendMode {
-  return steerThreads().includes(key) ? 'steer' : 'queue'
+export function setSendModeWhileReplying(mode: SendMode): void {
+  write(SEND_MODE, mode === 'steer' ? 'steer' : null)
+  for (const listener of sendModeListeners) listener()
 }
 
-export function saveSendMode(key: string, mode: SendMode): void {
-  const others = steerThreads().filter((entry) => entry !== key)
-  const next = mode === 'steer' ? [...others, key].slice(-MAX_STEER_THREADS) : others
-  write(STEER_THREADS, next.length ? JSON.stringify(next) : null)
+/** Composers open now follow a change at once. */
+export function subscribeSendMode(listener: () => void): () => void {
+  sendModeListeners.add(listener)
+  return () => sendModeListeners.delete(listener)
 }
 
 /**

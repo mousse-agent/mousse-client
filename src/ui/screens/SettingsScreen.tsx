@@ -5,12 +5,13 @@ import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useCo
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, Mic, Monitor, Palette, QrCode, Smartphone, UserCircle, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { sendModeWhileReplying, setSendModeWhileReplying, subscribeSendMode, type SendMode } from '../lib/composerPrefs'
 import { Collapse } from '../components/Collapse'
 import { showToast } from '../toast/toastStore'
 
@@ -31,6 +32,29 @@ function BotFacesSection() {
           value={mode}
           onChange={(next) => void setFaceMode(next)}
           options={[{ value: 'live', label: '3D' }, { value: 'still', label: 'Off' }]}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+/**
+ * Where a message sent while the agent replies goes, for every thread on this phone: the composer has no switch of its
+ * own. Voice chat and dictated words follow it too.
+ */
+function MessagesSection() {
+  const mode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
+  return (
+    <SettingsGroup title="Messages" icon={MessageSquare}>
+      <SettingsRow
+        title="While the agent replies, send messages to"
+        description="Queue waits for the reply to end. Steer joins it."
+      >
+        <Segmented<SendMode>
+          label="While the agent replies, send messages to"
+          value={mode}
+          onChange={setSendModeWhileReplying}
+          options={[{ value: 'queue', label: 'Queue' }, { value: 'steer', label: 'Steer' }]}
         />
       </SettingsRow>
     </SettingsGroup>
@@ -295,6 +319,8 @@ export function SettingsScreen() {
             </div>
           </SettingsRow>
         </SettingsGroup>
+
+        <MessagesSection />
 
         <VoiceSection />
 
