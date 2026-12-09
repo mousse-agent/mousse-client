@@ -11,7 +11,6 @@ import {
   formatWorkingFor,
   groupLabel,
   hunks,
-  liveThoughtLine,
   mcpArgs,
   mcpTitle,
   plainResultText,
@@ -22,7 +21,7 @@ import {
   subagentReport,
   subagentStarted,
   subagentState,
-  thoughtHeading,
+  thoughtHeadline,
   toolFailed,
   toolState,
   turnEdits,
@@ -70,7 +69,7 @@ describe('timeline format', () => {
     expect(mcpTitle(mcp, 'done')).toBe('Listed issues')
     expect(mcpTitle(mcp, 'interrupted')).toBe('List issues interrupted')
     expect(mcpArgs(mcp.input)).toBe('query: bug  repo: r')
-    expect(thoughtHeading('## **Checking** the `relay`\nmore')).toBe('Checking the relay')
+    expect(thoughtHeadline('## **Checking** the `relay`\nmore')).toBe('Checking the relay')
   })
 
   it('groups activity runs and counts the turn edits', () => {
@@ -159,7 +158,6 @@ describe('timeline format', () => {
     expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toEqual({ kind: 'thinking', label: 'Thinking…' })
     expect(describeTurnProgress([], 'queued', false)?.label).toBe('Thinking…')
     expect(describeTurnProgress([bash], 'tool_running', true)).toBeNull()
-    expect(liveThoughtLine('First.\n\n**Now** checking the `relay`')).toBe('Now checking the relay')
   })
 
   it('reads a subagent report with its line breaks and as one plain line', () => {

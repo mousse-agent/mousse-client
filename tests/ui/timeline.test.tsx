@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll } from 'vitest'
@@ -209,16 +211,69 @@ describe('timeline', () => {
     // The thought itself is one of the run's rows, under the live row's chevron.
     expect(screen.queryByTestId('tool-thinking')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
-    expect(screen.getByTestId('tool-thinking')).toHaveTextContent('ThinkingWeighing options')
-    // The label shimmers as the desktop's live thinking headline does.
-    const label = () => screen.getByTestId('tool-thinking').querySelector('.m-tl-row__label')!
-    expect(label()).toHaveClass('m-tl-shimmer--active')
+    // Its row reads its headline, as the desktop's does, and shows open while it is written, so it can be read as it
+    // grows. No line of its newest words follows the headline.
+    const row = screen.getByTestId('tool-thinking')
+    expect(row.querySelector('.m-tl-row__label')).toHaveTextContent(/^Weighing options$/)
+    expect(row.querySelector('.m-tl-row__detail')).toBeNull()
+    expect(row.querySelector('button')).toHaveAttribute('aria-expanded', 'true')
+    expect(row.querySelector('.m-tl-thought')).toHaveTextContent('Weighing options')
+    // Its brain pulses and its label holds still (thinking-tool.tsx): the live row's headline is the line that shimmers.
+    expect(row.querySelector('.m-tl-row__label')).not.toHaveClass('m-tl-shimmer--active')
     rerender(<Timeline items={[items[0], { ...thought, status: 'done' }]} display={idle} active={false} />)
     const icon = () => container.querySelector('.m-thinking-icon')!
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(icon()).toHaveAttribute('data-thinking', 'done')
     expect(icon()).not.toHaveClass('is-thinking')
-    expect(label()).not.toHaveClass('m-tl-shimmer--active')
+  })
+
+  it("heads a thought, and a group it leads, with the thought's latest title, and opens it flush under its row", () => {
+    const thought: ChatItem = {
+      id: 'th',
+      role: 'assistant',
+      kind: 'thinking',
+      text: '**Reading the relay**\n\nIt retries once.\n\n**Checking the backoff**\n\nThe delay doubles each time. Then it stops.',
+      createdAt: at + 1000,
+      status: 'done',
+    }
+    const read = (id: string, createdAt: number): ChatItem => ({
+      id,
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt,
+      status: 'done',
+      tool: { name: 'Read', title: 'Read', summary: '', details: [], input: { file_path: `/w/src/${id}.ts` } },
+    })
+    const answer: ChatItem = { id: 'a', role: 'assistant', kind: 'message', text: 'Fixed.', createdAt: at + 9000, status: 'done' }
+    render(<Timeline items={[items[0], thought, read('one', at + 2000), read('two', at + 3000), answer]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    // The group line reads the thought's latest title, not its first line.
+    const group = screen.getByTestId('tool-group')
+    expect(group.querySelector('.m-tl-row__label')).toHaveTextContent(/^Checking the backoff$/)
+    fireEvent.click(within(group).getByRole('button', { name: /Checking the backoff/ }))
+    const row = within(group).getByTestId('tool-thinking')
+    expect(row.querySelector('.m-tl-row__label')).toHaveTextContent(/^Checking the backoff$/)
+    // Its latest paragraph is the tooltip; opened, the whole thought shows.
+    expect(row.querySelector('.m-tl-row__label [title]')).toHaveAttribute('title', 'The delay doubles each time. Then it stops.')
+    fireEvent.click(within(row).getByRole('button'))
+    expect(row.querySelector('.m-tl-thought')).toHaveTextContent('It retries once.')
+  })
+
+  it('draws work rows at the desktop sizes: 14px rows with no fade or rule, and a 13px Worked line', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = (selector: string) => {
+      const match = new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)
+      expect(match, selector).not.toBeNull()
+      return match![1]!
+    }
+    expect(rule('.m-tl-row__header')).toMatch(/font-size:\s*14px/)
+    expect(rule('.m-tl-row__header')).toMatch(/line-height:\s*22px/)
+    expect(rule('.m-tl-row__header')).toMatch(/font-weight:\s*400/)
+    expect(rule('.m-tl-live')).toMatch(/font-size:\s*14px/)
+    expect(rule('.m-tl-work')).toMatch(/font-size:\s*13px/)
+    expect(rule('.m-tl-group')).not.toMatch(/border/)
+    expect(css).not.toMatch(/\.m-tl-chrome[^{]*\{[^}]*opacity/)
   })
 
   it('draws a run text closed as a group line, and the current run as the live row only', () => {

@@ -266,6 +266,7 @@ export function showcaseLiveItems(base: number): ChatItem[] {
     { id: 'l-n1', role: 'assistant', kind: 'message', text: 'Both test files are small. Running them now.', createdAt: t(30), status: 'done' },
     call('l-tk', 25, 'Task', { description: 'Check the relay logs for 1006 closes', subagent_type: 'Explore' }, { status: 'streaming' }),
     call('l-tk2', 24, 'Task', {}, { status: 'streaming' }),
+    { id: 'l-th2', role: 'assistant', kind: 'thinking', text: '**Running the suite**\n\nThe resume test needs the fake clock, so run the whole net folder.', createdAt: t(21), status: 'done' },
     call('l-bs', 20, 'Bash', { command: 'npm test -- tests/net' }, { status: 'streaming', tool: { name: 'Bash', title: 'Bash', summary: '', details: [], input: { command: 'npm test -- tests/net' }, output: { stdout: ' ✓ link (12 tests)\n ✓ resume (3 tests)\n' } } }),
   ]
 }

@@ -1,8 +1,8 @@
 // Tool call rows, after the desktop's agent-elements tools: one quiet row per call (tool-row-base.tsx) with the
 // tool's own icon (tool-icon.tsx), which pulses while the call runs and turns red when it fails. Commands, edits,
-// searches and to-do lists are rows too; a plan keeps its card. Finished rows dim until touched, like
-// `.an-tool-chrome`.
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+// searches and to-do lists are rows too; a plan keeps its card. Rows are not faded: they step back from the reply by
+// size and the muted colour, as `.an-tool-chrome` does.
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ChatItem, ChatToolCall } from '../../connection/types'
 import {
   baseName,
@@ -25,7 +25,7 @@ import {
   type SubagentState,
   genericTitle,
   hunks,
-  liveThoughtLine,
+  liveThoughtText,
   mcpArgs,
   mcpDisplayName,
   mcpTitle,
@@ -33,7 +33,7 @@ import {
   searchLabels,
   searchResults,
   shortPath,
-  thoughtHeading,
+  thoughtHeadline,
   todosOf,
   toolState,
   truncate,
@@ -68,7 +68,7 @@ import {
 } from './icons'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from './mousseTools'
 import { CodeBlock, Markdown } from './Markdown'
-import { RecoveredFailuresContext, useTimelineActions } from './context'
+import { LiveRunBodyContext, RecoveredFailuresContext, useTimelineActions } from './context'
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
 import { Collapse } from '../components/Collapse'
@@ -152,8 +152,10 @@ interface RowProps {
   detail?: string
   /** The detail is code (a command, a file name). */
   detailMono?: boolean
-  /** The detail is a thought being written: too long for the row, it is cut at its start, not its end. */
-  liveDetail?: boolean
+  /** The detail is the file an edit changed: a step brighter than the row (edit-tool.tsx). */
+  detailFile?: boolean
+  /** The label's tooltip: its whole text when the row may cut it (a thought's headline). */
+  labelTitle?: string
   animating?: boolean
   /** A failed call: the icon turns red, and the label too unless the agent got past it (`recovered`). */
   failed?: boolean
@@ -179,7 +181,8 @@ export function ToolRow({
   label,
   detail,
   detailMono = false,
-  liveDetail = false,
+  detailFile = false,
+  labelTitle,
   animating = false,
   failed = false,
   recovered = false,
@@ -199,28 +202,28 @@ export function ToolRow({
   const quiet = failed && !animating && recovered
   const header = (
     <>
-      {icon &&
-        (plainIcon ? (
-          <span className="m-tl-icon">{icon}</span>
-        ) : (
-          <ToolStateIcon state={failed && !animating ? 'failed' : animating ? 'running' : 'done'} recovered={recovered}>
-            {icon}
-          </ToolStateIcon>
-        ))}
-      <Shimmer active={animating && shimmer} className={`m-tl-row__label${detail ? '' : ' m-tl-row__label--alone'}${loud ? ' m-tl-row__label--error' : ''}`}>
-        {label}
-      </Shimmer>
-      {detail &&
-        (liveDetail ? (
-          <span className="m-tl-row__detail m-tl-live-thought" title={detail}>
-            <bdi>{detail}</bdi>
-          </span>
-        ) : (
-          <span className={`m-tl-row__detail${detailMono ? ' m-tl-mono' : ''}`}>{detail}</span>
-        ))}
-      {quiet && <span className="m-tl-failed-mark" aria-label="failed">×</span>}
-      {badge && <span className="m-tl-row__badge">{badge}</span>}
-      {expandable && <ChevronRight size={13} className="m-tl-row__chevron" />}
+      <span className="m-tl-row__content">
+        {icon &&
+          (plainIcon ? (
+            <span className="m-tl-icon">{icon}</span>
+          ) : (
+            <ToolStateIcon state={failed && !animating ? 'failed' : animating ? 'running' : 'done'} recovered={recovered}>
+              {icon}
+            </ToolStateIcon>
+          ))}
+        <Shimmer active={animating && shimmer} className={`m-tl-row__label${detail ? '' : ' m-tl-row__label--alone'}${loud ? ' m-tl-row__label--error' : ''}`}>
+          <span title={labelTitle}>{label}</span>
+        </Shimmer>
+        {detail && <span className={`m-tl-row__detail${detailMono ? ' m-tl-mono' : ''}${detailFile ? ' m-tl-row__file' : ''}`} title={detail}>{detail}</span>}
+        {quiet && <span className="m-tl-failed-mark" aria-label="failed">×</span>}
+        {badge && <span className="m-tl-row__badge">{badge}</span>}
+      </span>
+      {/* tool-icon.css .an-row-chevron-box: the chevron in an 18px box right after the row's words. */}
+      {expandable && (
+        <span className="m-tl-row__chevron-box" aria-hidden>
+          <ChevronRight size={13} className="m-tl-row__chevron" />
+        </span>
+      )}
     </>
   )
   return (
@@ -264,24 +267,62 @@ function CopyIconButton({ text, label }: { text: string; label: string }) {
 
 // ---- Thinking ----
 
+/**
+ * A thought as one still row (thinking-tool.tsx): the brain, pulsing while the thought is written, and its headline
+ * (`thoughtHeadline`), the line the live row and a group show too; its latest paragraph is the tooltip. It opens to
+ * the whole thought in a box capped at 175px: one being written opens at its newest words and follows them unless the
+ * reader scrolled up in it; a finished one opens at its start. In the live row's open steps a thought being written
+ * shows open, so it can be read as it grows.
+ */
 export function ThinkingRow({ item, live }: { item: ChatItem; live: boolean }) {
   const running = item.status === 'streaming' && live
-  const heading = thoughtHeading(item.text)
-  // While it streams, the thought as it is written follows the label on one line: its newest words show.
-  const line = running ? liveThoughtLine(item.text) : ''
+  const heading = thoughtHeadline(item.text, { live: running })
+  const inLiveRun = useContext(LiveRunBodyContext)
+  const [open, setOpen] = useState(() => inLiveRun && running)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const atEndRef = useRef(true)
+  // Each time it opens while it is written, its box goes to its newest words and follows them again. A finished
+  // thought opens at its start.
+  const wasOpen = useRef(open)
+  useLayoutEffect(() => {
+    const box = boxRef.current
+    if (open && !wasOpen.current && box) {
+      if (running) {
+        atEndRef.current = true
+        box.scrollTop = box.scrollHeight
+      } else box.scrollTop = 0
+    }
+    wasOpen.current = open
+  }, [open, running])
+  // While it is written, its box keeps its newest words in view, unless the reader scrolled up in it.
+  useLayoutEffect(() => {
+    const box = boxRef.current
+    if (box && running && atEndRef.current) box.scrollTop = box.scrollHeight
+  }, [running, item.text])
   return (
     <ToolRow
       icon={<ThinkingIcon size={18} active={running} />}
       plainIcon
-      label={running || !heading ? 'Thinking' : heading}
-      detail={line || undefined}
-      liveDetail
+      label={heading || 'Thinking'}
+      labelTitle={liveThoughtText(item.text) || undefined}
       animating={running}
+      // The brain pulses; a shimmering label would paint every frame (thinking-tool.tsx). The live row's headline is
+      // the line that shimmers.
+      shimmer={false}
       testId="tool-thinking"
+      open={open}
+      onToggle={() => setOpen((value) => !value)}
     >
       {item.text.trim() ? (
-        <div className="m-tl-thought">
-          <Markdown text={item.text} />
+        <div
+          ref={boxRef}
+          className="m-tl-thought"
+          onScroll={(event) => {
+            const box = event.currentTarget
+            atEndRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4
+          }}
+        >
+          <Markdown text={item.text} streaming={running} />
         </div>
       ) : undefined}
     </ToolRow>
@@ -438,6 +479,7 @@ function EditRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolSt
       label={verb}
       detail={file || undefined}
       detailMono
+      detailFile
       animating={running}
       failed={failed}
       recovered={recovered}
@@ -899,6 +941,8 @@ export function ToolGroup({ title, summary, icon, count, failed = 0, live, initi
       icon={icon}
       plainIcon
       label={title || 'Tool calls'}
+      // A thought's headline may be cut: its whole text is the tooltip.
+      labelTitle={summary ? title : undefined}
       // Only failures the agent did not get past are named on the group line.
       badge={
         summary || failed > 0 ? (
