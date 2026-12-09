@@ -1,21 +1,51 @@
 // The dictation model a first recording uses when the computer has none chosen yet, by the
 // desktop's first-use rule (mousse/src/renderer/dictation/firstModel.ts): the computer never asks
 // on first use when it has something it can use.
-import type { ComputerSpeech, LocalModelState, SpeechOptions, SpeechSelection } from '../../connection/speech'
+import type { ComputerSpeech, LocalModelState, SpeechLocalModel, SpeechOptions, SpeechSelection } from '../../connection/speech'
 
 export interface FirstModelOptions {
-  /** The recommended model is being downloaded on the computer first; `state` follows it. */
+  /** The model is being downloaded on the computer first; `state` follows it. */
   onDownloading?(label: string, state: LocalModelState): void
-  /** Stops waiting and cancels the download on the computer. */
+  /**
+   * Stops waiting. A download this call started is cancelled on the computer; one that was already
+   * running there (started in its Settings, say) is left to finish.
+   */
   signal?: AbortSignal
 }
 
 /**
+ * The desktop's recommended local dictation model (`RECOMMENDED_STT_MODEL_ID` in
+ * mousse/src/shared/dictation.ts), for computers from before `speech.options` named it.
+ */
+export const DESKTOP_RECOMMENDED_DICTATION_MODEL = 'parakeet-unified-en-0.6b'
+
+/**
+ * The local model a first recording uses: the one the computer recommends; on a computer that
+ * names none, the desktop's recommended model when it is listed, else one already downloaded there.
+ */
+export function firstLocalModel(local: readonly SpeechLocalModel[]): SpeechLocalModel | undefined {
+  return local.find((model) => model.recommended)
+    ?? local.find((model) => model.id === DESKTOP_RECOMMENDED_DICTATION_MODEL)
+    ?? local.find((model) => model.state.status === 'downloaded')
+}
+
+/** Resolves with `work`, or with null once `signal` aborts, whichever comes first. */
+function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return work
+  if (signal.aborted) return Promise.resolve(null)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(null)
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
+/**
  * Picks and saves the computer's dictation model when none is chosen there yet: the first
- * speech-to-text model a provider set up there lists, else the model the computer recommends,
- * downloaded first when it is not there. Null when neither can be had (no provider model, a
- * computer that names no recommended model, a download that failed or was cancelled): the
- * chooser opens then.
+ * speech-to-text model a provider set up there lists, else the local model it recommends
+ * (firstLocalModel), downloaded first when it is not there. A model chosen on the computer while
+ * the download ran stays chosen and is the one returned. Null when nothing can be had (no provider
+ * model, no local model to pick, a download that failed or was cancelled): the chooser opens then.
  */
 export async function firstDictationModel(
   speech: ComputerSpeech,
@@ -25,16 +55,22 @@ export async function firstDictationModel(
   try {
     const provider = options.providers[0]
     if (provider) return await speech.choose('dictation', { source: 'provider', providerId: provider.providerId, modelId: provider.modelId })
-    const local = options.local.find((model) => model.recommended)
+    const local = firstLocalModel(options.local)
     if (!local) return null
     if (local.state.status !== 'downloaded') {
-      onDownloading?.(local.label, local.state.status === 'downloading' ? local.state : { status: 'downloading', receivedBytes: 0, totalBytes: local.bytes })
+      const show = (state: LocalModelState) => { if (!signal?.aborted) onDownloading?.(local.label, state) }
+      show(local.state.status === 'downloading' ? local.state : { status: 'downloading', receivedBytes: 0, totalBytes: local.bytes })
       if (signal?.aborted) return null
-      const done = await speech.download('dictation', local.id, {
-        onState: (state) => onDownloading?.(local.label, state),
-        ...(signal ? { signal } : {}),
-      })
-      if (done.status !== 'downloaded' || signal?.aborted) return null
+      // A download already running on the computer is someone else's: the phone follows it but never cancels it.
+      const ours = local.state.status !== 'downloading'
+      const download = speech.download('dictation', local.id, { onState: show, ...(ours && signal ? { signal } : {}) })
+      download.catch(() => undefined)
+      const done = await untilAborted(download, signal)
+      if (!done || done.status !== 'downloaded' || signal?.aborted) return null
+      // The download took a while: a model chosen on the computer meanwhile wins over this one.
+      const now = await speech.options('dictation')
+      if (signal?.aborted) return null
+      if (now.selection) return now.selection
     }
     return await speech.choose('dictation', { source: 'local', modelId: local.id })
   } catch {
