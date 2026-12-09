@@ -415,6 +415,25 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('reads the pending questions again when the stream follows on after a lost path', async () => {
+    const { session, remote } = await setup()
+    const states: Array<ThreadDisplayState | undefined> = []
+    const opening = session.openThread('t1', (_items, state) => states.push(state))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    // A question asked while the stream was lost shows from the read after it follows on.
+    const pending = [{ requestId: 'q1', threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] }]
+    await remote.answer('orchestrator.pendingQuestions', { pending })
+    await until(() => states.at(-1)?.questions.length === 1)
+    session.close()
+  })
+
   it('has the background work read again when the stream follows on after a lost path', async () => {
     const { session, remote } = await setup({ privateThreadStreams: true })
     const opening = session.openThread('t1', () => undefined)

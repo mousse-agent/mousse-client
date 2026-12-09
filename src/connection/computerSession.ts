@@ -514,6 +514,8 @@ class ThreadWatch {
       this.follow(this.head!, true)
       // What the stream carries changed meanwhile unseen (background work, for one): whoever follows reads it again.
       this.onNote?.({ type: STREAM_OPENED })
+      // A question asked meanwhile came only as a live delta on the lost stream: read the pending ones again.
+      void this.readQuestions()
     } catch {
       this.resync()
     }
