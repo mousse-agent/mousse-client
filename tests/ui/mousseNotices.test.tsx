@@ -7,6 +7,8 @@ import type { DesktopMessage } from '../../src/connection/threadProjection'
 import { agentMessageWords, noticeOf, parseAgentMessage } from '../../src/connection/mousseNotices'
 import { foldRepeats, isNoticeText, noticeRows, parseNotices } from '../../src/ui/timeline/mousseContent'
 import { NoticeMessage } from '../../src/ui/timeline/NoticeMessage'
+import { SubagentProvidersContext, type SubagentProviders } from '../../src/ui/lib/subagentProvider'
+import type { SubagentIdentity } from '../../src/connection/backgroundWork'
 
 const RESULT = `<mousse_notice kind="subagent_result" ref="delegation:d1">
 Subagent "Fix CSS" (thread c1) finished its task.
@@ -214,6 +216,58 @@ describe('alert boxes', () => {
     } finally {
       style.remove()
     }
+describe('a subagent notice’s icon', () => {
+  const results = (rows: Array<[childThreadId: string, title: string, runStatus: string, event?: 'question']>) => toChatItem(message({
+    content: '',
+    subagentNotice: rows.map(([childThreadId, title, runStatus, event]) => ({ delegationId: `d-${childThreadId}`, childThreadId, title, runStatus, fullyShown: true, ...(event ? { event } : {}) })),
+  }))!
+  const listed = (...subagents: SubagentIdentity[]) => new Map(subagents.map((subagent) => [subagent.childThreadId, subagent]))
+  const icon = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.m-notice__icon')!
+  const mark = (name: RegExp) => icon(name).querySelector('[data-mark]')?.getAttribute('data-mark') ?? 'robot'
+
+  it('is the logo of the provider its subagent runs on, found in the thread’s list of subagents by its thread', () => {
+    const value: SubagentProviders = {
+      inherited: 'anthropic',
+      providers: [{ id: 'claude', instanceId: 'claude:work' }],
+      subagents: listed(
+        { childThreadId: 'c-codex', provider: 'codex' },
+        { childThreadId: 'c-account', provider: 'claude:work' },
+        { childThreadId: 'c-inherits' },
+        { childThreadId: 'c-far', provider: 'claude', computer: { node: 'nod_x', name: 'Studio PC', ref: 'nod_x:t1' } },
+        { childThreadId: 'c-far-default', computer: { node: 'nod_x', name: 'Studio PC' } },
+      ),
+    }
+    render(
+      <SubagentProvidersContext.Provider value={value}>
+        <NoticeMessage item={results([['c-codex', 'Codex one', 'completed'], ['c-account', 'Account one', 'completed'], ['c-inherits', 'Inherits', 'completed'], ['c-far', 'Far one', 'completed'], ['c-far-default', 'Far default', 'completed']])} />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(mark(/^Subagent, Codex one/)).toBe('openai')
+    expect(mark(/^Subagent, Account one/)).toBe('claude')
+    // It inherited the thread's provider.
+    expect(mark(/^Subagent, Inherits/)).toBe('anthropic')
+    // On another computer: only an id that names its provider; that computer's default stays the robot.
+    expect(mark(/^Subagent, Far one/)).toBe('claude')
+    expect(mark(/^Subagent, Far default/)).toBe('robot')
+  })
+
+  it('stays the robot for a subagent the list doesn’t name, or without a list, and keeps a failure or question in view', () => {
+    const item = results([['c-gone', 'Gone', 'completed'], ['c-failed', 'Broke', 'failed'], ['c-asks', 'Asks', 'working', 'question']])
+    const { unmount } = render(<NoticeMessage item={item} />)
+    for (const name of [/^Subagent, Gone/, /^Subagent, Broke/, /^Subagent, Asks/]) expect(mark(name)).toBe('robot')
+    expect(icon(/^Subagent, Broke/)).toHaveAttribute('data-tone', 'failed')
+    unmount()
+    render(
+      <SubagentProvidersContext.Provider value={{ subagents: listed({ childThreadId: 'c-failed', provider: 'codex' }, { childThreadId: 'c-asks', provider: 'codex' }) }}>
+        <NoticeMessage item={item} />
+      </SubagentProvidersContext.Provider>,
+    )
+    expect(mark(/^Subagent, Gone/)).toBe('robot')
+    expect(icon(/^Subagent, Gone/).querySelector('.m-notice__dot')).toBeNull()
+    // A logo can't take the row's colour: a dot on its corner does.
+    expect(mark(/^Subagent, Broke/)).toBe('openai')
+    expect(icon(/^Subagent, Broke/).querySelector('.m-notice__dot')).toHaveAttribute('data-tone', 'failed')
+    expect(icon(/^Subagent, Asks/).querySelector('.m-notice__dot')).toHaveAttribute('data-tone', 'asking')
   })
 })
 

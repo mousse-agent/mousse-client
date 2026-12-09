@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { backgroundJobs, backgroundMessage, SessionBackground, STREAM_OPENED, type BackgroundJob, type ThreadNote } from '../../src/connection/backgroundWork'
+import { backgroundJobs, backgroundMessage, SessionBackground, STREAM_OPENED, subagentIdentities, type BackgroundJob, type SubagentIdentity, type ThreadNote } from '../../src/connection/backgroundWork'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
@@ -94,6 +94,24 @@ describe('a thread’s background work', () => {
     expect(byKey['job:j1']).toMatchObject({ nextRunAt: Date.parse(T1) })
     expect(byKey['job:j2']).toMatchObject({ paused: true, nextRunAt: null })
     expect(byKey['job:j2']!.stopId).toBeUndefined()
+  })
+
+  it('names every subagent of the thread, finished and removed ones too, with its provider and computer', async () => {
+    const listed = { ...SUBAGENTS, removed: [{ childThreadId: 'c4', title: '', state: 'done', provider: 'codex', createdAt: T0, tasks: [], removed: true }] }
+    expect(subagentIdentities(listed)).toEqual([
+      { childThreadId: 'c1', provider: 'claude-work' },
+      { childThreadId: 'c2', computer: { node: 'node-pc', name: 'Studio PC' } },
+      { childThreadId: 'c3' },
+      { childThreadId: 'c4', provider: 'codex' },
+    ])
+    expect(subagentIdentities(undefined)).toEqual([])
+    // The watch gives them with the jobs, though the rail lists only the running ones.
+    const { link } = fakeLink({ 'routed.threads.backgroundWork': () => WORK, 'routed.subagents.list': () => listed })
+    const seen: SubagentIdentity[][] = []
+    const stop = new SessionBackground(link, { pollMs: 60_000 }).watch('t1', (_jobs, subagents) => seen.push(subagents))
+    await flush()
+    expect(seen.at(-1)!.map((subagent) => subagent.childThreadId)).toEqual(['c1', 'c2', 'c3', 'c4'])
+    stop()
   })
 
   it('lists the provider’s work as the desktop does: each task, with a Stop only where it can be stopped', () => {

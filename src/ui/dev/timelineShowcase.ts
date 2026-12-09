@@ -3,6 +3,8 @@
 import type { ChatItem, PendingQuestions } from '../../connection/types'
 
 export const SHOWCASE_THREAD_ID = 't-showcase'
+/** The showcase's finished subagents, by their thread: its subagent notice names them, the background list holds them. */
+export const SHOWCASE_SUBAGENTS = { reviewer: 't-sc-reviewer', porter: 't-sc-porter' } as const
 
 const PNG_DOT =
   'iVBORw0KGgoAAAANSUhEUgAAAGAAAAA8CAIAAAAWtijjAAAAZElEQVR42u3QAQ0AAAgDoKc1jIHMZwFnAjYSkK7hEQWCBAkSJEiQIEEIEiRIkCBBggQhSJAgQYIECRKEIEGCBAkSJEiQIAQJEiRIkCBBghAkSJAgQYIECUKQIEGCBAkSJEgQtwX1thks7rXe/gAAAABJRU5ErkJggg=='
@@ -87,6 +89,26 @@ export function showcaseItems(base: number): ChatItem[] {
     { id: 's-ms2', role: 'tool', kind: 'tool', text: '', createdAt: t(39.3), status: 'done', toolName: 'mcp__mousse__thread_create', tool: { name: 'Mcp', rawName: 'thread_create', server: 'mousse', title: 'thread_create', summary: '', details: [], input: { kind: 'subagent', title: 'Resume test reviewer', message: 'Review the resume test.' } } },
     { id: 's-st1', role: 'user', kind: 'message', text: 'Keep the session when you reset the backoff.', createdAt: t(39.2), status: 'done', steered: true },
     { id: 's-ms3', role: 'tool', kind: 'tool', text: '', createdAt: t(39.1), status: 'done', toolName: 'mcp__mousse__task_update', tool: { name: 'Mcp', rawName: 'task_update', server: 'mousse', title: 'task_update', summary: '', details: [], input: { title: 'Fix the close handler', status: 'done' } } },
+    // What three subagents sent back: one on Codex here, one on Claude Code on another computer, and one the computer no
+    // longer lists, so it keeps the robot (fakeBackground.ts lists the first two).
+    {
+      id: 's-nr',
+      role: 'user',
+      kind: 'message',
+      text:
+        '<mousse_notice kind="subagent_result" ref="delegation:d-sc-reviewer">\nSubagent "Resume test reviewer" finished its task.\n<quoted from="subagent result">\nThe resume test covers the 1006 close. It never checks that the backoff resets.\n</quoted>\n</mousse_notice>\n' +
+        '<mousse_notice kind="subagent_result" ref="delegation:d-sc-porter">\nSubagent "Close handler porter" failed.\n<quoted from="subagent result">\nThe Windows build has no close handler to port.\n</quoted>\n</mousse_notice>\n' +
+        '<mousse_notice kind="subagent_result" ref="delegation:d-sc-docs">\nSubagent "Docs checker" finished its task.\n<quoted from="subagent result">\nThe reconnect docs match.\n</quoted>\n</mousse_notice>',
+      createdAt: t(38.8),
+      status: 'done',
+      notice: {
+        subagent: [
+          { delegationId: 'delegation:d-sc-reviewer', childThreadId: SHOWCASE_SUBAGENTS.reviewer, title: 'Resume test reviewer', runStatus: 'completed', fullyShown: false },
+          { delegationId: 'delegation:d-sc-porter', childThreadId: SHOWCASE_SUBAGENTS.porter, title: 'Close handler porter', runStatus: 'failed', fullyShown: true },
+          { delegationId: 'delegation:d-sc-docs', childThreadId: 't-sc-docs', title: 'Docs checker', runStatus: 'completed', fullyShown: true },
+        ],
+      },
+    },
     // A hold the agent kept while it waited for CI: the rail above the composer showed it while it ran.
     {
       id: 's-nw',

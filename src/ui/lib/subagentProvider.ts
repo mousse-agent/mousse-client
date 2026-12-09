@@ -1,10 +1,12 @@
 // Which provider's logo a subagent shows, as the desktop's (renderer/components/SubagentAvatar.tsx and subagentStatus.ts
 // `subagentIconId`, `threadProviderId`): the provider it was asked to run on, else (it inherited it) its parent
-// thread's, else the generic mark. The thread view provides the thread's provider and the computer's providers once,
-// for the rail above the composer and the subagent rows in the transcript; each turn of the transcript uses the
-// provider the computer recorded for it instead, and the generic mark where it recorded none.
+// thread's, else the generic mark. The thread view provides the thread's provider, the computer's providers and the
+// thread's subagents once, for the rail above the composer, the subagent rows in the transcript and its notices about a
+// subagent; each turn of the transcript uses the provider the computer recorded for it instead, and the generic mark
+// where it recorded none.
 import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react'
 import type { ChatItem, LlmProviderOption } from '../../connection/types'
+import type { SubagentIdentity } from '../../connection/backgroundWork'
 import { listingFor } from './providerListings'
 
 export interface SubagentProviders {
@@ -12,6 +14,8 @@ export interface SubagentProviders {
   inherited?: string
   /** The computer's providers, to name the provider an account (`claude:work`) belongs to. */
   providers?: readonly Pick<LlmProviderOption, 'id' | 'instanceId'>[]
+  /** The thread's subagents, running or finished, by their thread: a notice about one shows its logo. */
+  subagents?: ReadonlyMap<string, SubagentIdentity>
 }
 
 export const SubagentProvidersContext = createContext<SubagentProviders>({})
@@ -41,6 +45,16 @@ export function subagentProviderId(provider: string | undefined, { inherited, pr
 /** `subagentProviderId` with the thread's providers; without `provider`, the thread's own (a runtime's own subagent). */
 export function useSubagentProviderId(provider?: string, elsewhere = false): string {
   return subagentProviderId(provider, useContext(SubagentProvidersContext), elsewhere)
+}
+
+/**
+ * The logo of the thread's subagent whose thread is `childThreadId`, found in the computer's list of them (one on
+ * another computer included); '' (the generic mark) when the list doesn't name it, or names no provider for it.
+ */
+export function useListedSubagentProviderId(childThreadId: string | undefined): string {
+  const context = useContext(SubagentProvidersContext)
+  const listed = childThreadId ? context.subagents?.get(childThreadId) : undefined
+  return listed ? subagentProviderId(listed.provider, context, listed.computer !== undefined) : ''
 }
 
 /**
