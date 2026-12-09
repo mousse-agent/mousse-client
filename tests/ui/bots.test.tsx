@@ -162,7 +162,11 @@ describe('bots', () => {
       expect(isBotsUnsupported(failure)).toBe(true)
       expect(String(plainBotError('bots.chat.list', refusal('forbidden', 'setting_off')))).toContain('doesn’t share its bots')
       expect(isBotsUnsupported(plainBotError('bots.chat.list', refusal('forbidden', 'setting_off')))).toBe(false)
-      expect((plainBotError('bots.asks.answer', refusal('forbidden')) as Error).message).toBe('Answer this on the computer.')
+      // Only a computer that still answers this ask itself says so; Allow on a full-access grant and a phone at Use keep their words.
+      expect((plainBotError('bots.asks.answer', refusal('forbidden', 'answer_on_computer')) as Error).message).toBe('Answer this on the computer.')
+      expect((plainBotError('bots.asks.answer', refusal('forbidden', 'full_access_needed')) as Error).message).toBe('Allow this on the computer.')
+      expect((plainBotError('bots.asks.answer', refusal('forbidden', 'bots_full_needed')) as Error).message).toBe('Give this phone Full access to bots on the computer to change this.')
+      expect(isBotsUnsupported(plainBotError('bots.asks.answer', refusal('forbidden')))).toBe(true)
       expect((plainBotError('bots.reminders.cancel', refusal('stream_unknown')) as Error).message).toBe('This reminder is gone.')
       expect((plainBotError('bots.get', refusal('stream_unknown')) as Error).message).toBe('This bot is gone.')
       // The sync session carries the reason in the cause chain.

@@ -2,7 +2,7 @@
 export class NetError extends Error {
   readonly code: string
   readonly retryable: boolean
-  /** Why a `forbidden` refusal happened, when the computer says (`setting_off`, `capability`, ...). */
+  /** Why a `forbidden` refusal happened (`setting_off`, `capability`, ...), or a `conflict`'s code, when the computer says. */
   readonly reason?: string
   /** What the refusal names, when the computer says (a refused file's name as `file`). */
   readonly details?: Readonly<Record<string, unknown>>
@@ -52,10 +52,14 @@ export interface WireError {
 
 /** The desktop's sync session puts a refusal's reason in the cause chain as `forbidden.<reason>`. */
 const FORBIDDEN_REASON_PREFIX = 'forbidden.'
+/**
+ * And a `conflict`'s application code as `application.<code>`: a held action's refusal, or a bot's file access or
+ * sandbox change refused as `stale`, `ask_answered` and the like (desktop `remoteError`, mms/net/sync/session.ts).
+ */
+const APPLICATION_REASON_PREFIX = 'application.'
 
 export function fromWireError(error: WireError): NetError {
-  const reason = error.code === 'forbidden'
-    ? error.cause?.find((entry) => entry.code?.startsWith(FORBIDDEN_REASON_PREFIX))?.code?.slice(FORBIDDEN_REASON_PREFIX.length)
-    : undefined
+  const prefix = error.code === 'forbidden' ? FORBIDDEN_REASON_PREFIX : error.code === 'conflict' ? APPLICATION_REASON_PREFIX : undefined
+  const reason = prefix ? error.cause?.find((entry) => entry.code?.startsWith(prefix))?.code?.slice(prefix.length) : undefined
   return new NetError(error.code, error.message || error.code, { retryable: error.retryable, ...(reason && /^[a-z_]{1,32}$/.test(reason) ? { reason } : {}) })
 }

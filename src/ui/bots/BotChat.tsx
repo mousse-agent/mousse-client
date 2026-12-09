@@ -12,6 +12,7 @@ import {
   isBotsUnsupported,
   MAX_BOT_FILES,
   type BotActionRefusal,
+  type BotAskAnswer,
   type BotChatMessage,
   type BotChatQuote,
   type BotChip,
@@ -63,6 +64,10 @@ import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, Swip
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
+import { BotChainHoldNotice } from './BotChainHoldNotice'
+import { BotFileAskReplies } from './BotFileAskReplies'
+import { BotServerAskReplies } from './BotServerAskReplies'
+import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
@@ -310,7 +315,13 @@ interface MessageProps {
   found?: boolean
   onReply?(message: BotChatMessage): void
   onShow(id: string): void
-  onAnswer(askId: string, answer: 'allow' | 'not_now'): Promise<string | undefined>
+  onAnswer(askId: string, answer: BotAskAnswer): Promise<string | undefined>
+  /** A memory export ask's Allow: saves the memory in `dir` on the bot's computer, then allows the ask. */
+  onExportMemory?(askId: string, dir: string): Promise<string | undefined>
+  /** Reads the chat again: a folder or server ask answered on the bot's computer settles there. */
+  onRefresh?(): void
+  /** The bot's computer, by name. */
+  computerName?: string
   onAnswerAction(actionId: string, digest: string, answer: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null>
   onAnswerQuestion(questionId: string, choice: string): Promise<boolean>
   onSnoozeReminder(messageId: string, choice: BotSnoozeChoice): Promise<boolean>
@@ -343,7 +354,8 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
-  a.onSnoozeReminder === b.onSnoozeReminder &&
+  a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
+  a.onRefresh === b.onRefresh && a.computerName === b.computerName &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
   a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
@@ -368,6 +380,9 @@ const Message = memo(function Message({
   onReply,
   onShow,
   onAnswer,
+  onExportMemory,
+  onRefresh,
+  computerName,
   onAnswerAction,
   onAnswerQuestion,
   onSnoozeReminder,
@@ -541,7 +556,8 @@ const Message = memo(function Message({
         {openAsk && (
           <p className="bot-bubble-ask">
             <Shield size={14} aria-hidden />
-            <span><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></span>
+            {/* A folder ask's line is its card's question, "Read F:\ on Desktop?". */}
+            <span>{openAsk.files ? <strong>{fileAskTitle(openAsk, computerName)}</strong> : <><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></>}</span>
           </p>
         )}
         {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
@@ -584,7 +600,36 @@ const Message = memo(function Message({
             <Brain size={12} aria-hidden />Saved to memory
           </button>
         )}
-        {openAsk && <BotAskReplies botName={bot.name} ask={openAsk} onAnswer={(value) => onAnswer(openAsk.askId, value)} />}
+        {openAsk?.files ? (
+          <BotFileAskReplies
+            ask={{ ...openAsk, files: openAsk.files }}
+            onAllow={bots.answerFileAsk ? async (scope, access) => {
+              const refused = await bots.answerFileAsk!(bot.id, openAsk.askId, openAsk.files!.folder, scope, access)
+              if (!refused) onRefresh?.()
+              return refused
+            } : undefined}
+            onDecline={() => onAnswer(openAsk.askId, 'not_now')}
+          />
+        ) : openAsk?.server ? (
+          <BotServerAskReplies
+            ask={{ ...openAsk, server: openAsk.server }}
+            onOpen={bots.answerServerAsk ? async (to) => {
+              const result = await bots.answerServerAsk!(bot.id, openAsk.askId, openAsk.server!.port, to)
+              if (!result.refused) onRefresh?.()
+              return result
+            } : undefined}
+            onDecline={() => onAnswer(openAsk.askId, 'not_now')}
+          />
+        ) : openAsk && (
+          <BotAskReplies
+            botName={bot.name}
+            ask={openAsk}
+            onAnswer={(value) => onAnswer(openAsk.askId, value)}
+            exportTo={openAsk.kind === 'export_memory' && bots.folders && onExportMemory
+              ? { botName: bot.name, computerName, browse: (path) => bots.folders!(path), save: (dir) => onExportMemory(openAsk.askId, dir) }
+              : undefined}
+          />
+        )}
         {message.reminder && (
           <BotReminderReplies reminder={message.reminder} onSnooze={(choice) => onSnoozeReminder(message.id, choice)} />
         )}
@@ -695,6 +740,8 @@ export interface BotChatProps {
   onOpenTasks?(): void
   /** The computer's speech models: the composer's microphone types a transcript, as in a thread. */
   speech?: ComputerSpeech
+  /** The bot's computer, by name: where a folder ask's folder is, and where a memory export is saved. */
+  computerName?: string
 }
 
 /** What the composer attaches to a bot message: any file the computer takes from a phone. */
@@ -717,6 +764,7 @@ export function BotChat({
   onOpenThread,
   onOpenTasks,
   speech,
+  computerName,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
@@ -1201,17 +1249,36 @@ export function BotChat({
     void sendDirect(payload.text, quoted ? quoteOf(quoted) : undefined)
   }, [retryOn, messages, sendDirect])
 
-  const answer = useCallback(async (askId: string, value: 'allow' | 'not_now'): Promise<string | undefined> => {
+  const answer = useCallback(async (askId: string, value: BotAskAnswer): Promise<string | undefined> => {
     try {
       put([await bots.answer(bot.id, askId, value)])
       return undefined
     } catch (failure) {
       const msg = errorText(failure)
-      if (value === 'allow' && /computer/i.test(msg)) return msg
+      if (value !== 'not_now' && /computer/i.test(msg)) return msg
       botFailure(msg)
       return undefined
     }
   }, [bot.id, bots, put])
+
+  // A memory export ask's Allow, as the desktop answers it for a bot of another computer: the memory is saved in the
+  // folder picked there, then the ask is allowed. Why either step was refused stays in the folder sheet.
+  const exportMemory = useCallback(async (askId: string, dir: string): Promise<string | undefined> => {
+    if (!bots.exportMemory) return 'Answer this on the computer: it needs a folder there.'
+    try {
+      await bots.exportMemory(bot.id, dir)
+      put([await bots.answer(bot.id, askId, 'allow')])
+      return undefined
+    } catch (failure) {
+      return errorText(failure)
+    }
+  }, [bot.id, bots, put])
+
+  const refresh = useCallback(() => { void loadLatest() }, [loadLatest])
+
+  const answerChainHold = useCallback(async (holdId: string, value: 'continue' | 'stop') => {
+    await bots.answerChainHold!(bot.id, holdId, value)
+  }, [bot.id, bots])
 
   const answerAction = useCallback(async (actionId: string, digest: string, value: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null> => {
     if (!bots.answerAction) return { reason: 'unsupported', text: 'Update Mousse on the computer to answer actions from your phone.' }
@@ -1384,6 +1451,9 @@ export function BotChat({
                               onReply={reply}
                               onShow={show}
                               onAnswer={answer}
+                              onExportMemory={exportMemory}
+                              onRefresh={refresh}
+                              computerName={computerName}
                               onAnswerAction={answerAction}
                               onAnswerQuestion={answerQuestion}
                               onSnoozeReminder={snoozeReminder}
@@ -1423,6 +1493,9 @@ export function BotChat({
                       onReply={sending ? undefined : reply}
                       onShow={show}
                       onAnswer={answer}
+                      onExportMemory={exportMemory}
+                      onRefresh={refresh}
+                      computerName={computerName}
                       onAnswerAction={answerAction}
                       onAnswerQuestion={answerQuestion}
                       onSnoozeReminder={snoozeReminder}
@@ -1465,6 +1538,13 @@ export function BotChat({
                   )
                 })}
               </div>
+            )}
+            {bot.chainHold && (
+              <BotChainHoldNotice
+                botName={bot.name}
+                hold={bot.chainHold}
+                onAnswer={bots.answerChainHold ? (value) => answerChainHold(bot.chainHold!.holdId, value) : undefined}
+              />
             )}
             {error && (
               <div className="bot-notice" role="alert">
