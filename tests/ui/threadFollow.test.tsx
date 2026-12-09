@@ -1,3 +1,4 @@
+import { withRelease } from '../../src/connection/threadOpening'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -262,7 +263,7 @@ describe('older messages put in front of the reader', () => {
     session.openThread = (_threadId, onItems) => {
       notify = onItems
       publish()
-      return Promise.resolve(() => undefined)
+      return withRelease(Promise.resolve(() => undefined), () => undefined)
     }
     session.loadEarlier = () => new Promise<void>((done) => {
       deliver = () => {
@@ -463,7 +464,7 @@ describe('older messages put in front of the reader', () => {
     session.openThread = (_threadId, onItems) => {
       notify = onItems
       publish()
-      return Promise.resolve(() => undefined)
+      return withRelease(Promise.resolve(() => undefined), () => undefined)
     }
     session.loadEarlier = async () => {
       reads.push(first)

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
+import { CATCH_UP_RETRY_MS, PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
@@ -335,6 +335,122 @@ describe('computer session', () => {
       vi.useRealTimers()
       session.close()
     }
+  })
+
+  describe('opening quietly when the computer is busy', () => {
+    type Seen = Array<{ items: ChatItem[]; state?: ThreadDisplayState }>
+    const refuse = async (remote: Awaited<ReturnType<typeof setup>>['remote'], code = 'rate_limited', reason?: string) => {
+      const request = await remote.next('rpc.request')
+      expect(request.method).toBe('bridge.thread.open')
+      await remote.send({ t: 'rpc.result', id: request.id, error: { code, message: code, retryable: code === 'rate_limited', ...(reason ? { reason } : {}) } })
+    }
+    const openWithSnapshot = async (remote: Awaited<ReturnType<typeof setup>>['remote'], text = 'Hi', stream = 'str_t1') => {
+      await remote.answer('bridge.thread.open', { descriptor: { id: stream }, head: { epoch: 1, seq: 3 } })
+      await remote.next('snapshot.get')
+      await remote.snapshotChunk(stream, snapshotBodies('t1', { messages: [message('m1', 'user', text)] }).map((entry) => remote.record(stream, entry.type, entry.body)))
+    }
+    const errorShown = (seen: Seen) => seen.some((entry) => entry.items.some((item) => item.status === 'error'))
+
+    it('shows catching up with no error after a refusal, then opens on a later try', async () => {
+      const { session, remote } = await setup()
+      const seen: Seen = []
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+        await refuse(remote)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(seen.at(-1)?.state?.catchingUp).toBe(true)
+        expect(seen.at(-1)?.items).toEqual([])
+        await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_MS[0]! - 1)
+        expect(remote.has('rpc.request')).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        await refuse(remote)
+        await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_MS[1]!)
+        await openWithSnapshot(remote)
+        const release = await opening
+        expect(seen.at(-1)?.items.map((item) => item.text)).toEqual(['Hi'])
+        expect(seen.at(-1)?.state?.catchingUp).toBeUndefined()
+        expect(errorShown(seen)).toBe(false)
+        release()
+      } finally {
+        vi.useRealTimers()
+        session.close()
+      }
+    })
+
+    it('stops retrying once the thread is left during the retries', async () => {
+      const { session, remote } = await setup()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const opening = session.openThread('t1', () => undefined)
+        await refuse(remote)
+        opening.release()
+        expect(await opening).toBeTypeOf('function')
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(remote.has('rpc.request')).toBe(false)
+      } finally {
+        vi.useRealTimers()
+        session.close()
+      }
+    })
+
+    it('does not retry a final error', async () => {
+      for (const code of ['thread_not_found', 'not_found', 'stream_unknown', 'revoked', 'bad_request', 'forbidden']) {
+        const { session, remote } = await setup()
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          const seen: Seen = []
+          const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+          const failed = expect(opening).rejects.toMatchObject({ code })
+          await refuse(remote, code)
+          await failed
+          await vi.advanceTimersByTimeAsync(120_000)
+          expect(remote.has('rpc.request')).toBe(false)
+          expect(seen.some((entry) => entry.state?.catchingUp)).toBe(false)
+        } finally {
+          vi.useRealTimers()
+          session.close()
+        }
+      }
+    })
+
+    it('opens the thread again when its stream ends, at most three times a minute', async () => {
+      const { session, remote } = await setup()
+      const seen: Seen = []
+      const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+      await openWithSnapshot(remote)
+      await opening
+      await remote.next('subscribe')
+      let stream = 'str_t1'
+      for (let i = 0; i < 3; i++) {
+        // The computer ends the stream (it dropped it to make room): the phone opens the thread again, and reads the
+        // snapshot of the stream the computer built anew.
+        await remote.send({ t: 'error', re: stream, error: { code: 'stream_unknown', message: 'stream_unknown' } } as never)
+        stream = `str_t1_${i}`
+        await openWithSnapshot(remote, `Hi ${i}`, stream)
+        await remote.next('subscribe')
+        await until(() => seen.at(-1)?.items[0]?.text === `Hi ${i}`)
+      }
+      expect(errorShown(seen)).toBe(false)
+      await remote.send({ t: 'error', re: stream, error: { code: 'forbidden', message: 'forbidden' } } as never)
+      await until(() => errorShown(seen))
+      expect(seen.at(-1)?.items.at(-1)?.text).toMatch(/This thread stopped updating/)
+      expect(remote.has('rpc.request')).toBe(false)
+      session.close()
+    })
+
+    it('says the thread stopped updating when the computer’s policy ends its stream', async () => {
+      const { session, remote } = await setup()
+      const seen: Seen = []
+      const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+      await openWithSnapshot(remote)
+      await opening
+      await remote.next('subscribe')
+      await remote.send({ t: 'error', re: 'str_t1', error: { code: 'forbidden', message: 'forbidden', cause: [{ code: 'forbidden.blocked' }] } } as never)
+      await until(() => errorShown(seen))
+      expect(remote.has('rpc.request')).toBe(false)
+      session.close()
+    })
   })
 
   it('drops a waiting follow-on when the thread is closed, with no error and no new subscription', async () => {

@@ -393,7 +393,15 @@ export interface ThreadDisplayState {
   pause?: RunPause
   /** Older messages of a long thread still on the computer; `loadable` when `loadEarlier` can fetch them. */
   earlier?: { count: number; loadable: boolean }
+  /** The computer turned the open away for now (`rate_limited`): what shows stays, and the phone tries again quietly. */
+  catchingUp?: boolean
 }
+
+/**
+ * An open of a thread: settles with its release once the thread shows, or fails for good. `release` leaves the thread
+ * at any time, also while the open or its retries are still running, which stops them.
+ */
+export type ThreadOpening = Promise<() => void> & { release(): void }
 
 /** A computer's model choice for a thread. The effort is a `:<effort>` suffix on `model`. */
 export interface ModelSelection {
@@ -579,7 +587,7 @@ export interface ComputerSession {
    * Calls onItems with the full item list, and the thread's display state when the session knows
    * it, on open and after every change. Returns an unsubscribe.
    */
-  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): Promise<() => void>
+  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening
   /** Reads the page of messages before the oldest one an open thread shows (`state.earlier`), and shows it. */
   loadEarlier?(threadId: string): Promise<void>
   /** Answers questions the computer is waiting on. False when they are no longer pending. */

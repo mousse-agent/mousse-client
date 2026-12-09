@@ -1,3 +1,4 @@
+import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -50,7 +51,7 @@ describe('a long thread drawn as the reader scrolls up', () => {
     session.openThread = (_threadId, onItems) => {
       notify = onItems
       publish()
-      return Promise.resolve(() => undefined)
+      return withRelease(Promise.resolve(() => undefined), () => undefined)
     }
     session.loadEarlier = () => new Promise<void>((done) => {
       deliver = () => {

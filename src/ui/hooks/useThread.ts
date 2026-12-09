@@ -107,7 +107,6 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     markThreadOpen(threadId, 'route')
     if (!session) return
     markThreadOpen(threadId, 'session')
-    let unsubscribe: (() => void) | undefined
     let cancelled = false
     setLoading(true)
     setError(undefined)
@@ -115,28 +114,30 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setItems([])
     waiting.current = []
     setDisplay(NO_DISPLAY)
-    session.openThread(threadId, (next, state) => {
+    // The release comes at once: leaving while the thread opens, or while it catches up, stops that too.
+    const opening = session.openThread(threadId, (next, state) => {
       if (cancelled) return
       if (next.length) requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
       setItems(next)
       if (state) { waiting.current = state.questions; setDisplay(state) }
-      setLoading(false)
+      // A thread with nothing to show yet stays loading while it catches up.
+      if (next.length || !state?.catchingUp) setLoading(false)
       // The optimistic flag ends once the computer answers with anything.
       if (baseline.current !== null && next.slice(baseline.current).some((item) => item.role !== 'user')) {
         baseline.current = null
         setPending(false)
       }
       askActive(300)
-    }).then((unsub) => {
-      if (cancelled) unsub()
-      else { unsubscribe = unsub; setLoading(false) }
+    })
+    opening.then(() => {
+      if (!cancelled) setLoading(false)
     }, (cause) => { if (!cancelled) { setOpenError(openErrorMessage(cause)); setLoading(false) } })
     askActive(0)
     return () => {
       cancelled = true
       alive.current = false
       clearTimeout(recheck.current)
-      unsubscribe?.()
+      opening.release()
     }
   }, [session, threadId, askActive, attempt])
   const retry = useCallback(() => setAttempt((value) => value + 1), [])
