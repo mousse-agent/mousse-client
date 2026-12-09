@@ -188,6 +188,35 @@ describe('notice spacing', () => {
   })
 })
 
+describe('alert boxes', () => {
+  // The alert box's text wraps a long unbroken word (an ID, a path) instead of running past the box and its close
+  // button, in every kind: an error, info and success notice, and a dismissible error.
+  it('wraps a long unbroken word in every alert box', async () => {
+    const { DismissibleNotice } = await import('../../src/ui/components/DismissibleNotice')
+    const { Notice } = await import('../../src/ui/components/primitives')
+    const style = document.createElement('style')
+    style.textContent = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
+    document.head.appendChild(style)
+    try {
+      const id = `send-failed-${'a1b2c3d4e5f6'.repeat(8)}`
+      const { container } = render(
+        <>
+          <Notice tone="error">Could not send: {id}</Notice>
+          <Notice tone="info"><span>Waiting on {id}</span></Notice>
+          <Notice tone="success">Sent {id}</Notice>
+          <DismissibleNotice needsAction onDismiss={() => {}}>{`The message did not send: ${id}`}</DismissibleNotice>
+        </>,
+      )
+      const boxes = [...container.querySelectorAll<HTMLElement>('.m-notice')]
+      expect(boxes).toHaveLength(4)
+      for (const box of boxes) expect(getComputedStyle(box).overflowWrap).toBe('anywhere')
+      expect(getComputedStyle(container.querySelector<HTMLElement>('.m-notice__text')!).overflowWrap).toBe('anywhere')
+    } finally {
+      style.remove()
+    }
+  })
+})
+
 describe('thread links in plain lines', () => {
   it("make a Mousse line's named thread and a message's thread links into chips", async () => {
     const { LinksContext } = await import('../../src/ui/links/MousseLinks')

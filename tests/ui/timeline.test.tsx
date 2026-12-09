@@ -599,6 +599,29 @@ describe('timeline', () => {
     ])
   })
 
+  it('sets results from separate messages 1px apart, like rows of one notice, and leaves other rows their gap', async () => {
+    const { noticeThreadItems } = await import('../../src/ui/dev/noticeThread')
+    const style = document.createElement('style')
+    style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
+    document.head.appendChild(style)
+    try {
+      const { container } = render(<Timeline items={noticeThreadItems(at)} display={idle} active={false} />)
+      const blocks = () => [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')]
+      const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
+      // Folded, the four result messages follow one another: each block after the first starts 1px under the last,
+      // and the rows of one block are 1px apart.
+      expect(blocks()).toHaveLength(4)
+      expect(blocks().map((block) => getComputedStyle(block).marginTop)).toEqual(['0px', tight, tight, tight])
+      expect(getComputedStyle(blocks()[3]!).gap).toBe('1px')
+      // Opened, a reply sits between most of them: a result after a reply keeps the column's gap.
+      fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+      const margins = blocks().map((block) => [block.textContent!.split(' ')[0], getComputedStyle(block).marginTop])
+      expect(margins).toEqual([['Actions', '0px'], ['Speech', '0px'], ['Scroll', '0px'], ['Actions', tight]])
+    } finally {
+      style.remove()
+    }
+  })
+
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
     const tool = (id: string, name: string, input: Record<string, unknown>, createdAt: number): ChatItem => ({
       id,

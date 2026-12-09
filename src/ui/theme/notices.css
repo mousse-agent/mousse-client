@@ -1,8 +1,11 @@
-/* Mousse's notices in a thread (timeline/NoticeMessage.tsx): quiet rows at the left, not a bubble of yours, one under
-   another with nothing between them, as the desktop's subagent-notice rows are. Each row is a 32px tap target that
-   opens in place on what the notice quoted. The block is `.m-tl-notice`, and its parts are read only inside it: the
-   app's own `.m-notice` alert box (app.css) shares their names, and neither may style the other. */
-.m-tl-notice { display: flex; flex-direction: column; align-items: stretch; gap: 0; margin: 0 -8px; }
+/* Mousse's notices in a thread (timeline/NoticeMessage.tsx): quiet rows at the left, not a bubble of yours, 1px apart as
+   the desktop's subagent-notice rows are. Each row is a 32px tap target that opens in place on what the notice quoted.
+   The block is `.m-tl-notice`, and its parts are read only inside it: the app's own `.m-notice` alert box (app.css)
+   shares their names, and neither may style the other. */
+.m-tl-notice { display: flex; flex-direction: column; align-items: stretch; gap: 1px; margin: 0 -8px; }
+/* Results that came as separate messages, with nothing in view between them, read as one list: the next block starts
+   1px under the last, as a row of one notice does, instead of the reply column's gap below it. */
+.m-tl-answer > .m-tl-notice + .m-tl-notice { margin-top: calc(1px - var(--m-tl-answer-gap, 10px)); }
 .m-tl-notice .m-notice__item { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
 .m-tl-notice .m-notice__row {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 6px 8px;

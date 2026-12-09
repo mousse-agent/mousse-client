@@ -80,7 +80,7 @@ html[data-theme='light'] {
 .m-tl-turn { contain-intrinsic-size: auto 160px; }
 .m-tl-turn[data-settled] { content-visibility: auto; }
 .m-tl-earlier { align-self: center; border: 0; background: var(--surface-soft, transparent); color: var(--text-secondary, inherit); font-size: 13px; padding: 6px 12px; border-radius: 999px; }
-.m-tl-answer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.m-tl-answer { --m-tl-answer-gap: 10px; display: flex; flex-direction: column; gap: var(--m-tl-answer-gap); min-width: 0; }
 /* message-list.tsx REPLY_GAP: a small, fixed gap under the reply in progress, so the newest text sits
    about two lines above the composer. With the transcript's gap it is the height of the toolbar that
    takes its place when the reply ends, so the text does not move then. */
