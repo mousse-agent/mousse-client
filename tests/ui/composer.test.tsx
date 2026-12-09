@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
@@ -226,6 +227,13 @@ describe('composer controls', () => {
     const png = new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], 'shot.png', { type: 'image/png' })
     fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [png] } })
     expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument()
+    // A picture shows as a large thumbnail with no name: the name is only its alt text.
+    const tile = document.querySelector('.m-attachment--picture')!
+    expect(tile.querySelector('img')).toHaveAttribute('alt', 'shot.png')
+    expect(tile).not.toHaveTextContent('shot.png')
+    // Many pictures stay in one row that scrolls sideways, so they never push the text box off a short screen.
+    const css = readFileSync('src/ui/theme/app.css', 'utf8')
+    expect(css).toMatch(/\.m-composer__attachments:has\(\.m-attachment--picture\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
     type('What is wrong here?')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))

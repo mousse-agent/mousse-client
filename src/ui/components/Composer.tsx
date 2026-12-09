@@ -691,16 +691,21 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
               <button type="button" aria-label={`Remove skill ${skill.name}`} onClick={() => setSkill(undefined)}><X size={13} /></button>
             </span>
           )}
+          {/* A picture shows as a large thumbnail with no name (the name is its alt text), and Remove on its corner. */}
           {images.map((image) => (
-            <span key={image.id} className="m-attachment">
-              <img src={image.preview} alt="" />
-              <span>{image.name}</span>
-              <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={13} /></button>
+            <span key={image.id} className="m-attachment m-attachment--picture">
+              <img src={image.preview} alt={image.name} />
+              <button type="button" aria-label={`Remove ${image.name}`} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={14} /></button>
             </span>
           ))}
-          {files.map((file) => (
-            <span key={file.id} className={file.preview ? 'm-attachment' : 'm-attachment m-attachment--file'}>
-              {file.preview ? <img src={file.preview} alt="" /> : <FileText size={14} aria-hidden="true" />}
+          {files.map((file) => file.preview ? (
+            <span key={file.id} className="m-attachment m-attachment--picture">
+              <img src={file.preview} alt={file.name} />
+              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={14} /></button>
+            </span>
+          ) : (
+            <span key={file.id} className="m-attachment m-attachment--file">
+              <FileText size={14} aria-hidden="true" />
               <span>{file.name}</span>
               <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}><X size={13} /></button>
             </span>
