@@ -44,7 +44,7 @@ function VoiceSection() {
     <SettingsGroup title="Voice" icon={Mic}>
       <SettingsRow
         title="Interrupt by voice"
-        description="In voice chat, speaking while a reply is read aloud stops it and starts your next turn. Off, tap the voice bar to stop a reply."
+        description="Talk over a reply to stop it."
       >
         <Segmented<'on' | 'off'>
           label="Interrupt by voice"
