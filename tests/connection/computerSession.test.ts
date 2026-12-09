@@ -382,7 +382,7 @@ describe('computer session', () => {
 
       // An older computer kept the turn: the phone says so instead of looking stopped.
       const kept = session.abort('t1')
-      const keptCheck = expect(kept).rejects.toThrow(/didn’t stop this reply/)
+      const keptCheck = expect(kept).rejects.toThrow(/still running in this thread/)
       await remote.answer('orchestrator.abort', { ok: false })
       const status = await remote.answer('orchestrator.isTurnActive', { active: true })
       expect(status.deadlineMs).toBe(STOP_CHECK_DEADLINE_MS)
@@ -390,7 +390,7 @@ describe('computer session', () => {
 
       // A turn the computer is still starting counts as running.
       const starting = session.abort('t1')
-      const startingCheck = expect(starting).rejects.toThrow(/didn’t stop this reply/)
+      const startingCheck = expect(starting).rejects.toThrow(/still running in this thread/)
       await remote.answer('orchestrator.abort', { ok: false })
       await remote.answer('orchestrator.isTurnActive', { active: false, running: true })
       await startingCheck

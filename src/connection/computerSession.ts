@@ -908,7 +908,7 @@ export class RealComputerSession implements ComputerSession {
     })
     if (!isObject(status) || typeof status.active !== 'boolean')
       throw new Error('The computer didn’t confirm this reply stopped. Check it in Mousse on the computer.')
-    if (status.active || status.running === true) throw new Error('The computer didn’t stop this reply. Stop it in Mousse on the computer.')
+    if (status.active || status.running === true) throw new Error('A reply is still running in this thread. Stop it in Mousse on the computer.')
   }
 
   async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean> {
