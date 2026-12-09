@@ -27,7 +27,7 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
-import type { SecretShareView } from '../../connection/botSecrets'
+import { SecretShareUncertainError, sharedSince, type SecretShareView } from '../../connection/botSecrets'
 import type { ComposerCommand } from '../../connection/types'
 import { isUnreachable } from '../../connection/types'
 import type { ComputerSpeech } from '../../connection/speech'
@@ -94,7 +94,7 @@ import {
   type OwnerMarks,
 } from './botChatShape'
 import { parseBotCommand, statusText } from './botCommands'
-import { SecformCard, type SecformSave } from './SecformCard'
+import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
 import type { SecformField } from './secform'
 import { botMessageFrom, type BotMessageFrom } from './botMessages'
@@ -1299,20 +1299,44 @@ export function BotChat({
     return sendDirect(content, replying, files)
   }, [replying, runCommand, sendDirect])
 
-  // Save securely: the values go once to the bot's computer, and nothing here keeps them (not `save`, nor an error).
-  const shareSecrets = useCallback(async (save: SecformSave) => {
+  // `/secform`: a share the computer kept shows as its chip at once, closes the form that sent it (not one opened since)
+  // and brings the chip's line, which the computer posts to the chat with the names.
+  const shared = useCallback((share: SecretShareView, opened: number) => {
+    secretShares.put(share)
+    setSecform((open) => (open?.opened === opened ? null : open))
+    void loadLatest()
+  }, [secretShares, loadLatest])
+
+  /** The share a submission whose answer was lost made, from the bot's list; undefined when there is none or no list. */
+  const findShared = useCallback(async (sent: SecformSent): Promise<SecretShareView | null | undefined> => {
+    if (!bots.secretShares) return undefined
+    return sharedSince(await bots.secretShares(bot.id), sent.names, sent.startedAt) ?? null
+  }, [bot.id, bots])
+
+  // Save securely: the values go to the bot's computer, with the submission's own request id each time. Nothing here
+  // keeps them (not the submission, nor an error). An answer lost on the way is looked for in the list first.
+  const shareSecrets = useCallback(async (submission: SecformSubmission, opened: number) => {
     if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
     let share: SecretShareView
     try {
-      share = await bots.shareSecrets(bot.id, save)
+      share = await bots.shareSecrets(bot.id, submission.share, submission.requestId)
     } catch (failure) {
-      throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
+      if (!(failure instanceof SecretShareUncertainError)) throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
+      const found = await findShared({ names: submission.share.fields.map((field) => field.name), startedAt: submission.startedAt }).catch(() => undefined)
+      if (!found) throw failure
+      share = found
     }
-    secretShares.put(share)
-    setSecform(null)
-    // The chip's line: the computer posts it to the chat with the names.
-    void loadLatest()
-  }, [bot.id, bots, secretShares, loadLatest])
+    shared(share, opened)
+  }, [bot.id, bots, findShared, shared])
+
+  // Check again, once the values of a submission whose answer was lost are gone: the list says whether it was kept.
+  const checkShared = useCallback(async (sent: SecformSent, opened: number): Promise<boolean> => {
+    const found = await findShared(sent)
+    if (found === undefined) throw new Error(SHARE_UPDATE)
+    if (!found) return false
+    shared(found, opened)
+    return true
+  }, [findShared, shared])
 
   const retryFailed = useCallback(() => {
     if (!retryOn) return
@@ -1661,7 +1685,8 @@ export function BotChat({
                 botName={bot.name}
                 {...(computerName ? { storedOn: computerName } : {})}
                 onCancel={() => setSecform(null)}
-                onSave={shareSecrets}
+                onSave={(submission) => shareSecrets(submission, secform.opened)}
+                onCheck={(sent) => checkShared(sent, secform.opened)}
               />
             )}
             <ReadAloudBar />

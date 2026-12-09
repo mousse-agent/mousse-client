@@ -20,6 +20,7 @@ import {
   PermissionSwitch,
   useBotAbout,
 } from './BotAboutSections'
+import { BotSecretsSection } from './BotSecretsSection'
 import { BotPresenceList } from './BotPresenceSheet'
 import { BotSystemInstructions } from './BotSystemInstructions'
 import { useBotSandbox } from './botSandboxStore'
@@ -133,6 +134,7 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
           <BotSystemInstructions bot={bot} bots={bots} needsFull={needsFull} />
         </BotHero>
         <BotPermissionsSection bot={bot} bots={bots} about={about} onError={onError} />
+        <BotSecretsSection bot={bot} bots={bots} onError={onError} />
         <BotMemoryRow about={about} onOpen={onOpenMemory} />
         <BotPauseButton bot={bot} bots={bots} onError={onError} />
       </>

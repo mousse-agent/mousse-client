@@ -15,7 +15,7 @@ import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 
 import type { BotChatCacheScope } from './botChatCache'
-import { BOT_PERSON, BOT_PERSON_KEY, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
+import { BOT_PERSON, BOT_PERSON_KEY, SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
@@ -860,8 +860,11 @@ export interface ComputerBots {
   talkUsage?(botId: string): Promise<BotTalkUsage | undefined>
 
   // `/secform` (botSecrets.ts): secrets shared with the bot by the person, never kept on the phone.
-  /** Save securely: the values go once to the computer (`bots.secrets.share`). */
-  shareSecrets?(botId: string, share: BotSecretShare): Promise<SecretShareView>
+  /**
+   * Save securely: the values go to the computer (`bots.secrets.share`). Each send of one submission passes its
+   * `requestId`, so it is kept once. Throws `SecretShareUncertainError` when it may have been kept.
+   */
+  shareSecrets?(botId: string, share: BotSecretShare, requestId?: string): Promise<SecretShareView>
   /** The chips of what was shared with the bot (`bots.secrets.list`): names, times and states only. */
   secretShares?(botId: string): Promise<SecretShareView[]>
   /** Revoke on a chip (`bots.secrets.revoke`). */
@@ -2509,11 +2512,29 @@ export class SessionBots implements ComputerBots {
   }
 
   // `/secform` (botSecrets.ts): each call carries `window: 'person'`, and no error repeats a value that was sent.
-  async shareSecrets(botId: string, share: BotSecretShare): Promise<SecretShareView> {
+  // `requestId` is the submission's: every time one submission is sent it carries the same idempotency key, so the
+  // computer keeps it once. Only a refusal says nothing was kept; any other failure is `SecretShareUncertainError`.
+  async shareSecrets(botId: string, share: BotSecretShare, requestId: string = crypto.randomUUID()): Promise<SecretShareView> {
+    const values = share.fields.map((field) => field.value)
+    if (!secretShareFits(share, botId)) throw new Error(SECRET_SHARE_TOO_LARGE)
+    let reply: unknown
     try {
-      return secretShareOf('bots.secrets.share', await this.call('bots.secrets.share', secretShareParams(botId, share), true))
+      reply = await this.rpc('bots.secrets.share', secretShareParams(botId, share), { idem: requestId })
     } catch (error) {
-      throw withoutValues(error, share.fields.map((field) => field.value))
+      const code = (error as { code?: unknown } | undefined)?.code
+      if (typeof code === 'string' && CERTAIN_REFUSALS.has(code)) throw withoutValues(plainBotError('bots.secrets.share', error), values)
+      throw new SecretShareUncertainError()
+    }
+    try {
+      refusalOf(reply)
+    } catch (error) {
+      throw withoutValues(error, values)
+    }
+    try {
+      return secretShareOf('bots.secrets.share', reply)
+    } catch {
+      // The computer answered, but not with the share: it may have kept it.
+      throw new SecretShareUncertainError()
     }
   }
 

@@ -1,11 +1,19 @@
 // The line a `/secform` leaves in a bot's chat, ported from mousse/src/renderer/components/secrets/SecretShareChip.tsx:
 // "Shared 2 secrets: GITHUB_TOKEN, DB_PASS · expires in 1 day  Revoke", saved, expired or revoked. Names only, read
 // from the bot's computer (`bots.secrets.list`) and kept in memory while the chat is open: never a value, never saved.
+// A share outlives its line (a cleared chat): the bot's page lists what is still kept, with Revoke (BotSecretsSection).
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SecretShareView } from '../../connection/botSecrets'
 import type { ComputerBots } from '../../connection/bots'
 import { Lock } from '../components/icons'
 import { secretShareStateAt, secretShareStatus, secretShareTitle } from './secform'
+
+const changes = new Set<(botId: string) => void>()
+
+/** Says a bot's shares changed here (Revoke on its page): its chat reads them again. */
+export function secretSharesChanged(botId: string): void {
+  for (const listener of [...changes]) listener(botId)
+}
 
 /** What a bot chat knows of its shared secrets: each form's state now, a form just shared, and Revoke. */
 export interface BotSecretShares {
@@ -16,14 +24,28 @@ export interface BotSecretShares {
 }
 
 /**
- * The bot's shared secrets, read from its computer when the chat shows a `/secform` line and whenever the lines change
- * (a form shared here or from another device). `lines` names the lines' share ids. A read that fails keeps what is
- * shown. A computer without `bots.secrets.list` has none to read.
+ * The bot's shared secrets, read from its computer while the chat shows a `/secform` line: when the lines change (a
+ * form shared here or from another device), when the app comes back to the screen (one revoked elsewhere meanwhile) and
+ * when one is revoked on the bot's page here. `lines` names the lines' share ids. A read that fails keeps what is shown.
+ * A computer without `bots.secrets.list` has none to read.
  */
 export function useBotSecretShares(bots: ComputerBots, botId: string, lines: string): BotSecretShares {
   const [shares, setShares] = useState<SecretShareView[]>([])
+  const [reads, setReads] = useState(0)
 
   useEffect(() => setShares([]), [bots, botId])
+
+  useEffect(() => {
+    const again = () => setReads((count) => count + 1)
+    const changed = (of: string) => { if (of === botId) again() }
+    const shown = () => { if (document.visibilityState === 'visible') again() }
+    changes.add(changed)
+    document.addEventListener('visibilitychange', shown)
+    return () => {
+      changes.delete(changed)
+      document.removeEventListener('visibilitychange', shown)
+    }
+  }, [botId])
 
   useEffect(() => {
     if (!lines || !bots.secretShares) return undefined
@@ -33,7 +55,7 @@ export function useBotSecretShares(bots: ComputerBots, botId: string, lines: str
       () => undefined,
     )
     return () => { live = false }
-  }, [bots, botId, lines])
+  }, [bots, botId, lines, reads])
 
   const put = useCallback((share: SecretShareView) => {
     setShares((current) => (current.some((entry) => entry.shareId === share.shareId)

@@ -7,6 +7,12 @@
 // the call returns, logs one or puts one in an error: an error whose words would repeat a value says plainer words
 // instead (`withoutValues`). Every call carries `window: 'person'` (the desktop's `BOT_PERSON_KEY`): a phone carries
 // only its person, so these calls, and no others, say so. `SessionBots` makes the calls (bots.ts).
+//
+// One submission of the form keeps one request id (the call's idempotency key) for every time it is sent: the computer
+// matches a repeat on that id and the names, never the values, and answers it with the first share, so an answer lost
+// on the way never makes a second share. Without the values, a lost answer is found again in `bots.secrets.list`
+// (`sharedSince`).
+import { canonicalJson } from '../net/canonical'
 
 /** How long the secrets of one form are kept. */
 export type SecformExpiry = '1h' | '1d' | '7d' | 'never'
@@ -53,6 +59,27 @@ export const BOT_PERSON = 'person'
 /** The plain words of a refusal whose own words would have repeated a value. */
 export const SECRETS_NOT_SHARED = 'That did not work. Try again.'
 
+/**
+ * The most bytes one share's params may take. A request travels in one message of 64 KiB (the engine's frame, the
+ * session's header) and the computer takes params of at most 64 KiB; the rest of the request (its ids, the method, a
+ * bot id) fits in what is left.
+ */
+export const SECRET_SHARE_MAX_PARAMS_BYTES = 64 * 1024 - 2048
+
+/** What a form too large for one request says. */
+export const SECRET_SHARE_TOO_LARGE = 'This form is too large to send at once. Share some of these secrets in another form.'
+
+/** How far the computer's clock may be behind the phone's when a lost answer is looked for in the list. */
+const CLOCK_SLACK_MS = 2 * 60_000
+
+/** The share may have been kept: the call failed without the computer saying it refused it. */
+export class SecretShareUncertainError extends Error {
+  constructor() {
+    super('This may not have reached the computer.')
+    this.name = 'SecretShareUncertainError'
+  }
+}
+
 const STATES = new Set<SecretShareState>(['saved', 'expired', 'revoked'])
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -68,6 +95,21 @@ export function secretShareParams(botId: string, share: BotSecretShare): Record<
     ...(share.singleUse ? { singleUse: true } : {}),
     [BOT_PERSON_KEY]: BOT_PERSON,
   }
+}
+
+/** Whether one share fits one request (`SECRET_SHARE_MAX_PARAMS_BYTES`), measured as the computer measures its params. */
+export function secretShareFits(share: BotSecretShare, botId = ''): boolean {
+  return canonicalJson(secretShareParams(botId, share)).byteLength <= SECRET_SHARE_MAX_PARAMS_BYTES
+}
+
+/**
+ * The share a submission sent at `startedAt` made, found in the bot's list after its answer was lost: the newest one
+ * with the same names, made since then. Undefined when there is none.
+ */
+export function sharedSince(shares: readonly SecretShareView[], names: readonly string[], startedAt: number): SecretShareView | undefined {
+  const same = (share: SecretShareView) => share.names.length === names.length && share.names.every((name, index) => name === names[index])
+  const since = (share: SecretShareView) => Date.parse(share.createdAt) >= startedAt - CLOCK_SLACK_MS
+  return shares.filter((share) => same(share) && since(share)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
 }
 
 export function parseSecretShare(value: unknown): SecretShareView | undefined {

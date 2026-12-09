@@ -2,19 +2,41 @@
 // secret fields, when they expire, who may use them and whether each is used once. It sits above the composer, as the
 // desktop's sits in the dock above its composer.
 //
-// Values live only in this card's state, gone when it closes, and are sent once to the bot's computer. They never go
-// into the composer or its draft, the chat, its saved copy or an error the card shows.
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { DEFAULT_SECFORM_EXPIRY, SECFORM_EXPIRIES, SECFORM_MAX_FIELDS, withoutValues, type SecformExpiry, type SecformValue } from '../../connection/botSecrets'
+// Values live only in this card's boxes while they are typed. Save securely empties the boxes and masks them again
+// before anything is sent: what a Send again needs is kept apart, never drawn, until the share is settled, cancelled or
+// the app is left. Leaving the app (the page hidden, the app switcher) empties everything, and while the card is open
+// the app hides itself from screenshots and the app switcher (`holdPrivateScreen`). Values never go into the composer
+// or its draft, the chat, its saved copy or an error the card shows.
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  DEFAULT_SECFORM_EXPIRY,
+  SECFORM_EXPIRIES,
+  SECFORM_MAX_FIELDS,
+  SECRET_SHARE_TOO_LARGE,
+  SecretShareUncertainError,
+  secretShareFits,
+  withoutValues,
+  type BotSecretShare,
+  type SecformExpiry,
+} from '../../connection/botSecrets'
 import { Eye, EyeOff, Loader2, Lock, Monitor, Plus, X } from '../components/icons'
 import { Segmented } from '../components/primitives'
+import { holdPrivateScreen, onAppHidden } from '../lib/privateScreen'
 import { PermissionSwitch } from './BotAboutSections'
 import { cleanSecretName, isKeyName, secformExpiryLabel, secretValueProblem, type SecformField } from './secform'
 
-export interface SecformSave {
-  fields: SecformValue[]
-  expiry: SecformExpiry
-  singleUse: boolean
+/** One press of Save securely: every time it is sent it carries `requestId`, so the computer keeps it once. */
+export interface SecformSubmission {
+  requestId: string
+  share: BotSecretShare
+  /** When it was first sent, to find it in the bot's list once an answer was lost. */
+  startedAt: number
+}
+
+/** A submission without its values: enough to look for it in the bot's list. */
+export interface SecformSent {
+  names: string[]
+  startedAt: number
 }
 
 export interface SecformCardProps {
@@ -24,8 +46,16 @@ export interface SecformCardProps {
   botName: string
   /** The computer that keeps the secrets. */
   storedOn?: string
-  /** Save securely. Rejects with a message to show; the typed values are cleared once it resolves. */
-  onSave(save: SecformSave): Promise<void>
+  /**
+   * Sends a submission. Resolves once the computer kept it (the form then closes). Rejects with
+   * `SecretShareUncertainError` when it may have been kept, or with words to show when it was refused.
+   */
+  onSave(submission: SecformSubmission): Promise<void>
+  /**
+   * After a lost answer whose values are gone: looks for the share in the bot's list. True once found (the form then
+   * closes), false when the list says it was not kept; rejects when the list can't be read.
+   */
+  onCheck(sent: SecformSent): Promise<boolean>
   onCancel(): void
 }
 
@@ -34,6 +64,9 @@ interface Row extends SecformField {
   value: string
   shown: boolean
 }
+
+/** Typing; sending a submission; or its answer was lost, so it may have been kept. */
+type Phase = 'editing' | 'sending' | 'uncertain'
 
 const BLANK: SecformField = { label: '', name: '', masked: true }
 
@@ -44,34 +77,104 @@ function valuePlaceholder(row: Pick<Row, 'masked' | 'label'>): string {
 
 const errorText = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'That did not work. Try again.')
 
-export function SecformCard({ fields, botName, storedOn, onSave, onCancel }: SecformCardProps) {
+export function SecformCard({ fields, botName, storedOn, onSave, onCheck, onCancel }: SecformCardProps) {
   const nextKey = useRef(0)
   const makeRow = (field: SecformField): Row => ({ ...field, key: nextKey.current++, value: '', shown: false })
   const [rows, setRows] = useState<Row[]>(() => (fields.length ? fields : [BLANK]).map(makeRow))
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
   const [expiry, setExpiry] = useState<SecformExpiry>(DEFAULT_SECFORM_EXPIRY)
   const [singleUse, setSingleUse] = useState(false)
-  const [busy, setBusy] = useState(false)
-  /** Set at once on a tap, before `busy` draws, so a quick second tap sends nothing. */
+  const [phase, setPhase] = useState<Phase>('editing')
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  /** Set at once on a tap, before the phase draws, so a quick second tap sends nothing. */
   const sending = useRef(false)
+  /** The submission a Send again sends, values and all: never drawn, dropped once settled or when the app is left. */
+  const pending = useRef<SecformSubmission | null>(null)
+  /** Whether `pending` holds one, for the buttons. */
+  const [held, setHeld] = useState(false)
+  /** The last submission without its values, for Check again. */
+  const sent = useRef<SecformSent | null>(null)
   const [error, setError] = useState<string | null>(null)
   const firstEmpty = useRef<HTMLInputElement>(null)
   const ids = useId()
   const titleId = `${ids}-title`
+  const where = storedOn ?? 'the computer'
+  const busy = phase !== 'editing'
 
   // The first box to fill takes the focus when the form opens.
   useEffect(() => {
     firstEmpty.current?.focus({ preventScroll: true })
   }, [])
 
+  // While the form is open the app hides itself from screenshots and the app switcher; what it holds goes when it closes.
+  useEffect(() => {
+    const release = holdPrivateScreen()
+    return () => {
+      release()
+      pending.current = null
+    }
+  }, [])
+
+  const hold = (submission: SecformSubmission | null): void => {
+    pending.current = submission
+    setHeld(submission !== null)
+  }
+
   const update = (key: number, change: Partial<Row>): void => setRows((current) => current.map((row) => (row.key === key ? { ...row, ...change } : row)))
   const remove = (key: number): void => setRows((current) => (current.length > 1 ? current.filter((row) => row.key !== key) : current))
   const add = (): void => setRows((current) => (current.length >= SECFORM_MAX_FIELDS ? current : [...current, makeRow(BLANK)]))
-  const forget = (): void => setRows((current) => current.map((row) => ({ ...row, value: '', shown: false })))
+  /** Empties every box and masks it again. */
+  const emptyBoxes = (): void => setRows((current) => current.map((row) => ({ ...row, value: '', shown: false })))
+
+  // Leaving the app empties the form: the boxes, and what a Send again would have sent.
+  const leave = useCallback(() => {
+    const typed = rowsRef.current.some((row) => row.value)
+    setRows((current) => current.map((row) => ({ ...row, value: '', shown: false })))
+    const kept = pending.current !== null
+    pending.current = null
+    setHeld(false)
+    // A send on its way says itself how it ended; one whose answer was lost can now only be checked.
+    if (phaseRef.current === 'sending') return
+    if (kept) setError(`This may not have reached ${where}. Check again before you type the secrets again.`)
+    else if (typed) setError('Cleared when you left Mousse. Type the secrets again.')
+  }, [where])
+  useEffect(() => onAppHidden(leave), [leave])
 
   const complete = rows.length > 0 && rows.every((row) => cleanSecretName(row.name) && row.value)
 
-  const save = async (): Promise<void> => {
+  /** Sends a submission (again): its answer closes the form, says why it was refused, or says it may have been kept. */
+  const send = async (submission: SecformSubmission): Promise<void> => {
     if (sending.current) return
+    sending.current = true
+    setPhase('sending')
+    setError(null)
+    try {
+      await onSave(submission)
+      hold(null)
+      sent.current = null
+    } catch (failure) {
+      if (failure instanceof SecretShareUncertainError) {
+        setPhase('uncertain')
+        setError(pending.current
+          ? `This may not have reached ${where}. Send again: it is shared only once.`
+          : `This may not have reached ${where}. Check again before you type the secrets again.`)
+        return
+      }
+      // Refused: nothing was kept. The values go; the names stay, to type them again.
+      hold(null)
+      sent.current = null
+      setPhase('editing')
+      // Never a value on screen: words that would repeat one say something plainer.
+      setError(errorText(withoutValues(failure, submission.share.fields.map((field) => field.value))))
+    } finally {
+      sending.current = false
+    }
+  }
+
+  const save = (): void => {
+    if (sending.current || phase !== 'editing') return
     const names = rows.map((row) => cleanSecretName(row.name))
     if (names.some((name) => !isKeyName(name))) return setError('Name each secret with a word like GITHUB_TOKEN.')
     const twice = names.find((name, index) => names.indexOf(name) !== index)
@@ -80,28 +183,47 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCancel }: Sec
       const problem = secretValueProblem(row.value)
       if (problem) return setError(rows.length > 1 ? `${names[index]}: ${problem}` : problem)
     }
+    const share: BotSecretShare = {
+      fields: rows.map((row, index) => ({ name: names[index]!, ...(row.label ? { label: row.label } : {}), value: row.value })),
+      expiry,
+      singleUse,
+    }
+    if (!secretShareFits(share)) return setError(SECRET_SHARE_TOO_LARGE)
+    const submission: SecformSubmission = { requestId: crypto.randomUUID(), share, startedAt: Date.now() }
+    hold(submission)
+    sent.current = { names, startedAt: submission.startedAt }
+    // The boxes are emptied and masked before anything is sent: a stalled or refused send leaves nothing to read.
+    setRows((current) => current.map((row, index) => ({ ...row, name: names[index]!, value: '', shown: false })))
+    void send(submission)
+  }
+
+  const sendAgain = (): void => {
+    if (pending.current) void send(pending.current)
+  }
+
+  const checkAgain = async (): Promise<void> => {
+    const last = sent.current
+    if (!last || sending.current) return
     sending.current = true
-    setBusy(true)
+    setPhase('sending')
     setError(null)
-    const values = rows.map((row) => row.value)
     try {
-      await onSave({
-        fields: rows.map((row, index) => ({ name: names[index]!, ...(row.label ? { label: row.label } : {}), value: row.value })),
-        expiry,
-        singleUse,
-      })
-      forget()
+      if (await onCheck(last)) return
+      sent.current = null
+      setPhase('editing')
+      setError('It was not shared. Type the secrets again.')
     } catch (failure) {
-      // Never a value on screen: words that would repeat one say something plainer.
-      setError(errorText(withoutValues(failure, values)))
+      setPhase('uncertain')
+      setError(`${errorText(failure)} Check again in a moment.`)
     } finally {
       sending.current = false
-      setBusy(false)
     }
   }
 
   const cancel = (): void => {
-    forget()
+    hold(null)
+    sent.current = null
+    emptyBoxes()
     onCancel()
   }
 
@@ -109,7 +231,7 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCancel }: Sec
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
     event.preventDefault()
-    if (complete && !busy) void save()
+    if (complete && phase === 'editing') save()
   }
 
   const named = rows.some((row) => row.label)
@@ -168,6 +290,7 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCancel }: Sec
                       onClick={() => update(row.key, { shown: !row.shown })}
                       aria-label={row.shown ? 'Hide the secret' : 'Show the secret'}
                       aria-pressed={row.shown}
+                      disabled={busy}
                     >
                       {row.shown ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
                     </button>
@@ -219,13 +342,19 @@ export function SecformCard({ fields, botName, storedOn, onSave, onCancel }: Sec
       )}
       {error && <p className="bot-secform__error" role="alert">{error}</p>}
       <footer className="bot-secform__footer">
-        <button type="button" className="bot-secform__cancel" disabled={busy} onClick={cancel}>
+        <button type="button" className="bot-secform__cancel" disabled={phase === 'sending'} onClick={cancel}>
           Cancel
         </button>
-        <button type="button" className="bot-secform__save" disabled={busy || !complete} onClick={() => void save()}>
-          {busy && <Loader2 size={14} className="m-sb-spin" aria-hidden />}
-          Save securely
-        </button>
+        {phase === 'uncertain' ? (
+          <button type="button" className="bot-secform__save" onClick={held ? sendAgain : () => void checkAgain()}>
+            {held ? 'Send again' : 'Check again'}
+          </button>
+        ) : (
+          <button type="button" className="bot-secform__save" disabled={busy || !complete} onClick={save}>
+            {phase === 'sending' && <Loader2 size={14} className="m-sb-spin" aria-hidden />}
+            Save securely
+          </button>
+        )}
       </footer>
     </section>
   )

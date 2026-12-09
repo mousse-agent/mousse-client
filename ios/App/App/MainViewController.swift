@@ -13,5 +13,6 @@ class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(MousseSpeechPlugin())
         bridge?.registerPluginInstance(MousseNetPlugin())
+        bridge?.registerPluginInstance(MoussePrivacyPlugin())
     }
 }
