@@ -137,6 +137,11 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    */
   releaseHeldThreads?(): Promise<void>
   /**
+   * The screen left a thread (its last watcher went). A thread counts as on screen from the start of its open until
+   * this is called; subscriptions do not decide it. Absent where threads have no private streams.
+   */
+  threadLeft?(threadId: string): void
+  /**
    * Opens a live view of a thread agent's browser (an engine link: a view stream of its own, `ThreadViewStream`).
    * Absent on a link that has none.
    */

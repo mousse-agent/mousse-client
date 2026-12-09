@@ -192,8 +192,8 @@ interface Lease {
   caughtUp: boolean
   ended?: Error
   timer?: ReturnType<typeof setTimeout>
-  /** A thread stream's place on the held list: ends with the subscription. */
-  leave?: () => void
+  /** A thread's private stream: no warm period. */
+  thread?: boolean
 }
 
 const after = (record: { epoch: number; seq: number }, head: StreamHead): boolean =>
@@ -266,6 +266,11 @@ export class RoutedSessionLink implements SessionLink {
         return result
       })
     return this.call(method, params, options)
+  }
+
+  /** The screen left `threadId` (its last watcher went): its stream may be closed from now on. */
+  threadLeft(threadId: string): void {
+    this.held?.threadLeft(threadId)
   }
 
   /** Closes every held thread stream not on screen, to make room on the computer. */
@@ -437,8 +442,7 @@ export class RoutedSessionLink implements SessionLink {
     }
     if (warm) this.drop(warm)
     const lease: Lease = { stream, unsubscribe: () => {}, handlers, from, buffered: [], caughtUp: false }
-    const threadId = this.held?.threadOf(stream)
-    if (threadId !== undefined) lease.leave = this.held!.subscribed(threadId)
+    if (this.held?.threadOf(stream) !== undefined) lease.thread = true
     this.leases.set(stream, lease)
     try {
       lease.unsubscribe = this.client.subscribe(
@@ -505,14 +509,13 @@ export class RoutedSessionLink implements SessionLink {
       if (lease.handlers !== handlers || this.leases.get(lease.stream) !== lease) return
       lease.handlers = undefined
       lease.buffered = []
-      if (this.stateValue !== 'open' || lease.ended || lease.leave) return this.drop(lease)
+      if (this.stateValue !== 'open' || lease.ended || lease.thread) return this.drop(lease)
       lease.timer = setTimeout(() => this.drop(lease), this.warmLeaseMs)
     }
   }
 
   private forget(lease: Lease): void {
     clearTimeout(lease.timer)
-    lease.leave?.()
     if (this.leases.get(lease.stream) === lease) this.leases.delete(lease.stream)
   }
 
