@@ -439,7 +439,11 @@ describe('older messages put in front of the reader', () => {
     expect(scroller.scrollTop).toBe(scroller.scrollHeight - 500)
   })
 
-  it('go back two pages and more to a quoted message', async () => {
+  /**
+   * The phone shows m8..m19 and a message quoting m1, and the reader taps the quote. Each read brings the four messages
+   * before what the computer sent last; `shown` says which of them the phone shows. Returns what each read started from.
+   */
+  async function jumpToQuote(shown: (n: number) => boolean = () => true): Promise<number[]> {
     resetQuoteRegistry()
     registerQuote({ text: 'Reply 1', sourceId: 'm1' })
     Element.prototype.scrollIntoView = vi.fn()
@@ -452,7 +456,7 @@ describe('older messages put in front of the reader', () => {
     const question: ChatItem = { id: 'q', role: 'user', kind: 'message', text: '"Reply 1"\n\nWhy?', createdAt: 100, status: 'done' }
     let notify: ((items: ChatItem[], state?: ThreadDisplayState) => void) | undefined
     const publish = () => notify?.(
-      [...(first ? [{ id: 'local-earlier', role: 'system' as const, text: `${first} earlier messages`, createdAt: 0 }] : []), ...Array.from({ length: 20 - first }, (_, n) => item(first + n)), question],
+      [...(first ? [{ id: 'local-earlier', role: 'system' as const, text: `${first} earlier messages`, createdAt: 0 }] : []), ...Array.from({ length: 20 - first }, (_, n) => first + n).filter(shown).map(item), question],
       { questions: [], ...(first ? { earlier: { count: first, loadable } } : {}) },
     )
     const reads: number[] = []
@@ -478,7 +482,16 @@ describe('older messages put in front of the reader', () => {
     const pill = host.querySelector<HTMLElement>('button[aria-label="Replying to: Reply 1. Show the quoted message"]')!
     await act(async () => { fireEvent.click(pill) })
     await waitFor(() => expect(host!.querySelector('[data-item-id="m1"]')?.classList.contains('is-shown')).toBe(true))
-    expect(reads).toEqual([8, 4])
+    return reads
+  }
+
+  it('go back two pages and more to a quoted message', async () => {
+    expect(await jumpToQuote()).toEqual([8, 4])
+  })
+
+  it('go back past a page of messages the phone does not show to a quoted message', async () => {
+    // m4..m7 are messages the phone leaves out: the first read adds no row, but the computer has fewer left.
+    expect(await jumpToQuote((n) => n < 4 || n > 7)).toEqual([8, 4])
   })
 
   it('end at the end with Go to latest asked for while they were on their way', async () => {

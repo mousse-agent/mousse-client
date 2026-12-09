@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ChatItem, ComputerSession } from '../../connection/types'
+import type { ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import { useThreadQueue } from '../hooks/useThreadQueue'
@@ -162,12 +162,15 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     for (let pages = 0; !element && pages < 40; pages += 1) {
       const before = latest.current
       if (!before.loadEarlier || before.display.earlier?.loadable !== true || before.items.some((item) => item.id === id)) break
-      // The oldest message, not the line before it saying more are on the computer: that line stays until the last page.
-      const oldestOf = (items: ChatItem[]) => items.find((item) => item.id !== 'local-earlier')?.id
-      const first = oldestOf(before.items)
+      // A read moved on when the computer has fewer older messages left, or the oldest message shown changed (the line
+      // saying more are on the computer stays until the last page). A page can hold only messages the phone does not
+      // show, so the rows alone do not tell.
+      const progress = (state: typeof before) =>
+        `${state.display.earlier?.count ?? 0}\n${state.items.find((item) => item.id !== 'local-earlier')?.id ?? ''}`
+      const at = progress(before)
       await before.loadEarlier()
-      for (let frame = 0; frame < 10 && oldestOf(latest.current.items) === first; frame += 1) await nextFrame()
-      if (oldestOf(latest.current.items) === first) break
+      for (let frame = 0; frame < 10 && progress(latest.current) === at; frame += 1) await nextFrame()
+      if (progress(latest.current) === at) break
       element = find()
     }
     for (let frame = 0; frame < 10 && !(element = find()); frame += 1) await nextFrame()
