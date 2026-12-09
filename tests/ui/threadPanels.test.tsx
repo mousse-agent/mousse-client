@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
@@ -168,6 +169,25 @@ describe('a thread’s page', () => {
       closePage()
       expect(panels.watches.size).toBe(0)
       expect(revoked.length).toBeGreaterThan(0)
+    })
+
+    /** The fake computer's browser, live, as `change` makes it. */
+    const liveAs = (change: (live: LiveBrowser) => LiveBrowser) => vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+      queueMicrotask(() => listener(change({
+        state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false },
+        picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 },
+        live: true,
+      })))
+      return { resize: () => undefined, stop: () => undefined }
+    })
+
+    it('says the agent uses another tab, as the desktop’s view does, while the followed one is behind', async () => {
+      liveAs((live) => ({ ...live, state: { ...live.state!, behind: true } }))
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByText('On another tab')).toBeInTheDocument()
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(screen.getByText('The agent is using another of its tabs. This picture updates when it’s back on this one.')).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
     })
 
     it('reads the state instead, and says to update, when the computer has no live views', async () => {

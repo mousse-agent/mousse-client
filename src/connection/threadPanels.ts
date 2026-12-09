@@ -90,6 +90,8 @@ export interface BrowserState {
   stalled?: string
   /** What its page ran into, in the computer's words. */
   problem?: string
+  /** The followed tab is not the one in front, so Chromium does not paint it: its picture is a still. */
+  behind?: boolean
   windowed: boolean
 }
 
@@ -406,6 +408,7 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(text(view.asks) ? { asks: view.asks as string } : {}),
     ...(text(view.stalled) ? { stalled: view.stalled as string } : {}),
     ...(problem ? { problem } : {}),
+    ...(view.behind === true ? { behind: true } : {}),
     windowed: view.windowed === true,
   }
 }
@@ -436,6 +439,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
     const problem = browserProblemOf(event.problem)
     if (problem) next.problem = problem
   }
+  if (event.behind === true) next.behind = true
+  else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
   if (event.live === true) delete next.stalled
   return next

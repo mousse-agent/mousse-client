@@ -330,10 +330,17 @@ function usePictureUrl(picture: BrowserPicture | undefined): string | undefined 
   return url
 }
 
+/**
+ * The agent uses another of its browser's tabs than the one the view follows: Chromium does not paint that one, so its
+ * picture is a still until it is in front again. A person who took the browser over always has theirs in front.
+ */
+const onAnotherTab = (state: BrowserState): boolean => state.behind === true && state.control !== 'owner'
+
 /** What the view says of the browser in a word or two, as the desktop's view says it. */
 function browserStatus(state: BrowserState, live: boolean | undefined): string {
   if (state.windowed) return 'In a window on the computer'
   if (live === false) return 'Not updating'
+  if (onAnotherTab(state)) return 'On another tab'
   if (state.loading) return 'Loading…'
   if (state.control === 'owner') return 'Someone took it over'
   return live ? 'Live' : ''
@@ -370,7 +377,8 @@ function BrowserView({ state, live, picture, note, error }: { state: BrowserStat
           {state.control === 'bot' && <span>The agent uses it</span>}
         </p>
       </div>
-      {live !== undefined && !state.windowed && <PagePicture live={live} title={title} {...(picture ? { picture } : {})} />}
+      {live !== undefined && !state.windowed && <PagePicture live={live && !onAnotherTab(state)} title={title} {...(picture ? { picture } : {})} />}
+      {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
       {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
       {state.problem && <Notice>{state.problem}</Notice>}
       {state.stalled && <Notice tone="info">{state.stalled}</Notice>}

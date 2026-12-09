@@ -200,6 +200,21 @@ describe('a thread’s browser, watched live', () => {
     watch.stop()
   })
 
+  it('hears when the followed tab goes behind another and comes back to the front', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { ...BROWSER_OPEN, behind: true } }))
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.state!.behind).toBe(true)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', behind: false } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.state).not.toHaveProperty('behind')
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', behind: true } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.state!.behind).toBe(true)
+    watch.stop()
+  })
+
   it('renews its watch on the desktop’s interval, asks the new size when the panel resizes, and ends with stop', async () => {
     vi.useFakeTimers()
     // Each answer takes 10 ms, so a resize can come while a renewal waits for its answer.
