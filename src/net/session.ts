@@ -21,6 +21,7 @@ import {
 import { StreamMux } from './mux'
 import { newId } from './canonical'
 import type { SecureChannel } from './tls13/client'
+import type { ThreadViewHandlers, ThreadViewStream } from './engine/threadView'
 import { b64url } from './bytes'
 
 // presence.v1 lets the computer send ephemeral messages: live reply deltas and pending questions.
@@ -128,6 +129,11 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
   stageValues?(method: string, values: Record<string, unknown>, idem: string): Promise<Record<string, string>>
+  /**
+   * Opens a live view of a thread agent's browser (an engine link: a view stream of its own, `ThreadViewStream`).
+   * Absent on a link that has none.
+   */
+  openThreadView?(threadId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream
 }
 
 export class LeafSession {

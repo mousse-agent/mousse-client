@@ -1,3 +1,4 @@
+import { Profiler, StrictMode, type ReactNode } from 'react'
 import { cleanup, render } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { App, type AppProps } from '../../src/ui/App'
@@ -26,9 +27,15 @@ export function installMatchMedia(matches: (query: string) => boolean = () => fa
   })
 }
 
-export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; joinOptions?: AppProps['joinOptions'] } = {}) {
-  const { routes, joinOptions, ...fake } = options
+/**
+ * `strict` renders the app as main.tsx does, in React's StrictMode (effects run twice as they mount). `onCommit` is
+ * called after each commit, with the page as that commit left it: a test reads what was on screen at every step.
+ */
+export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; joinOptions?: AppProps['joinOptions']; strict?: boolean; onCommit?: () => void } = {}) {
+  const { routes, joinOptions, strict, onCommit, ...fake } = options
   const connection = createFakeConnection({ latencyMs: 0, stageDelayMs: 15, tickMs: 5, ...fake })
-  const utils = render(<App connection={connection} initialRoutes={routes} joinOptions={joinOptions} />)
+  const Strict = strict ? StrictMode : ({ children }: { children?: ReactNode }) => <>{children}</>
+  const app = <App connection={connection} initialRoutes={routes} joinOptions={joinOptions} />
+  const utils = render(<Strict>{onCommit ? <Profiler id="app" onRender={onCommit}>{app}</Profiler> : app}</Strict>)
   return { connection, ...utils }
 }

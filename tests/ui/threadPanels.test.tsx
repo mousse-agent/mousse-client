@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
+import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -120,11 +122,253 @@ describe('a thread’s page', () => {
     expect(await screen.findByText('This thread’s branch has no pull request.')).toBeInTheDocument()
   })
 
-  it('shows the state of the thread’s browser', async () => {
-    renderApp({ signedIn: true, routes: pageAt('browser') })
-    expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
-    expect(screen.getByText('The agent uses it')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
+  describe('the Browser panel', () => {
+    let urls = 0
+    const revoked: string[] = []
+    beforeEach(() => {
+      revoked.length = 0
+      vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:page-${urls++}`, revokeObjectURL: (url: string) => { revoked.push(url) } }))
+    })
+    const panelsOf = (connection: unknown) => (connection as FakeMousseConnection).sessions.get('node-studio')!.panels
+    const setShown = (shown: boolean) => {
+      Object.defineProperty(document, 'visibilityState', { value: shown ? 'visible' : 'hidden', configurable: true })
+      fireEvent(document, new Event('visibilitychange'))
+    }
+    afterEach(() => setShown(true))
+
+    it('shows the live picture of the page with its title, address and tabs', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(screen.getByText('http://localhost:5173/', { selector: '.m-pr__head .m-browser__url' })).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: 'The page “Mousse” in the thread’s browser' })).toHaveAttribute('src', expect.stringMatching(/^blob:page-/))
+      expect(screen.getByText('Live')).toBeInTheDocument()
+      expect(screen.getByText('The agent uses it')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
+      expect(screen.queryByText(/shows in Mousse on the computer/)).not.toBeInTheDocument()
+      const panels = panelsOf(connection)
+      expect([...panels.watches].map((watch) => watch.need.fps)).toEqual([5])
+      // Watched live, the state is not read on its own.
+      expect(panels.calls.filter((call) => call.method === 'browser')).toEqual([])
+    })
+
+    it('keeps the picture it shows, in StrictMode as the app runs', async () => {
+      renderApp({ signedIn: true, routes: pageAt('browser'), strict: true })
+      const picture = await screen.findByRole('img', { name: 'The page “Mousse” in the thread’s browser' })
+      expect(revoked).not.toContain(picture.getAttribute('src'))
+    })
+
+    it('stops watching when the app goes to the background or the panel closes', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      await screen.findByRole('img', { name: /The page/ })
+      const panels = panelsOf(connection)
+      expect(panels.watches.size).toBe(1)
+      setShown(false)
+      expect(panels.watches.size).toBe(0)
+      setShown(true)
+      await waitFor(() => expect(panels.watches.size).toBe(1))
+      expect(panels.calls.filter((call) => call.method === 'watchBrowser')).toHaveLength(2)
+      closePage()
+      expect(panels.watches.size).toBe(0)
+      expect(revoked.length).toBeGreaterThan(0)
+    })
+
+    /** The fake computer's browser, live, as `change` makes it. */
+    const liveAs = (change: (live: LiveBrowser) => LiveBrowser) => vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+      queueMicrotask(() => listener(change({
+        state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false },
+        picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 },
+        live: true,
+      })))
+      return { resize: () => undefined, stop: () => undefined }
+    })
+
+    it('says the agent uses another tab, as the desktop’s view does, while the followed one is behind', async () => {
+      liveAs((live) => ({ ...live, state: { ...live.state!, behind: true } }))
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByText('On another tab')).toBeInTheDocument()
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(screen.getByText('The agent is using another of its tabs. This picture updates when it’s back on this one.')).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
+    })
+
+    it('never says Live over an empty frame, and says calmly why there is no picture yet', async () => {
+      liveAs(({ picture: _picture, ...live }) => live)
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        expect(await screen.findByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+        expect(screen.getByRole('status', { name: 'Waiting for the page’s picture' })).toBeInTheDocument()
+        act(() => { vi.advanceTimersByTime(PICTURE_WAIT_MS) })
+        expect(screen.getByText('No picture yet. It shows when the page next changes.')).toBeInTheDocument()
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not say Live over a picture from before the view opened again, and dims it', async () => {
+      liveAs((live) => ({ ...live, stale: true }))
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      const picture = await screen.findByRole('img', { name: /Example Domain/ })
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(picture.closest('.m-browser__frame')).not.toHaveAttribute('data-live')
+    })
+
+    it('keeps the picture but not its Live while the app comes back and a new watch opens, until that one reports', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture, live: true }))
+      expect(await screen.findByText('Live')).toBeInTheDocument()
+      setShown(false)
+      setShown(true)
+      await waitFor(() => expect(listeners).toHaveLength(2))
+      // The new watch has said nothing yet: the old picture shows, not live.
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(screen.getByText('Not updating')).toBeInTheDocument()
+      const frame = () => screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')
+      expect(frame()).not.toHaveAttribute('data-live')
+      // Its answer says pictures can come: the old picture is still not current until the new watch sends one.
+      act(() => listeners[1]!({ state, live: true }))
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      expect(frame()).not.toHaveAttribute('data-live')
+      act(() => listeners[1]!({ state, picture: { ...picture, bytes: new Uint8Array([2]) }, live: true }))
+      expect(screen.getByText('Live')).toBeInTheDocument()
+      expect(frame()).toHaveAttribute('data-live')
+    })
+
+    it('keeps the last page shown, dimmed, when a new watch fails before its first answer, until it gives a state', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }, live: true }))
+      expect(await screen.findByText('Live')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await waitFor(() => expect(listeners).toHaveLength(2))
+      act(() => listeners[1]!({ live: false, error: 'The computer didn’t answer.' }))
+      expect(screen.getByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
+      expect(screen.getByText('Not updating')).toBeInTheDocument()
+      expect(screen.queryByText('The computer didn’t answer.')).not.toBeInTheDocument()
+      // A state the new watch gives wins, a closed browser too.
+      act(() => listeners[1]!({ state: { ...state, open: false }, live: false }))
+      expect(screen.getByText('The thread’s browser is closed. It opens when the agent browses.')).toBeInTheDocument()
+    })
+
+    it('never says "Live" for a new page over the last page’s pixels, even for a moment', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const page = (key: string, title: string) => ({ open: true, control: 'bot' as const, tab: { url: `https://${key}.test/`, title, pageKey: key }, tabs: [], loading: false, windowed: false })
+      const picture = (key: string, byte: number) => ({ bytes: new Uint8Array([byte]), type: 'image/jpeg', width: 640, height: 400, at: byte, pageKey: key })
+      // What was on screen after each of React's commits, the ones an effect makes in between too.
+      const seen: Array<{ title: string; live: boolean; src: string | null }> = []
+      const look = () => seen.push({
+        title: document.querySelector('.m-pr__head h2')?.textContent ?? '',
+        live: !!document.querySelector('.m-browser__status[data-live]'),
+        src: document.querySelector('.m-browser__frame img')?.getAttribute('src') ?? null,
+      })
+      renderApp({ signedIn: true, routes: pageAt('browser'), onCommit: look })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state: page('a', 'Page A'), picture: picture('a', 1), live: true }))
+      const pictureOfA = screen.getByRole('img', { name: /Page A/ }).getAttribute('src')
+      // One update brings page B's state and its picture together.
+      act(() => listeners[0]!({ state: page('b', 'Page B'), picture: picture('b', 2), live: true }))
+      expect(screen.getByRole('img', { name: /Page B/ }).getAttribute('src')).not.toBe(pictureOfA)
+      expect(seen.some((view) => view.title === 'Page B')).toBe(true)
+      expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
+    })
+
+    it('keeps a stale picture dimmed and not "Live" until the fresh one of the same page shows, even for a moment', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+      const before = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a' }
+      const seen: Array<{ live: boolean; dimmed: boolean; src: string | null }> = []
+      const look = () => seen.push({
+        live: !!document.querySelector('.m-browser__status[data-live]'),
+        dimmed: !document.querySelector('.m-browser__frame[data-live]'),
+        src: document.querySelector('.m-browser__frame img')?.getAttribute('src') ?? null,
+      })
+      renderApp({ signedIn: true, routes: pageAt('browser'), onCommit: look })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture: before, live: true }))
+      const stalePicture = screen.getByRole('img', { name: /Page A/ }).getAttribute('src')
+      // The stream is lost: the picture stays, stale. The next stream sends a fresh picture of the same page.
+      act(() => listeners[0]!({ state, picture: before, live: false, stale: true }))
+      seen.length = 0
+      act(() => listeners[0]!({ state, picture: { ...before, bytes: new Uint8Array([2]), at: 2 }, live: true }))
+      expect(screen.getByRole('img', { name: /Page A/ }).getAttribute('src')).not.toBe(stalePicture)
+      expect(screen.getByText('Live')).toBeInTheDocument()
+      expect(seen.filter((view) => view.src === stalePicture && (view.live || !view.dimmed))).toEqual([])
+    })
+
+    it('waits for the new page’s picture, as the desktop’s view does, when the agent went on to another page', async () => {
+      liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'B' })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Loading the page’s picture' })).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
+      expect(screen.queryByText('Live')).not.toBeInTheDocument()
+    })
+
+    it('reads the state instead only while the app is in front, and again as it comes back', async () => {
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      // The panel's reads every few seconds, as intervals that are running now.
+      const polls = new Set<number>()
+      const every = window.setInterval.bind(window)
+      const stop = window.clearInterval.bind(window)
+      vi.spyOn(window, 'setInterval').mockImplementation(((handler: TimerHandler, ms?: number) => {
+        const id = every(handler, ms)
+        if (ms === BROWSER_POLL_MS) polls.add(id)
+        return id
+      }) as typeof window.setInterval)
+      vi.spyOn(window, 'clearInterval').mockImplementation(((id?: number) => {
+        if (id !== undefined) polls.delete(id)
+        stop(id)
+      }) as typeof window.clearInterval)
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      const reads = () => panelsOf(connection).calls.filter((call) => call.method === 'browser').length
+      expect(polls.size).toBe(1)
+      setShown(false)
+      expect(polls.size).toBe(0)
+      const before = reads()
+      setShown(true)
+      await waitFor(() => expect(reads()).toBe(before + 1))
+      expect(polls.size).toBe(1)
+    })
+
+    it('reads the state instead, and says to update, when the computer has no live views', async () => {
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(screen.getByText('Update Mousse on this computer to watch the page live from the phone.')).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
+    })
   })
 
   it('lists the thread’s side chats and opens one', async () => {

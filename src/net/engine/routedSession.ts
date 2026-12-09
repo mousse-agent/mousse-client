@@ -14,6 +14,7 @@ import type {
   SubscriptionHandlers,
 } from '../session'
 import type { EngineClient } from './client'
+import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
 
 /** How long a thread's subscription is kept warm after the screen leaves it. */
 export const WARM_LEASE_MS = 4 * 60_000
@@ -302,6 +303,12 @@ export class RoutedSessionLink implements SessionLink {
       }
       return Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
     }
+  }
+
+  /** A live view of a thread agent's browser: its own stream to the computer, opened now. */
+  openThreadView(threadId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
+    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    return new ThreadViewStream(this.client, threadId, watchId, handlers)
   }
 
   /** Refuses, in plain words, a computer that does not take values sent ahead of `method`. */
