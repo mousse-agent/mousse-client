@@ -218,6 +218,10 @@ describe('new thread', () => {
     const work = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
     expect(offersModel([unnamed, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' })).toBe(true)
     expect(offersModel([{ ...unnamed, models: work.models }, { ...work, instanceId: 'claude:other' }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
+    // A computer that lists no accounts cannot confirm a remembered one; a repeated row of the account still counts.
+    expect(offersModel([{ ...unnamed, models: work.models }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
+    expect(offersModel([{ ...work, models: unnamed.models }, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(true)
+    expect(offersModel([unnamed, work], { llmProvider: 'claude', model: 'claude-haiku-4-5' })).toBe(true)
   })
 
   it('offers the user’s computers in its computer menu', async () => {
