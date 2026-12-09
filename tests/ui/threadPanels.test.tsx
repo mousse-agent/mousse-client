@@ -244,6 +244,29 @@ describe('a thread’s page', () => {
       expect(frame()).toHaveAttribute('data-live')
     })
 
+    it('keeps the last page shown, dimmed, when a new watch fails before its first answer, until it gives a state', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }, live: true }))
+      expect(await screen.findByText('Live')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await waitFor(() => expect(listeners).toHaveLength(2))
+      act(() => listeners[1]!({ live: false, error: 'The computer didn’t answer.' }))
+      expect(screen.getByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
+      expect(screen.getByText('Not updating')).toBeInTheDocument()
+      expect(screen.queryByText('The computer didn’t answer.')).not.toBeInTheDocument()
+      // A state the new watch gives wins, a closed browser too.
+      act(() => listeners[1]!({ state: { ...state, open: false }, live: false }))
+      expect(screen.getByText('The thread’s browser is closed. It opens when the agent browses.')).toBeInTheDocument()
+    })
+
     it('reads the state instead only while the app is in front, and again as it comes back', async () => {
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
         queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))

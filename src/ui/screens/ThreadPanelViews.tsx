@@ -297,9 +297,16 @@ function suspended(live: LiveBrowser): LiveBrowser {
   return { ...live, live: false, ...(live.picture ? { stale: true } : {}) }
 }
 
-/** What a new watch says, with the picture of the one before it kept (stale) until the new one sends its own. */
+/**
+ * What a new watch says, with what the one before it showed kept until the new one says its own: the picture (stale)
+ * until it sends one, and the state until it answers. A new watch that fails before its first answer leaves the last
+ * page shown, dimmed, while it opens again; any state it does give (a closed browser too) is what shows.
+ */
 function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrowser {
-  return next.picture || !previous?.picture ? next : { ...next, picture: previous.picture, stale: true }
+  const picture = !next.picture && previous?.picture
+  const state = !next.state && previous?.state
+  if (!picture && !state) return next
+  return { ...next, ...(state ? { state } : {}), ...(picture ? { picture, stale: true } : {}) }
 }
 
 /** The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again. */
