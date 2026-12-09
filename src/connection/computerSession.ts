@@ -558,8 +558,15 @@ class ThreadWatch {
     if (this.early.size && (this.caught || this.early.size > EARLY_MAX_RECORDS)) this.resync()
   }
 
-  /** A resumed thread missed the snapshot that carries pending questions; ask for them. */
-  private async readQuestions(): Promise<void> {
+  /** Drops an answered request at once: a read that began before cannot bring it back. */
+  settle(requestId: string): void {
+    this.questionReads += 1
+    this.projection.setQuestions(this.projection.questions.filter((entry) => entry.requestId !== requestId))
+    this.emit()
+  }
+
+  /** Reads the pending questions again (a resumed thread missed the snapshot that carries them); the latest read wins. */
+  async readQuestions(): Promise<void> {
     // The answer must not undo a newer list: one the stream sent while the read was on its way wins, and so does a
     // read started later.
     const revision = this.questionRevision
@@ -1451,18 +1458,8 @@ export class RealComputerSession implements ComputerSession {
     await entry?.opening?.catch(() => undefined)
     const watch = entry?.watch
     if (!watch || this.watches.get(threadId) !== entry) return
-    watch.projection.setQuestions(watch.projection.questions.filter((entry) => entry.requestId !== requestId))
-    watch.emit()
-    try {
-      const value = await this.leaf.rpc('orchestrator.pendingQuestions', { threadId })
-      const pending = isObject(value) ? pendingQuestionsOf(value.pending, threadId) : undefined
-      if (pending) {
-        watch.projection.setQuestions(pending)
-        watch.emit()
-      }
-    } catch {
-      // The live questions delta keeps the list current.
-    }
+    watch.settle(requestId)
+    await watch.readQuestions()
   }
 
   /** A send that failed after the phone stopped waiting: show it in the thread instead of dropping it. */

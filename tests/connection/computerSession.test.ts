@@ -479,6 +479,31 @@ describe('computer session', () => {
     session.close()
   })
 
+  it('does not bring back an answered question from a read that began before the answer', async () => {
+    const { session, remote } = await setup()
+    const states: Array<ThreadDisplayState | undefined> = []
+    const opening = session.openThread('t1', (_items, state) => states.push(state))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    const q1 = { requestId: 'q1', threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] }
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')], pendingQuestions: [q1] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+
+    await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+    await remote.next('subscribe')
+    const early = await remote.next('rpc.request')
+    expect(early).toMatchObject({ method: 'orchestrator.pendingQuestions' })
+    const answering = session.answerQuestions('t1', 'q1', { a: 'y' })
+    await remote.answer('orchestrator.answerQuestions', { ok: true })
+    await remote.answer('orchestrator.pendingQuestions', { pending: [] })
+    expect(await answering).toBe(true)
+    await remote.send({ t: 'rpc.result', id: early.id, result: { pending: [q1] } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(states.at(-1)?.questions).toEqual([])
+    session.close()
+  })
+
   it('has the background work read again when the stream follows on after a lost path', async () => {
     const { session, remote } = await setup({ privateThreadStreams: true })
     const opening = session.openThread('t1', () => undefined)
