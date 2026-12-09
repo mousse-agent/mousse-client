@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { PairComputerScreen } from '../../src/ui/screens/PairComputerScreen'
-import { ConnectionSpeedScreen } from '../../src/ui/screens/ConnectionSpeedScreen'
+import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
 import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
@@ -149,6 +149,10 @@ describe('ConnectionSpeedScreen', () => {
     expect(text).toContain('reach network 192.168.1.20:47100 (last)')
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
     expect(text).not.toContain('Last crash')
+  })
+
+  it('names a punched path as direct QUIC', () => {
+    expect(connectionLines({ identity: 'id', kind: 'connected', path: 'direct', directKind: 'quic', directFailed: false })[0]).toBe('Direct (QUIC)')
   })
 
   it('adds the phone’s last crash to the diagnostics when there is one', async () => {

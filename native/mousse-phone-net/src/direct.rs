@@ -18,9 +18,11 @@
 //!   the person asking start the waits over. Nothing probes while the app is in the
 //!   background.
 //! - **Which path wins.** A path to the same network (a LAN address) that passed
-//!   all of that replaces the relay at once. Any other direct path (a tailnet, a
-//!   public address, a tunnel) replaces it unless the relay answers pings faster by
-//!   more than [`RELAY_SWITCH_MARGIN`] (best of three each).
+//!   all of that replaces the relay at once, and a punched QUIC path too
+//!   (`crate::quic`). Any other direct path (a tailnet, a public address, a tunnel)
+//!   replaces the relay unless the relay answers pings faster by more than
+//!   [`RELAY_SWITCH_MARGIN`] (best of three each). The rule and the backoff are
+//!   mousse-net's shared upgrade policy (`mousse_net_io::upgrade`).
 //! - **No flapping.** A direct path that ends by itself within [`DIRECT_STABLE`] of
 //!   coming up holds probes off for [`FLAP_HOLD_FIRST`], doubling with each such end
 //!   up to [`FLAP_HOLD_MAX`]; one that lasts resets it. A network change is not a
@@ -31,7 +33,7 @@
 
 use mousse_net_io::{
     pipe::{AddrPolicy, LocalRoute},
-    LaterCandidates, RouteClass, Search,
+    upgrade, LaterCandidates, RouteClass, Search,
 };
 use std::{
     net::SocketAddr,
@@ -369,6 +371,8 @@ pub enum MobileDirectKind {
     Internet,
     /// The owner's tunnel (`wss`) or SSH.
     Tunnel,
+    /// A punched UDP path (direct QUIC), from the relay.
+    Quic,
 }
 
 impl MobileDirectKind {
@@ -420,20 +424,6 @@ pub(crate) fn problem_of(
     }
 }
 
-/// Whether a direct path that is not on the same network takes over: unless the
-/// relay is quicker by more than `margin`. A path that did not answer never wins.
-pub(crate) fn direct_wins(
-    direct: Option<Duration>,
-    relayed: Option<Duration>,
-    margin: Duration,
-) -> bool {
-    match (direct, relayed) {
-        (None, _) => false,
-        (Some(_), None) => true,
-        (Some(direct), Some(relayed)) => relayed + margin >= direct,
-    }
-}
-
 /// When the next probe of one computer's direct paths is due, and the hold-off
 /// after a direct path that kept dropping.
 #[derive(Clone, Debug)]
@@ -466,12 +456,11 @@ impl Probes {
         self.due = now;
     }
 
-    /// A probe found nothing to move to: wait longer, within a fifth either way.
-    /// `spread` is in `0..=1`.
-    pub fn failed(&mut self, now: Instant, spread: f64) {
-        let factor = 0.8 + 0.4 * spread.clamp(0.0, 1.0);
-        self.due = now + self.wait.mul_f64(factor);
-        self.wait = (self.wait * 2).min(PROBE_MAX);
+    /// A probe found nothing to move to: wait longer, within a fifth either way
+    /// (`random` picks where).
+    pub fn failed(&mut self, now: Instant, random: u64) {
+        self.due = now + upgrade::jitter_with(self.wait, random);
+        self.wait = upgrade::next_wait(self.wait, PROBE_MAX);
     }
 
     /// When the next probe may run.
@@ -497,7 +486,7 @@ impl Probes {
     pub fn direct_ended(&mut self, now: Instant, lasted: Duration) {
         if lasted < DIRECT_STABLE {
             self.hold_until = Some(now + self.hold_next);
-            self.hold_next = (self.hold_next * 2).min(FLAP_HOLD_MAX);
+            self.hold_next = upgrade::next_wait(self.hold_next, FLAP_HOLD_MAX);
         } else {
             self.hold_until = None;
             self.hold_next = FLAP_HOLD_FIRST;
@@ -505,11 +494,11 @@ impl Probes {
     }
 }
 
-/// A number in `0..=1` for the probe spread.
-pub(crate) fn spread() -> f64 {
-    let mut bytes = [0u8; 2];
+/// A random number for a backoff's spread.
+pub(crate) fn random() -> u64 {
+    let mut bytes = [0u8; 8];
     let _ = getrandom::fill(&mut bytes);
-    f64::from(u16::from_le_bytes(bytes)) / f64::from(u16::MAX)
+    u64::from_le_bytes(bytes)
 }
 
 #[cfg(test)]
@@ -524,20 +513,21 @@ mod tests {
         let mut now = start;
         let mut waits = Vec::new();
         for _ in 0..12 {
-            probes.failed(now, 0.5);
+            // 20 of 0..=40 picks the middle of the spread.
+            probes.failed(now, 20);
             waits.push((probes.due() - now).as_secs());
             now = probes.due();
         }
         assert_eq!(waits[..10], [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
         assert_eq!(waits[11], 300);
         // Within a fifth either way.
-        probes.failed(now, 0.0);
-        assert_eq!(probes.due() - now, PROBE_MAX.mul_f64(0.8));
-        probes.failed(now, 1.0);
-        assert_eq!(probes.due() - now, PROBE_MAX.mul_f64(1.2));
+        probes.failed(now, 0);
+        assert_eq!(probes.due() - now, PROBE_MAX * 4 / 5);
+        probes.failed(now, 40);
+        assert_eq!(probes.due() - now, PROBE_MAX * 6 / 5);
         probes.kick(now);
         assert_eq!(probes.due(), now);
-        probes.failed(now, 0.5);
+        probes.failed(now, 20);
         assert_eq!(probes.due() - now, PROBE_FIRST);
     }
 
@@ -571,7 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn lan_wins_outright_elsewhere_the_relay_keeps_its_lead_past_the_margin() {
+    fn the_relay_keeps_its_lead_only_past_the_margin() {
+        use mousse_net_io::upgrade::direct_wins;
         let ms = Duration::from_millis;
         assert!(direct_wins(Some(ms(80)), Some(ms(70)), RELAY_SWITCH_MARGIN));
         assert!(direct_wins(Some(ms(90)), Some(ms(70)), RELAY_SWITCH_MARGIN));
@@ -582,6 +573,10 @@ mod tests {
         ));
         assert!(direct_wins(Some(ms(500)), None, RELAY_SWITCH_MARGIN));
         assert!(!direct_wins(None, Some(ms(70)), RELAY_SWITCH_MARGIN));
+        // A QUIC path gets the wider margin.
+        let quic = crate::quic::PUNCH_SWITCH_MARGIN;
+        assert!(direct_wins(Some(ms(100)), Some(ms(70)), quic));
+        assert!(!direct_wins(Some(ms(101)), Some(ms(70)), quic));
     }
 
     #[test]

@@ -22,6 +22,7 @@ const DIRECT_KIND: Record<NonNullable<EngineConnectionInfo['directKind']>, strin
   tailnet: 'Tailnet',
   public: 'Public',
   tunnel: 'Tunnel',
+  quic: 'QUIC',
 }
 
 const CHANGE: Record<NonNullable<EngineConnectionInfo['change']>, string> = {

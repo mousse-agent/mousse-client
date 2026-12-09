@@ -75,7 +75,8 @@ export interface EngineComputerStatus {
 }
 
 export type EngineConnectionPath = 'direct' | 'relay'
-export type EngineDirectKind = 'lan' | 'tailnet' | 'public' | 'tunnel'
+/** `quic`: a punched UDP path from the relay (direct QUIC). */
+export type EngineDirectKind = 'lan' | 'tailnet' | 'public' | 'tunnel' | 'quic'
 export type EnginePathChange = 'connected' | 'network_changed' | 'found_direct' | 'direct_lost'
 
 export interface EngineConnectionInfo {
