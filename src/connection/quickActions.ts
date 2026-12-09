@@ -1,10 +1,11 @@
-// A project's quick actions, as the desktop's thread side card lists them in its Actions section: the actions the
-// project shares with every device, read with the routed row `projects.quickActions` (mousse/src/shared/bridge/
-// routed.ts, access class `view`). The routed rows need the grant the computer gives its other computers; a phone
-// without it is told why. The desktop's own actions for every project (the built-in "Commit and push" among them) live
-// in its windows for now, so a phone does not see them yet. Each action is one of three kinds, run as the desktop runs
-// it (ActionsPanel.tsx): a message sent to the thread, a new thread in the project with a first message, or a command
-// typed into a new terminal of the thread.
+// The quick actions a thread's side card shows on the desktop, in its Actions section. A computer that has
+// `quickActions.list` answers them all for a thread: the profile's actions for every project (the built-in "Commit and
+// push" among them), which its service keeps, then the project's. It is a phone method (`net.info`'s
+// `remote`), which a phone may call with only the read grant, as `threads.get`; on an engine link it goes as the routed
+// row of the same name. An older computer has only the routed row `projects.quickActions`, a project's own actions,
+// which needs the grant the computer gives its other computers: the phone falls back to it, and says why when refused.
+// Each action is one of three kinds, run as the desktop runs it (ActionsPanel.tsx): a message sent to the thread, a new
+// thread in the project with a first message, or a command typed into a new terminal of the thread.
 import { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
 import { panelRefusal, type PanelOffer } from './threadPanels'
@@ -20,15 +21,17 @@ export interface QuickAction {
   kind: QuickActionKind
   /** The message to send, or the command to type. */
   payload: string
-  /** The project the action belongs to. */
+  /** The project the action belongs to; none for one of the actions for every project. */
   projectId?: string
   /** One Mousse comes with, such as "Commit and push". */
   isBuiltIn?: boolean
 }
 
-/** A thread's actions: its project's (none for a thread with no project). */
+/** A thread's actions, and why the computer's actions for every project are missing from them, if they are. */
 export interface ThreadQuickActions {
   actions: QuickAction[]
+  /** `outdated`: the computer's Mousse predates the read that brings them, so only the project's actions are here. */
+  missing?: 'outdated'
 }
 
 export interface QuickActionsApi {
@@ -41,7 +44,9 @@ export interface QuickActionsApi {
   list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions>
 }
 
-/** The routed row with a project's own actions. */
+/** The routed row with every action a thread's side card shows. */
+export const THREAD_ACTIONS_ROW = 'quickActions.list'
+/** The routed row with a project's own actions, all an older computer has. */
 export const PROJECT_ACTIONS_ROW = 'projects.quickActions'
 
 /** What each kind does, in the desktop's words (`quickActionKindLabel`). */
@@ -66,26 +71,49 @@ export function readQuickAction(raw: unknown): QuickAction | undefined {
   return { id, label: label.trim(), kind, payload, ...(projectId ? { projectId } : {}), ...(isBuiltIn === true ? { isBuiltIn: true } : {}) }
 }
 
+const actionsOf = (result: Record<string, unknown>, row: string): QuickAction[] => {
+  if (!Array.isArray(result.actions)) throw new NetError('bad_request', `The computer sent an unexpected answer to ${row}.`)
+  return result.actions.flatMap((raw) => {
+    const action = readQuickAction(raw)
+    return action ? [action] : []
+  })
+}
+
+/** What `net.info` says this computer answers: its routed rows, and its phone methods. */
+interface Answers {
+  routed: Record<string, unknown>
+  phone: ReadonlySet<string>
+}
+
+/** A phone method's reply as the computer meant it, its pages put together (`wholeReply`). */
+type PhoneRead = (method: string, params: Record<string, unknown>) => Promise<unknown>
+
 export class SessionQuickActions implements QuickActionsApi {
-  private routes?: Promise<Record<string, unknown>>
+  private info?: Promise<Answers>
   private readonly offers = new Map<string, Promise<PanelOffer>>()
+  private readonly phoneRead: PhoneRead
 
-  constructor(private readonly link: Link) {}
+  constructor(private readonly link: Link, phoneRead?: PhoneRead) {
+    this.phoneRead = phoneRead ?? ((method, params) => link.rpc(method, params))
+  }
 
-  /** The routed rows this computer answers (`net.info`'s `routed`); none from a Mousse that does not say. */
-  private routed(): Promise<Record<string, unknown>> {
-    this.routes ??= this.link.rpc('net.info', {}).then(
-      (info) => (isObject(info) && isObject(info.routed) ? info.routed : {}),
+  /** The routed rows and phone methods this computer answers (`net.info`); none from a Mousse that does not say. */
+  private answers(): Promise<Answers> {
+    this.info ??= this.link.rpc('net.info', {}).then(
+      (info) => ({
+        routed: isObject(info) && isObject(info.routed) ? info.routed : {},
+        phone: new Set(isObject(info) && Array.isArray(info.remote) ? info.remote.filter((entry): entry is string => typeof entry === 'string') : []),
+      }),
       (error: unknown) => {
-        this.routes = undefined
+        this.info = undefined
         throw error
       },
     )
-    return this.routes
+    return this.info
   }
 
   offer(thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
-    const key = thread.projectId ?? ''
+    const key = JSON.stringify([thread.threadId, thread.projectId ?? null])
     let offered = this.offers.get(key)
     if (!offered) {
       offered = this.ask(thread)
@@ -97,10 +125,12 @@ export class SessionQuickActions implements QuickActionsApi {
   }
 
   private async ask(thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
-    if (!(PROJECT_ACTIONS_ROW in (await this.routed()))) return undefined
-    // A thread with no project has no actions to read: its panel says so.
-    if (!thread.projectId) return true
-    // `net.info` lists the row whether or not this phone may call it: one read tells, and a refusal says why.
+    const { routed, phone } = await this.answers()
+    const whole = phone.has(THREAD_ACTIONS_ROW) || THREAD_ACTIONS_ROW in routed
+    if (!whole && !(PROJECT_ACTIONS_ROW in routed)) return undefined
+    // An older computer has no actions for a thread with no project: its panel says so.
+    if (!whole && !thread.projectId) return true
+    // `net.info` lists the methods whether or not this phone may call them: one read tells, and a refusal says why.
     try {
       await this.list(thread)
       return true
@@ -113,15 +143,17 @@ export class SessionQuickActions implements QuickActionsApi {
   }
 
   async list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions> {
-    if (!thread.projectId) return { actions: [] }
-    const result = await routedRead(this.link, PROJECT_ACTIONS_ROW, { projectId: thread.projectId })
-    if (!Array.isArray(result.actions)) throw new NetError('bad_request', `The computer sent an unexpected answer to ${PROJECT_ACTIONS_ROW}.`)
-    // A project's own actions all belong to it.
-    return {
-      actions: result.actions.flatMap((raw) => {
-        const action = readQuickAction(raw)
-        return action ? [{ ...action, projectId: thread.projectId }] : []
-      }),
+    const { routed, phone } = await this.answers()
+    if (phone.has(THREAD_ACTIONS_ROW) || THREAD_ACTIONS_ROW in routed) {
+      // The phone method first: it needs only the read grant. A computer that has the routed row alone is read there.
+      const answer = phone.has(THREAD_ACTIONS_ROW)
+        ? await this.phoneRead(THREAD_ACTIONS_ROW, { threadId: thread.threadId })
+        : await routedRead(this.link, THREAD_ACTIONS_ROW, { threadId: thread.threadId })
+      return { actions: actionsOf(isObject(answer) ? answer : {}, THREAD_ACTIONS_ROW) }
     }
+    if (!thread.projectId) return { actions: [], missing: 'outdated' }
+    const result = await routedRead(this.link, PROJECT_ACTIONS_ROW, { projectId: thread.projectId })
+    // A project's own actions all belong to it.
+    return { actions: actionsOf(result, PROJECT_ACTIONS_ROW).map((action) => ({ ...action, projectId: thread.projectId })), missing: 'outdated' }
   }
 }
