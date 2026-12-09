@@ -97,7 +97,7 @@ describe('engine session drops', () => {
   it('closes at once on a refusal or a session closed on purpose', async () => {
     vi.useFakeTimers()
     try {
-      for (const error of [new NetError('revoked', 'Studio removed this phone.'), new NetError('forbidden', 'Not allowed.'), new NetError('cancelled', 'Session closed.')]) {
+      for (const error of [new NetError('forbidden', 'Not allowed.'), new NetError('cancelled', 'Session closed.')]) {
         const made: ReturnType<typeof closeableLink>[] = []
         const { store } = await setup(async () => { made.push(closeableLink()); return made.at(-1)!.link })
         made.at(-1)!.drop(error)
@@ -105,6 +105,50 @@ describe('engine session drops', () => {
         expect(store.view().error).toBe(error.message)
         store.dispose()
       }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears a computer that removed this phone', async () => {
+    vi.useFakeTimers()
+    try {
+      const made: ReturnType<typeof closeableLink>[] = []
+      const { store } = await setup(async () => { made.push(closeableLink()); return made.at(-1)!.link })
+      made.at(-1)!.drop(new NetError('revoked', 'This computer removed this phone.', { reason: 'removed' }))
+      expect(store.view().link).toBe('removed')
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reconnects quietly on return after the app was away longer than the quiet window', async () => {
+    vi.useFakeTimers()
+    try {
+      let first: ReturnType<typeof closeableLink> | undefined
+      let reachable = false
+      const { store, links } = await setup(async () => {
+        if (!first) { first = closeableLink(); return first.link }
+        if (!reachable) throw new NetError('peer_offline', 'The other computer stopped answering.')
+        return closeableLink().link
+      })
+      first!.drop(new NetError('peer_offline', 'The other computer stopped answering.'))
+      // Away in another app for a minute: the quiet window is over and the failure shows.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(store.view().link).toBe('error')
+      // Back in the app, the first attempt still fails (the path is waking up): no banner.
+      links.length = 0
+      store.resume()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.view().link).toBe('connecting')
+      expect(store.view().error).toBeUndefined()
+      reachable = true
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(store.view().link).toBe('open')
+      expect(links).not.toContain('error')
+      expect(links).not.toContain('closed')
+      store.dispose()
     } finally {
       vi.useRealTimers()
     }

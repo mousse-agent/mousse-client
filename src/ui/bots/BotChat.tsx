@@ -26,6 +26,7 @@ import {
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
 import type { ComposerCommand } from '../../connection/types'
+import { isUnreachable } from '../../connection/types'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -815,7 +816,9 @@ export function BotChat({
         setLoad('failed')
         return
       }
-      if (chatRef.current) botFailure(errorText(failure))
+      // A read that failed only because the computer is out of reach (the link reconnecting after
+      // the app was away) keeps the saved chat without a toast; the next read after the link is back fills it.
+      if (chatRef.current) { if (!isUnreachable(failure)) botFailure(errorText(failure)) }
       else setLoad('failed')
     }
   }, [bot.id, bots, put])

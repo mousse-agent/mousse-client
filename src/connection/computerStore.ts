@@ -337,6 +337,9 @@ export class ComputerStore {
     if (Date.now() < this.notBefore) return
     const waiting = this.current.link === 'connecting' && !this.inFlight && this.retryTimer !== undefined
     if (this.current.link === 'closed' || this.current.link === 'error' || waiting) {
+      // A link lost while the app was away (often for longer than the window) gets a fresh quiet
+      // window on return, so coming back reconnects without a banner.
+      if (this.quietUntil !== undefined) this.quietUntil = Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
       this.attempts = 0
       this.connect()
     }

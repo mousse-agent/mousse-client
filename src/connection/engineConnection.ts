@@ -26,6 +26,9 @@ import type {
   MousseConnection,
 } from './types'
 import { isUnreachable } from './types'
+import { NetError } from '../net/errors'
+
+const REMOVED_CODES = new Set(['revoked', 'not_member'])
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
@@ -302,8 +305,9 @@ export class EngineMousseConnection implements MousseConnection {
         privateThreadStreams: true,
         routedStop: true,
         // A drop that only lost the path (the app sent to the background, the network, the computer
-        // asleep) reconnects quietly; a refusal or a closed session ends it.
-        endReason: (error) => (isUnreachable(error) ? 'lost' : 'ended'),
+        // asleep) reconnects quietly; a removal clears the computer; a refusal or a closed session ends it.
+        endReason: (error) =>
+          error instanceof NetError && REMOVED_CODES.has(error.code) ? 'removed' : isUnreachable(error) ? 'lost' : 'ended',
         onClose: () => this.sessions.delete(nodeId),
         pathOf: async () => (await this.plugin.connectionInfo({ identity: nodeId })).path,
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
