@@ -12,7 +12,7 @@ import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
 import { useToastFloor } from '../toast/ToastHost'
-import { currentToasts, dismissToast } from '../toast/toastStore'
+import { dismissToast } from '../toast/toastStore'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
 import type { RowComputer } from './Sidebar'
 import type { ThreadOptionsResult } from './ThreadOptionsSheet'
@@ -191,15 +191,20 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inTurn])
 
-  // Each archive or unarchive from here is numbered, and each thread keeps the number of the last one that moved it. An
-  // Undo puts back only the threads no later change moved, so an older toast never undoes a newer choice; a toast whose
-  // threads all moved since has nothing left to undo, and goes.
-  const changes = useRef(0)
-  const lastChange = useRef(new Map<string, number>())
-  const undoToasts = useRef(new Map<number, { keys: readonly string[]; at: number }>())
+  // Only the newest archive or unarchive can be undone. Starting one takes back every Undo offered before it; its own
+  // Undo shows once it has finished, and only if no newer one started meanwhile. Leaving the list (withdrawUndo) takes
+  // them back too, and keeps a change still on its way from offering one.
+  const latestChange = useRef(0)
+  const undoToasts = useRef(new Set<number>())
+  const withdrawUndo = useCallback(() => {
+    latestChange.current += 1
+    for (const id of undoToasts.current) dismissToast(id)
+    undoToasts.current.clear()
+  }, [])
+  useEffect(() => withdrawUndo, [withdrawUndo])
 
   /** Says what changed, keeping Undo for the threads that did, and groups the failures by reason. */
-  const report = useCallback((verb: string, outcome: Outcome, undo?: (still: BatchTarget[]) => void) => {
+  const report = useCallback((verb: string, outcome: Outcome, undo?: () => void) => {
     // One thread is named; a batch is counted, its failures grouped by reason.
     const single = outcome.done.length + outcome.failures.length === 1
     const text = single
@@ -210,39 +215,33 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
       onResult({ error: text })
       return
     }
-    let undoNow: (() => void) | undefined
-    if (undo) {
-      const at = ++changes.current
-      for (const target of outcome.done) lastChange.current.set(target.key, at)
-      const shown = new Set(currentToasts().map((toast) => toast.id))
-      for (const [id, entry] of undoToasts.current) {
-        if (shown.has(id) && entry.keys.some((key) => lastChange.current.get(key) === entry.at)) continue
-        undoToasts.current.delete(id)
-        dismissToast(id)
-      }
-      undoNow = () => {
-        const still = outcome.done.filter((target) => lastChange.current.get(target.key) === at)
-        if (still.length) undo(still)
-      }
-    }
-    const id = onResult({ message: text, ...(outcome.failures.length ? { failed: true } : {}), ...(undoNow ? { undo: undoNow } : {}) })
-    if (undoNow && typeof id === 'number') undoToasts.current.set(id, { keys: outcome.done.map((target) => target.key), at: changes.current })
+    const id = onResult({ message: text, ...(outcome.failures.length ? { failed: true } : {}), ...(undo ? { undo } : {}) })
+    if (undo && typeof id === 'number') undoToasts.current.add(id)
   }, [onResult])
+
+  /** Starts an archive or unarchive: older Undos go. Returns whether it is still the newest change once it finished. */
+  const begin = useCallback(() => {
+    withdrawUndo()
+    const mine = latestChange.current
+    return () => latestChange.current === mine
+  }, [withdrawUndo])
 
   const showPatch = useCallback((patch: Partial<Omit<ListThread, 'id'>>) => (target: BatchTarget) => computer(target.nodeId).updateThread(target.threadId, patch), [computer])
 
   // The archive and its Undo refer to each other.
   const archiveRef = useRef<(list: BatchTarget[], force: ReadonlySet<string>) => Promise<void>>(async () => undefined)
   const unarchive = useCallback(async (list: BatchTarget[]) => {
+    const newest = begin()
     const outcome = await run(list, showPatch({ settled: false }), (menu, target) => menu.archive(target.threadId, false))
-    report('Unarchived', outcome, (still) => void archiveRef.current(still, new Set()))
-  }, [run, report, showPatch])
+    report('Unarchived', outcome, outcome.done.length && newest() ? () => void archiveRef.current(outcome.done, new Set()) : undefined)
+  }, [run, report, showPatch, begin])
   const archive = useCallback(async (list: BatchTarget[], force: ReadonlySet<string>) => {
+    const newest = begin()
     const outcome = await run(list, showPatch({ settled: true }), (menu, target) => menu.archive(target.threadId, true, force.has(target.key)))
-    report('Archived', outcome, (still) => void unarchive(still))
+    report('Archived', outcome, outcome.done.length && newest() ? () => void unarchive(outcome.done) : undefined)
     // The computer found these still running something: ask before stopping them.
     if (outcome.busy.length) setAsk({ idle: [], working: outcome.busy, ...(outcome.busyNote ? { note: outcome.busyNote } : {}) })
-  }, [run, report, showPatch, unarchive])
+  }, [run, report, showPatch, unarchive, begin])
   archiveRef.current = archive
 
   const pin = useCallback(async () => {
@@ -363,5 +362,5 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
     </Sheet>
   )
 
-  return { selection, start, stop, toggle, archiveThread, bar, confirm }
+  return { selection, start, stop, toggle, archiveThread, withdrawUndo, bar, confirm }
 }

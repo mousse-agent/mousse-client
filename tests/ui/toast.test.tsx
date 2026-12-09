@@ -283,6 +283,86 @@ describe('the toast host', () => {
     }
   })
 
+  it('opens at the newest toast, and stays there as the older ones take their own heights, with reduced motion too', async () => {
+    installMatchMedia((query) => query.includes('reduce'))
+    const tall = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 420 })
+    // Each toast's height as the page lays it out, and the observers that report a change of it.
+    let toastHeight = 52
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) { observers.push(() => this.callback()) }
+      observe() {}
+      disconnect() {}
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('floor')) return DOMRect.fromRect({ x: 0, y: 420 - 72, width: 360, height: 72 })
+      if (this.classList.contains('m-toast-swipe')) return DOMRect.fromRect({ x: 0, y: 0, width: 344, height: toastHeight })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    // A scrolling list as the page has it: its content is the list's height, its window its own.
+    const scrolled = new WeakMap<Element, number>()
+    const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!
+    Object.defineProperty(Element.prototype, 'scrollTop', { configurable: true, get() { return scrolled.get(this) ?? 0 }, set(value: number) { scrolled.set(this, value) } })
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return Number.parseFloat((this as HTMLElement).querySelector<HTMLElement>('.m-toaster__list')?.style.height ?? '') || 0 } })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return Number.parseFloat((this as HTMLElement).style.height) || 0 } })
+    function Floor() {
+      const ref = useRef<HTMLDivElement>(null)
+      useToastFloor(ref)
+      return <div ref={ref} className="floor" style={{ padding: '8px' }} />
+    }
+    try {
+      render(<><Floor /><ToastHost /></>)
+      for (let index = 1; index <= 5; index += 1) show({ message: `Note ${index}` })
+      await waitFor(() => expect(region()).toHaveAttribute('data-floored'))
+      fireEvent.click(within(region()).getByRole('button', { name: 'Show 5 notifications' }))
+      const list = region().querySelector<HTMLElement>('.m-toaster__scroll')!
+      // Open, the older toasts grow to their own heights: the list stays at its newest toast, at the bottom.
+      toastHeight = 100
+      act(() => { for (const observer of observers) observer() })
+      expect(list.style.height).toBe('302px')
+      expect(list.scrollTop).toBe(532 - 302)
+    } finally {
+      Object.defineProperty(Element.prototype, 'scrollTop', scrollTop)
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: tall })
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('fits the open list into what little room there is, with Clear all outside the part that scrolls', async () => {
+    const tall = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 420 })
+    function Floor() {
+      const ref = useRef<HTMLDivElement>(null)
+      useToastFloor(ref)
+      return <div ref={ref} className="floor" style={{ padding: '8px' }} />
+    }
+    // Only 50px over the bar, under the status bar's 12px gap.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('floor')) return DOMRect.fromRect({ x: 0, y: 62, width: 360, height: 358 })
+      if (this.classList.contains('m-toast-swipe')) return DOMRect.fromRect({ x: 0, y: 0, width: 344, height: 60 })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    try {
+      render(<><Floor /><ToastHost /></>)
+      show({ message: 'One' })
+      show({ message: 'Two' })
+      await waitFor(() => expect(region()).toHaveAttribute('data-floored'))
+      fireEvent.click(within(region()).getByRole('button', { name: 'Show 2 notifications' }))
+      expect(region().style.height).toBe('50px')
+      const list = region().querySelector<HTMLElement>('.m-toaster__scroll')!
+      expect(list.style.height).toBe('16px')
+      const clear = within(region()).getByRole('button', { name: 'Clear all' })
+      expect(list.contains(clear)).toBe(false)
+      expect(clear.parentElement!.style.bottom).toBe('22px')
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: tall })
+      vi.restoreAllMocks()
+    }
+  })
+
   it('sits just above the screen’s floor, inset as it is, and lifts Go to latest above itself', async () => {
     function Floor({ hideWithKeyboard = false }: { hideWithKeyboard?: boolean }) {
       const ref = useRef<HTMLDivElement>(null)
@@ -322,6 +402,9 @@ describe('the toast host', () => {
     expect(bots).toMatch(/\.bot-jump \{[^}]*bottom: calc\(100% \+ 8px \+ var\(--m-toast-space, 0px\)\)/)
     expect(bots).toMatch(/\.bot-tasks-pill \{[^}]*bottom: calc\(100% \+ 8px \+ var\(--m-toast-space, 0px\)\)/)
     expect(toast).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^@]*\.m-toast,[^@]*animation-duration: 0\.01s/)
+    // The app's reduced motion eases every property over 1ms; the open list's sizes must not, or it opens scrolled to
+    // the oldest toast.
+    expect(toast).toMatch(/\.m-toaster__scroll,\s*\.m-toaster__list \{ transition-property: none; \}/)
   })
 })
 

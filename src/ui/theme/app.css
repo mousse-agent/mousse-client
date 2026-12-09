@@ -1801,7 +1801,8 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
 /* The bottom bar: a file's options and its Download on one raised bar within the thumb's reach (as a bot page's tabs and
    the home dock), above the system bar; the content scrolls under it through a fade. */
 .m-files { position: relative; }
-.m-files__body[data-bar] > :last-child { padding-bottom: calc(104px + var(--safe-bottom, 0px)); }
+/* Clear of the bottom bar at its real height (FilesPanel sets --m-files-bar-h): a note or a download's progress makes it taller. */
+.m-files__body[data-bar] > :last-child { padding-bottom: var(--m-files-bar-h, calc(104px + var(--safe-bottom, 0px))); }
 .m-files-bar-wrap {
   position: absolute;
   left: 0;

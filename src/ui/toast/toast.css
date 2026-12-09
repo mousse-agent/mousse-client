@@ -30,9 +30,12 @@ html[data-theme='light'] .m-toaster {
   --toast-edge-amount: 22%;
 }
 
-.m-toaster__scroll { position: absolute; inset: 0; }
-/* Open, under Clear all; taller than the room it has, it scrolls (ToastHost caps the stack's height). */
-.m-toaster.is-open .m-toaster__scroll { top: 34px; }
+.m-toaster__scroll { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; }
+/* Their sizes change at once, never eased: the open list is scrolled to its newest toast as it opens, which needs its
+   final height then. Reduced motion (app.css) eases every property of every element over 1ms unless told not to. */
+.m-toaster__scroll,
+.m-toaster__list { transition-property: none; }
+/* Open, it sits under Clear all at the height ToastHost gives it; taller than the room it has, it scrolls. */
 .m-toaster__scroll.is-scrolling { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .m-toaster__scroll.is-scrolling::-webkit-scrollbar { display: none; }
 .m-toaster__list { position: relative; height: 100%; margin: 0; padding: 0; list-style: none; }
@@ -178,7 +181,7 @@ html[data-theme='light'] .m-toaster {
 .m-toast:focus-within .m-toast__close { width: 36px; margin-left: 0; overflow: visible; opacity: 1; pointer-events: auto; }
 .m-toast__close:active { background: var(--ui-pressed); color: var(--text-primary); }
 
-.m-toaster__head { position: absolute; z-index: 10; top: 0; right: 0; }
+.m-toaster__head { position: absolute; z-index: 10; right: 0; }
 .m-toaster__clear {
   position: relative;
   display: inline-flex;

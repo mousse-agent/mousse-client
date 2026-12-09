@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
@@ -158,6 +160,24 @@ describe('downloading a file from the files panel', () => {
     expect(note.closest('.m-files-bar-wrap')).not.toBeNull()
     expect(screen.queryByRole('region', { name: 'Notifications' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('keeps the end of a preview clear of the bottom bar at the bar’s real height, as a note makes it taller', async () => {
+    vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('file_too_large', 'Preview exceeds 100MB limit'))
+    let barHeight = 104
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('m-files-bar-wrap')) return DOMRect.fromRect({ x: 0, y: 0, width: 360, height: barHeight })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    renderApp({ signedIn: true, routes: FILE('assets/logo.png') })
+    const screenRoot = () => document.querySelector<HTMLElement>('.m-files')!
+    await waitFor(() => expect(screenRoot().style.getPropertyValue('--m-files-bar-h')).toBe('104px'))
+    barHeight = 184
+    fireEvent.click(await screen.findByRole('button', { name: 'Download logo.png' }))
+    await screen.findByText(/^logo\.png is larger than/)
+    await waitFor(() => expect(screenRoot().style.getPropertyValue('--m-files-bar-h')).toBe('184px'))
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
+    expect(css).toMatch(/\.m-files__body\[data-bar\] > :last-child \{ padding-bottom: var\(--m-files-bar-h,/)
   })
 
   it('names the file a passing failure is about, and its Retry downloads that file', async () => {

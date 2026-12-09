@@ -37,8 +37,6 @@ const SETTLE_MS = 450
 const TOP_GAP = 12
 /** With nothing to sit on, the stack keeps this far over the screen's bottom edge or the keyboard (toast.css). */
 const BOTTOM_GAP = 12
-/** The least room the open list takes, however little the screen has. */
-const MIN_LIST_PX = 60
 
 // ------------------------------------------------------------------------------------------------ What it sits on
 
@@ -455,16 +453,18 @@ export function ToastHost() {
 
   const showHead = expanded
   const peeks = Math.min(toasts.length - 1, PEEK_COUNT) * PEEK
-  // The open list never runs past the status bar: past the room it has, it scrolls, and Clear all stays in reach.
-  const openHeight = Math.min(total + HEAD_GAP + HEAD_HEIGHT, Math.max(placement.room, HEAD_GAP + HEAD_HEIGHT + MIN_LIST_PX))
-  const scrolls = expanded && openHeight < total + HEAD_GAP + HEAD_HEIGHT
-  const stackHeight = toasts.length === 0 ? 0 : expanded ? openHeight : frontHeight + peeks
+  // The open list fits the room it has, however little, under Clear all; past that it scrolls. Both are placed from the
+  // stack's bottom edge at their final sizes, so nothing waits on the stack's height easing open.
+  const listHeight = Math.max(0, Math.min(total, placement.room - HEAD_GAP - HEAD_HEIGHT))
+  const scrolls = expanded && listHeight < total
+  const stackHeight = toasts.length === 0 ? 0 : expanded ? listHeight + HEAD_GAP + HEAD_HEIGHT : frontHeight + peeks
   const floored = placement.left !== undefined
-  // The open list starts at its newest toast, at the bottom.
+  // The open list starts at its newest toast, at the bottom, with motion or without; and stays there as the older toasts,
+  // drawn at the front one's height while they were behind it, take their own heights.
   useLayoutEffect(() => {
     const list = scroller.current
-    if (scrolls && list) list.scrollTop = list.scrollHeight
-  }, [scrolls])
+    if (expanded && list) list.scrollTop = Math.max(0, list.scrollHeight - list.clientHeight)
+  }, [expanded, total, listHeight])
   useLayoutEffect(() => {
     const where = refocus.current
     if (!where) return
@@ -498,7 +498,7 @@ export function ToastHost() {
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false) }}
     >
       {showHead && (
-        <div className="m-toaster__head">
+        <div className="m-toaster__head" style={{ bottom: listHeight + HEAD_GAP }}>
           <button type="button" className="m-toaster__clear" onClick={() => { setOpen(false); dismissToast() }}>Clear all</button>
         </div>
       )}
@@ -518,7 +518,7 @@ export function ToastHost() {
           }}
         />
       )}
-      <div ref={scroller} className={`m-toaster__scroll${scrolls ? ' is-scrolling' : ''}`}>
+      <div ref={scroller} className={`m-toaster__scroll${scrolls ? ' is-scrolling' : ''}`} style={expanded ? { height: listHeight } : undefined}>
       <ol className="m-toaster__list" style={expanded ? { height: total } : undefined}>
         {ghosts.map(({ entry, style, dragged }) => (
           <li key={`ghost-${entry.id}`} className="m-toast-item is-leaving" style={style} aria-hidden="true">

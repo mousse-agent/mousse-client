@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { downloadLimit, filesMessage, type ThreadFiles, type WorkspaceEntry, type WorkspacePreview } from '../../connection/workspaceFiles'
 import { useComputer, useComputers } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
@@ -443,6 +443,17 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
   // Toasts sit just above the bottom bar while it shows.
   const barWrap = useRef<HTMLDivElement>(null)
   useToastFloor(barWrap)
+  // The content scrolls clear of the bottom bar at the height the bar has now: a note or a download's progress makes it
+  // taller (app.css reads --m-files-bar-h).
+  const screenRef = useRef<HTMLDivElement>(null)
+  const readBar = useCallback(() => {
+    const root = screenRef.current
+    const wrap = barWrap.current
+    if (!root) return
+    if (wrap) root.style.setProperty('--m-files-bar-h', `${Math.ceil(wrap.getBoundingClientRect().height)}px`)
+    else root.style.removeProperty('--m-files-bar-h')
+  }, [])
+  useLayoutEffect(readBar)
   const [prefs, setPrefs] = useFileViewPrefs(file ?? '')
   const [held, setHeld] = useState<WorkspaceEntry>()
 
@@ -481,9 +492,18 @@ export function FilesPanel({ nodeId, threadId, path = '', file, leading, trailin
       )}
     </div>
   ) : null
+  // And again whenever the bar's size changes without a render (a line wrapping anew when the phone turns).
+  const hasBar = Boolean(bar)
+  useEffect(() => {
+    const wrap = barWrap.current
+    if (!hasBar || !wrap || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(readBar)
+    observer.observe(wrap)
+    return () => observer.disconnect()
+  }, [hasBar, readBar])
 
   return (
-    <div className="m-screen m-files">
+    <div ref={screenRef} className="m-screen m-files">
       <TopBar leading={leading} title={title} subtitle={subtitle} trailing={trailing} />
       <div className={file ? 'm-files__body m-files__body--file' : 'm-files__body'} data-overscroll="" data-bar={bar ? '' : undefined}>{body}</div>
       {bar}
