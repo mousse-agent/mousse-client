@@ -3,15 +3,18 @@
 // shows in the others (desktop renderer/stores/botSandboxStore.ts). Kept per session (`ComputerBots`) and bot.
 import { useCallback, useSyncExternalStore } from 'react'
 import {
+  BOT_CHANGE_UNCONFIRMED,
   BotStaleError,
   isBotsFullNeeded,
   isBotsUnsupported,
+  isUncertainOutcome,
   type BotKeptLaunch,
   type BotLaunchAnswer,
   type BotSandboxChange,
   type BotSandboxView,
   type ComputerBots,
 } from '../../connection/bots'
+import { BOT_SANDBOX_CHANGED } from './botSandbox'
 
 export interface BotSandboxState {
   /** What the bot's computer last said; absent until it answers. */
@@ -24,6 +27,8 @@ export interface BotSandboxState {
   busy?: true
   /** Why the last change failed. */
   error?: string
+  /** The last change was refused because the setting changed elsewhere since it was shown: what holds now shows. */
+  notice?: string
   /** Where the computer had nothing to install (`installKey`): Repair isn't offered as an install there again. */
   noInstall: ReadonlySet<string>
 }
@@ -31,10 +36,12 @@ export interface BotSandboxState {
 const EMPTY: BotSandboxState = { noInstall: new Set() }
 const states = new WeakMap<ComputerBots, Map<string, BotSandboxState>>()
 /** Reads in flight, and changes counted: a read started before a change never answers over what the change showed. */
-const books = new WeakMap<ComputerBots, Map<string, { reading?: Promise<void>; saving: number; changes: number }>>()
+const books = new WeakMap<ComputerBots, Map<string, { reading?: { read: Promise<void>; changes: number }; saving: number; changes: number }>>()
 const listeners = new Set<() => void>()
 
 const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Something went wrong.')
+/** Why a change failed, in words; one the computer didn't confirm is read again, and says so. */
+const failureText = (error: unknown) => (isUncertainOutcome(error) ? BOT_CHANGE_UNCONFIRMED : errorText(error))
 
 function stateOf(bots: ComputerBots, botId: string): BotSandboxState {
   return states.get(bots)?.get(botId) ?? EMPTY
@@ -80,7 +87,8 @@ export function installKey(botId: string, card?: string): string {
 export function loadSandbox(bots: ComputerBots, botId: string, recheck = false): Promise<void> {
   if (!bots.sandbox) return Promise.resolve()
   const books = book(bots, botId)
-  if (books.reading && !recheck) return books.reading
+  // A read already on its way is shared, unless a change was made since it started: its answer would be dropped.
+  if (books.reading && !recheck && books.reading.changes === books.changes) return books.reading.read
   const before = books.changes
   const read = bots.sandbox(botId, recheck).then(
     (view) => {
@@ -90,19 +98,29 @@ export function loadSandbox(bots: ComputerBots, botId: string, recheck = false):
       if (isBotsFullNeeded(error)) put(bots, botId, { needsFull: true })
       else if (isBotsUnsupported(error)) put(bots, botId, { unsupported: true })
     },
-  ).finally(() => { if (books.reading === read) books.reading = undefined })
-  books.reading = read
+  ).finally(() => { if (books.reading?.read === read) books.reading = undefined })
+  books.reading = { read, changes: before }
   return read
 }
 
+/** How a change ended: made, refused because the setting changed elsewhere since it was shown, or failed. */
+export type BotSandboxChangeOutcome = 'done' | 'stale' | 'failed'
+
 /**
  * One change of the setting, shown at once. `withRevision`: sent under the revision shown, so a change made on another
- * device meanwhile is refused (`stale`); then what holds there now is read and shown, with no error. The card's Turn
- * off this limit is sent without it, as on the desktop.
+ * device meanwhile is refused (`stale`); then what holds there now is read and shown, with no error (`sayStale`: with a
+ * line saying so), and nothing is written until the person chooses again. Without a revision shown, such a change is not sent: the setting is read.
+ * A change the computer didn't confirm (an older one fails a stale change that way) reads the setting again too, so the
+ * next change goes under its revision there.
  */
-export async function setSandbox(bots: ComputerBots, botId: string, change: BotSandboxChange, withRevision = false): Promise<void> {
-  if (!bots.setSandbox) return
+export async function setSandbox(bots: ComputerBots, botId: string, change: BotSandboxChange, withRevision = false, sayStale = false): Promise<BotSandboxChangeOutcome> {
+  if (!bots.setSandbox) return 'failed'
   const before = stateOf(bots, botId).view
+  put(bots, botId, { notice: undefined })
+  if (withRevision && !before) {
+    await loadSandbox(bots, botId)
+    return 'stale'
+  }
   const books = book(bots, botId)
   books.saving += 1
   books.changes += 1
@@ -124,18 +142,22 @@ export async function setSandbox(bots: ComputerBots, botId: string, change: BotS
       },
     } : {}),
   })
-  let stale = false
+  let outcome: BotSandboxChangeOutcome = 'done'
+  let reread = false
   try {
     const view = await bots.setSandbox(botId, change, withRevision && before ? before.setting.revision : undefined)
     put(bots, botId, { view })
   } catch (error) {
-    stale = error instanceof BotStaleError
-    put(bots, botId, { ...(before ? { view: before } : {}), ...(stale ? {} : { error: errorText(error) }) })
+    const stale = error instanceof BotStaleError
+    outcome = stale ? 'stale' : 'failed'
+    reread = stale || isUncertainOutcome(error)
+    put(bots, botId, { ...(before ? { view: before } : {}), ...(stale ? (sayStale ? { notice: BOT_SANDBOX_CHANGED } : {}) : { error: failureText(error) }) })
   } finally {
     books.saving -= 1
     put(bots, botId, { busy: undefined })
   }
-  if (stale) await loadSandbox(bots, botId)
+  if (reread) await loadSandbox(bots, botId)
+  return outcome
 }
 
 /** Repair without a package to install: the sandbox is started again, and what holds then shows. */
@@ -157,15 +179,19 @@ export async function recheckSandbox(bots: ComputerBots, botId: string): Promise
 export async function installSandbox(bots: ComputerBots, botId: string, entry?: string, key = installKey(botId)): Promise<string | undefined> {
   if (!bots.installSandbox || stateOf(bots, botId).busy) return undefined
   put(bots, botId, { busy: true, error: undefined })
+  let reread = false
   try {
     const { command } = await bots.installSandbox(botId, entry)
     if (!command) put(bots, botId, (state) => ({ noInstall: new Set([...state.noInstall, key]) }))
     return command
   } catch (error) {
-    put(bots, botId, { error: errorText(error) })
+    // Changed elsewhere meanwhile, or not confirmed: what holds there now shows.
+    reread = error instanceof BotStaleError || isUncertainOutcome(error)
+    put(bots, botId, { error: failureText(error) })
     return undefined
   } finally {
     put(bots, botId, { busy: undefined })
+    if (reread) void loadSandbox(bots, botId)
   }
 }
 
@@ -191,7 +217,7 @@ export async function allowLaunch(bots: ComputerBots, botId: string, launch: Bot
   if (failure === undefined) return
   await loadSandbox(bots, botId)
   const view = stateOf(bots, botId).view
-  if (!view || view.launches.includes(launch.id)) put(bots, botId, { error: errorText(failure) })
+  if (!view || view.launches.includes(launch.id)) put(bots, botId, { error: failureText(failure) })
 }
 
 /** Closes a server the owner opened, under the revision shown; one changed meanwhile says so and shows what holds now. */
@@ -207,7 +233,7 @@ export async function closeServer(bots: ComputerBots, botId: string, forwardId: 
     put(bots, botId, { view: await bots.closeServer(botId, forwardId, before.setting.revision) })
   } catch (error) {
     reread = true
-    put(bots, botId, { error: errorText(error) })
+    put(bots, botId, { error: failureText(error) })
   } finally {
     books.saving -= 1
     put(bots, botId, { busy: undefined })

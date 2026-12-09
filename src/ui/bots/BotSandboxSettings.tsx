@@ -258,10 +258,13 @@ export function BotSandboxActions({ bots, botId, computer, policy, entry, cardKe
                 </button>
               )
             case 'turn_off':
-              return <button key={action} type="button" disabled={off || !bots.setSandbox} onClick={() => void setSandbox(bots, botId, { sandbox: 'off' })}>{BOT_SANDBOX_TURN_OFF}</button>
+              // Under the revision shown: changed on another device meanwhile, nothing is written, what holds there now
+              // shows with a line saying so, and the person chooses again.
+              return <button key={action} type="button" disabled={off || !bots.setSandbox} onClick={() => void setSandbox(bots, botId, { sandbox: 'off' }, true, true)}>{BOT_SANDBOX_TURN_OFF}</button>
           }
         })}
       </span>
+      {state.notice && <span className="bot-ask-refusal" role="status">{state.notice}</span>}
       {command && (
         <span className="bot-sandbox-install" role="status">
           <span className="bot-ask-refusal">Run this in a terminal on {computer ?? 'the computer'}, then check again.</span>

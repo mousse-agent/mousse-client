@@ -23,6 +23,8 @@ export const BOT_SANDBOX_SWITCH = 'Limit commands'
 export const BOT_SANDBOX_TURN_OFF = 'Turn off this limit'
 export const BOT_SANDBOX_INSTALL = 'Repair'
 export const BOT_SANDBOX_WAITING = "This bot's work is waiting. Mousse checks again on the next turn."
+/** A change refused because the setting changed on another device since it was shown: nothing was written. */
+export const BOT_SANDBOX_CHANGED = 'The sandbox changed on another device. This is how it is now. Choose again if you still want to.'
 /** The provider name Mousse's own runner reports. */
 const RUNNER_PROVIDER = 'Mousse'
 const RUNNER_NAME = 'Background commands'

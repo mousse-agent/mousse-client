@@ -3,9 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
+  BOT_CHANGE_UNCONFIRMED,
   BotStaleError,
   BotsFullNeededError,
   BOTS_FULL_NEEDED,
+  isUncertainOutcome,
   parseBot,
   parseFileAccessView,
   parseSandboxView,
@@ -18,6 +20,8 @@ import {
 import { NetError } from '../../src/net/errors'
 import { BotPage } from '../../src/ui/bots/BotPage'
 import { BotCards } from '../../src/ui/bots/BotCards'
+import { BOT_SANDBOX_CHANGED } from '../../src/ui/bots/botSandbox'
+import { SYSTEM_TEXT_CHANGED } from '../../src/ui/bots/BotSystemInstructions'
 import { botSandboxReachLines, botSandboxState } from '../../src/ui/bots/botSandbox'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -143,6 +147,32 @@ describe('a bot’s settings on the phone', () => {
       for (const call of calls) expect(Boolean(call.idem)).toBe(['bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.forward', 'bots.fileAccess.set'].includes(call.method))
     })
 
+    it('sends the text an edit was made on only to a computer that takes it (version 2)', async () => {
+      const v2 = computer({ 'net.info': { bots: { 'bots.systemInstructions.set': 2 } }, 'bots.systemInstructions.set': { ...instructions, revision: 'r2' } })
+      expect((await v2.bots.setSystemInstructions!('b1', 'Be brief.', 'r1')).revision).toBe('r2')
+      await v2.bots.setSystemInstructions!('b1', null, 'r2')
+      expect(v2.calls.filter((call) => call.method === 'bots.systemInstructions.set').map((call) => call.params)).toEqual([
+        { botId: 'b1', text: 'Be brief.', window: 'person', expectedRevision: 'r1' },
+        { botId: 'b1', text: null, window: 'person', expectedRevision: 'r2' },
+      ])
+      // Version 1, or a computer that names no versions, gets none: it would refuse a key it doesn't know.
+      for (const answers of [{ 'net.info': { bots: { 'bots.systemInstructions.set': 1 } } }, {}]) {
+        const older = computer({ ...answers, 'bots.systemInstructions.set': instructions })
+        await older.bots.setSystemInstructions!('b1', 'Be brief.', 'r1')
+        expect(older.calls.find((call) => call.method === 'bots.systemInstructions.set')?.params).toEqual({ botId: 'b1', text: 'Be brief.', window: 'person' })
+      }
+      // Changed since: refused, and said as stale.
+      const stale = computer({ 'net.info': { bots: { 'bots.systemInstructions.set': 2 } }, 'bots.systemInstructions.set': () => { throw conflict('stale') }, 'bots.sandbox.install': () => { throw conflict('stale') } })
+      await expect(stale.bots.setSystemInstructions!('b1', 'x', 'r1')).rejects.toBeInstanceOf(BotStaleError)
+      await expect(stale.bots.installSandbox!('b1')).rejects.toBeInstanceOf(BotStaleError)
+      // An answer lost on the way is uncertain; a refusal is not.
+      expect(isUncertainOutcome(new NetError('outcome_uncertain'))).toBe(true)
+      expect(isUncertainOutcome(new NetError('deadline_exceeded'))).toBe(true)
+      expect(isUncertainOutcome(conflict('stale'))).toBe(false)
+      expect(isUncertainOutcome(new BotStaleError())).toBe(false)
+      expect(parseSystemInstructions({ ...instructions, revision: 'r7' })?.revision).toBe('r7')
+    })
+
     it('tells a phone at Use it needs Full access, and a change from an old revision that it is stale', async () => {
       const use = computer({
         'bots.systemInstructions.get': () => { throw fullNeeded() },
@@ -222,6 +252,57 @@ describe('a bot’s settings on the phone', () => {
       await waitFor(() => expect(within(again).getByRole('textbox')).toHaveValue('You are a personal bot in Mousse.'))
       expect(within(again).getByRole('button', { name: 'Reset to default' })).toBeDisabled()
       expect(calls.filter((call) => call.method === 'bots.systemInstructions.set').map((call) => call.params.text)).toEqual(['Be brief.', null])
+    })
+
+    it('keeps the focus in the text box while typing', async () => {
+      const { bots } = computer({ 'bots.sandbox.get': sandboxView(), 'bots.systemInstructions.get': instructions })
+      settingsPage(bots)
+      fireEvent.click(await screen.findByRole('button', { name: /System instructions/ }))
+      const sheet = await screen.findByRole('dialog', { name: 'System instructions' })
+      const field = within(sheet).getByRole('textbox')
+      field.focus()
+      for (const text of ['Y', 'Yo', 'You', 'You are']) {
+        fireEvent.change(field, { target: { value: text } })
+        expect(field).toHaveValue(text)
+        expect(document.activeElement).toBe(field)
+      }
+    })
+
+    it('a save or reset made on text another device changed since keeps the draft and offers the current text', async () => {
+      let there = { ...instructions, revision: 'r1' }
+      const { bots, calls } = computer({
+        'net.info': { bots: { 'bots.systemInstructions.set': 2 } },
+        'bots.sandbox.get': sandboxView(),
+        'bots.systemInstructions.get': () => there,
+        'bots.systemInstructions.set': (params: Params) => {
+          if (params.expectedRevision !== there.revision) throw conflict('stale')
+          there = { ...there, text: params.text as string, edited: true, revision: 'r3' }
+          return there
+        },
+      })
+      settingsPage(bots)
+      fireEvent.click(await screen.findByRole('button', { name: /System instructions/ }))
+      const sheet = await screen.findByRole('dialog', { name: 'System instructions' })
+      // Meanwhile the desktop saved an edit of its own.
+      there = { ...instructions, text: 'The desktop’s edit.', edited: true, revision: 'r2' }
+      fireEvent.change(within(sheet).getByRole('textbox'), { target: { value: 'Mine.' } })
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }))
+      expect(await within(sheet).findByText(SYSTEM_TEXT_CHANGED)).toBeInTheDocument()
+      // Nothing overwritten: the draft stays, and Save and Reset wait until the current text is seen.
+      expect(there.text).toBe('The desktop’s edit.')
+      expect(within(sheet).getByRole('textbox')).toHaveValue('Mine.')
+      expect(within(sheet).getByRole('button', { name: 'Save' })).toBeDisabled()
+      expect(within(sheet).getByRole('button', { name: 'Reset to default' })).toBeDisabled()
+      fireEvent.click(within(sheet).getByRole('button', { name: 'See the current text' }))
+      await waitFor(() => expect(within(sheet).getByRole('textbox')).toHaveValue('The desktop’s edit.'))
+      expect(within(sheet).queryByText(SYSTEM_TEXT_CHANGED)).not.toBeInTheDocument()
+      fireEvent.change(within(sheet).getByRole('textbox'), { target: { value: 'The desktop’s edit, and mine.' } })
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'System instructions' })).not.toBeInTheDocument())
+      expect(calls.filter((call) => call.method === 'bots.systemInstructions.set').map((call) => [call.params.text, call.params.expectedRevision])).toEqual([
+        ['Mine.', 'r1'],
+        ['The desktop’s edit, and mine.', 'r2'],
+      ])
     })
 
     it('shows the Sandbox under Run commands and changes its switch, network, servers, allowances and opened servers', async () => {
@@ -375,14 +456,81 @@ describe('a bot’s settings on the phone', () => {
         ['bots.sandbox.get', { botId: 'b1', recheck: true }],
       ])
 
-      // Another card, still waiting, turns it off without a revision, as the desktop's card does.
+      // Another card, still waiting, turns it off under the revision it shows.
       installed = false
       const second = computer({ 'bots.sandbox.get': () => view(), 'bots.sandbox.set': (params: Params) => { off = params.sandbox === 'off'; return view() } })
       render(<BotCards cards={[card]} bots={second.bots} botId="b1" messageId="m2" />)
       const waiting = await screen.findByRole('group', { name: 'Command sandbox' })
       fireEvent.click(within(waiting).getByRole('button', { name: 'Turn off this limit' }))
       expect(await screen.findByText('The sandbox is off now. Commands run like your own threads.')).toBeInTheDocument()
-      expect(second.calls.find((call) => call.method === 'bots.sandbox.set')?.params).toEqual({ botId: 'b1', window: 'person', sandbox: 'off' })
+      expect(second.calls.find((call) => call.method === 'bots.sandbox.set')?.params).toEqual({ botId: 'b1', window: 'person', sandbox: 'off', expectedRevision: 4 })
+    })
+
+    it('Turn off this limit changed on another device meanwhile writes nothing, shows what holds now and asks again', async () => {
+      const missing = { kind: 'unavailable', reason: 'start_failed', provider: 'Mousse', repair: 'none' }
+      // Another device tightened the network after the card was drawn: revision 5 there.
+      let there = sandboxView({ runner: missing, entries: { mousse: missing } }, { revision: 4 })
+      const { bots, calls } = computer({
+        'bots.sandbox.get': () => there,
+        'bots.sandbox.set': (params: Params) => {
+          if (params.expectedRevision !== there.setting.revision) throw conflict('stale')
+          there = sandboxView({}, { revision: 6, sandbox: params.sandbox })
+          return there
+        },
+      })
+      const card = { type: 'sandbox' as const, text: 'x', reason: 'start_failed' as const, repair: 'none' as const, provider: 'Mousse', entry: 'mousse' }
+      render(<BotCards cards={[card]} bots={bots} botId="b1" messageId="m1" />)
+      const actions = await screen.findByRole('group', { name: 'Command sandbox' })
+      there = sandboxView({ runner: missing, entries: { mousse: missing } }, { revision: 5, network: { kind: 'blocked' } })
+      fireEvent.click(within(actions).getByRole('button', { name: 'Turn off this limit' }))
+      expect(await screen.findByText(BOT_SANDBOX_CHANGED)).toBeInTheDocument()
+      // Read again, and nothing written: the card still asks.
+      await waitFor(() => expect(calls.filter((call) => call.method === 'bots.sandbox.get')).toHaveLength(2))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      fireEvent.click(within(screen.getByRole('group', { name: 'Command sandbox' })).getByRole('button', { name: 'Turn off this limit' }))
+      expect(await screen.findByText('The sandbox is off now. Commands run like your own threads.')).toBeInTheDocument()
+      expect(calls.filter((call) => call.method === 'bots.sandbox.set').map((call) => call.params.expectedRevision)).toEqual([4, 5])
+    })
+
+    it('a change the computer didn’t confirm reads the setting again, so the next one goes under its revision there', async () => {
+      let revision = 4
+      let failNext = true
+      const { bots, calls } = computer({
+        'bots.sandbox.get': () => sandboxView({}, { revision }),
+        'bots.sandbox.set': (params: Params) => {
+          // An older computer fails a stale change inside it: the phone isn't told which.
+          if (failNext) { failNext = false; revision = 5; throw new NetError('outcome_uncertain') }
+          if (params.expectedRevision !== revision) throw conflict('stale')
+          revision += 1
+          return sandboxView({}, { revision, network: params.network })
+        },
+        'bots.fileAccess.get': () => fileView(revision),
+        'bots.fileAccess.set': (params: Params) => {
+          if (params.expectedRevision !== revision) { revision += 1; throw new NetError('outcome_uncertain') }
+          revision += 1
+          return fileView(revision, [])
+        },
+      })
+      settingsPage(bots)
+      const sheet = await openSandbox()
+      fireEvent.click(within(sheet).getByRole('tab', { name: 'Direct' }))
+      expect(await within(sheet).findByRole('alert')).toHaveTextContent(BOT_CHANGE_UNCONFIRMED)
+      await waitFor(() => expect(calls.filter((call) => call.method === 'bots.sandbox.get').length).toBeGreaterThanOrEqual(3))
+      fireEvent.click(within(sheet).getByRole('tab', { name: 'Blocked' }))
+      await waitFor(() => expect(within(sheet).getByRole('tab', { name: 'Blocked' })).toHaveAttribute('aria-selected', 'true'))
+      expect(within(sheet).queryByRole('alert')).not.toBeInTheDocument()
+      expect(calls.filter((call) => call.method === 'bots.sandbox.set').map((call) => call.params.expectedRevision)).toEqual([4, 5])
+
+      // The same for file access.
+      const files = await within(sheet).findByTestId('bot-file-access')
+      revision = 9
+      fireEvent.click(within(files).getByRole('button', { name: 'Remove /Users/sam/Projects' }))
+      expect(await within(files).findByRole('status')).toHaveTextContent(BOT_CHANGE_UNCONFIRMED)
+      await waitFor(() => expect(calls.filter((call) => call.method === 'bots.fileAccess.get')).toHaveLength(2))
+      fireEvent.click(within(files).getByRole('button', { name: 'Remove /Users/sam/Projects' }))
+      await waitFor(() => expect(within(files).queryByText('/Users/sam/Projects')).not.toBeInTheDocument())
+      // The first went under the revision shown when the settings opened; the second under the one read after it.
+      expect(calls.filter((call) => call.method === 'bots.fileAccess.set').map((call) => call.params.expectedRevision)).toEqual([4, 10])
     })
 
     it('Repair with nothing to install stops offering it on that card', async () => {

@@ -836,6 +836,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   resize: vertical;
 }
 .bot-sysinstr-field[aria-invalid='true'] { border-color: var(--danger, #e5484d); }
+.bot-sysinstr-changed { display: flex; flex-direction: column; gap: 8px; }
 .bot-sysinstr-footer { display: flex; align-items: center; gap: 8px; }
 .bot-sysinstr-footer__spacer { flex: 1; }
 

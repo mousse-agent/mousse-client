@@ -188,7 +188,7 @@ export class FakeBots implements ComputerBots {
     revision: 2,
     folders: [{ path: '/Users/sam/Projects/mousse', access: 'readWrite' }, { path: '/Volumes/Archive', access: 'read', unavailable: true }],
   }
-  private system: { text?: string } = {}
+  private system: { text?: string; revision: number } = { revision: 1 }
   /** Every change made in the Sandbox settings and to file access, for tests. */
   readonly settings: Array<{ method: string; change: unknown; revision?: number }> = []
   readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
@@ -454,13 +454,14 @@ export class FakeBots implements ComputerBots {
   async systemInstructions(botId: string): Promise<BotSystemInstructions> {
     this.find(botId)
     if (botId === USE_ONLY) throw new BotsFullNeededError()
-    return { text: this.system.text ?? DEMO_SYSTEM_TEXT, edited: this.system.text !== undefined, behind: false, maxBytes: 40_000 }
+    return { text: this.system.text ?? DEMO_SYSTEM_TEXT, edited: this.system.text !== undefined, behind: false, maxBytes: 40_000, revision: `rev-${this.system.revision}` }
   }
 
-  async setSystemInstructions(botId: string, text: string | null): Promise<BotSystemInstructions> {
+  async setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions> {
     const entry = this.find(botId)
     if (botId === USE_ONLY) throw new BotsFullNeededError()
-    this.system = text === null ? {} : { text }
+    if (expectedRevision !== undefined && expectedRevision !== `rev-${this.system.revision}`) throw new BotStaleError()
+    this.system = text === null ? { revision: this.system.revision + 1 } : { text, revision: this.system.revision + 1 }
     const { systemEdited: _edited, ...rest } = entry.bot
     entry.bot = text === null ? rest : { ...rest, systemEdited: true }
     this.changed()

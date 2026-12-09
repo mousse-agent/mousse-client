@@ -300,6 +300,8 @@ export interface BotSystemInstructions {
   behind: boolean
   /** The most an edit holds, in bytes (`botSystemTextSize`). */
   maxBytes: number
+  /** Which text this is, sent back with a change so one made elsewhere meanwhile isn't overwritten; absent from older computers. */
+  revision?: string
 }
 
 /** The size `maxBytes` limits: the text's bytes as a JSON string in UTF-8 (desktop `botSystemTextSize`). */
@@ -783,8 +785,11 @@ export interface ComputerBots {
   answerChainHold?(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
   /** About → System instructions: Mousse's text of the bot's chat turns (`bots.systemInstructions.get`). */
   systemInstructions?(botId: string): Promise<BotSystemInstructions>
-  /** Saves an edit of them, or with null puts back Mousse's text (`bots.systemInstructions.set`). */
-  setSystemInstructions?(botId: string, text: string | null): Promise<BotSystemInstructions>
+  /**
+   * Saves an edit of them, or with null puts back Mousse's text (`bots.systemInstructions.set`). `expectedRevision`: the
+   * text the edit was made on, sent where the computer takes it (version 2); throws `BotStaleError` when they changed since.
+   */
+  setSystemInstructions?(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions>
   /**
    * The bot's command sandbox as its computer reads it now (`bots.sandbox.get`); `recheck` starts it again first. Throws
    * `BotsFullNeededError` on a phone at Use.
@@ -1055,6 +1060,17 @@ export class BotReactionUncertainError extends Error {
 
 /** Codes that mean the computer refused the call, so it was not applied. */
 const CERTAIN_REFUSALS = new Set(['forbidden', 'stream_unknown', 'conflict', 'bad_request', 'too_large'])
+
+/**
+ * A change the computer didn't confirm: no refusal of its own came back (an answer lost, a time-out, or an older computer
+ * that failed inside the change), so it may or may not have been made. What holds there is read again after one.
+ */
+export function isUncertainOutcome(error: unknown): boolean {
+  return error instanceof NetError && !CERTAIN_REFUSALS.has(error.code)
+}
+
+/** What a change the computer didn't confirm says, once what holds there is read again. */
+export const BOT_CHANGE_UNCONFIRMED = 'The computer didn’t confirm this change. This is how it is there now.'
 const OFFER_STATES = new Set<BotOfferState>(['queued', 'delivered', 'busy', 'expired', 'unsupported'])
 
 const BOT_STATES = new Set<BotState>(['idle', 'working', 'needs_you', 'stuck', 'paused'])
@@ -1747,7 +1763,13 @@ const isRevision = (value: unknown, min: number): value is number => typeof valu
 /** `bots.systemInstructions.get`'s and `.set`'s answer; undefined when it is not one. */
 export function parseSystemInstructions(value: unknown): BotSystemInstructions | undefined {
   if (!isObject(value) || typeof value.text !== 'string' || !isRevision(value.maxBytes, 1)) return undefined
-  return { text: value.text, edited: value.edited === true, behind: value.behind === true, maxBytes: value.maxBytes }
+  return {
+    text: value.text,
+    edited: value.edited === true,
+    behind: value.behind === true,
+    maxBytes: value.maxBytes,
+    ...(str(value.revision) && (value.revision as string).length <= 200 ? { revision: value.revision as string } : {}),
+  }
 }
 
 function parsePolicy(value: unknown): BotSandboxPolicy | undefined {
@@ -1906,6 +1928,9 @@ export const BOT_SAVE_FOLDER_REFUSALS: Readonly<Record<string, string>> = {
   save_folder_sensitive: 'That folder holds credentials or settings, or is inside or above one that does, so another computer cannot save there.',
 }
 
+/** The settings whose change is refused as `stale` when it was made on what another device changed since. */
+const STALE_ROWS: ReadonlySet<string> = new Set(['bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.systemInstructions.set'])
+
 /** What a refusal of a person's answer means, for the rows whose refusals carry no words of their own. */
 const ANSWER_CONFLICTS: Record<string, string> = {
   'bots.chainHold.answer': 'These were already answered. The chat shows what waits now.',
@@ -1939,7 +1964,7 @@ export function plainBotError(method: string, error: unknown): unknown {
   // An ask another device's memory export is answering now: nothing changed.
   if (code === 'conflict' && reason === 'ask_busy') return new Error('This is being answered on another device.')
   // A setting changed on another device since the revision this change was made on: what holds there now shows.
-  if (code === 'conflict' && reason === 'stale' && (method === 'bots.sandbox.set' || method === 'bots.fileAccess.set')) return new BotStaleError()
+  if (code === 'conflict' && reason === 'stale' && STALE_ROWS.has(method)) return new BotStaleError()
   // A folder, server or memory export ask's refusal names its reason; a held chain or kept command already answered names none.
   if (code === 'conflict' && (method === 'bots.fileAccess.set' || method === 'bots.sandbox.forward' || method === 'bots.memory.export') && typeof reason === 'string' && BOT_FILE_ACCESS_REFUSALS[reason])
     return new Error(method === 'bots.sandbox.forward' && reason === 'stale' ? 'This changed meanwhile. Look again, then answer.' : BOT_FILE_ACCESS_REFUSALS[reason])
@@ -2200,8 +2225,11 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
-  async setSystemInstructions(botId: string, text: string | null): Promise<BotSystemInstructions> {
-    const value = parseSystemInstructions(await this.call('bots.systemInstructions.set', { botId, text, ...BOT_PERSON }, true))
+  async setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions> {
+    // Version 2 takes the text the edit was made on; an older computer refuses a key it doesn't know, so it gets none.
+    const guarded = expectedRevision !== undefined && (await this.botVersion('bots.systemInstructions.set')) >= 2
+    const params = { botId, text, ...BOT_PERSON, ...(guarded ? { expectedRevision } : {}) }
+    const value = parseSystemInstructions(await this.call('bots.systemInstructions.set', params, true))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.systemInstructions.set.')
     return value
   }

@@ -6,7 +6,9 @@
 // with one line saying so.
 import { useCallback, useEffect, useState } from 'react'
 import {
+  BOT_CHANGE_UNCONFIRMED,
   BotStaleError,
+  isUncertainOutcome,
   type BotFileAccessChange,
   type BotFileAccessEntry,
   type BotFileAccessLevel,
@@ -45,18 +47,20 @@ export function BotFileAccessSection({ bot, bots }: { bot: ListBot; bots: Comput
     setBusy(true)
     setNote(undefined)
     let failed: string | undefined
-    let stale = false
+    let reread = false
     try {
       setView(await bots.setFileAccess(bot.id, next, view.revision))
     } catch (error) {
-      stale = error instanceof BotStaleError
-      failed = errorText(error)
+      const uncertain = isUncertainOutcome(error)
+      reread = error instanceof BotStaleError || uncertain
+      failed = uncertain ? BOT_CHANGE_UNCONFIRMED : errorText(error)
       setNote(failed)
     } finally {
       setBusy(false)
     }
-    // Someone changed it meanwhile: what it is now shows.
-    if (stale) await load()
+    // Someone changed it meanwhile, or the computer didn't confirm the change: what it is now shows, and the next change
+    // goes under its revision there.
+    if (reread) await load()
     return failed
   }
 
