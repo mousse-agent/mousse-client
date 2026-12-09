@@ -336,6 +336,10 @@ class ThreadWatch {
   private loadingEarlier?: Promise<void>
   private dirty = false
   private closed = false
+  /** Streams lost with their path lately, the last one when, and the wait before following on again. */
+  private losses = 0
+  private lastLossAt = 0
+  private refollowTimer?: ReturnType<typeof setTimeout>
 
   constructor(
     private readonly leaf: SessionLink,
@@ -425,6 +429,8 @@ class ThreadWatch {
     if (this.closed) return
     this.save()
     this.closed = true
+    clearTimeout(this.refollowTimer)
+    this.refollowTimer = undefined
     this.markReady()
     this.unsubscribe?.()
     this.unsubscribe = undefined
@@ -472,15 +478,37 @@ class ThreadWatch {
         if (this.closed || this.leaf.state !== 'open') return
         // Only this stream's path went away (for example the relay leg retired after a direct path took over) while
         // the computer is still connected: follow on from the last record on the current path, with nothing shown.
-        if (this.head && isPathLoss(error)) return this.refollow()
+        if (this.head && isPathLoss(error)) return this.pathLost(error)
         this.resync()
       },
     })
   }
 
+  /**
+   * A stream lost with its path follows on at once a few times, then after a growing wait; a stream that keeps
+   * being lost says the thread stopped updating. The count starts again once the stream ran for a while.
+   */
+  private pathLost(error: Error): void {
+    const now = Date.now()
+    if (now - this.lastLossAt > PATH_HEALTHY_MS) this.losses = 0
+    this.lastLossAt = now
+    this.losses += 1
+    if (this.losses <= PATH_QUICK_FOLLOWS) return this.refollow()
+    const slow = this.losses - PATH_QUICK_FOLLOWS
+    if (slow > PATH_SLOW_FOLLOWS) {
+      this.markReady()
+      return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
+    }
+    clearTimeout(this.refollowTimer)
+    this.refollowTimer = setTimeout(() => {
+      this.refollowTimer = undefined
+      this.refollow()
+    }, PATH_RETRY_MS * 2 ** (slow - 1))
+  }
+
   /** Follows the stream again from the last applied record; a stream that cannot be followed reads the thread again. */
   private refollow(): void {
-    if (this.closed || this.resyncing) return
+    if (this.closed || this.resyncing || this.unsubscribe || this.leaf.state !== 'open') return
     try {
       this.follow(this.head!, false)
     } catch {
@@ -605,6 +633,12 @@ class ThreadWatch {
 
 /** Times a thread read lost with its path is tried again before the thread says it stopped updating. */
 const PATH_LOSS_RETRIES = 2
+/** Streams lost with their path that follow on at once, then after a wait doubling from `PATH_RETRY_MS`. */
+const PATH_QUICK_FOLLOWS = 2
+const PATH_SLOW_FOLLOWS = 3
+export const PATH_RETRY_MS = 1_000
+/** A stream that ran this long since its last loss starts the count again. */
+export const PATH_HEALTHY_MS = 30_000
 
 /** The stream or read was lost with the path it ran on (`peer_offline`), not refused by the computer. */
 function isPathLoss(error: unknown): boolean {

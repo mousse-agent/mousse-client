@@ -277,6 +277,9 @@ export interface AttachOptions {
 }
 
 /** One attach of one terminal, reopened on each new generation until it exits, fails for good or is stopped. */
+/** An attach made again at once after its path went away allows the next only this long after. */
+export const REATTACH_HEALTHY_MS = 30_000
+
 export class AttachedTerminal implements TerminalAttachment {
   private generation = 0
   private ready = false
@@ -397,8 +400,8 @@ export class AttachedTerminal implements TerminalAttachment {
     )
   }
 
-  /** The last attach was made again at once after its path went away; a second loss before it is ready pauses. */
-  private reattached = false
+  /** When the terminal last attached again at once after its path went away. */
+  private reattachedAt = -Infinity
 
   private async open(): Promise<void> {
     if (this.stopped) return
@@ -481,7 +484,6 @@ export class AttachedTerminal implements TerminalAttachment {
         if (!live() || this.ready) return
         clearTimeout(this.catchUp)
         this.ready = true
-        this.reattached = false
         this.emit({ type: 'ready', generation })
       },
       // Read again through the delayed retry, so a computer that keeps asking cannot make it spin.
@@ -492,9 +494,11 @@ export class AttachedTerminal implements TerminalAttachment {
         if (!live()) return
         this.unsubscribe = undefined
         // Only the path this stream ran on went away (a relay leg retired after a direct path took over) while the
-        // computer stays connected: attach again at once, with no paused line. Once per attach that got ready.
-        if (this.ready && !this.reattached && this.link.state === 'open' && error instanceof NetError && error.code === 'peer_offline') {
-          this.reattached = true
+        // computer stays connected: attach again at once, with no paused line. Once per `REATTACH_HEALTHY_MS`; a loss
+        // sooner after that takes the paused line and the usual delay.
+        const now = Date.now()
+        if (this.ready && now - this.reattachedAt >= REATTACH_HEALTHY_MS && this.link.state === 'open' && error instanceof NetError && error.code === 'peer_offline') {
+          this.reattachedAt = now
           void this.open()
           return
         }

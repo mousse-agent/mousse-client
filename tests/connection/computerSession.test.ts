@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
+import { PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
@@ -299,6 +299,68 @@ describe('computer session', () => {
     expect(seen.flat().some((item) => item.status === 'error' || /stopped updating/.test(item.text ?? ''))).toBe(false)
     expect(session.state()).toBe('open')
     session.close()
+  })
+
+  it('follows on at once only twice, then after a growing wait, then says the thread stopped updating', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const lose = () => remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+      const errorShown = () => seen.flat().some((item) => item.status === 'error')
+      for (let i = 0; i < 2; i++) {
+        await lose()
+        await remote.next('subscribe')
+      }
+      for (const wait of [PATH_RETRY_MS, 2 * PATH_RETRY_MS, 4 * PATH_RETRY_MS]) {
+        await lose()
+        await vi.advanceTimersByTimeAsync(wait - 1)
+        expect(remote.has('subscribe')).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        await remote.next('subscribe')
+      }
+      expect(errorShown()).toBe(false)
+      await lose()
+      await until(errorShown)
+      expect(seen.at(-1)?.at(-1)?.text).toMatch(/This thread stopped updating/)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(remote.has('subscribe')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
+  })
+
+  it('drops a waiting follow-on when the thread is closed, with no error and no new subscription', async () => {
+    const { session, remote } = await setup()
+    const seen: ChatItem[][] = []
+    const opening = session.openThread('t1', (items) => seen.push(items))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', { messages: [message('m1', 'user', 'Hi')] }).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    const unsubscribe = await opening
+    await remote.next('subscribe')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (let i = 0; i < 3; i++) {
+        await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
+        if (i < 2) await remote.next('subscribe')
+      }
+      // The third waits; the thread is left meanwhile.
+      unsubscribe()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(remote.has('subscribe')).toBe(false)
+      expect(seen.flat().some((item) => item.status === 'error')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      session.close()
+    }
   })
 
   it('reads the thread again on the current path when that read is also lost with the retired path', async () => {

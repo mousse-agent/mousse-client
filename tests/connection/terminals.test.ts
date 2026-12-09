@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import type { SessionLink, StreamRecord, SubscriptionHandlers } from '../../src/net/session'
-import { AttachedTerminal, INPUT_LIMIT, needsComputerGrant, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, StreamClaims, terminalMessage, type TerminalEvent } from '../../src/connection/terminals'
+import { AttachedTerminal, INPUT_LIMIT, REATTACH_HEALTHY_MS, needsComputerGrant, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, StreamClaims, terminalMessage, type TerminalEvent } from '../../src/connection/terminals'
 import { snapshotBodies, until } from './helpers'
 
 const STREAM = 'str_00000000000000000000000002'
@@ -116,7 +116,7 @@ describe('a thread’s terminals', () => {
   it('attaches again at once, with no paused line, when a retired path ends its stream', async () => {
     const { link, subs } = fakeLink(attachHandlers(), () => terminalSnapshot('$ ', 0))
     const events: TerminalEvent[] = []
-    new SessionTerminals(link).attach('t1', PTY, (event) => events.push(event))
+    const terminal = new SessionTerminals(link).attach('t1', PTY, (event) => events.push(event))
     await until(() => subs.length === 1)
     subs[0].caughtUp!()
     subs[0].ended!(new NetError('peer_offline', 'peer_offline (stream ended: connection closed: closed here (path_replaced))'))
@@ -124,11 +124,29 @@ describe('a thread’s terminals', () => {
     subs[1].caughtUp!()
     expect(events.at(-1)).toEqual({ type: 'ready', generation: 2 })
     expect(events.some((event) => event.type === 'paused')).toBe(false)
-    // A second loss before the new attach is ready pauses as before, so a path that keeps failing cannot spin.
+    // Another loss soon after, even once caught up again, pauses and waits as before, so a path that keeps failing
+    // cannot spin.
     subs[1].ended!(new NetError('peer_offline'))
-    await until(() => subs.length === 3)
-    subs[2].ended!(new NetError('peer_offline'))
     await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false }))
+    expect(subs.length).toBe(2)
+    terminal.stop()
+  })
+
+  it('attaches again at once only after the last quick attach ran for a while', async () => {
+    vi.useFakeTimers()
+    const { link, subs } = fakeLink(attachHandlers(), () => terminalSnapshot('$ ', 0))
+    const events: TerminalEvent[] = []
+    const terminal = new SessionTerminals(link).attach('t1', PTY, (event) => events.push(event))
+    await vi.waitFor(() => expect(subs.length).toBe(1))
+    subs[0].caughtUp!()
+    subs[0].ended!(new NetError('peer_offline'))
+    await vi.waitFor(() => expect(subs.length).toBe(2))
+    subs[1].caughtUp!()
+    await vi.advanceTimersByTimeAsync(REATTACH_HEALTHY_MS)
+    subs[1].ended!(new NetError('peer_offline'))
+    await vi.waitFor(() => expect(subs.length).toBe(3))
+    expect(events.some((event) => event.type === 'paused')).toBe(false)
+    terminal.stop()
   })
 
   it('is not offered by a computer without terminal rows, and reports refusals', async () => {
