@@ -9,7 +9,6 @@ import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
 
 export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'>
-  & Partial<Pick<EngineMousseConnection, 'directQuic' | 'setDirectQuic'>>
 
 const STATUS_LABEL: Record<EngineConnectionInfo['kind'], string> = {
   connected: 'Connected',
@@ -86,28 +85,6 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
   const [forgetting, setForgetting] = useState(false)
-  const [quic, setQuic] = useState<boolean>()
-  const [switching, setSwitching] = useState(false)
-
-  useEffect(() => {
-    if (!connection.directQuic) return
-    let live = true
-    connection.directQuic().then((on) => { if (live) setQuic(on) }, () => undefined)
-    return () => { live = false }
-  }, [connection])
-
-  async function onQuic() {
-    if (!connection.setDirectQuic || quic === undefined) return
-    setSwitching(true)
-    setError(undefined)
-    try {
-      setQuic(await connection.setDirectQuic(!quic))
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setSwitching(false)
-    }
-  }
 
   async function onForget() {
     setForgetting(true)
@@ -198,17 +175,6 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
             </ul>
           ) : <p className="m-conn__line">None saved yet.</p>}
         </section>
-
-        {quic !== undefined && (
-          <section aria-label="Direct QUIC">
-            <SectionHeading action={<Button variant="ghost" busy={switching} onClick={() => void onQuic()}>{quic ? 'Turn off' : 'Turn on'}</Button>}>Direct QUIC</SectionHeading>
-            <p className="m-conn__line" data-testid="speed-quic">
-              {quic
-                ? 'On. Through the relay, this phone also tries a direct UDP path to your own computers. Applies from the next relay connection.'
-                : 'Off. Experimental: when on, this phone tries a direct UDP path to your own computers it reaches through the relay.'}
-            </p>
-          </section>
-        )}
 
         <section aria-label="Speed log">
           <SectionHeading action={<Button variant="ghost" icon={<Copy size={16} />} onClick={() => void onCopy()}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>}>Speed log</SectionHeading>

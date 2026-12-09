@@ -438,16 +438,6 @@ impl MobileSessions {
         }
     }
 
-    /// Turn direct QUIC on or off. Off closes QUIC paths, and their computers go
-    /// back through the relay. On takes effect for relayed connections from now
-    /// on; one already up is punched from with what it has.
-    pub(crate) fn direct_quic_changed(&self) {
-        let state = self.book.state.lock().unwrap();
-        for worker in state.workers.values() {
-            worker.kick.send_replace(false);
-        }
-    }
-
     /// Delete what this phone keeps for one computer: its pin and route record,
     /// relay credentials and manifest, and unsent messages. The phone's own key
     /// stays because every pairing shares it. Pairing again starts clean.

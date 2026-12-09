@@ -18,7 +18,6 @@ function fakePlugin(computers: EngineComputerStatus[] = [], minor = 4) {
   const listeners = { computersChanged: new Set<(e: EngineComputersChangedEvent) => void>(), pairingUpdate: new Set<(e: PairingUpdateEvent) => void>() }
   const calls: Array<[string, unknown]> = []
   let attempt = 0
-  let quicOn = false
   const plugin = {
     start: vi.fn(async () => ({ protocol: '1.4', minor, bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } })),
     stop: vi.fn(async () => undefined),
@@ -29,8 +28,6 @@ function fakePlugin(computers: EngineComputerStatus[] = [], minor = 4) {
     reaches: vi.fn(async () => ({ reaches: [{ kind: 'network' as const, host: '192.168.1.20:47100', last: true }, { kind: 'relay' as const, host: 'relay.mousse', last: false }] })),
     forgetComputer: vi.fn(async (o: unknown) => void calls.push(['forget', o])),
     probeDirectNow: vi.fn(async (o: unknown) => void calls.push(['probe', o])),
-    directQuic: vi.fn(async () => ({ on: quicOn })),
-    setDirectQuic: vi.fn(async ({ on }: { on: boolean }) => { quicOn = on; return { on } }),
     parsePairingInput: vi.fn(async ({ raw }: { raw: string }) => {
       if (raw.startsWith('mousse://pair#code')) return { kind: 'link' as const, requiresCode: true, computerName: 'Studio' }
       if (raw.startsWith('mousse://pair')) return { kind: 'qr' as const, requiresCode: false, computerName: 'Studio' }
@@ -152,18 +149,6 @@ describe('ConnectionSpeedScreen', () => {
     expect(text).toContain('reach network 192.168.1.20:47100 (last)')
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
     expect(text).not.toContain('Last crash')
-  })
-
-  it('turns direct QUIC on and off', async () => {
-    const { conn, plugin } = setup()
-    render(<ConnectionSpeedScreen connection={conn} identity="id-studio" name="Studio" refreshMs={0} />)
-    expect(await screen.findByTestId('speed-quic')).toHaveTextContent(/^Off\./)
-    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
-    await waitFor(() => expect(screen.getByTestId('speed-quic')).toHaveTextContent(/^On\./))
-    expect(plugin.setDirectQuic).toHaveBeenLastCalledWith({ on: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
-    await waitFor(() => expect(screen.getByTestId('speed-quic')).toHaveTextContent(/^Off\./))
-    expect(plugin.setDirectQuic).toHaveBeenLastCalledWith({ on: false })
   })
 
   it('names a punched path as direct QUIC', () => {

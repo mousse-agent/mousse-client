@@ -12,8 +12,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "MousseNet"
     public let pluginMethods: [CAPPluginMethod] = [
         "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
-        "reaches", "forgetComputer", "probeDirectNow", "directQuic", "setDirectQuic", "parsePairingInput",
-        "startPairing", "pairWithIp",
+        "reaches", "forgetComputer", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
@@ -96,8 +95,6 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func reaches(_ call: CAPPluginCall) { run(call, "reaches", needs: ["identity"]) }
     @objc func forgetComputer(_ call: CAPPluginCall) { run(call, "forgetComputer", needs: ["identity"]) }
     @objc func probeDirectNow(_ call: CAPPluginCall) { run(call, "probeDirectNow", needs: ["identity"]) }
-    @objc func directQuic(_ call: CAPPluginCall) { run(call, "directQuic") }
-    @objc func setDirectQuic(_ call: CAPPluginCall) { run(call, "setDirectQuic") }
     @objc func parsePairingInput(_ call: CAPPluginCall) { run(call, "parsePairingInput", needs: ["raw"]) }
     @objc func startPairing(_ call: CAPPluginCall) { run(call, "startPairing", needs: ["raw"]) }
     @objc func pairWithIp(_ call: CAPPluginCall) { run(call, "pairWithIp", needs: ["host", "code"]) }
@@ -241,12 +238,6 @@ final class MousseNetHost: @unchecked Sendable {
             case "probeDirectNow":
                 try engine.probeDirectNow(identity: text("identity"))
                 return nil
-            case "directQuic":
-                return Events.encode(["on": engine.directQuic()])
-            case "setDirectQuic":
-                let on = (options["on"] as? Bool) ?? false
-                let now = try engine.setDirectQuic(on: on)
-                return Events.encode(["on": now])
             case "parsePairingInput":
                 let p = engine.parsePairingInput(raw: text("raw"))
                 var d: [String: Any] = ["kind": p.kind, "requiresCode": p.requiresCode]

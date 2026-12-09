@@ -4,11 +4,12 @@
 //! This follows the desktop helper (`mousse-helper` `app/quic.rs`), on the
 //! phone's own sessions:
 //!
-//! - **Switch.** Off by default, set by the app ([`DirectQuic::set_on`]). Off:
-//!   no [`Puncher`], no UDP socket, relay dials offer relay version 1 only, no
-//!   attempts. On: one [`Puncher`] for the app, caller side only (the phone never
-//!   serves a host). Turning it off closes the socket and with it any QUIC path;
-//!   the session goes back through the relay.
+//! - **On.** Not a user setting: the engine turns it on at start whenever the
+//!   `quic` feature is built in ([`DirectQuic::set_on`]); leaving the feature out
+//!   is the kill switch. On: one [`Puncher`] for the app, caller side only (the
+//!   phone never serves a host). Off: no [`Puncher`], no UDP socket, relay dials
+//!   offer relay version 1 only, no attempts; turning it off closes the socket
+//!   and with it any QUIC path, and the session goes back through the relay.
 //! - **When.** Only on a live relayed session to a computer where this phone has
 //!   an owner grant, only in the foreground, on mousse-net's [`PunchSchedule`]
 //!   with [`PUNCH_LIMITS`]: the first attempt goes at once, then after waits
@@ -794,9 +795,9 @@ mod loopback_tests {
         }
     }
 
-    /// With the switch off (the default) the phone makes no UDP socket at all,
-    /// whatever the session does: the lifecycle calls, a relayed connection, a
-    /// punch asked for.
+    /// Off (the feature left out, or turned off inside) the phone makes no UDP
+    /// socket at all, whatever the session does: the lifecycle calls, a relayed
+    /// connection, a punch asked for.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn with_the_switch_off_nothing_touches_udp() {
         let c = computer().await;

@@ -48,9 +48,6 @@ use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
-/// The direct QUIC switch, in the sandbox: `1` on, anything else off.
-const QUIC_FILE: &str = "direct-quic";
-
 /// The linked mousse-net wire protocol, as major.minor.
 #[uniffi::export]
 pub fn engine_protocol() -> String {
@@ -242,11 +239,9 @@ pub struct PhoneNetEngine {
     origin: String,
     events: Arc<dyn PhoneNetEvents>,
     browser: Mutex<Option<Arc<dyn LocalNetworkBrowser>>>,
-    /// Direct QUIC: the switch, kept across `stop` and `start`.
+    /// Direct QUIC, kept across `stop` and `start`: on whenever the `quic` feature
+    /// is built in (no user setting; leaving the feature out is the kill switch).
     quic: Arc<quic::DirectQuic>,
-    /// Where the switch is saved, so the next launch has it before its first dial.
-    /// Its lock serializes the saved and the running switch.
-    quic_file: Mutex<std::path::PathBuf>,
     /// The app's last lifecycle call (foreground until told otherwise), kept while
     /// the engine is stopped so a start honours a pause that came first.
     app_foreground: std::sync::atomic::AtomicBool,
@@ -450,11 +445,10 @@ impl PhoneNetEngine {
         webview_origin: String,
         events: Box<dyn PhoneNetEvents>,
     ) -> Result<Arc<Self>, EngineError> {
-        let quic_file = std::path::Path::new(&sandbox).join(QUIC_FILE);
         let identity = MobileIdentity::new(signer, sandbox)?;
         let pairing = MobilePairing::new(identity.clone())?;
         let quic = Arc::new(quic::DirectQuic::default());
-        if quic::DirectQuic::built() && std::fs::read(&quic_file).is_ok_and(|on| on == b"1") {
+        if quic::DirectQuic::built() {
             quic.set_on(true);
         }
         Ok(Arc::new(Self {
@@ -465,7 +459,6 @@ impl PhoneNetEngine {
             events: Arc::from(events),
             browser: Mutex::new(None),
             quic,
-            quic_file: Mutex::new(quic_file),
             app_foreground: std::sync::atomic::AtomicBool::new(true),
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
@@ -742,35 +735,6 @@ impl PhoneNetEngine {
         }
     }
 
-    /// Turn direct QUIC (a punched UDP path from the relay) on or off; off by
-    /// default. The setting is saved, and applies from the next relayed connection
-    /// (a later launch, or a network change); a connection already up is punched
-    /// from with what it has. Off closes QUIC paths at once; their computers go back
-    /// through the relay. Returns whether it is on now: always `false` when not
-    /// built in.
-    pub fn set_direct_quic(&self, on: bool) -> Result<bool, EngineError> {
-        let on = on && quic::DirectQuic::built();
-        // One change at a time: the saved switch and the running one stay the same.
-        let file = self.quic_file.lock().unwrap_or_else(|e| e.into_inner());
-        mousse_net_io::store::write_atomic(&file, if on { b"1" } else { b"0" }).map_err(
-            |error| EngineError::Io {
-                detail: error.to_string(),
-            },
-        )?;
-        self.quic.set_on(on);
-        let now = self.quic.on();
-        drop(file);
-        if let Ok(sessions) = self.sessions() {
-            sessions.direct_quic_changed();
-        }
-        Ok(now)
-    }
-
-    /// Whether direct QUIC is on.
-    pub fn direct_quic(&self) -> bool {
-        self.quic.on()
-    }
-
     /// Tries computers that are not connected again now.
     pub fn retry_offline(&self) {
         if let Ok(sessions) = self.sessions() {
@@ -847,7 +811,6 @@ mod tests {
 
         let sandbox = std::env::temp_dir().join(mousse_net_io::store::hex(&random_bytes::<16>()));
         std::fs::create_dir(&sandbox).unwrap();
-        std::fs::write(sandbox.join(QUIC_FILE), b"1").unwrap();
         let engine = PhoneNetEngine::new(
             Box::new(Signer(SoftwareKey::generate(&mut os_rng()))),
             sandbox.to_str().unwrap().into(),
@@ -856,7 +819,7 @@ mod tests {
             Box::new(NoEvents),
         )
         .unwrap();
-        assert!(engine.direct_quic());
+        assert!(engine.quic.on(), "built in, so on");
         assert!(engine.on_background().is_err(), "not running yet");
         engine.start().unwrap();
         assert!(

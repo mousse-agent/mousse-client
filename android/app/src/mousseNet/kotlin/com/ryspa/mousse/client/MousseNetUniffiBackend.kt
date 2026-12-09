@@ -81,8 +81,6 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             ).toString()
             "forgetComputer" -> { engine.forgetComputer(text("identity")); null }
             "probeDirectNow" -> { engine.probeDirectNow(text("identity")); null }
-            "directQuic" -> JSONObject().put("on", engine.directQuic()).toString()
-            "setDirectQuic" -> JSONObject().put("on", engine.setDirectQuic(options.optBoolean("on", false))).toString()
             "parsePairingInput" -> engine.parsePairingInput(text("raw")).toJson().toString()
             "startPairing" -> {
                 val scanned = options.optBoolean("scanned", false)
