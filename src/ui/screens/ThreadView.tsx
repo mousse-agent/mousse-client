@@ -55,6 +55,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
   const queue = useThreadQueue(session, threadId, thread.active, hold)
   const scroller = useRef<HTMLDivElement>(null)
+  const transcript = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [away, setAway] = useState(false)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
@@ -79,6 +80,16 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     stick.current = true
     setAway(false)
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+  }, [])
+
+  // Sending brings the reader to the end at once and keeps them there while the reply comes. A smooth scroll would
+  // pass through scroll events far from the end, which let go of the end before it arrives.
+  const toEnd = useCallback(() => {
+    const element = scroller.current
+    if (!element) return
+    stick.current = true
+    setAway(false)
+    element.scrollTop = element.scrollHeight
   }, [])
 
   useEffect(() => { onActivityChange?.(thread.active) }, [thread.active, onActivityChange])
@@ -146,12 +157,14 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   }, [])
   const onShowQuoted = useCallback((id: string) => { void showQuoted(id) }, [showQuoted])
 
-  // The view shrinks when the composer unfolds or grows (or the keyboard opens): a reader at the end stays there.
+  // The view shrinks when the composer unfolds or grows (or the keyboard opens), and the conversation grows after it
+  // is drawn (a picture loads, a card opens, a group folds): a reader at the end stays there.
   useEffect(() => {
     const element = scroller.current
     if (!element || typeof ResizeObserver === 'undefined') return undefined
     const observer = new ResizeObserver(() => { if (stick.current) element.scrollTop = element.scrollHeight })
     observer.observe(element)
+    if (transcript.current) observer.observe(transcript.current)
     return () => observer.disconnect()
   }, [])
 
@@ -174,7 +187,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
           readEarlier()
         }}
       >
-        <div className="m-transcript" role="log" aria-live="polite" aria-busy={thread.active || undefined}>
+        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={thread.active || undefined}>
           {thread.loading && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
@@ -214,7 +227,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         {thread.error && <DismissibleNotice onDismiss={thread.clearError} needsAction={thread.errorNeedsAction}>{thread.error}</DismissibleNotice>}
         {queue.error && <DismissibleNotice onDismiss={queue.clearError}>{queue.error}</DismissibleNotice>}
         <BackgroundRail jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} />
+        <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={toEnd} />
       </div>
     </div>
     </ShowQuotedContext.Provider>
