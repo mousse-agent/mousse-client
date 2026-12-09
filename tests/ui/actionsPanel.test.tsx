@@ -190,7 +190,7 @@ describe('the Actions panel', () => {
     expect(screen.queryByRole('button', { name: 'Open the terminal' })).toBeNull()
   })
 
-  it('keeps a “New thread + send” going until the new thread has started, then shows it is still sending, with the thread', async () => {
+  it('keeps a “New thread + send” going until the computer has its first message, then shows it is still sending, with the thread', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       const { connection } = renderApp({ signedIn: true, routes: pageAt('t-redesign', 'actions') })

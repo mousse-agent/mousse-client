@@ -40,26 +40,33 @@ const failure = (error: unknown, fallback: string) => (error instanceof NetError
 /** How long a "New thread + send" waits for the computer to start the new thread with its message. */
 export const NEW_THREAD_SEND_WAIT_MS = 90_000
 
-/** Whether the computer's lists show the thread started (its first message taken) within `ms`. */
-function threadStarted(session: ComputerSession, threadId: string, ms: number): Promise<boolean> {
+/**
+ * Whether the computer took a new thread's first message within `ms`: the thread holds a message from the person, or the
+ * computer's lists show a turn of it. (A thread with its own title counts as started in the lists from the moment it is
+ * made, so that is no sign.)
+ */
+function firstMessageTaken(session: ComputerSession, threadId: string, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
-    let stop: (() => void) | undefined
     let settled = false
-    const finish = (started: boolean) => {
+    const stops: Array<() => void> = []
+    const finish = (taken: boolean) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      stop?.()
-      resolve(started)
+      for (const stop of stops) stop()
+      resolve(taken)
     }
     const timer = setTimeout(() => finish(false), ms)
-    stop = session.watchLists({
-      lists: (lists) => {
-        const row = lists.threads.find((entry) => entry.id === threadId)
-        if (row?.started || lists.status[threadId]) finish(true)
+    const stopLists = session.watchLists({ lists: (lists) => { if (lists.status[threadId]) finish(true) } })
+    if (settled) stopLists()
+    else stops.push(stopLists)
+    session.openThread(threadId, (items) => { if (items.some((item) => item.role === 'user')) finish(true) }).then(
+      (close) => {
+        if (settled) close()
+        else stops.push(close)
       },
-    })
-    if (settled) stop()
+      () => undefined,
+    )
   })
 }
 
@@ -197,9 +204,9 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
         } catch (failed) {
           throw new QuickActionError(`Started “${created.title}”, but its message wasn’t sent. ${failure(failed, 'Send it from the thread.')}`, { thread: created.id })
         }
-        // The computer took the message once the new thread has started. Until then the run goes on, so a second tap
-        // cannot start a second thread; one not started after a long while is offered to check, never taken for sent.
-        if (!(await threadStarted(session, created.id, NEW_THREAD_SEND_WAIT_MS)))
+        // Until the computer has the message the run goes on, so a second tap cannot start a second thread; one it does
+        // not have after a long while is offered to check, never taken for sent.
+        if (!(await firstMessageTaken(session, created.id, NEW_THREAD_SEND_WAIT_MS)))
           throw new QuickActionError(`“${created.title}” is still sending its message. Check the thread.`, { thread: created.id })
         if (shown.current) onOpenThread(created.id)
         return

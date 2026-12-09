@@ -261,7 +261,10 @@ export class FakeSession implements ComputerSession {
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions }> = []
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
-  /** Threads made here that nothing was sent to yet: listed as not started, as the computer lists an empty draft. */
+  /**
+   * Threads made here under the default name that nothing was sent to yet: listed as not started, as the computer lists
+   * an empty draft. One made with its own title is listed as started at once, as there.
+   */
   private readonly unstarted = new Set<string>()
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
@@ -368,7 +371,7 @@ export class FakeSession implements ComputerSession {
     }
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
-    this.unstarted.add(thread.id)
+    if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
     return { ...thread }
   }
