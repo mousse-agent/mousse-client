@@ -48,15 +48,21 @@ export function useSubagentProviderId(provider?: string, elsewhere = false): str
  * switch it opened with (the computer writes one at the start of a turn that runs on another model), else the turn
  * before's. Turns older than any record ran on what the first record started from: the provider the first switch left,
  * or the first turn's own. A thread with no record at all gives none, and its rows show the thread's current provider.
+ *
+ * A fork's or merge back's marker is not a switch: it sits after the conversation it ends (a fork's, after the turns
+ * it carries, whose `modelSelection` the computer drops), so it names the provider only of the turns after it. A fork's
+ * marker also says what the conversation it carries came from, for those turns when nothing else does.
  */
 export function turnProviders(turns: readonly { user?: ChatItem; replies: readonly ChatItem[] }[]): (string | undefined)[] {
   let current: string | undefined
   let before: string | undefined
   const ran = turns.map((turn) => {
-    const switches = turn.replies.filter((item) => item.kind === 'handoff' && item.modelProvider)
-    const at = turn.user?.modelProvider ?? switches[0]?.modelProvider ?? current
-    if (current === undefined && at !== undefined) before = switches[0]?.switchedFrom ?? at
-    current = switches.at(-1)?.modelProvider ?? at
+    const marks = turn.replies.filter((item) => item.kind === 'handoff' && item.modelProvider)
+    const opened = marks.find((item) => !item.handoff?.transfer)
+    const forked = marks.find((item) => item.handoff?.transfer === 'fork')
+    const at = turn.user?.modelProvider ?? opened?.modelProvider ?? current ?? forked?.switchedFrom
+    if (current === undefined && at !== undefined) before = opened?.switchedFrom ?? at
+    current = marks.at(-1)?.modelProvider ?? at
     return at
   })
   for (let index = 0; index < ran.length && ran[index] === undefined; index++) ran[index] = before

@@ -41,7 +41,7 @@ describe('model switches', () => {
     expect(handoff({ from: { provider: 'claude', model: 'opus', name: 'Claude Opus 5.5', effort: 'medium' }, to: { provider: 'claude', model: 'opus', name: 'Claude Opus 5.5', effort: 'high' } }))
       .toEqual({ status: 'Reasoning', from: 'Medium', to: 'High' })
     expect(handoff({ from: { provider: 'local', model: 'qwen' }, to: { provider: 'local', model: 'qwen' }, transfer: 'fork' }, 'Forked from Dawg'))
-      .toEqual({ status: 'Forked from Dawg', to: 'Qwen' })
+      .toEqual({ status: 'Forked from Dawg', to: 'Qwen', transfer: 'fork' })
   })
 })
 

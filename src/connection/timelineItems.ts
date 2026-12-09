@@ -429,7 +429,7 @@ function handoffOf(handoff: Record<string, unknown>, text: string): NonNullable<
   }
   const status = transfer ? text.trim() || (transfer === 'fork' ? 'Forked' : 'Merged back') : 'Model changed'
   // A transfer that kept the model names it once.
-  return { status, ...(sameModel ? {} : { from: modelLabel(from) }), to: modelLabel(to) }
+  return { status, ...(sameModel ? {} : { from: modelLabel(from) }), to: modelLabel(to), ...(transfer ? { transfer } : {}) }
 }
 
 /** One desktop message as a phone item, following the desktop adapter. Hidden or empty rows map to nothing. */

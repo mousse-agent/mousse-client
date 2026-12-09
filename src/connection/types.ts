@@ -283,6 +283,8 @@ export interface ChatItem {
     /** Missing when a transfer kept the model: the row names it once. */
     from?: string
     to: string
+    /** A thread transfer, not a model switch: a fork's marker after the conversation it carries, or a merge back. */
+    transfer?: 'fork' | 'merge_back'
   }
   /**
    * The provider the model ran on from this message on (an `llmProvider` such as `claude`): on a user message, the one
