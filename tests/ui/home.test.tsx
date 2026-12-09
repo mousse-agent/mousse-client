@@ -440,6 +440,24 @@ describe('New thread Quick chat', () => {
     expect(screen.getByLabelText('Message')).toBeDisabled()
   })
 
+  it('starts with the model last picked for a thread in no project on that computer', async () => {
+    localStorage.setItem('mousse.newThread.quickChat', '1')
+    const first = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Model, Opus 4.8' }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' }))
+    expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
+    const field = screen.getByLabelText('Message')
+    await waitFor(() => expect(field).not.toBeDisabled())
+    fireEvent.change(field, { target: { value: 'Which model?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Which model?')).toBeInTheDocument()
+    expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    first.unmount()
+
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })
+    expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
+  })
+
   it('starts without Quick chat when opened for a project', async () => {
     localStorage.setItem('mousse.newThread.quickChat', '1')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })

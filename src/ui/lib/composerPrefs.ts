@@ -117,10 +117,10 @@ export interface ProjectChoice {
   baseBranch?: string
 }
 
-const choiceKey = (nodeId: string, projectId: string) => `mousse.newThread.choice.${nodeId}.${projectId}`
+// No project ('') has a key of its own on each computer, so a Quick chat starts with the model last picked for one.
+const choiceKey = (nodeId: string, projectId: string) => (projectId ? `mousse.newThread.choice.${nodeId}.${projectId}` : `mousse.newThread.noProjectChoice.${nodeId}`)
 
 export function loadProjectChoice(nodeId: string, projectId: string): ProjectChoice {
-  if (!projectId) return {}
   try {
     const parsed: unknown = JSON.parse(read(choiceKey(nodeId, projectId)) ?? '{}')
     if (typeof parsed !== 'object' || parsed === null) return {}
@@ -137,7 +137,6 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
 
 /** Remembers what was picked; what was not picked this time keeps what was remembered before. */
 export function rememberProjectChoice(nodeId: string, projectId: string, choice: ProjectChoice): void {
-  if (!projectId) return
   const next = { ...loadProjectChoice(nodeId, projectId), ...Object.fromEntries(Object.entries(choice).filter(([, value]) => value !== undefined)) }
   write(choiceKey(nodeId, projectId), JSON.stringify(next))
 }
