@@ -2,11 +2,14 @@
 // rounded thumbnail in a fixed box (so nothing moves when it loads), and a tap opens it large. An
 // attached image (the computer marks it `image`) is read from the computer once, in parts
 // (`bots.chat.attachment`); a computer without that method shows the file's name instead, and a file
-// that can't be read shows its name in the box. A `data:` PNG, JPEG, GIF
-// or WebP in a reply shows as it is. A web image is never loaded (it would tell its server who read
-// the chat and when): it shows as a link that opens in the browser. SVG never shows.
-import { useCallback, useEffect, useState } from 'react'
-import { isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
+// that can't be read shows its name in the box. A picture a reply names by its full path in the bot's
+// files folder is read from there the same way (`bots.chat.file`); a path anywhere else shows its name.
+// A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
+// tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { botFileRef, isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
+import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
+import { localImagePath } from '../timeline/replyImageSources'
 import { Download, Image as ImageIcon, Paperclip } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { saveBotFile } from './saveBotFile'
@@ -15,7 +18,7 @@ import { ImageLightbox } from '../timeline/ImageLightbox'
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i
 
-export type BotImageSource = { kind: 'data'; url: string } | { kind: 'link'; url: string } | { kind: 'blocked' }
+export type BotImageSource = { kind: 'data'; url: string } | { kind: 'link'; url: string } | { kind: 'file'; ref: string } | { kind: 'blocked' }
 
 /** True when a file name ends in a type the chat shows as a picture. */
 export function isImageFile(name: string): boolean {
@@ -26,8 +29,11 @@ export function isImageFile(name: string): boolean {
 /** A message's file the phone can read as a picture: the computer marks it `image` (older ones send no type: never). */
 export const isImageAttachment = (file: BotChatFile): boolean => file.image === true && isImageFile(file.name)
 
-/** What an image's `src` in a bot chat may show as. A path on the computer can't be read from here. */
-export function botImageSource(src: string | undefined | null): BotImageSource {
+/**
+ * What an image's `src` in a bot chat may show as. A path on the computer is read from there only when it is in the
+ * files folder of `botId` (`file`, its place there); any other path can't be read from here.
+ */
+export function botImageSource(src: string | undefined | null, botId?: string): BotImageSource {
   const value = src?.trim() ?? ''
   if (/^data:/i.test(value)) return DATA_IMAGE.test(value) ? { kind: 'data', url: value } : { kind: 'blocked' }
   if (/^https?:\/\//i.test(value)) {
@@ -38,7 +44,9 @@ export function botImageSource(src: string | undefined | null): BotImageSource {
       return { kind: 'blocked' }
     }
   }
-  return { kind: 'blocked' }
+  const path = botId ? localImagePath(value) : null
+  const ref = path ? botFileRef(path, botId!) : undefined
+  return ref ? { kind: 'file', ref } : { kind: 'blocked' }
 }
 
 /** What a thumbnail shows: a downscaled copy, or the original when it is small or can't be scaled (`original`). */
@@ -155,13 +163,17 @@ async function oneAtATime<T>(work: () => Promise<T>, wanted: () => boolean): Pro
   }
 }
 
-function loadFileImage(bots: ComputerBots, botId: string, messageId: string, index: number, key: string): Promise<void> {
+/** Reads a picture from the computer: an attached image, or a picture in the bot's files folder. */
+type PictureRead = () => Promise<{ mimeType: string; bytes: Uint8Array }>
+
+/** `unsupported`: the computer has no method to read this kind of picture. */
+function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void): Promise<void> {
   const known = loading.get(key)
   if (known) return known
   const read = (async () => {
     try {
       const shown = await oneAtATime(async () => {
-        const image = await bots.attachment(botId, messageId, index)
+        const image = await readPicture()
         const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
         // Only the thumbnail is kept; the original goes once it is scaled.
         const thumb = await scaledThumbnail(blob)
@@ -171,7 +183,7 @@ function loadFileImage(bots: ComputerBots, botId: string, messageId: string, ind
     } catch (error) {
       // Read again when a thumbnail of it comes near the screen.
       if (error === CANCELLED) { loading.delete(key); return }
-      if (isBotsUnsupported(error)) noAttachments.add(bots)
+      if (isBotsUnsupported(error)) unsupported?.()
       remember(key, { failed: true })
     }
   })()
@@ -183,8 +195,7 @@ function loadFileImage(bots: ComputerBots, botId: string, messageId: string, ind
  * A thumbnail's picture. It is read, and kept from eviction, only while `visible` (near the screen),
  * so a long chat holds the pictures around what the reader sees, within the budget for the rest.
  */
-function useFileImage(bots: ComputerBots, botId: string, messageId: string, index: number, visible: boolean): FileImage | undefined {
-  const key = `${computerId(bots)}\n${botId}\n${messageId}\n${index}`
+function useFileImage(key: string, read: PictureRead, visible: boolean, unsupported?: () => void): FileImage | undefined {
   const [image, setImage] = useState(() => touch(key))
   useEffect(() => {
     const update = () => setImage(fileImages.get(key))
@@ -196,7 +207,7 @@ function useFileImage(bots: ComputerBots, botId: string, messageId: string, inde
     if (!visible) return undefined
     mounted.set(key, (mounted.get(key) ?? 0) + 1)
     touch(key)
-    void loadFileImage(bots, botId, messageId, index, key)
+    void loadFileImage(key, read, unsupported)
     return () => {
       const count = (mounted.get(key) ?? 1) - 1
       if (count > 0) mounted.set(key, count)
@@ -205,7 +216,8 @@ function useFileImage(bots: ComputerBots, botId: string, messageId: string, inde
         evict()
       }
     }
-  }, [bots, botId, messageId, index, key, visible])
+    // `read` and `unsupported` read what `key` names: a new key, not a new function, means another picture.
+  }, [key, visible])
   return image
 }
 
@@ -298,24 +310,67 @@ function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: stri
   )
 }
 
-function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string }) {
+/**
+ * A thumbnail of a picture read from the computer (`read`, kept under `cacheKey`) once it is near the screen. `pill`:
+ * the computer can't send this kind of picture, so its name shows instead.
+ */
+function ReadThumb({ cacheKey, read, name, className, pill, unsupported }: {
+  cacheKey: string
+  read: PictureRead
+  name: string
+  className?: string
+  pill?: () => boolean
+  unsupported?: () => void
+}) {
   const [rootRef, onScreen] = useNearScreen()
   const [tapped, setTapped] = useState(false)
   const near = onScreen || tapped
-  const image = useFileImage(bots, botId, messageId, index, near)
+  const image = useFileImage(cacheKey, read, near, unsupported)
   const readFull = useCallback(async () => {
-    const full = await bots.attachment(botId, messageId, index)
+    const full = await read()
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
-  }, [bots, botId, messageId, index])
-  if (noAttachments.has(bots)) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
+  }, [read])
+  if (pill?.()) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
   if (!near && !image?.url && typeof IntersectionObserver === 'undefined') {
     return (
-      <button type="button" className="bot-image is-empty" aria-label={`Load image: ${name}`} onClick={() => setTapped(true)}>
+      <button type="button" className={`bot-image is-empty${className ? ` ${className}` : ''}`} aria-label={`Load image: ${name}`} onClick={() => setTapped(true)}>
         <ImageIcon size={16} aria-hidden /><span>{name}</span>
       </button>
     )
   }
-  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} />
+  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} className={className} />
+}
+
+function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string }) {
+  const read = useCallback(() => bots.attachment(botId, messageId, index), [bots, botId, messageId, index])
+  return (
+    <ReadThumb
+      cacheKey={`${computerId(bots)}\n${botId}\n${messageId}\n${index}`}
+      read={read}
+      name={name}
+      pill={() => noAttachments.has(bots)}
+      unsupported={() => noAttachments.add(bots)}
+    />
+  )
+}
+
+/**
+ * A picture a reply names by its place in the bot's files folder (`fileRef`), read from there (`bots.chat.file`). Only
+ * bytes the computer says are a PNG, JPEG, GIF or WebP show; anything else shows its name in the box.
+ */
+function FolderThumb({ bots, botId, fileRef, name }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; fileRef: string; name: string }) {
+  const messageId = useContext(BotImageMessage) ?? ''
+  const read = useCallback(async () => {
+    // A file of another type is refused after its first page, not read whole.
+    const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES)
+    if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
+    return { mimeType: file.mime, bytes: file.bytes }
+  }, [bots, botId, fileRef])
+  // Read per message: a new reply that names a picture the bot wrote again at the same place shows the new one. An
+  // older reply shows the file as the phone read it; read again (after a restart, or once its copy was let go), it
+  // shows the file as it is now, since the computer keeps no older copy. The first part is never a number, so these
+  // keys never meet an attached image's.
+  return <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}`} read={read} name={name} className="is-inline" />
 }
 
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */
@@ -399,10 +454,17 @@ export function BotOtherFiles({ files, images, bots, botId }: { files: BotChatFi
   )
 }
 
-/** An image in a message's text: a `data:` picture as a thumbnail, a web image as a link to open in the browser, anything else its name. */
-export function BotMarkdownImage({ src, alt }: { src: string; alt?: string }) {
-  const source = botImageSource(src)
+/**
+ * An image in a message's text: a `data:` picture as a thumbnail, a picture in the bot's files folder read from its
+ * computer (when `bots` can read that folder), a web image as a link to open in the browser, anything else its name.
+ */
+export function BotMarkdownImage({ src, alt, bots, botId }: { src: string; alt?: string; bots?: ComputerBots; botId?: string }) {
+  const source = botImageSource(src, bots?.file ? botId : undefined)
   if (source.kind === 'data') return <Thumb url={source.url} name={alt} className="is-inline" />
+  if (source.kind === 'file' && bots?.file && botId) {
+    const name = alt?.trim() || source.ref.split('/').pop() || 'Image'
+    return <FolderThumb bots={bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }} botId={botId} fileRef={source.ref} name={name} />
+  }
   if (source.kind === 'link') {
     const label = alt?.trim() || new URL(source.url).hostname
     return (
@@ -414,5 +476,10 @@ export function BotMarkdownImage({ src, alt }: { src: string; alt?: string }) {
   return <span className="bot-image-link is-blocked" title="This image can't be shown here"><ImageIcon size={13} aria-hidden /><span>{alt?.trim() || 'Image'}</span></span>
 }
 
-/** The renderer to put in `MarkdownImageRenderer` for a bot chat. */
-export const renderBotImage = (image: { src: string; alt?: string }) => <BotMarkdownImage src={image.src} alt={image.alt} />
+/** The message whose words are drawn inside it, so a picture from the files folder is kept per message. */
+export const BotImageMessage = createContext<string | undefined>(undefined)
+
+/** The renderer to put in `MarkdownImageRenderer` for the chat of `botId`, whose files folder `bots` reads. */
+export function useBotImageRenderer(bots: ComputerBots, botId: string) {
+  return useMemo(() => (image: { src: string; alt?: string }) => <BotMarkdownImage src={image.src} alt={image.alt} bots={bots} botId={botId} />, [bots, botId])
+}

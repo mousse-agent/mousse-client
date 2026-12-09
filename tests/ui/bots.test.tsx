@@ -234,6 +234,17 @@ describe('bots', () => {
       expect(botImageSource('https://example.com/a.png').kind).toBe('link')
       expect(botImageSource('/Users/me/a.png').kind).toBe('blocked')
     })
+    it('reads a picture by its path only inside the chat bot’s own files folder', () => {
+      const folder = '/home/me/.mousse/profiles/p1/bots/files/bot-1'
+      expect(botImageSource(`${folder}/shots/v2/1-home.png`, 'bot-1')).toEqual({ kind: 'file', ref: 'shots/v2/1-home.png' })
+      expect(botImageSource(`file://${folder}/my%20shot.png`, 'bot-1')).toEqual({ kind: 'file', ref: 'my shot.png' })
+      expect(botImageSource('C:\\Users\\me\\.mousse\\profiles\\p1\\bots\\files\\bot-1\\a.webp', 'bot-1')).toEqual({ kind: 'file', ref: 'a.webp' })
+      // Another bot's folder, a path out of the folder, a file that is not a picture, or no bot: its name only.
+      expect(botImageSource(`${folder}/a.png`, 'bot-2').kind).toBe('blocked')
+      expect(botImageSource(`${folder}/../bot-2/a.png`, 'bot-1').kind).toBe('blocked')
+      expect(botImageSource(`${folder}/logo.svg`, 'bot-1').kind).toBe('blocked')
+      expect(botImageSource(`${folder}/a.png`).kind).toBe('blocked')
+    })
   })
 
   describe('bots on the phone', () => {
@@ -252,6 +263,8 @@ describe('bots', () => {
       // The owner's attached picture is read from the computer; the reply's data image shows inline; the web one is a link.
       expect(await screen.findByRole('button', { name: 'Open image: receipt.png' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Open image: Mail this week' })).toBeInTheDocument()
+      // A picture the reply names in Pip's files folder is read from the computer too.
+      expect(await screen.findByRole('button', { name: 'Open image: Spending by week' })).toBeInTheDocument()
       expect(screen.getByRole('link', { name: 'the bank’s site' })).toBeInTheDocument()
       expect(within(screen.getByRole('status', { name: 'Waiting on you' })).getByRole('button', { name: 'Pip wants to read your Gmail' })).toBeInTheDocument()
       // One face per group: Pip's first two messages share one.
