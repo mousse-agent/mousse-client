@@ -17,10 +17,19 @@ function make(handler: Handler = answering) {
   const connection = new FakeConnection(handler)
   const client = new EngineClient(connection)
   const updates: Array<{ event: Record<string, unknown>; picture?: ThreadViewPicture }> = []
+  /** What the view heard, in order: each answer and each update. */
+  const heard: string[] = []
   const ended = vi.fn()
-  const view = new ThreadViewStream(client, 't1', 'w1', { update: (event, picture) => updates.push({ event, ...(picture ? { picture } : {}) }), ended }, { answerMs: 50, lingerMs: 20 })
+  const view = new ThreadViewStream(client, 't1', 'w1', {
+    answer: () => heard.push('answer'),
+    update: (event, picture) => {
+      heard.push('update')
+      updates.push({ event, ...(picture ? { picture } : {}) })
+    },
+    ended,
+  }, { answerMs: 50, lingerMs: 20 })
   const server = (): ServerStream => connection.opened[0]!.server
-  return { connection, client, view, updates, ended, server }
+  return { connection, client, view, updates, heard, ended, server }
 }
 
 const bytes = (...values: number[]) => new Uint8Array(values)
@@ -37,6 +46,17 @@ describe('ThreadViewStream', () => {
     await view.watch({ width: 900, fps: 5 })
     expect(connection.opened).toHaveLength(1)
     expect(server().received.map((message) => message.header.width)).toEqual([640, 900])
+  })
+
+  it('hears an answer and the update read with it in the stream’s order, before the watch’s promise settles', async () => {
+    const { view, heard, server } = make(() => undefined)
+    const watching = view.watch({ width: 640, fps: 5 })
+    let settledAt = -1
+    void watching.then(() => { settledAt = heard.length })
+    server().sendTogether([{ header: { t: 'view', browser: BROWSER } }, { header: { t: 'update', event: { watchId: 'w1', loading: true } } }])
+    expect(await watching).toEqual(BROWSER)
+    expect(heard).toEqual(['answer', 'update'])
+    expect(settledAt).toBe(2)
   })
 
   it('puts a picture back together from its parts, acks it, and hears updates without one', async () => {
@@ -121,9 +141,9 @@ describe('ThreadViewStream', () => {
   it('is opened by an engine link, and not once the link closed', async () => {
     const connection = new FakeConnection(answering)
     const link = new RoutedSessionLink(new EngineClient(connection))
-    const view = link.openThreadView('t1', 'w1', { update: () => undefined, ended: () => undefined })
+    const view = link.openThreadView('t1', 'w1', { answer: () => undefined, update: () => undefined, ended: () => undefined })
     expect(await view.watch({ width: 320, fps: 5 })).toEqual(BROWSER)
     connection.drop('closed')
-    expect(() => link.openThreadView('t1', 'w2', { update: () => undefined, ended: () => undefined })).toThrow()
+    expect(() => link.openThreadView('t1', 'w2', { answer: () => undefined, update: () => undefined, ended: () => undefined })).toThrow()
   })
 })

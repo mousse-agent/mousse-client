@@ -188,6 +188,21 @@ describe('a thread’s browser, watched live', () => {
     watch.stop()
   })
 
+  it('applies an update read together with the answer before it on top of that answer', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer(() => undefined)
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    // The answer for page A, then the update for page B the computer sent after it: one read on the phone.
+    views()[0]!.sendTogether([
+      { header: { t: 'view', browser: { open: true, control: 'bot', loading: false, tab: { url: 'https://a.test/', title: 'A' } } } },
+      { header: { t: 'update', event: { watchId: 'w', loading: true, tab: { url: 'https://b.test/', title: 'B' }, frame }, pieces: 1, n: 1 }, parts: [new Uint8Array([4])] },
+    ])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ state: { loading: true, tab: { url: 'https://b.test/', title: 'B' } }, picture: { bytes: new Uint8Array([4]) }, live: true })
+    watch.stop()
+  })
+
   it('shows a browser the agent opened after the panel did with its first picture, not at the next answer', async () => {
     vi.useFakeTimers()
     const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { open: false, control: 'bot' } }))

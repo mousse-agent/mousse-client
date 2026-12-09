@@ -48,6 +48,11 @@ export interface ThreadViewPicture {
 }
 
 export interface ThreadViewHandlers {
+  /**
+   * A watch's answer (the browser's state), heard in the stream's order with the updates around it. The promise `watch`
+   * returns settles after: an update read just after the answer is heard after it here, never before.
+   */
+  answer(browser: Record<string, unknown>): void
   /** An update of the browser (`WatchedBrowserUpdate` without its picture), and its picture when it has one. */
   update(event: Record<string, unknown>, picture?: ThreadViewPicture): void
   /** The stream ended without `close`: the computer refused it (`THREAD_VIEW_REFUSALS`) or it was lost. */
@@ -165,7 +170,13 @@ export class ThreadViewStream {
         const answer = this.answers.shift()
         if (answer) {
           clearTimeout(answer.timer)
-          answer.resolve(obj(header.browser))
+          const browser = obj(header.browser)
+          try {
+            this.handlers.answer(browser)
+          } catch {
+            // A listener's failure does not end the view.
+          }
+          answer.resolve(browser)
         }
         return
       }

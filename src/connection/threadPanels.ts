@@ -495,6 +495,9 @@ export class ThreadBrowserWatch implements BrowserWatch {
     let stream: ThreadViewStream | undefined
     try {
       stream = this.open(this.threadId, this.watchId, {
+        answer: (browser) => {
+          if (stream && this.stream === stream) this.answered(browser)
+        },
         update: (event, picture) => {
           if (stream && this.stream === stream) this.heard(event, picture)
         },
@@ -514,24 +517,30 @@ export class ThreadBrowserWatch implements BrowserWatch {
     clearTimeout(this.renewTimer)
     const stream = this.stream
     if (!stream || this.stopped) return
-    let answer: Record<string, unknown>
     try {
-      answer = await stream.watch(this.need)
+      // The answer itself is heard on the stream (`answered`), in order with the updates around it.
+      await stream.watch(this.need)
     } catch (error) {
       if (this.stream === stream) this.lost(error)
       return
     }
     if (this.stream !== stream || this.stopped) return
-    this.retryMs = WATCH_RETRY_MS
-    // The computer makes each answer as it reads the watch, and sends it at once: it is newer than every update before
-    // it on the stream, so it replaces what they changed. Only their picture stays (an answer carries none).
-    const state = browserStateOf(answer)
-    // The answer says whether pictures can reach the panel now.
-    const { error: _error, ...rest } = this.current
-    this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
     // One renewal at a time, whichever watch (a resize's, the last renewal's) answered last.
     clearTimeout(this.renewTimer)
     this.renewTimer = setTimeout(() => void this.renew(), THREAD_VIEW_RENEW_MS)
+  }
+
+  /**
+   * A watch's answer, heard where it is on the stream. The computer makes each answer as it reads the watch and sends it
+   * at once: it is newer than every update before it, so it replaces what they changed (only their picture stays: an
+   * answer carries none), and every update after it applies on top.
+   */
+  private answered(browser: Record<string, unknown>): void {
+    this.retryMs = WATCH_RETRY_MS
+    const state = browserStateOf(browser)
+    // The answer says whether pictures can reach the panel now.
+    const { error: _error, ...rest } = this.current
+    this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
   }
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
