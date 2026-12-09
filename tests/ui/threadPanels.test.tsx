@@ -186,6 +186,18 @@ describe('a thread’s page', () => {
     expect(view).toHaveBeenCalledTimes(2)
   })
 
+  it('leaves the thread in reach when the connection drops while a linked pull request loads', async () => {
+    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockReturnValue(new Promise(() => undefined))
+    const { connection } = renderApp({ signedIn: true, routes: THREAD })
+    fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
+    await screen.findByLabelText('Loading the pull request')
+    act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
+    // The page can't show without the computer: the thread's own Try again is not left under an empty page.
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(document.querySelector('.thread-page-layer')).toBeNull()
+    expect(retry.closest('[inert]')).toBeNull()
+  })
+
   it('opens a pull request link in the browser while the computer is out of reach', async () => {
     const browser = vi.spyOn(window, 'open').mockReturnValue(null)
     const { connection } = renderApp({ signedIn: true, routes: THREAD })

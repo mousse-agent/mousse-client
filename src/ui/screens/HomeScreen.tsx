@@ -690,8 +690,9 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   }
 
   const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
-  // While the page is open the thread under it is out of reach: no taps, focus or screen reader.
-  const threadLayer = <div className="thread-screen__chat" {...(panel ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
+  // While the page is open the thread under it is out of reach: no taps, focus or screen reader. A page that can't show
+  // (the computer's connection dropped) leaves the thread, and its Try again, in reach until it can.
+  const threadLayer = <div className="thread-screen__chat" {...(panel && page ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
   if (wide) return <div className="thread-screen" ref={screen as RefObject<HTMLDivElement>}>{threadLayer}{page}</div>
   return (
     <main className="m-screen thread-screen" ref={screen}>
