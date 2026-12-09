@@ -7,7 +7,7 @@ import { MICE_FRAGMENT_SHADER, MICE_UNIFORMS, MICE_VERTEX_SHADER } from '../../s
 // @ts-expect-error A plain ES module without types.
 import { layerShader } from './layerShader.mjs'
 
-const LAYER = { body: 0, eyes: 1, accessory: 2, whiskers: 3 } as const
+const LAYER = { body: 0, eyes: 1, accessory: 2, whiskers: 3, nose: 4 } as const
 
 /** The look that draws a layer; parts other than the layer's own do not show in it. */
 function layerLook(face: BakedFace): KnownBotLook {
@@ -21,6 +21,7 @@ function layerLook(face: BakedFace): KnownBotLook {
       const colour = BOT_COLOURS.find((c) => mousseEyesWhite(BOT_COLOUR_HEX[c]) === layer.white) ?? 'coral'
       return { colour, accessory: 'none', ...kind, ...(layer.eyes !== 'pill' ? { eyes: layer.eyes } : {}) }
     }
+    case 'nose':
     case 'whiskers':
       return { colour: 'coral', accessory: 'none', ...kind }
     case 'accessory':

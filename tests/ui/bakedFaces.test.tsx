@@ -33,6 +33,7 @@ describe('baked bot faces', () => {
     expect([...view.container.querySelectorAll<HTMLImageElement>('img.bot-face-layer')].map((img) => new URL(img.src).pathname)).toEqual([
       '/bot-faces/head/mouse-working-body-blue.webp',
       '/bot-faces/head/mouse-working-eyes-pill.webp',
+      '/bot-faces/head/mouse-working-nose.webp',
       '/bot-faces/head/mouse-working-acc-glasses.webp'
     ])
     expect(view.container.querySelector('canvas')).toBeNull()
@@ -41,7 +42,7 @@ describe('baked bot faces', () => {
 
   it('show the same pictures in lists', () => {
     const view = render(createElement(LazyBotFace, { look: { colour: 'pink', accessory: 'none' }, state: 'paused', size: 40, view: 'head' }))
-    expect(view.container.querySelectorAll('img.bot-face-layer')).toHaveLength(2)
+    expect(view.container.querySelectorAll('img.bot-face-layer')).toHaveLength(3)
     expect(view.container.querySelector('.bot-face-z')).not.toBeNull()
   })
 
@@ -52,12 +53,18 @@ describe('baked bot faces', () => {
     expect(view.container.querySelector('svg.bot-face-still')).not.toBeNull()
   })
 
-  it('stack the mouse as body, eyes, whiskers from 56 px, accessory', () => {
+  it('stack the mouse as body, eyes, nose, whiskers from 56 px, accessory', () => {
     const look: KnownBotLook = { colour: 'coral', accessory: 'crown', eyes: 'star' }
-    expect(files(look, 'idle', 'head', 40)).toEqual(['head/mouse-idle-body-coral.webp', 'head/mouse-idle-eyes-star.webp', 'head/mouse-idle-acc-crown.webp'])
+    expect(files(look, 'idle', 'head', 40)).toEqual([
+      'head/mouse-idle-body-coral.webp',
+      'head/mouse-idle-eyes-star.webp',
+      'head/mouse-idle-nose.webp',
+      'head/mouse-idle-acc-crown.webp'
+    ])
     expect(files(look, 'idle', 'head', 60)).toEqual([
       'head/mouse-idle-body-coral.webp',
       'head/mouse-idle-eyes-star.webp',
+      'head/mouse-idle-nose.webp',
       'head/mouse-idle-whiskers.webp',
       'head/mouse-idle-acc-crown.webp'
     ])
