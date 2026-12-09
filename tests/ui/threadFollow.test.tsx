@@ -212,6 +212,7 @@ describe('older messages put in front of the reader', () => {
     root = undefined
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = undefined
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   /** A thread view showing m8..m19 of m0..m19, laid out as a browser lays it out; `deliver` brings m4..m7 in front. */
@@ -253,9 +254,11 @@ describe('older messages put in front of the reader', () => {
     const height = () => rows().reduce((sum, row) => sum + sizeOf(row), 0)
     let laid = height()
     let top = 0
+    // `holds` false: the browser held on to a row that is itself being drawn, and moved nothing.
+    const browser = { holds: true }
     const lay = () => {
       const now = height()
-      if (now !== laid && top > 0) top += now - laid
+      if (now !== laid && top > 0 && browser.holds) top += now - laid
       laid = now
     }
     const box = (y: number, size: number) => ({ top: y, bottom: y + size, left: 0, right: 390, width: 390, height: size, x: 0, y }) as DOMRect
@@ -279,7 +282,7 @@ describe('older messages put in front of the reader', () => {
     loadable = true
     await act(async () => publish())
     expect(scroller.scrollTop).toBe(700)
-    return { scroller, sizes, deliver: () => deliver() }
+    return { scroller, sizes, browser, deliver: () => deliver() }
   }
 
   it('keep what the reader looks at in place, also when the browser already kept it there', async () => {
@@ -314,6 +317,24 @@ describe('older messages put in front of the reader', () => {
     await act(async () => deliver())
     // The four messages in front: m8 stays 40 px down the screen, where the reader saw it.
     expect(scroller.scrollTop).toBe(400 - 40)
+  })
+
+  it('keep what the reader looks at in place while they are drawn at their real height a frame later', async () => {
+    const resized = observeSizes()
+    const { scroller, sizes, browser, deliver } = await openLong()
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 150
+      fireEvent.scroll(scroller)
+    })
+    await act(async () => deliver())
+    expect(scroller.scrollTop).toBe(150 + 400)
+    // A message that came in is drawn at its real height, 700, a frame later, and the browser holds on to it, not to
+    // what the reader looks at: the reader's row is put back all the same.
+    browser.holds = false
+    sizes.set('m5', 700)
+    resized(scroller.querySelector('.m-transcript')!)
+    expect(scroller.scrollTop).toBe(150 + 400 + 600)
   })
 
   it('end at the end with Go to latest asked for while they were on their way', async () => {

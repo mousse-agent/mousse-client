@@ -4,6 +4,7 @@ import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { useFollowEnd } from '../hooks/useFollowEnd'
+import { keepInPlace } from '../lib/keepInPlace'
 import { JumpToLatest, Timeline } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
@@ -79,6 +80,9 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
    * is in front, and the row is put back where it was.
    */
   const prepended = useRef<{ first: string | undefined; row?: Element; at?: number }>()
+  /** Lets go of the row held in place after older messages came in. */
+  const letGo = useRef<() => void>()
+  useEffect(() => () => letGo.current?.(), [])
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
   const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
@@ -91,7 +95,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // A view that follows the end stays on it as the conversation changes. Older messages put in front keep what the
   // reader looks at in place. The browser may have done that already (it keeps what is on screen in place, unless the
   // view is at the very top), so the view moves by what is still off, not by what was added: rows drawn at their real
-  // height meanwhile change the height too, and are not the page.
+  // height meanwhile change the height too, and are not the page. The new rows are drawn at their real height a frame
+  // later, so the row stays held a moment (keepInPlace).
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element) return
@@ -99,7 +104,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     if (held && held.first !== oldest) {
       prepended.current = undefined
       if (!following.current) {
-        if (held.row?.isConnected && held.at !== undefined) element.scrollTop += held.row.getBoundingClientRect().top - held.at
+        letGo.current?.()
+        if (held.row?.isConnected && held.at !== undefined) letGo.current = keepInPlace(element, held.row, held.at, transcript.current)
         return
       }
     } else if (held) Object.assign(held, topRow(element))
