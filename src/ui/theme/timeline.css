@@ -432,10 +432,19 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 .m-md-image:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .m-md-img { display: block; max-width: 100%; border-radius: 8px; }
 .m-md-raw { white-space: pre-wrap; font-family: var(--font-mono); font-size: 0.86em; color: var(--text-secondary); }
-/* Tables: no frame or header fill; a hairline under each row; the first and last columns flush with the text. */
-.m-md-table-wrap { overflow-x: auto; }
+/* Tables: no frame or header fill; a hairline under each row; the first and last columns flush with the text. A table
+   fits the reply's width while its columns can wrap, at word breaks only (the reply's overflow-wrap: anywhere would let
+   a column shrink to a letter or two a line). A short cell stays on one line, a long one keeps a readable width, and
+   past that the table scrolls sideways; the edge with more to see fades out (MarkdownTable sets data-more-left/right),
+   as on the desktop. */
+.m-md-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
+.m-md-table-wrap[data-more-right] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+.m-md-table-wrap[data-more-left] { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); }
+.m-md-table-wrap[data-more-left][data-more-right] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
 .m-md-table { width: 100%; border-collapse: collapse; font-size: 0.93em; }
-.m-md-table th, .m-md-table td { max-width: 24rem; padding: 7px 12px; border-bottom: 1px solid color-mix(in srgb, var(--an-border-color) 60%, transparent); text-align: left; vertical-align: top; }
+.m-md-table th, .m-md-table td { max-width: 24rem; padding: 7px 12px; border-bottom: 1px solid color-mix(in srgb, var(--an-border-color) 60%, transparent); text-align: left; vertical-align: top; overflow-wrap: break-word; text-wrap: pretty; }
+.m-md-table .m-md-td-short { white-space: nowrap; }
+.m-md-table .m-md-td-long { min-width: 12rem; }
 .m-md-table th { padding-block: 9px; color: var(--text-primary); font-weight: 600; white-space: nowrap; }
 .m-md-table :is(th, td):first-child { padding-left: 0; }
 .m-md-table :is(th, td):last-child { padding-right: 0; }

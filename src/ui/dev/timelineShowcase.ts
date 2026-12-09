@@ -94,6 +94,7 @@ export function showcaseItems(base: number): ChatItem[] {
       text:
         'Found it. After a sleep the socket closes with **1006**, but `onClose` treated a clean close as final and never reset the backoff.\n\n' +
         '| Close code | Before | After |\n|:--|:--|:--|\n| 1000 | stop | stop unless resumed |\n| 1006 | wait 30s | retry now |\n\n' +
+        '| Option | What it does | Risk | Effort |\n| --- | --- | --- | --- |\n| Jitter on the backoff | Spreads reconnects over about 20% so clients stop retrying together | Low: tests need an injectable clock | Small |\n| Status pill | Shows Reconnecting… after one second in the top bar | Could flicker on a flaky network | Medium |\n\n' +
         '```ts\nschedule(resumed ? 0 : delay) // a long line that wraps on a phone instead of scrolling sideways by default\n```\n\n' +
         '## Where it lives\n\nThe log on Windows is at C:\\Users\\ada\\.mousse\\relay.log, and the pattern /^a\\/b/ keeps its slash.\n\n' +
         '> Sleep closes sockets with 1006, never 1000.\n\n' +

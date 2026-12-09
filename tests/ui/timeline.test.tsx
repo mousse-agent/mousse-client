@@ -433,6 +433,32 @@ describe('timeline', () => {
     expect(screen.getByRole('button', { name: 'Wrap lines' })).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('keeps a table’s short cells on one line and its long ones readable, and fades the side with more to see', () => {
+    const long = 'A sentence long enough to need a readable width of its own in a narrow reply'
+    const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-md-table-wrap') ? 700 : 0
+    })
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-md-table-wrap') ? 350 : 0
+    })
+    try {
+      const { container } = render(<Markdown text={`| Name | Status | Notes |\n| --- | --- | --- |\n| relay | done | ${long} |\n| a middling cell of some thirty chars | ok | x |`} />)
+      const cells = [...container.querySelectorAll('td')]
+      expect(cells.map((cell) => cell.className)).toEqual(['m-md-td-short', 'm-md-td-short', 'm-md-td-long', '', 'm-md-td-short', 'm-md-td-short'])
+      const wrap = container.querySelector('.m-md-table-wrap')!
+      // Wider than the reply: the right side fades until the table is scrolled to its end.
+      expect(wrap).toHaveAttribute('data-more-right')
+      expect(wrap).not.toHaveAttribute('data-more-left')
+      wrap.scrollLeft = 350
+      fireEvent.scroll(wrap)
+      expect(wrap).toHaveAttribute('data-more-left')
+      expect(wrap).not.toHaveAttribute('data-more-right')
+    } finally {
+      width.mockRestore()
+      client.mockRestore()
+    }
+  })
+
   it('folds a long prompt until Show full message is tapped', () => {
     const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('m-tl-user__text') ? 600 : 0
