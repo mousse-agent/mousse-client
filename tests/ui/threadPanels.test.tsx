@@ -168,7 +168,29 @@ describe('a thread’s page', () => {
     // The handover failed: the panel stays, with why and a way to try the browser again.
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
     expect(heading()).toBe('Pull request')
-    expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
+    // Open in browser tries again, and the panel closes once the browser took it.
+    vi.mocked(window.open).mockReturnValue(null)
+    fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
+    await waitFor(() => expect(window.open).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull())
+  })
+
+  it('on the phone, a browser that takes a linked pull request late closes no panel the person moved on to', async () => {
+    vi.spyOn(FakeThreadPanels.prototype, 'viewPullRequest').mockRejectedValueOnce(new NetError('pull_request_not_linked', 'No message of that thread links this pull request.'))
+    // While the browser opens, the person goes to the list of panels.
+    vi.spyOn(window, 'open').mockImplementation(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Switch panel' }))
+      return null
+    })
+    renderApp({ signedIn: true, routes: THREAD })
+    const link = await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    fireEvent.click(link)
+    await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('list', { name: 'Panels' })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByRole('list', { name: 'Panels' })).toBeInTheDocument()
+    expect(heading()).toBe('Panels')
   })
 
   it('asks about the other panels only once their list shows, not when a link opens a pull request', async () => {
@@ -193,6 +215,7 @@ describe('a thread’s page', () => {
     expect(heading()).toBe('Pull request')
     expect(browser).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
+    // Opened at the tap itself, so no popup blocker stops it.
     expect(browser).toHaveBeenCalledWith('https://github.com/mousse-agent/mousse/pull/2931', '_blank', 'noopener,noreferrer')
   })
 

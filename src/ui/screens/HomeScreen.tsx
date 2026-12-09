@@ -586,13 +586,15 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     return true
   }, [chat, session, showPanel])
   // A linked pull request the computer can't show (an older Mousse, a refusal, no answer) opens in the browser, unless
-  // its panel was left meanwhile. The panel closes once the browser took it; if it didn't, the panel stays with why
-  // and its Open in browser.
-  const linkedUrl = pullRequest?.url
+  // its panel was left meanwhile. The panel closes once the browser took it, and only if that opening still shows (the
+  // route's object stands for it); if the browser didn't take it, the panel stays with why and its Open in browser.
+  const shownOpening = useRef(pullRequest)
+  useEffect(() => { shownOpening.current = pullRequest }, [pullRequest])
   const openInBrowser = useCallback((url: string) => {
-    if (url !== linkedUrl) return
-    void openLink(url).then((opened) => { if (opened) closePage() })
-  }, [linkedUrl, closePage])
+    const opening = pullRequest
+    if (!opening || url !== opening.url) return
+    void openLink(url).then((opened) => { if (opened && shownOpening.current === opening) closePage() })
+  }, [pullRequest, closePage])
 
   // The panels this computer offers this phone, as the desktop's panels beside a thread.
   const filesOffered = useOffered(session?.files, session, threadId)

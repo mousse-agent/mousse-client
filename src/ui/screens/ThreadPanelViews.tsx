@@ -247,8 +247,9 @@ function PullRequestView({ detail, stats, repo }: { detail: PullRequestDetail; s
 
 /**
  * The thread's branch's pull request, or `linked`: one a link in the thread names, read by the thread's computer. When
- * the computer can't show a linked one (an older Mousse, a refusal, no answer), `onCantShow` hands it to the browser;
- * where a link can't open without a tap (the web build), the panel says why and offers Open in browser.
+ * the computer can't show a linked one (an older Mousse, a refusal, no answer), `onCantShow` hands it to the browser,
+ * which closes the panel once the browser took it. Where a link can't open without a tap (the web build), or the
+ * browser didn't take it, the panel says why and offers Open in browser, which hands it over the same way.
  */
 export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, onCantShow }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar; linked?: LinkedPullRequest; onCantShow?(url: string): void }) {
   const [force, setForce] = useState(false)
@@ -278,7 +279,7 @@ export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, o
   if (error) {
     body = (
       <Failed icon={<GitPullRequest size={28} aria-hidden="true" />} message={error} onRetry={reload}>
-        {url && <Button icon={<ExternalLink size={16} />} onClick={() => openLink(url)}>Open in browser</Button>}
+        {url && <Button icon={<ExternalLink size={16} />} onClick={() => (onCantShow ? onCantShow(url) : void openLink(url))}>Open in browser</Button>}
       </Failed>
     )
   }
