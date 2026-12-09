@@ -219,16 +219,22 @@ export async function startNative(speech: MousseSpeechPlugin, options: DeviceDic
   let level: PluginListenerHandle | null = null
   const live = opened()
   const end = ending(() => { void partial?.remove(); void ready?.remove(); void level?.remove() })
-  ready = await speech.addListener('listening', () => live.open())
-  partial = await speech.addListener('partial', (data) => {
-    live.open()
-    heard = data.text ?? ''
-    options.onPartial?.(heard.trim())
-  })
+  try {
+    ready = await speech.addListener('listening', () => live.open())
+    partial = await speech.addListener('partial', (data) => {
+      live.open()
+      heard = data.text ?? ''
+      options.onPartial?.(heard.trim())
+    })
+  } catch (error) {
+    void ready?.remove()
+    throw error
+  }
+  // The wave's level is optional: dictation runs without it.
   level = await speech.addListener('level', (data) => {
     loudness = Math.min(1, Math.max(0, Number(data.level) || 0))
     loudAt = Date.now()
-  })
+  }).catch(() => null)
   speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
     (result) => (result.cancelled ? end.cancel() : end.text(result.text || heard)),
     (error: unknown) => end.fail(nativeError(error)),

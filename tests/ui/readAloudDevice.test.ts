@@ -252,6 +252,31 @@ describe('dictation through the phone recognizer plugin', () => {
     }
   })
 
+  it('dictates without the level when its listener cannot be added, and leaves no listener behind when a needed one fails', async () => {
+    const fake = fakePlugin()
+    const add = fake.plugin.addListener.getMockImplementation()!
+    fake.plugin.addListener.mockImplementation(async (event, listener) => {
+      if (event === 'level') throw new Error('No such event')
+      return add(event, listener)
+    })
+    const onPartial = vi.fn()
+    const session = await startNative(fake.plugin, { onDevice: true, onPartial })
+    expect(fake.plugin.start).toHaveBeenCalled()
+    fake.partial('still here')
+    expect(onPartial).toHaveBeenCalledWith('still here')
+    expect(session.levels!()).toEqual([0])
+
+    const broken = fakePlugin()
+    const removed = vi.fn(async () => undefined)
+    broken.plugin.addListener.mockImplementation(async (event) => {
+      if (event === 'partial') throw new Error('Bridge gone')
+      return { remove: removed }
+    })
+    await expect(startNative(broken.plugin, { onDevice: true })).rejects.toThrow('Bridge gone')
+    expect(removed).toHaveBeenCalledTimes(1)
+    expect(broken.plugin.start).not.toHaveBeenCalled()
+  })
+
   it('cancels while the permission prompt is still open', async () => {
     const fake = fakePlugin()
     const session = await startNative(fake.plugin, { onDevice: true })
