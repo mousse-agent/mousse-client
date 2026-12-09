@@ -40,6 +40,14 @@ export function archivePlan(targets: readonly BatchTarget[]): { idle: BatchTarge
   return { idle: open.filter((target) => target.state !== 'processing'), working: open.filter((target) => target.state === 'processing') }
 }
 
+/**
+ * Unarchive: every picked thread, when all of them are archived, as the desktop's Archive turns into Unarchive on an
+ * archived thread. With any open thread picked the bar archives instead (`archivePlan`), as Pin pins until all are pinned.
+ */
+export function unarchiveTargets(targets: readonly BatchTarget[]): BatchTarget[] {
+  return targets.length && targets.every((target) => target.thread.settled) ? [...targets] : []
+}
+
 /** Mark read: the picked threads that show Done, on computers that offer `threads.markSeen`. */
 export function unreadTargets(targets: readonly BatchTarget[], markSeen: (nodeId: string) => boolean): BatchTarget[] {
   return targets.filter((target) => target.state === 'completed' && markSeen(target.nodeId))

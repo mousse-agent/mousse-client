@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerLists, ListProject, ListThread, RunState } from '../../src/connection/types'
-import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unreadTargets } from '../../src/ui/sidebar/batch'
+import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unarchiveTargets, unreadTargets } from '../../src/ui/sidebar/batch'
 import { mergeLists, rolledUpStates, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, type TriageFilter } from '../../src/ui/sidebar/model'
 import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
@@ -111,6 +111,13 @@ describe('batch plans across computers', () => {
     const plan = archivePlan(targets)
     expect(plan.idle.map((target) => `${target.nodeId}/${target.threadId}`)).toEqual(['mac/t1', 'pc/t1'])
     expect(plan.working.map((target) => target.threadId)).toEqual(['t2'])
+  })
+
+  it('unarchives only when every picked thread is archived', () => {
+    expect(unarchiveTargets(targets)).toEqual([])
+    const archived = targets.filter((target) => target.thread.settled)
+    expect(unarchiveTargets(archived).map((target) => target.threadId)).toEqual(['t3'])
+    expect(unarchiveTargets([])).toEqual([])
   })
 
   it('marks read only Done threads on computers that offer it', () => {
