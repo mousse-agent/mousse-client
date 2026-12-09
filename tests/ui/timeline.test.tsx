@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll } from 'vitest'
@@ -209,16 +211,174 @@ describe('timeline', () => {
     // The thought itself is one of the run's rows, under the live row's chevron.
     expect(screen.queryByTestId('tool-thinking')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
-    expect(screen.getByTestId('tool-thinking')).toHaveTextContent('ThinkingWeighing options')
-    // The label shimmers as the desktop's live thinking headline does.
-    const label = () => screen.getByTestId('tool-thinking').querySelector('.m-tl-row__label')!
-    expect(label()).toHaveClass('m-tl-shimmer--active')
+    // Its row reads its headline, as the desktop's does, and shows open while it is written, so it can be read as it
+    // grows. No line of its newest words follows the headline.
+    const row = screen.getByTestId('tool-thinking')
+    expect(row.querySelector('.m-tl-row__label')).toHaveTextContent(/^Weighing options$/)
+    expect(row.querySelector('.m-tl-row__detail')).toBeNull()
+    expect(row.querySelector('button')).toHaveAttribute('aria-expanded', 'true')
+    expect(row.querySelector('.m-tl-thought')).toHaveTextContent('Weighing options')
+    // Its brain pulses and its label holds still (thinking-tool.tsx): the live row's headline is the line that shimmers.
+    expect(row.querySelector('.m-tl-row__label')).not.toHaveClass('m-tl-shimmer--active')
     rerender(<Timeline items={[items[0], { ...thought, status: 'done' }]} display={idle} active={false} />)
     const icon = () => container.querySelector('.m-thinking-icon')!
     fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
     expect(icon()).toHaveAttribute('data-thinking', 'done')
     expect(icon()).not.toHaveClass('is-thinking')
-    expect(label()).not.toHaveClass('m-tl-shimmer--active')
+  })
+
+  it("heads a thought, and a group it leads, with the thought's latest title, and opens it flush under its row", () => {
+    const thought: ChatItem = {
+      id: 'th',
+      role: 'assistant',
+      kind: 'thinking',
+      text: '**Reading the relay**\n\nIt retries once.\n\n**Checking the backoff**\n\nThe delay doubles each time. Then it stops.',
+      createdAt: at + 1000,
+      status: 'done',
+    }
+    const read = (id: string, createdAt: number): ChatItem => ({
+      id,
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt,
+      status: 'done',
+      tool: { name: 'Read', title: 'Read', summary: '', details: [], input: { file_path: `/w/src/${id}.ts` } },
+    })
+    const answer: ChatItem = { id: 'a', role: 'assistant', kind: 'message', text: 'Fixed.', createdAt: at + 9000, status: 'done' }
+    render(<Timeline items={[items[0], thought, read('one', at + 2000), read('two', at + 3000), answer]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    // The group line reads the thought's latest title, not its first line.
+    const group = screen.getByTestId('tool-group')
+    expect(group.querySelector('.m-tl-row__label')).toHaveTextContent(/^Checking the backoff$/)
+    fireEvent.click(within(group).getByRole('button', { name: /Checking the backoff/ }))
+    const row = within(group).getByTestId('tool-thinking')
+    expect(row.querySelector('.m-tl-row__label')).toHaveTextContent(/^Checking the backoff$/)
+    // Its latest paragraph is the tooltip; opened, the whole thought shows.
+    expect(row.querySelector('.m-tl-row__label [title]')).toHaveAttribute('title', 'The delay doubles each time. Then it stops.')
+    fireEvent.click(within(row).getByRole('button'))
+    expect(row.querySelector('.m-tl-thought')).toHaveTextContent('It retries once.')
+  })
+
+  it('keeps an open thought being written at its newest words as its Markdown draws them, unless the reader scrolled up', () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) {
+        observers.push(callback)
+      }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
+      const { container } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'streaming' }} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      const box = container.querySelector<HTMLElement>('.m-tl-thought')!
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 500 })
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 175 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      expect(observers.length).toBeGreaterThan(0)
+      // The words drawn after the text came in move the box to its end.
+      observers.forEach((callback) => callback())
+      expect(top).toBe(500)
+      // Scrolled up, the reader stays where they are.
+      top = 100
+      fireEvent.scroll(box)
+      observers.forEach((callback) => callback())
+      expect(top).toBe(100)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("keeps the live row's open steps at their end as a row in them grows, unless the reader scrolled up", () => {
+    const observed: Array<{ target: Element; callback: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.push({ target, callback: this.callback })
+      }
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: 'Weighing options', createdAt: at + 1000, status: 'streaming' }
+      const { container } = render(<Timeline items={[items[0], thought]} display={{ questions: [], phase: 'thinking' }} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      const box = container.querySelector<HTMLElement>('.m-tl-live .m-tl-group-scroll')!
+      const list = box.querySelector('.m-tl-group')!
+      const watch = observed.filter((entry) => entry.target === list)
+      expect(watch.length).toBe(1)
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 400 })
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 288 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      watch[0]!.callback()
+      expect(top).toBe(400)
+      top = 20
+      fireEvent.scroll(box)
+      watch[0]!.callback()
+      expect(top).toBe(20)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('follows the drawn words of an open thought that started empty, from its first words on', () => {
+    const observed: Array<{ target: Element; callback: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.push({ target, callback: this.callback })
+      }
+      disconnect() {}
+    })
+    try {
+      const thought: ChatItem = { id: 'th', role: 'assistant', kind: 'thinking', text: '', createdAt: at + 1000, status: 'streaming' }
+      const display: ThreadDisplayState = { questions: [], phase: 'thinking' }
+      const run = (text: string) => [items[0], { ...thought, text }, { ...items[2], id: 'b-live', createdAt: at + 900, status: 'streaming' as const }]
+      const { container, rerender } = render(<Timeline items={run('')} display={display} active />)
+      fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+      expect(container.querySelector('.m-tl-thought')).toBeNull()
+      rerender(<Timeline items={run('Weighing options')} display={display} active />)
+      const box = container.querySelector<HTMLElement>('.m-tl-thought')!
+      expect(box).not.toBeNull()
+      const watch = observed.filter((entry) => box.contains(entry.target))
+      expect(watch.length).toBeGreaterThan(0)
+      let top = 0
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => 300 })
+      Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value } })
+      watch.forEach((entry) => entry.callback())
+      expect(top).toBe(300)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("caps a row's label at 70% of the whole row, so a short detail does not cut it", () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8')
+    expect(css).not.toMatch(/m-tl-row__content/)
+    const row = items.find((item) => item.id === 'b1')!
+    render(<Timeline items={[items[0], row, items.find((item) => item.id === 'a1')!]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Worked for/ }))
+    const label = screen.getByTestId('tool-bash').querySelector('.m-tl-row__label')!
+    expect(label.parentElement).toHaveClass('m-tl-row__header')
+  })
+
+  it('draws work rows at the desktop sizes: 14px rows with no fade or rule, and a 13px Worked line', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = (selector: string) => {
+      const match = new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)
+      expect(match, selector).not.toBeNull()
+      return match![1]!
+    }
+    expect(rule('.m-tl-row__header')).toMatch(/font-size:\s*14px/)
+    expect(rule('.m-tl-row__header')).toMatch(/line-height:\s*22px/)
+    expect(rule('.m-tl-row__header')).toMatch(/font-weight:\s*400/)
+    expect(rule('.m-tl-live')).toMatch(/font-size:\s*14px/)
+    expect(rule('.m-tl-work')).toMatch(/font-size:\s*13px/)
+    expect(rule('.m-tl-group')).not.toMatch(/border/)
+    expect(css).not.toMatch(/\.m-tl-chrome[^{]*\{[^}]*opacity/)
   })
 
   it('draws a run text closed as a group line, and the current run as the live row only', () => {

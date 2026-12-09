@@ -26,12 +26,143 @@ function stripInlineMarkdown(line: string): string {
     .trim()
 }
 
-/** First non-empty line of a thought, without markdown, at most 64 characters. */
-export function thoughtHeading(content: string | undefined): string {
-  if (!content) return ''
-  const first = content.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
-  const plain = stripInlineMarkdown(first.replace(/^#{1,6}\s+/, '').replace(/^>\s?/, '')).trim()
-  return plain.length <= 64 ? plain : `${plain.slice(0, 61).trimEnd()}...`
+/** Fewer visible characters than this, and a live thought's newest paragraph has only begun (`thoughtHeadline`). */
+const STUB_MIN = 4
+
+function isStub(paragraph: string): boolean {
+  return paragraph.replace(/\s/g, '').length < STUB_MIN
+}
+
+/** Longest headline, in code points: a row cuts it at its width well before this. */
+const HEADLINE_MAX = 200
+
+/** Words that end in a dot without ending a sentence, lower case and without their last dot. */
+const ABBREVIATIONS = new Set([
+  'e.g', 'i.e', 'eg', 'ie', 'etc', 'vs', 'cf', 'approx', 'incl', 'esp', 'resp', 'viz', 'al', 'fig', 'no', 'nos',
+  'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'inc', 'ltd', 'co', 'corp', 'dept', 'est', 'min', 'max', 'ca',
+])
+
+function plainLine(text: string): string {
+  return stripInlineMarkdown(text).replace(/(\*\*|__)/g, '').replace(/\s+/g, ' ').trim()
+}
+
+/** A paragraph's title line: `**Title**`, `__Title__` or a markdown heading. The title in plain text, or undefined. */
+function titleOf(line: string): string | undefined {
+  const trimmed = line.trim()
+  const bold = /^(\*\*|__)(?=\S)(.+?)\1[:.]?$/.exec(trimmed)
+  if (bold) return plainLine(bold[2]!).replace(/:$/, '')
+  const heading = /^#{1,6}\s+(.+)$/.exec(trimmed)
+  return heading ? plainLine(heading[1]!) : undefined
+}
+
+/**
+ * A code fence at any indent, after any quote marks and a list marker (`- ```sh`, `1. ~~~`): a thought nests them in
+ * list items and quotes, and is no full markdown document.
+ */
+const FENCE_LINE = /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$/
+
+/** Which of `lines` belong to a fenced code block, its fence lines included. A fence still open at the end runs to the last line. */
+function fencedLines(lines: readonly string[]): boolean[] {
+  let fence: string | null = null
+  return lines.map((line) => {
+    const match = FENCE_LINE.exec(line)
+    if (fence === null) {
+      if (match) fence = match[1]!
+      return fence !== null
+    }
+    if (match && match[1]![0] === fence[0] && match[1]!.length >= fence.length && !match[2]!.trim()) fence = null
+    return true
+  })
+}
+
+/** `text` cut to `max` code points (never inside a surrogate pair), with an ellipsis when cut. */
+function cutCodePoints(text: string, max: number): string {
+  const points = Array.from(text)
+  return points.length <= max ? text : `${points.slice(0, max - 1).join('').trimEnd()}…`
+}
+
+const WORD_CHAR = /^[\p{L}\p{N}.]$/u
+
+/**
+ * The letters, digits and dots right before `index`, read backward a code point at a time: an unanchored search of the
+ * text before it would retry from every point of a long run of them.
+ */
+function wordBefore(text: string, index: number): string {
+  let start = index
+  while (start > 0) {
+    const low = text.charCodeAt(start - 1)
+    const pair = low >= 0xdc00 && low <= 0xdfff && start > 1 && text.charCodeAt(start - 2) >= 0xd800 && text.charCodeAt(start - 2) <= 0xdbff
+    const width = pair ? 2 : 1
+    if (!WORD_CHAR.test(text.slice(start - width, start))) break
+    start -= width
+  }
+  return text.slice(start, index)
+}
+
+/**
+ * Where the first sentence of `text` ends (the index after its closing mark), or -1 while it has not ended. A sentence
+ * ends at `.`, `?` or `!` (with any closing quotes, brackets or emphasis after it) followed by white space or the end.
+ * It does not end inside inline code, on an abbreviation ("e.g.", "etc."), on a single initial, on an ellipsis, or on a
+ * dot inside a name or path ("config.ts", "v1.2"), which has no space after it.
+ */
+function firstSentenceEnd(text: string): number {
+  let inCode = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!
+    if (char === '`') {
+      inCode = !inCode
+      continue
+    }
+    if (inCode || (char !== '.' && char !== '?' && char !== '!')) continue
+    let end = index + 1
+    while (end < text.length && /["'”’)\]*_]/.test(text[end]!)) end += 1
+    if (end < text.length && !/\s/.test(text[end]!)) continue
+    if (char === '.') {
+      // A dot of an ellipsis does not end the sentence.
+      if (text[index - 1] === '.' || text[index + 1] === '.') continue
+      // The word the dot closes: an abbreviation or an initial does not end the sentence.
+      const word = wordBefore(text, index)
+      if (ABBREVIATIONS.has(word.toLowerCase()) || /^\p{L}$/u.test(word)) continue
+    }
+    return end
+  }
+  return -1
+}
+
+/**
+ * A thought's headline (format-tool.ts `thoughtHeadline`): one still line that stands for it wherever a thought is
+ * summarised (its row, a group's heading, the live row). A thought written in titled sections reads as its latest
+ * title: a `**Title**` or `# Heading` line heads every paragraph after it, until the next title. Text with no title
+ * above it reads as its newest paragraph's first sentence. Plain text, cut by code point.
+ *
+ * So the line changes only when a new section or a new untitled paragraph starts: a long thought moves on section by
+ * section, and never reflows with every word.
+ *
+ * `live`: the thought is still being written. Its newest paragraph may be only a first word or two ("I", "**"); until
+ * it has STUB_MIN visible characters the line keeps the paragraph before it. A finished thought reads as written.
+ */
+export function thoughtHeadline(content: string | undefined, options: { live?: boolean } = {}): string {
+  if (!content?.trim()) return ''
+  const allLines = content.split('\n')
+  const code = fencedLines(allLines)
+  for (let index = allLines.length - 1; index >= 0; index -= 1) {
+    // A `# comment` or a bold line in a code block is code, not a title.
+    if (code[index]) continue
+    const title = titleOf(allLines[index]!)
+    if (title) return cutCodePoints(title, HEADLINE_MAX)
+  }
+  // The newest paragraph of prose: a code block is no paragraph, so a thought that ends in code reads as the prose
+  // before it.
+  const prose = allLines.map((line, index) => (code[index] ? '' : line)).join('\n')
+  const paragraphs = prose.split(/\n\s*\n/).filter((block) => block.trim())
+  let newest = paragraphs[paragraphs.length - 1]
+  if (!newest) return ''
+  if (options.live && isStub(newest)) newest = [...paragraphs].reverse().find((block) => !isStub(block)) ?? newest
+  const lines = newest.split('\n').map((line) => line.trim()).filter(Boolean)
+  // List markers and quote marks are not words of the sentence.
+  const body = lines.map((line) => line.replace(/^>\s?/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '')).join(' ')
+  const end = firstSentenceEnd(body)
+  return cutCodePoints(plainLine(end === -1 ? body : body.slice(0, end)), HEADLINE_MAX)
 }
 
 const SHELL_WRAPPER = /^(?:\S*[\\/])?(?:bash|sh|zsh|dash|fish|ksh)(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+([\s\S]+)$/
@@ -635,7 +766,7 @@ export function groupLabel(items: ChatItem[]): string {
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]
     if (item.kind === 'thinking') {
-      const heading = thoughtHeading(item.text)
+      const heading = thoughtHeadline(item.text)
       if (heading) return heading
     }
   }
@@ -848,8 +979,6 @@ function foldPart(rows: FoldRow[]): boolean[] {
 
 // ---- A thought as it is written (format-tool.ts) ----
 
-const LIVE_THOUGHT_CHARS = 160
-
 /** The latest paragraph of a thought, as plain text on one line. */
 export function liveThoughtText(content: string | undefined): string {
   if (!content?.trim()) return ''
@@ -860,15 +989,6 @@ export function liveThoughtText(content: string | undefined): string {
     .filter(Boolean)
     .join(' ')
   return stripInlineMarkdown(latest).replace(/(\*\*|__)/g, '').replace(/\s+/g, ' ').trim()
-}
-
-/** The newest words of a thought being written, starting at a word. */
-export function liveThoughtLine(content: string | undefined): string {
-  const plain = liveThoughtText(content)
-  if (plain.length <= LIVE_THOUGHT_CHARS) return plain
-  const tail = plain.slice(plain.length - LIVE_THOUGHT_CHARS)
-  const space = tail.indexOf(' ')
-  return `…${space > 0 && space < 24 ? tail.slice(space + 1) : tail}`
 }
 
 // ---- The live line under Working (turn-progress.tsx) ----

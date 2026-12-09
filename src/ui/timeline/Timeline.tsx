@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
-import { PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
+import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
 import {
   describeTurnProgress,
   foldTurnWork,
@@ -18,16 +18,18 @@ import {
   formatSpanShort,
   formatWorkedFor,
   formatWorkingFor,
-  groupLabel,
   groupTurns,
   isActivity,
+  isLiveThought,
   isRunningCall,
   isSteered,
   liveRunOf,
+  liveThoughtText,
   recoveredFailures,
   segmentReplies,
   settleFinishedTurn,
   shortPath,
+  thoughtHeadline,
   threadImages,
   toolFailed,
   turnEdits,
@@ -498,7 +500,9 @@ function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenCha
 }) {
   const progress = describeTurnProgress(replies, phase, waiting)
   const rows = run ?? []
-  const headline = groupLabel(rows)
+  // The run's latest thought: while it is written, its headline keeps the paragraph before a new one's first words.
+  const thought = [...rows].reverse().find((item) => item.kind === 'thinking')
+  const headline = thought ? thoughtHeadline(thought.text, { live: isLiveThought(thought) }) : ''
   // While the turn runs, a failure nothing has got past yet counts, as it will if the turn ends there.
   const failed = useMemo(() => {
     const recovered = recoveredFailures(replies, true)
@@ -507,10 +511,23 @@ function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenCha
   const shown = open && rows.length > 0
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
+  const rowsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const box = scrollRef.current
     if (box && shown && atEndRef.current) box.scrollTop = box.scrollHeight
   }, [rows.length, shown])
+  // A row can grow without a row arriving (an open thought as it is written, a command's output): while the steps
+  // show, the box follows its rows' size too, unless the reader scrolled up in it (turn-progress.tsx).
+  useEffect(() => {
+    const box = scrollRef.current
+    const list = rowsRef.current
+    if (!shown || !box || !list || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (atEndRef.current) box.scrollTop = box.scrollHeight
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [shown])
   if (!progress && !headline && !shown) return null
   const thinking = progress?.kind === 'thinking' || progress?.kind === 'starting' || progress?.kind === 'finishing'
   const toggle = rows.length ? () => onOpenChange(!shown) : undefined
@@ -519,7 +536,7 @@ function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenCha
       <div className="m-tl-live__lines" data-toggles={toggle ? '' : undefined} onClick={toggle}>
         <div className="m-tl-live__text">
           {headline && (
-            <div className="m-tl-live__thought">
+            <div className="m-tl-live__thought" title={liveThoughtText(thought?.text) || headline}>
               <span className="m-tl-icon"><ThinkingIcon size={18} /></span>
               <Shimmer active className="m-tl-live__headline">{headline}</Shimmer>
             </div>
@@ -564,10 +581,12 @@ function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenCha
               atEndRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4
             }}
           >
-            <div className="m-tl-group">
-              {rows.map((item) => (
-                <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
-              ))}
+            <div ref={rowsRef} className="m-tl-group">
+              <LiveRunBodyContext.Provider value>
+                {rows.map((item) => (
+                  <ToolItem key={item.id} item={item} live nested={nested.get(item.id)} />
+                ))}
+              </LiveRunBodyContext.Provider>
             </div>
           </div>
         </Collapse>
