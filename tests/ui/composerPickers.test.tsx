@@ -4,7 +4,7 @@ import { installMatchMedia } from './helpers'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
 import { useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
-import { ModelSheet } from '../../src/ui/components/ComposerSheets'
+import { ModelSheet, modelLabel } from '../../src/ui/components/ComposerSheets'
 import { listingFor } from '../../src/ui/lib/providerListings'
 import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
 
@@ -146,6 +146,15 @@ describe('modelAccounts', () => {
       render(<ModelSheet open onClose={() => undefined} providers={resting} favorites={new Set(['claude:claude:Claude Opus 4.8'])} onToggleFavorite={onToggleFavorite} onSelect={() => undefined} />)
       fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' }))
       expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:claude:work:claude:Claude Opus 4.8'])
+    })
+
+    it('takes no other account in place of a saved one that is no longer listed', () => {
+      expect(listingFor(providers, 'claude', 'claude:gone')).toBeUndefined()
+      expect(modelLabel(providers, 'claude', 'claude-opus-4-8:high', 'claude:gone')).toEqual({ title: 'Opus 4.8' })
+      render(sheet({ providerId: 'claude', instanceId: 'claude:gone', modelId: 'claude-opus-4-8:high' }))
+      expect(checked()).toEqual([])
+      // No reasoning levels to change without picking an account first.
+      expect(screen.queryByRole('radiogroup', { name: /^Reasoning/ })).not.toBeInTheDocument()
     })
 
     it('finds the named account before a listing of its provider that names none', () => {

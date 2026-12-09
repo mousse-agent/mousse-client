@@ -86,6 +86,18 @@ describe('composer controls', () => {
     await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:low' }))
   })
 
+  it('reads the thread again when a picked model cannot be saved', async () => {
+    const { session } = await open()
+    vi.spyOn(session(), 'setThreadModel').mockRejectedValue(new Error('That model is no longer offered.'))
+    openModelSheet()
+    const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
+    await waitFor(() => expect(row).toBeEnabled())
+    const reads = vi.spyOn(session(), 'getThread')
+    fireEvent.click(row)
+    await waitFor(() => expect(reads).toHaveBeenCalledWith('t-voices'))
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
+  })
+
   it('reads the models and the thread again when the model sheet opens, and takes no pick until they are in', async () => {
     const { session } = await open()
     const options = vi.spyOn(session(), 'composerOptions')

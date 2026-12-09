@@ -1,4 +1,4 @@
-// A model picker's listings, as the desktop's (shared/providerInstances.ts `listingKey`, `listingServes`;
+// A model picker's listings, as the desktop's (shared/providerInstances.ts `listingKey`;
 // renderer/lib/providerSnapshots.ts `instanceBadges`). Two accounts of one provider are two listings, told apart by
 // their instance.
 import type { LlmProviderOption } from '../../connection/types'
@@ -9,23 +9,18 @@ type Listing = Pick<LlmProviderOption, 'id' | 'instanceId'>
 /** A listing's key: its account (instance), else its provider. */
 export const listingKey = (listing: Listing): string => listing.instanceId ?? listing.id
 
-/** Whether a listing serves a selection: by account where both name one, else by provider. */
-export function listingServes(listing: Listing, selection: { instanceId?: string; llmProvider?: string }): boolean {
-  const instanceId = selection.instanceId?.trim()
-  return instanceId && listing.instanceId ? listing.instanceId === instanceId : listing.id === selection.llmProvider
-}
-
 /**
- * The listing a selection runs on: the account it names, else the first listing of its provider (a selection that
- * names no account, or one no longer listed).
+ * The listing a selection runs on. A selection that names an account runs on that account alone: when it is no longer
+ * listed there is none, and another account is never taken in its place (a computer that names no accounts at all
+ * still serves it under its provider). A selection that names no account runs on its provider's first listing.
  */
 export function listingFor<T extends Listing>(providers: readonly T[], providerId?: string, instanceId?: string): T | undefined {
-  if (!providerId && !instanceId) return undefined
-  // The account itself first: a listing of the provider that names no account, listed earlier, does not stand in for it.
   const instance = instanceId?.trim()
-  return (instance ? providers.find((provider) => provider.instanceId === instance) : undefined)
-    ?? providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
-    ?? (providerId ? providers.find((provider) => provider.id === providerId) : undefined)
+  if (instance) {
+    const exact = providers.find((provider) => provider.instanceId === instance)
+    if (exact || providers.some((provider) => provider.instanceId)) return exact
+  }
+  return providerId ? providers.find((provider) => provider.id === providerId) : undefined
 }
 
 /** The models of the listing a selection runs on. */

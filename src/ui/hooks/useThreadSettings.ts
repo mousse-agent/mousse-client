@@ -183,11 +183,15 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
       if (trackUsage) refreshUsage()
     }, (cause) => {
       if (!alive.current || scope.current !== at) return
-      // A later pick already replaced this one on screen.
-      if (writes.current === write) setModel(previous)
+      // A later pick already replaced this one on screen. The one before may not have been saved either: the thread is
+      // read again for the model it really has.
+      if (writes.current === write) {
+        setModel(previous)
+        loadSettings(true)
+      }
       setError(errorMessage(cause))
     })
-  }, [options, model, permissionMode, session, threadId, cacheKey, trackUsage, refreshUsage])
+  }, [options, model, permissionMode, session, threadId, cacheKey, trackUsage, refreshUsage, loadSettings])
 
   const selectAccess = useCallback((mode: PermissionMode) => {
     if (!readyRef.current || !session.setThreadPermissionMode) return

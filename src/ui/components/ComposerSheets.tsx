@@ -339,7 +339,8 @@ export function shownPermission(
 /** The model button's name and variant ("Opus 4.8", "1M"), as the desktop's grouped button parts. */
 export function modelLabel(providers: LlmProviderOption[], providerId?: string, modelId?: string, instanceId?: string): { title: string; context?: string } | undefined {
   if (!providerId || !modelId) return undefined
-  const models = listingModels(providers, providerId, instanceId)
+  // Only to name the model: an account no longer listed still reads its model's name from the provider's other listing.
+  const models = (listingFor(providers, providerId, instanceId) ?? providers.find((provider) => provider.id === providerId))?.models ?? []
   const base = parseThinkingSuffixFromModelId(modelId).baseId
   const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === base)
   if (!model) return { title: base }

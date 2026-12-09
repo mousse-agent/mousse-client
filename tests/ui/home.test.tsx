@@ -213,6 +213,11 @@ describe('new thread', () => {
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(true)
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.4', label: 'GPT 5.4' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(false)
     expect(offersModel([{ id: 'openai', instanceId: 'pi:other', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5' })).toBe(false)
+    // A remembered account is checked on that account, wherever it is listed.
+    const unnamed = { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] }
+    const work = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
+    expect(offersModel([unnamed, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' })).toBe(true)
+    expect(offersModel([{ ...unnamed, models: work.models }, { ...work, instanceId: 'claude:other' }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
   })
 
   it('offers the user’s computers in its computer menu', async () => {
