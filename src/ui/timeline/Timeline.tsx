@@ -486,7 +486,16 @@ function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd
  * - A chevron (or a tap on the lines) opens the run's rows under it, in the box a group uses, which keeps its newest
  *   row in view as rows arrive.
  */
-function TurnProgressRow({ replies, phase, waiting, run, nested }: { replies: ChatItem[]; phase?: string; waiting: boolean; run?: ChatItem[]; nested: Map<string, ChatItem[]> }) {
+function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenChange }: {
+  replies: ChatItem[]
+  phase?: string
+  waiting: boolean
+  run?: ChatItem[]
+  nested: Map<string, ChatItem[]>
+  /** Whether the current run's steps show; kept by the turn per run, so the next run starts closed. */
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
   const progress = describeTurnProgress(replies, phase, waiting)
   const rows = run ?? []
   const headline = groupLabel(rows)
@@ -495,7 +504,6 @@ function TurnProgressRow({ replies, phase, waiting, run, nested }: { replies: Ch
     const recovered = recoveredFailures(replies, true)
     return rows.filter((item) => toolFailed(item) && !recovered.has(item.id)).length
   }, [replies, rows])
-  const [open, setOpen] = useState(false)
   const shown = open && rows.length > 0
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
@@ -505,7 +513,7 @@ function TurnProgressRow({ replies, phase, waiting, run, nested }: { replies: Ch
   }, [rows.length, shown])
   if (!progress && !headline && !shown) return null
   const thinking = progress?.kind === 'thinking' || progress?.kind === 'starting' || progress?.kind === 'finishing'
-  const toggle = rows.length ? () => setOpen((value) => !value) : undefined
+  const toggle = rows.length ? () => onOpenChange(!shown) : undefined
   return (
     <div className="m-tl-live" data-testid="turn-live">
       <div className="m-tl-live__lines" data-toggles={toggle ? '' : undefined} onClick={toggle}>
@@ -656,8 +664,14 @@ const TurnView = memo(function TurnView({
   // A finished turn ends on its answer: the work that led to it comes above it. A cut-off one keeps its order.
   const ordered = useMemo(() => (live ? flow : settleFinishedTurn(flow, cutOff)), [flow, live, cutOff])
   const segments = useMemo(() => segmentReplies(ordered, live), [ordered, live])
-  // The turn's current run of work is the live row's while the turn runs: it has no group line of its own yet.
-  const liveRun = useMemo(() => liveRunOf(segments, live), [segments, live])
+  // The turn's current run of work is the live row's while the turn runs: it has no group line of its own yet. While
+  // the turn waits on the person (an approval, a question) there is no live row, so the work stays a group to read.
+  const waitingOnPerson = waiting || phase === 'awaiting_input'
+  const liveRun = useMemo(() => (waitingOnPerson ? undefined : liveRunOf(segments, live)), [segments, live, waitingOnPerson])
+  // The run whose steps were opened in the live row, by its first row: that run's group line opens the same way when
+  // the run ends, and the next run starts closed (tool-calls-group.tsx shares the open key the same way).
+  const [openRun, setOpenRun] = useState<string>()
+  const liveRunKey = liveRun?.items[0]?.id
   // A failure is loud only when nothing came after it and the turn failed or was cut off.
   const recovered = useMemo(() => recoveredFailures(replies, !live && cutOff), [replies, live, cutOff])
   // Only a turn with a prompt has a Worked line to open its work from.
@@ -696,6 +710,7 @@ const TurnView = memo(function TurnView({
         count={grouped.length}
         failed={unrecovered}
         live={live}
+        initialOpen={grouped[0]?.id === openRun}
       >
         {grouped.map((item) => (
           <ToolItem key={item.id} item={item} live={live} nested={nested.get(item.id)} />
@@ -747,7 +762,17 @@ const TurnView = memo(function TurnView({
               ...segments.slice(last + 1).map((segment, index) => drawSegment(segment, last + 1 + index)),
             ]
           })()}
-          {live && <TurnProgressRow replies={flow} phase={phase} waiting={waiting} run={liveRun?.items} nested={nested} />}
+          {live && (
+            <TurnProgressRow
+              replies={flow}
+              phase={phase}
+              waiting={waiting}
+              run={liveRun?.items}
+              nested={nested}
+              open={!!liveRunKey && openRun === liveRunKey}
+              onOpenChange={(open) => setOpenRun(open ? liveRunKey : undefined)}
+            />
+          )}
         </div>
         {!live && <EditSummary replies={turn.replies} />}
       </div>

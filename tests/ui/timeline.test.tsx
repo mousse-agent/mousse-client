@@ -254,6 +254,42 @@ describe('timeline', () => {
     expect(within(row).getAllByTestId('tool-bash')).toHaveLength(2)
   })
 
+  it('keeps the work before an approval as a group line while the turn waits on the person', () => {
+    const live: ChatItem[] = [
+      items[0],
+      { id: 'w1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1000, status: 'done', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm ci' }, output: 'ok' } },
+      { id: 'w2', role: 'tool', kind: 'tool', text: '', createdAt: at + 1100, status: 'done', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm test' }, output: 'ok' } },
+    ]
+    render(<Timeline items={live} display={{ questions: [], phase: 'awaiting_input' }} active />)
+    expect(screen.queryByTestId('turn-live')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Ran 2 commands/ }))
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+  })
+
+  it('keeps the live row\'s open steps with their run: its group opens, and the next run starts closed', () => {
+    const call = (id: string, command: string, createdAt: number, status: ChatItem['status'] = 'done'): ChatItem => ({
+      id, role: 'tool', kind: 'tool', text: '', createdAt, status, tool: { name: 'Bash', title: '', summary: '', details: [], input: { command }, output: 'ok' },
+    })
+    const display: ThreadDisplayState = { questions: [], phase: 'tool_running', turnStartedAt: Date.now() - 5000 }
+    const first = [items[0], call('r1', 'npm ci', at + 1000), call('r2', 'npm test', at + 1100, 'streaming')]
+    const { rerender } = render(<Timeline items={first} display={display} active />)
+    fireEvent.click(screen.getByRole('button', { name: "Show this run's steps" }))
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+    // Text closes the run; another command starts the next one.
+    const next = [
+      items[0],
+      call('r1', 'npm ci', at + 1000),
+      call('r2', 'npm test', at + 1100),
+      { id: 'n1', role: 'assistant', kind: 'message', text: 'Tests pass. Building now.', createdAt: at + 1200, status: 'done' } as ChatItem,
+      call('r3', 'npm run build', at + 1300, 'streaming'),
+    ]
+    rerender(<Timeline items={next} display={display} active />)
+    expect(screen.getByRole('button', { name: "Show this run's steps" })).toHaveAttribute('aria-expanded', 'false')
+    // The first run's group line kept its steps open: both its commands show, and the build's does not.
+    expect(screen.getAllByTestId('tool-bash')).toHaveLength(2)
+    expect(screen.queryByText('npm run build', { selector: '.m-tl-group *' })).not.toBeInTheDocument()
+  })
+
   it('shows a command as one quiet row that opens to its output and exit line', () => {
     const failing = (id: string, createdAt: number, output: unknown): ChatItem => ({
       id,

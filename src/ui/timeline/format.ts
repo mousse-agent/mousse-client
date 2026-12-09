@@ -106,6 +106,8 @@ export type ToolState = 'running' | 'done' | 'error' | 'interrupted'
 export function toolState(item: ChatItem, turnLive: boolean): ToolState {
   if (item.status === 'error') return 'error'
   if (isObject(item.tool?.output) && item.tool.output.success === false) return 'error'
+  // A call the runtime says was stopped part way (desktop's `withInterruption`).
+  if (item.tool?.interrupted) return 'interrupted'
   if (item.status === 'streaming') return turnLive ? 'running' : 'interrupted'
   return 'done'
 }
@@ -201,6 +203,8 @@ export function formatBytes(bytes: number): string {
 /** Whether a call failed, finished or not. */
 export function toolFailed(item: ChatItem): boolean {
   if (item.status === 'error') return true
+  // A call stopped part way did not fail.
+  if (item.tool?.interrupted) return false
   const tool = item.tool
   if (!tool) return false
   if (isObject(tool.output) && tool.output.success === false) return true

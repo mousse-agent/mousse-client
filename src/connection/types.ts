@@ -202,6 +202,8 @@ export interface ChatToolCall {
   input?: Record<string, unknown>
   /** The result: text, or parsed JSON when the result is JSON. */
   output?: unknown
+  /** The runtime stopped the call part way (a Stop while it ran): it ended, but did not finish. */
+  interrupted?: boolean
 }
 
 export interface ChatImage {

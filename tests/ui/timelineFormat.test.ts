@@ -23,6 +23,7 @@ import {
   subagentStarted,
   subagentState,
   thoughtHeading,
+  toolFailed,
   toolState,
   turnEdits,
   workGroupHeading,
@@ -100,6 +101,10 @@ describe('timeline format', () => {
     expect(toolState(running, true)).toBe('running')
     expect(toolState(running, false)).toBe('interrupted')
     expect(toolState(item('y', { tool: tool('Bash', { output: { success: false } }) }), false)).toBe('error')
+    // A call the runtime stopped part way is interrupted, live or not, and is no failure even with an exit code.
+    const stopped = item('st', { kind: 'tool', tool: tool('Bash', { interrupted: true, output: { stdout: '', exitCode: 130 } }) })
+    expect(toolState(stopped, true)).toBe('interrupted')
+    expect(toolFailed(stopped)).toBe(false)
   })
 
   it('titles work groups by what they did and folds a finished turn', () => {

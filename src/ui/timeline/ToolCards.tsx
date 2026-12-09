@@ -864,7 +864,7 @@ export const ToolItem = memo(function ToolItem({ item, live, nested = [] }: Tool
  * tapped (tool-calls-group.tsx). Open, the rows sit in a box capped at about 18rem that scrolls on its own, with soft
  * edges where more rows are; while the turn runs it keeps its newest row in view.
  */
-export function ToolGroup({ title, summary, icon, count, failed = 0, live, children }: {
+export function ToolGroup({ title, summary, icon, count, failed = 0, live, initialOpen = false, children }: {
   title: string
   /** What the calls did, after a thought title: a short dim tag that is never cut (workGroupHeading). */
   summary?: string
@@ -872,9 +872,11 @@ export function ToolGroup({ title, summary, icon, count, failed = 0, live, child
   count: number
   failed?: number
   live: boolean
+  /** Opens as it mounts: the live row's steps were open when its run became this group. */
+  initialOpen?: boolean
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(initialOpen)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atEndRef = useRef(true)
   useEffect(() => {
