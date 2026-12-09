@@ -111,8 +111,10 @@ export const NoticeMessage = memo(function NoticeMessage({ item }: { item: ChatI
   const [all, setAll] = useState(false)
   if (!rows.length) return null
   const shown = all ? rows : rows.slice(0, NOTICE_ROWS)
+  // A notice of subagent results only (each row a subagent's outcome): results that follow one another read as one list.
+  const results = rows.every((row) => row.icon === 'subagent')
   return (
-    <div className="m-tl-notice" role="note" aria-label="Notice from Mousse" data-testid="chat-item" data-role="notice" data-item-id={item.id}>
+    <div className="m-tl-notice" role="note" aria-label="Notice from Mousse" data-testid="chat-item" data-role="notice" data-results={results || undefined} data-item-id={item.id}>
       {shown.map((entry) => <NoticeRowView key={entry.key} row={entry} />)}
       {rows.length > shown.length && (
         <button type="button" className="m-notice__more" onClick={() => setAll(true)}>

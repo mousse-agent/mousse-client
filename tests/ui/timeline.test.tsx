@@ -622,6 +622,43 @@ describe('timeline', () => {
     }
   })
 
+  it('keeps the column gap around other notices: only subagent results that follow one another sit 1px apart', () => {
+    const style = document.createElement('style')
+    style.textContent = ['timeline.css', 'notices.css'].map((file) => readFileSync(resolve(process.cwd(), 'src/ui/theme', file), 'utf8')).join('\n')
+    document.head.appendChild(style)
+    try {
+      const notice = (id: string, minutes: number, notice: NonNullable<ChatItem['notice']>): ChatItem => ({
+        id,
+        role: 'user',
+        kind: 'message',
+        text: `<mousse_notice kind="notice">${id}</mousse_notice>`,
+        createdAt: at + minutes * 60_000,
+        status: 'done',
+        notice,
+      })
+      const result = (id: string, minutes: number, title: string) =>
+        notice(id, minutes, { subagent: [{ delegationId: `d-${id}`, childThreadId: `t-${id}`, title, runStatus: 'completed', fullyShown: true }] })
+      const thread: ChatItem[] = [
+        items[0],
+        result('r1', 1, 'Scroll fixer'),
+        notice('w1', 2, { subagent: [{ delegationId: 'wake-1', childThreadId: 't', title: 'Following up · acme/app#12 · checks', runStatus: 'wake', fullyShown: true, event: 'wake', wake: { brief: 'Check CI' } }] }),
+        result('r2', 3, 'Speech model fixer'),
+        result('r3', 4, 'Actions reviewer'),
+        notice('n1', 5, { subagent: [{ delegationId: '', childThreadId: 'p', title: 'Port app', runStatus: 'note', fullyShown: true, event: 'note', note: { from: 'parent', text: 'Also check X' } }] }),
+        notice('s1', 6, { settle: [{ watchId: 'w', threadId: 't9', title: 'Release', event: 'ended', status: 'completed' }] }),
+        { id: 'a', role: 'assistant', kind: 'message', text: 'All done.', createdAt: at + 7 * 60_000, status: 'done' },
+      ]
+      const { container } = render(<Timeline items={thread} display={idle} active={false} />)
+      const tight = 'calc(1px - var(--m-tl-answer-gap, 10px))'
+      const margins = [...container.querySelectorAll<HTMLElement>('.m-tl-answer > .m-tl-notice')].map((block) => [block.dataset.itemId, getComputedStyle(block).marginTop])
+      // The wake-up, the note and the watched thread keep the column's gap on both sides; the result after the wake-up
+      // does too. Only the result that follows a result is pulled up.
+      expect(margins).toEqual([['r1', '0px'], ['w1', '0px'], ['r2', '0px'], ['r3', tight], ['n1', '0px'], ['s1', '0px']])
+    } finally {
+      style.remove()
+    }
+  })
+
   it('keeps the answer last, and what needs the person in view, when a finished turn folds', () => {
     const tool = (id: string, name: string, input: Record<string, unknown>, createdAt: number): ChatItem => ({
       id,
