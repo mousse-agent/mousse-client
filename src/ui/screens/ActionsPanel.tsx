@@ -13,7 +13,7 @@ import { NetError } from '../../net/errors'
 import { useComputer } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { Check, MessageSquare, MessageSquarePlus, RefreshCw, Terminal, Zap } from '../components/icons'
-import { Button, IconButton, Spinner, TopBar } from '../components/primitives'
+import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
 import { runQuickAction, useRunFeedback } from '../lib/quickActionRuns'
 import { showTerminalNext } from './TerminalPanel'
 import type { PanelBar } from './ThreadPanelViews'
@@ -90,10 +90,23 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
     return () => { shown.current = false }
   }, [closing])
 
-  const run = (action: QuickAction) => {
-    if (running || closing || !session || (action.kind === 'bash' && !canType)) return
-    const payload = action.payload.trim()
-    void runQuickAction(nodeId, runKey(action), async () => {
+  const run = (tapped: QuickAction) => {
+    if (running || closing || !session || !api || (tapped.kind === 'bash' && !canType)) return
+    void runQuickAction(nodeId, runKey(tapped), async () => {
+      // The list may be older than the computer's: the action is read again there, and one removed or changed since is
+      // not run. The list then shows the computer's actions as they are now.
+      let fresh: ThreadQuickActions
+      try {
+        fresh = await api.list({ threadId, ...(projectId ? { projectId } : {}) })
+      } catch (failed) {
+        throw new Error(failure(failed, 'Couldn’t check this action on the computer.'))
+      }
+      const action = fresh.actions.find((entry) => runKey(entry) === runKey(tapped))
+      if (!action || action.kind !== tapped.kind || action.payload !== tapped.payload) {
+        if (shown.current) setListed(fresh)
+        throw new Error(action ? 'This action changed on the computer. Check it, then tap it again.' : 'This action was removed on the computer.')
+      }
+      const payload = action.payload.trim()
       if (action.kind === 'bash') {
         const terminals = session.terminals
         if (!terminals) throw new Error(NO_TERMINALS)
@@ -132,6 +145,8 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   }
 
   const actions = listed?.actions
+  // A run's error shows under its row; one whose action is no longer listed (removed on the computer) shows above.
+  const orphan = feedback?.phase === 'error' && actions && !actions.some((entry) => runKey(entry) === feedback.key) ? feedback.message : undefined
   const missing = listed?.missing ? <p className="m-actions__hint">{MISSING[listed.missing]}</p> : null
   let body: ReactNode
   if (!lists) body = <div className="m-loading m-loading--late"><Spinner label="Loading actions" /></div>
@@ -194,7 +209,10 @@ export function ActionsPanel({ nodeId, threadId, threadTitle, bar, closing = fal
   return (
     <div className="m-screen m-panel">
       <TopBar leading={bar.leading} title="Actions" subtitle={threadTitle} trailing={<>{refresh}{bar.trailing}</>} />
-      <div className="m-files__body" data-overscroll="">{body}</div>
+      <div className="m-files__body" data-overscroll="">
+        {orphan && <div className="m-actions__orphan"><Notice>{orphan}</Notice></div>}
+        {body}
+      </div>
     </div>
   )
 }

@@ -2013,6 +2013,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-actions__row[data-blocked] { opacity: .6; }
 .m-actions__row[data-blocked]:active { background: transparent; }
 .m-actions__error { margin: 0 14px 6px 58px; color: var(--danger); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.m-actions__orphan { margin: 8px auto 0; padding: 0 16px; max-width: 760px; }
 .m-actions__hint { margin: 0 auto; max-width: 760px; padding: 8px 22px calc(16px + var(--safe-bottom)); font-size: 13px; color: var(--text-secondary); }
 
 /* Expand and collapse (Collapse.tsx): the row grows from nothing while the content fades in. */

@@ -103,6 +103,27 @@ describe('the Actions panel', () => {
     expect(studio(connection).terminals.typed).toEqual([{ id: 'pty-2', text: 'git status\r' }])
   })
 
+  it('reads the action again when tapped, and runs none removed or changed on the computer since', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: pageAt('t-icons', 'actions') })
+    await screen.findByRole('list', { name: 'Actions' })
+    const session = studio(connection)
+    const create = vi.spyOn(session, 'createThread')
+    // Changed there after the list was read: nothing runs, the row says so and the list shows the new command.
+    session.quickActions.changed.set('qa-status', 'rm -rf build')
+    await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(row('Git status'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('This action changed on the computer. Check it, then tap it again.')
+    expect(row('Git status')).toHaveTextContent('Run command · rm -rf build')
+    expect(session.terminals.typed).toEqual([])
+    // Removed there: nothing runs, the row goes and the error shows above the list.
+    session.quickActions.changed.set('qa-review', null)
+    fireEvent.click(row('Review the branch'))
+    expect(await screen.findByText('This action was removed on the computer.')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Actions' })).queryByRole('button', { name: /^Review the branch/ })).toBeNull()
+    expect(create).not.toHaveBeenCalled()
+    expect(session.sent).toEqual([])
+  })
+
   it('does not open the terminal of a command that ends after Back', async () => {
     let created!: (id: string) => void
     vi.spyOn(FakeTerminals.prototype, 'create').mockImplementation(() => new Promise<string>((resolve) => { created = resolve }))

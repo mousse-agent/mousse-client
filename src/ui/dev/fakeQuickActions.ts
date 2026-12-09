@@ -25,6 +25,8 @@ export class FakeQuickActions implements QuickActionsApi {
   older = FakeQuickActions.defaults.older
   /** Whether a window there has shared its own list. */
   windowCopy = FakeQuickActions.defaults.windowCopy
+  /** Changes made on the computer since the list was read, for tests: by action id, a new payload, or null once removed. */
+  readonly changed = new Map<string, string | null>()
 
   constructor(private readonly latencyMs = 0) {}
 
@@ -40,9 +42,14 @@ export class FakeQuickActions implements QuickActionsApi {
   async list(thread: { threadId: string; projectId?: string }): Promise<ThreadQuickActions> {
     this.reads.push(thread.threadId)
     await this.wait()
-    const project = (thread.projectId ? PROJECTS[thread.projectId] ?? [] : []).map((action) => ({ ...action }))
+    const now = (actions: QuickAction[]) => actions.flatMap((action) => {
+      const change = this.changed.get(action.id)
+      if (change === null) return []
+      return [{ ...action, ...(change !== undefined ? { payload: change } : {}) }]
+    })
+    const project = now(thread.projectId ? PROJECTS[thread.projectId] ?? [] : [])
     if (this.older) return { actions: project, missing: 'outdated' }
     if (!this.windowCopy) return { actions: project, missing: 'noWindow' }
-    return { actions: [...WINDOW.map((action) => ({ ...action })), ...project] }
+    return { actions: [...now(WINDOW), ...project] }
   }
 }
