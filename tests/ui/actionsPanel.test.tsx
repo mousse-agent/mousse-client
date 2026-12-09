@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { MousseConnection } from '../../src/connection/types'
-import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
 import { forgetQuickActionRuns } from '../../src/ui/lib/quickActionRuns'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { installMatchMedia, renderApp } from './helpers'
@@ -12,7 +11,6 @@ import { NEW_THREAD_SEND_WAIT_MS } from '../../src/ui/screens/ActionsPanel'
 import { FakeQuickActions } from '../../src/ui/dev/fakeQuickActions'
 
 beforeEach(() => {
-  forgetPanels()
   forgetQuickActionRuns()
   installMatchMedia()
 })

@@ -6,13 +6,11 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
-import { forgetPanels } from '../../src/ui/screens/ThreadPanels'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
-  forgetPanels()
   installMatchMedia()
 })
 afterEach(() => vi.restoreAllMocks())
@@ -67,7 +65,7 @@ describe('a thread’s page', () => {
     expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
   })
 
-  it('shows one panel at a time, switches through the list, and opens on the last one used', async () => {
+  it('shows one panel at a time, switches through the list, and opens on the list again after a panel was used', async () => {
     const stops: Array<ReturnType<typeof vi.fn>> = []
     const attach = FakeTerminals.prototype.attach
     vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, ...args) {
@@ -89,10 +87,12 @@ describe('a thread’s page', () => {
     expect(stops.length).toBeGreaterThan(0)
     for (const stop of stops) expect(stop).toHaveBeenCalled()
 
-    // Swiping again opens Changes, the panel last used.
+    // Swiping again opens the list of panels, not Changes, the panel last used.
     closePage()
     swipeRight(await message())
-    expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
+    expect(await screen.findByRole('list', { name: 'Panels' })).toBeInTheDocument()
+    expect(heading()).toBe('Panels')
+    expect(screen.queryByRole('list', { name: 'Changed files' })).not.toBeInTheDocument()
   })
 
   it('goes back from a panel to the list of panels, and from the list to the thread', async () => {
@@ -109,11 +109,10 @@ describe('a thread’s page', () => {
     if (layer) fireEvent.animationEnd(layer)
     expect(document.querySelector('.thread-page-layer')).toBeNull()
 
-    // A swipe opens the panel last used, and its Back goes to the list too.
+    // A swipe opens the list of panels, not Terminal, the panel last used.
     swipeRight(await message())
-    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
     expect(await screen.findByRole('list', { name: 'Panels' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Terminal 1' })).not.toBeInTheDocument()
   })
 
   it('lists the thread’s changes and shows a file’s diff, a step back at a time', async () => {

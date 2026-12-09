@@ -34,14 +34,6 @@ export const panelLabel = (kind: ThreadPanelKind) => THREAD_PANELS.find((entry) 
  */
 export type PanelOffers = Partial<Record<ThreadPanelKind, true | string>>
 
-// The panel last used in each thread, for this run of the app: swiping again opens it.
-const lastPanels = new Map<string, ThreadPanelKind>()
-const panelKey = (nodeId: string, threadId: string) => `${nodeId}/${threadId}`
-export const lastPanel = (nodeId: string, threadId: string) => lastPanels.get(panelKey(nodeId, threadId))
-export const rememberPanel = (nodeId: string, threadId: string, kind: ThreadPanelKind) => { lastPanels.set(panelKey(nodeId, threadId), kind) }
-/** Forgets every thread's last panel (tests). */
-export const forgetPanels = () => lastPanels.clear()
-
 // Each opening of a linked pull request (a tap on its link) gets a panel of its own, so it reads afresh even when the
 // page of the one before it is still sliding out: the route's object stands for the opening.
 const openings = new WeakMap<LinkedPullRequest, number>()
