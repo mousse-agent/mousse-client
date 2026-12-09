@@ -218,6 +218,71 @@ describe('the toast host', () => {
     expect(region()).not.toHaveClass('is-open')
   })
 
+  it('Escape closes the open list and never dismisses the toast that has focus', () => {
+    render(<ToastHost />)
+    show({ message: 'One' })
+    show({ message: 'Two' })
+    fireEvent.pointerDown(card('Two'), { clientX: 100, clientY: 100, button: 0 })
+    fireEvent.pointerUp(card('Two'), { clientX: 100, clientY: 100 })
+    expect(region()).toHaveClass('is-open')
+    const dismiss = within(region()).getAllByRole('button', { name: 'Dismiss' })[0]!
+    dismiss.focus()
+    fireEvent.keyDown(dismiss, { key: 'Escape' })
+    expect(region()).not.toHaveClass('is-open')
+    expect(shown()).toEqual(['Two', 'One'])
+    // Focus stays on the stack, on what opens it again.
+    expect(document.activeElement).toBe(within(region()).getByRole('button', { name: 'Show 2 notifications' }))
+  })
+
+  it('opens from a keyboard with "Show N notifications", which takes focus to the newest toast', () => {
+    const undo = vi.fn()
+    render(<ToastHost />)
+    show({ message: 'Archived “Fix tests”.', action: { label: 'Undo', run: undo } })
+    show({ message: 'Copied' })
+    // Closed, the older toast's Undo can't be reached; the stack's own button can.
+    expect(within(region()).queryByRole('button', { name: 'Undo' })).toBeNull()
+    const expand = within(region()).getByRole('button', { name: 'Show 2 notifications' })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    expand.focus()
+    fireEvent.click(expand)
+    expect(region()).toHaveClass('is-open')
+    expect(document.activeElement).toBe(within(region()).getAllByRole('button', { name: 'Dismiss' })[0])
+    fireEvent.click(within(region()).getByRole('button', { name: 'Undo' }))
+    expect(undo).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the open list under the status bar: past the room it has, it scrolls, and Clear all stays on screen', async () => {
+    const tall = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 420 })
+    function Floor() {
+      const ref = useRef<HTMLDivElement>(null)
+      useToastFloor(ref)
+      return <div ref={ref} className="floor" style={{ padding: '8px' }} />
+    }
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('floor')) return DOMRect.fromRect({ x: 0, y: 420 - 72, width: 360, height: 72 })
+      if (this.classList.contains('m-toast-swipe')) return DOMRect.fromRect({ x: 0, y: 0, width: 344, height: 100 })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    try {
+      render(<><Floor /><ToastHost /></>)
+      for (let index = 1; index <= 5; index += 1) show({ message: `Couldn’t archive thread ${index}: the computer is offline, so it stays as it was.` })
+      await waitFor(() => expect(region()).toHaveAttribute('data-floored'))
+      fireEvent.pointerDown(card('Couldn’t archive thread 5: the computer is offline, so it stays as it was.'), { clientX: 100, clientY: 100, button: 0 })
+      fireEvent.pointerUp(card('Couldn’t archive thread 5: the computer is offline, so it stays as it was.'), { clientX: 100, clientY: 100 })
+      expect(region()).toHaveClass('is-open')
+      // Five 100px toasts and their gaps (532px) don't fit over a 72px composer at 420px: the stack stops 12px under
+      // the top, at 336px, and its list scrolls.
+      expect(region().style.height).toBe('336px')
+      expect(region().querySelector('.m-toaster__scroll')).toHaveClass('is-scrolling')
+      expect(region().querySelector<HTMLElement>('.m-toaster__list')!.style.height).toBe('532px')
+      expect(within(region()).getByRole('button', { name: 'Clear all' })).toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: tall })
+      vi.restoreAllMocks()
+    }
+  })
+
   it('sits just above the screen’s floor, inset as it is, and lifts Go to latest above itself', async () => {
     function Floor({ hideWithKeyboard = false }: { hideWithKeyboard?: boolean }) {
       const ref = useRef<HTMLDivElement>(null)

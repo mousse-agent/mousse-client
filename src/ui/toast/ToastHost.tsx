@@ -33,6 +33,12 @@ const MAX_WIDTH = 520
 const MIN_REMAINING_MS = 400
 /** A moment after the screen changed (a screen sliding in, the dock coming back), its place is read again. */
 const SETTLE_MS = 450
+/** The open list stops this far under the status bar; past that it scrolls. */
+const TOP_GAP = 12
+/** With nothing to sit on, the stack keeps this far over the screen's bottom edge or the keyboard (toast.css). */
+const BOTTOM_GAP = 12
+/** The least room the open list takes, however little the screen has. */
+const MIN_LIST_PX = 60
 
 // ------------------------------------------------------------------------------------------------ What it sits on
 
@@ -83,16 +89,33 @@ interface Placement {
   /** Set when the stack sits on a floor: its left edge and width, in px. */
   left?: number
   width?: number
+  /** How tall the stack may grow from its bottom edge before it reaches the status bar. */
+  room: number
 }
 
-const samePlacement = (a: Placement, b: Placement) => a.bottom === b.bottom && a.left === b.left && a.width === b.width
+const samePlacement = (a: Placement, b: Placement) => a.bottom === b.bottom && a.left === b.left && a.width === b.width && a.room === b.room
 
 const px = (value: string) => Number.parseFloat(value) || 0
+
+let insetProbe: HTMLElement | null = null
+
+/** The system bars' insets (--safe-top and --safe-bottom, tokens.css) in px, read from a hidden element that uses them. */
+function safeInsets(): { top: number; bottom: number } {
+  if (!insetProbe?.isConnected) {
+    insetProbe = document.createElement('div')
+    insetProbe.setAttribute('aria-hidden', 'true')
+    insetProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:var(--safe-top,0px);padding-bottom:var(--safe-bottom,0px)'
+    document.body.appendChild(insetProbe)
+  }
+  const style = getComputedStyle(insetProbe)
+  return { top: px(style.paddingTop), bottom: px(style.paddingBottom) }
+}
 
 /** Where the stack goes now: on the floor mounted last that shows, else at the bottom of what the keyboard leaves. */
 function readPlacement(): Placement {
   const keyboard = document.documentElement.dataset.keyboard === 'open'
   const height = window.innerHeight
+  const insets = safeInsets()
   for (let index = floors.length - 1; index >= 0; index -= 1) {
     const { element, hideWithKeyboard } = floors[index]!
     if (!element.isConnected || (hideWithKeyboard && keyboard)) continue
@@ -102,20 +125,24 @@ function readPlacement(): Placement {
     if (style.visibility === 'hidden') continue
     const inner = rect.width - px(style.paddingLeft) - px(style.paddingRight)
     const width = Math.min(inner, MAX_WIDTH)
+    const edge = rect.top + px(style.paddingTop) - GAP
     return {
-      bottom: Math.round(height - (rect.top + px(style.paddingTop)) + GAP),
+      bottom: Math.round(height - edge),
       left: Math.round(rect.left + px(style.paddingLeft) + (inner - width) / 2),
       width: Math.round(width),
+      room: Math.round(edge - insets.top - TOP_GAP),
     }
   }
   const viewport = window.visualViewport
-  return { bottom: viewport ? Math.max(0, Math.round(height - viewport.offsetTop - viewport.height)) : 0 }
+  const covered = viewport ? Math.max(0, Math.round(height - viewport.offsetTop - viewport.height)) : 0
+  const edge = height - covered - Math.max(BOTTOM_GAP, insets.bottom + 8)
+  return { bottom: covered, room: Math.round(edge - insets.top - TOP_GAP) }
 }
 
 /** The stack's place, read again whenever the floor, the screen or the keyboard changes while `active`. */
 function usePlacement(active: boolean): Placement {
   const registered = useSyncExternalStore(subscribeFloors, () => floors, () => floors)
-  const [placement, setPlacement] = useState<Placement>({ bottom: 0 })
+  const [placement, setPlacement] = useState<Placement>({ bottom: 0, room: Number.POSITIVE_INFINITY })
   useLayoutEffect(() => {
     if (!active) return undefined
     let frame = 0
@@ -197,15 +224,7 @@ function ToastCard({ toast, onDismiss }: { toast: ToastEntry; onDismiss(): void 
   const tone = toast.tone ?? 'neutral'
   const { action } = toast
   return (
-    <div
-      className={`m-toast m-toast--${tone}`}
-      role={tone === 'error' ? 'alert' : 'status'}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        onDismiss()
-      }}
-    >
+    <div className={`m-toast m-toast--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
       <div className="m-toast__top">
         <span className="m-toast__text">
           <span className="m-toast__message">{toast.message}</span>
@@ -312,6 +331,10 @@ export function ToastHost() {
   const [heights, setHeights] = useState<Record<number, number>>({})
   const [ghosts, setGhosts] = useState<Ghost[]>([])
   const section = useRef<HTMLElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const expander = useRef<HTMLButtonElement>(null)
+  // Where focus goes once the list opens or closes from the keyboard, so it never drops to the page.
+  const refocus = useRef<'list' | 'expand' | null>(null)
   const active = toasts.length > 0 || ghosts.length > 0
   const placement = usePlacement(active)
   const expanded = open && toasts.length > 1
@@ -332,7 +355,12 @@ export function ToastHost() {
   useEffect(() => {
     if (!expanded) return undefined
     const away = (event: PointerEvent) => { if (!section.current?.contains(event.target as Node | null)) setOpen(false) }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && onTop.current()) setOpen(false) }
+    // Escape closes the list; it never dismisses a toast. Focus in the list goes back to the stack's expand button.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !onTop.current()) return
+      if (section.current?.contains(document.activeElement)) refocus.current = 'expand'
+      setOpen(false)
+    }
     document.addEventListener('pointerdown', away, true)
     document.addEventListener('keydown', escape)
     return () => {
@@ -426,8 +454,24 @@ export function ToastHost() {
   useLayoutEffect(() => { previous.current = { toasts, styles } })
 
   const showHead = expanded
-  const stackHeight = toasts.length === 0 ? 0 : expanded ? total + HEAD_GAP + HEAD_HEIGHT : frontHeight + Math.min(toasts.length - 1, PEEK_COUNT) * PEEK
+  const peeks = Math.min(toasts.length - 1, PEEK_COUNT) * PEEK
+  // The open list never runs past the status bar: past the room it has, it scrolls, and Clear all stays in reach.
+  const openHeight = Math.min(total + HEAD_GAP + HEAD_HEIGHT, Math.max(placement.room, HEAD_GAP + HEAD_HEIGHT + MIN_LIST_PX))
+  const scrolls = expanded && openHeight < total + HEAD_GAP + HEAD_HEIGHT
+  const stackHeight = toasts.length === 0 ? 0 : expanded ? openHeight : frontHeight + peeks
   const floored = placement.left !== undefined
+  // The open list starts at its newest toast, at the bottom.
+  useLayoutEffect(() => {
+    const list = scroller.current
+    if (scrolls && list) list.scrollTop = list.scrollHeight
+  }, [scrolls])
+  useLayoutEffect(() => {
+    const where = refocus.current
+    if (!where) return
+    refocus.current = null
+    if (where === 'expand') expander.current?.focus()
+    else section.current?.querySelector<HTMLElement>(`[data-toast-id="${toasts[0]?.id}"] button`)?.focus()
+  }, [expanded, toasts])
   // Pills that float over a composer (Go to latest) rise above the stack instead of hiding under it.
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -450,21 +494,32 @@ export function ToastHost() {
       onPointerDown={() => setPressed(true)}
       onPointerUp={() => setPressed(false)}
       onPointerCancel={() => setPressed(false)}
-      onClick={(event) => {
-        // The edges of the toasts behind the front one take no taps of their own: a tap there opens the stack.
-        if (event.target === event.currentTarget || (event.target as Element).classList?.contains('m-toaster__list')) {
-          if (toasts.length > 1) setOpen(true)
-        }
-      }}
       onFocus={(event) => { if (keyboardFocus(event.target)) setFocused(true) }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false) }}
     >
       {showHead && (
-        <div className="m-toaster__head" style={{ transform: `translate3d(0, ${-(total + HEAD_GAP)}px, 0)` }}>
+        <div className="m-toaster__head">
           <button type="button" className="m-toaster__clear" onClick={() => { setOpen(false); dismissToast() }}>Clear all</button>
         </div>
       )}
-      <ol className="m-toaster__list">
+      {/* The edges of the older toasts behind the front one: a tap there, or this button from a keyboard, opens the list. */}
+      {!expanded && toasts.length > 1 && (
+        <button
+          ref={expander}
+          type="button"
+          className="m-toaster__expand"
+          aria-label={`Show ${toasts.length} notifications`}
+          aria-expanded={false}
+          style={{ height: Math.max(peeks, PEEK) }}
+          onClick={(event) => {
+            // From a keyboard (no pointer), focus moves into the list it opens.
+            if (event.detail === 0) refocus.current = 'list'
+            setOpen(true)
+          }}
+        />
+      )}
+      <div ref={scroller} className={`m-toaster__scroll${scrolls ? ' is-scrolling' : ''}`}>
+      <ol className="m-toaster__list" style={expanded ? { height: total } : undefined}>
         {ghosts.map(({ entry, style, dragged }) => (
           <li key={`ghost-${entry.id}`} className="m-toast-item is-leaving" style={style} aria-hidden="true">
             <div className="m-toast-swipe is-dragging" style={dragged === undefined ? undefined : { transform: `translate3d(${dragged}px, 0, 0)`, opacity: Math.max(0.3, 1 - Math.abs(dragged) / 220) }}>
@@ -488,6 +543,7 @@ export function ToastHost() {
           />
         ))}
       </ol>
+      </div>
     </section>,
     document.body,
   )

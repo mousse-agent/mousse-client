@@ -114,8 +114,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const [optionsKey, setOptionsKey] = useState<string>()
   // What a change to threads (a swipe, the selection bar, a thread's options) did: a toast, with Undo while it can.
   const optionsResult = useCallback((result: ThreadOptionsResult | { error: string }) => {
-    if ('error' in result) showToast({ tone: 'error', message: result.error })
-    else showToast({ message: result.message, ...(result.failed ? { tone: 'error' as const } : {}), ...(result.undo ? { action: { label: 'Undo', run: result.undo } } : {}) })
+    if ('error' in result) return showToast({ tone: 'error', message: result.error })
+    return showToast({ message: result.message, ...(result.failed ? { tone: 'error' as const } : {}), ...(result.undo ? { action: { label: 'Undo', run: result.undo } } : {}) })
   }, [])
   const closeOptions = useCallback(() => setOptionsKey(undefined), [])
   const openOptions = useCallback((thread: ListThread) => setOptionsKey(thread.id), [])

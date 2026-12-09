@@ -145,19 +145,34 @@ describe('downloading a file from the files panel', () => {
   it('says plainly why a file can’t be downloaded', async () => {
     renderApp({ signedIn: true, routes: FILE('assets/data.bin') })
     fireEvent.click(await screen.findByRole('button', { name: 'Download data.bin' }))
-    expect(await screen.findByText(/sends files of this kind to phones only as text, and this one isn’t text/)).toBeInTheDocument()
+    expect(await screen.findByText(/sends files of this kind to phones only as text, and data\.bin isn’t text/)).toBeInTheDocument()
     expect(shared).toEqual([])
   })
 
-  it('says how large a file may be when it is too large', async () => {
-    const download = vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('file_too_large', 'Preview exceeds 100MB limit'))
+  it('says how large a file may be when it is too large, and keeps saying it in the bar, with no Retry', async () => {
+    vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('file_too_large', 'Preview exceeds 100MB limit'))
     renderApp({ signedIn: true, routes: FILE('assets/logo.png') })
     fireEvent.click(await screen.findByRole('button', { name: 'Download logo.png' }))
-    // A toast over the bottom bar, with Retry.
-    const note = await screen.findByText(/larger than the 100 MB .* sends to phones/)
-    const toasts = screen.getByRole('region', { name: 'Notifications' })
-    expect(within(toasts).getByRole('alert')).toContainElement(note)
+    // A second try can't change it: what to do instead stays where the download was, not in a toast that leaves.
+    const note = await screen.findByText(/^logo\.png is larger than the 100 MB .* sends to phones\. Get it on Studio Mac\.$/)
+    expect(note.closest('.m-files-bar-wrap')).not.toBeNull()
+    expect(screen.queryByRole('region', { name: 'Notifications' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('names the file a passing failure is about, and its Retry downloads that file', async () => {
+    const download = vi.spyOn(FakeFiles.prototype, 'download').mockRejectedValueOnce(new NetError('computer_offline', 'Studio Mac is offline'))
+    renderApp({ signedIn: true, routes: [...THREAD, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: 'files' as const }] })
+    fireEvent.click(within(await screen.findByRole('list', { name: 'Files' })).getByRole('button', { name: 'README.md' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Download README.md' }))
+    const toasts = await screen.findByRole('region', { name: 'Notifications' })
+    expect(within(toasts).getByRole('alert')).toHaveTextContent('Couldn’t download README.md: Studio Mac is offline.')
+    // Another file opened meanwhile: Retry still downloads the file its toast names.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(within(await screen.findByRole('list', { name: 'Files' })).getByRole('button', { name: 'package.json' }))
+    await screen.findByRole('button', { name: 'Download package.json' })
     fireEvent.click(within(toasts).getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(download).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(shared).toEqual(['README.md']))
+    expect(download.mock.calls.map((call) => call[1])).toEqual(['README.md', 'README.md'])
   })
 })

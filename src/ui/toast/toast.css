@@ -30,7 +30,30 @@ html[data-theme='light'] .m-toaster {
   --toast-edge-amount: 22%;
 }
 
+.m-toaster__scroll { position: absolute; inset: 0; }
+/* Open, under Clear all; taller than the room it has, it scrolls (ToastHost caps the stack's height). */
+.m-toaster.is-open .m-toaster__scroll { top: 34px; }
+.m-toaster__scroll.is-scrolling { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.m-toaster__scroll.is-scrolling::-webkit-scrollbar { display: none; }
 .m-toaster__list { position: relative; height: 100%; margin: 0; padding: 0; list-style: none; }
+
+/* Over the edges of the older toasts: a tap there opens the list, and a keyboard reaches it as "Show N notifications".
+   Focused from a keyboard, the front toast takes the accent ring. */
+.m-toaster__expand {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-card-radius, 12px) var(--ui-card-radius, 12px) 0 0;
+  background: none;
+}
+.m-toaster__expand:focus-visible { background-image: none; }
+.m-toaster:has(.m-toaster__expand:focus-visible) .m-toast-item:not(.is-muted):not(.is-leaving) .m-toast {
+  box-shadow: var(--toast-drop), 0 0 0 2px var(--accent);
+}
 
 .m-toast-item {
   position: absolute;
@@ -155,7 +178,7 @@ html[data-theme='light'] .m-toaster {
 .m-toast:focus-within .m-toast__close { width: 36px; margin-left: 0; overflow: visible; opacity: 1; pointer-events: auto; }
 .m-toast__close:active { background: var(--ui-pressed); color: var(--text-primary); }
 
-.m-toaster__head { position: absolute; right: 0; bottom: 0; transition: transform 0.42s var(--toast-ease); }
+.m-toaster__head { position: absolute; z-index: 10; top: 0; right: 0; }
 .m-toaster__clear {
   position: relative;
   display: inline-flex;
@@ -184,6 +207,5 @@ html[data-theme='light'] .m-toaster {
   .m-toast-item.is-leaving .m-toast { animation-duration: 0.01s; }
   .m-toaster,
   .m-toast-item,
-  .m-toast-swipe,
-  .m-toaster__head { transition-duration: 0.01s; }
+  .m-toast-swipe { transition-duration: 0.01s; }
 }
