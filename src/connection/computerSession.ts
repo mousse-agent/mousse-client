@@ -61,6 +61,8 @@ export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
 const SEND_EARLY_WINDOW_MS = 1_500
 /** How long the phone waits to learn whether a Stop the computer did not confirm left the turn running. */
 export const STOP_CHECK_DEADLINE_MS = 10_000
+/** How long a Stop waits to learn whether the computer takes the run the phone saw (`net.info`), before it goes without. */
+export const NAMED_STOP_ASK_MS = 2_000
 const SEARCH_LIMIT = 50
 /** Base64 characters per `attachments.stage` request; the computer accepts up to 48 KiB. */
 export const IMAGE_CHUNK_CHARS = 48 * 1024
@@ -940,15 +942,41 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
+  /** `net.info`'s answer to whether this computer takes a Stop of a named run; a failed read is asked again next time. */
+  private namedStop?: Promise<boolean>
+
+  /**
+   * Whether this computer says its Stop takes the run the phone saw (`net.info`'s `stopRun`). A Stop waits at most
+   * {@link NAMED_STOP_ASK_MS} for the answer, which is kept for the next one; one that can't be read counts as no.
+   */
+  private async takesNamedStop(): Promise<boolean> {
+    const asked = (this.namedStop ??= this.leaf.rpc('net.info', {}, { deadlineMs: STOP_CHECK_DEADLINE_MS }).then((value) => isObject(value) && typeof value.stopRun === 'number' && value.stopRun >= 1))
+    asked.catch(() => { if (this.namedStop === asked) this.namedStop = undefined })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([asked, new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), NAMED_STOP_ASK_MS)))])
+    } catch {
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async abort(threadId: string): Promise<void> {
     const chat = this.chatOf(threadId)
     if (chat) return this.stopChat(chat)
     // The computer stops whatever runs in the thread, whoever started it. `run` names this phone's send when there is
     // one; the routed Stop drops it, and an older computer's bridge wants an id there, so a turn from elsewhere gets a fresh one.
     const own = this.runs.get(threadId)
+    // The run the phone saw (this phone's own send's too), so a Stop that arrives after it ended never ends one started
+    // since: sent to a computer that says it takes it (`net.info`'s `stopRun`, or a snapshot that named the run). An older
+    // computer's routed Stop takes it too, except for a run still being set up, which it refuses; its bridge takes none.
+    const projection = this.watches.get(threadId)?.watch.projection
+    const observed = projection?.runId
+    const seen = observed && (projection.stopNamesRun || (this.routedStop && projection.phase !== 'queued') || (await this.takesNamedStop())) ? observed : undefined
     let value: unknown
     try {
-      value = await this.leaf.rpc('orchestrator.abort', { threadId, run: own ?? newId('rpc') }, { idem: crypto.randomUUID() })
+      value = await this.leaf.rpc('orchestrator.abort', { threadId, run: own ?? newId('rpc'), ...(seen ? { runId: seen } : {}) }, { idem: crypto.randomUUID() })
     } catch (error) {
       // An older computer's bridge refuses with no reason both a Stop of another device's send and a phone without
       // the chat grant: say what to do in either case rather than show a bare refusal.
@@ -959,9 +987,9 @@ export class RealComputerSession implements ComputerSession {
     // A routed Stop's `ok: false` means nothing was running or waiting (the reply already ended), or that the thread
     // mirrors a native helper its runtime cannot stop on its own; the answer says which only on the computer, and a
     // status check would not tell them apart, so it is taken as final.
-    if (this.routedStop || !isObject(value) || value.ok !== false) return
-    // From an older computer's bridge `ok: false` also means it kept a turn it does not let other devices end: ask
-    // whether the turn still runs (`running` covers one it is still setting up) rather than show it stopped.
+    if ((this.routedStop && !seen) || !isObject(value) || value.ok !== false) return
+    // The run the phone saw had ended, or, from an older computer's bridge, it kept a turn it does not let other devices
+    // end: ask whether a turn still runs (`running` covers one it is still setting up) rather than show it stopped.
     // One timer bounds the whole check: a lost path's retry and its wait for the path to come back have no limit of their own.
     const giveUp = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -974,7 +1002,8 @@ export class RealComputerSession implements ComputerSession {
     })
     if (!isObject(status) || typeof status.active !== 'boolean')
       throw new Error('The computer didn’t confirm this reply stopped. Check it in Mousse on the computer.')
-    if (status.active || status.running === true) throw new Error('A reply is still running in this thread. Stop it in Mousse on the computer.')
+    if (status.active || status.running === true)
+      throw new Error(seen ? 'That reply ended, and another one started before the Stop arrived. Tap Stop again to stop it.' : 'A reply is still running in this thread. Stop it in Mousse on the computer.')
   }
 
   async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean> {

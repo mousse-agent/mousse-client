@@ -425,6 +425,20 @@ describe('statuses that are toasts now', () => {
     act(() => readAloud.stop())
   })
 
+  it('a Stop that reached a reply that had ended while another started says to tap Stop again, as a toast', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }], tickMs: 400 })
+    await screen.findByLabelText('Message')
+    await screen.findByRole('button', { name: /^Thread settings: / })
+    const session = (connection as FakeMousseConnection).lastSession!
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'First' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    session.abort = async () => { throw new Error('That reply ended, and another one started before the Stop arrived. Tap Stop again to stop it.') }
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(await within(await screen.findByRole('region', { name: 'Notifications' })).findByRole('alert')).toHaveTextContent('Tap Stop again to stop it.')
+  })
+
   it('a thread’s passing error is a toast; a message that did not send stays above the composer', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }], tickMs: 40 })
