@@ -210,15 +210,26 @@ describe('the Actions panel', () => {
     await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(row('Git status'))
     await waitFor(() => expect(created).toBeTypeOf('function'))
-    // Back while the command is on its way: the page slides out, and the command still runs.
-    fireEvent.click(screen.getByRole('button', { name: 'Back to thread' }))
+    // Back while the command is on its way, to the list of panels where a panel's Back leads there, else to the thread
+    // as the page slides out: the command still runs, and opens nothing.
+    fireEvent.click(screen.queryByRole('button', { name: 'Back to panels' }) ?? screen.getByRole('button', { name: 'Back to thread' }))
     created('pty-1')
     await waitFor(() => expect(type).toHaveBeenCalled())
     await new Promise((resolve) => setTimeout(resolve, 0))
-    const layer = document.querySelector('.thread-page-layer')
-    if (layer) fireEvent.animationEnd(layer)
-    expect(document.querySelector('.thread-page-layer')).toBeNull()
-    expect(screen.getByLabelText('Message').closest('[inert]')).toBeNull()
+    expect(heading()).not.toBe('Terminal')
+    expect(screen.queryByRole('tab', { name: 'Terminal 2' })).toBeNull()
+  })
+
+  it('has the same Back as every other panel', async () => {
+    renderApp({ signedIn: true, routes: pageAt('t-redesign', 'sideChats') })
+    await screen.findByRole('list', { name: 'Side chats' })
+    const back = () => document.querySelector('.thread-page-layer .m-topbar__side button')?.getAttribute('aria-label')
+    const sideChats = back()
+    expect(sideChats).toMatch(/^Back to (thread|panels)$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Switch panel' }))
+    fireEvent.click(within(await screen.findByRole('list', { name: 'Panels' })).getByRole('button', { name: 'Actions' }))
+    await screen.findByRole('list', { name: 'Actions' })
+    expect(back()).toBe(sideChats)
   })
 
   it('lists the actions for every project in a thread with no project', async () => {
