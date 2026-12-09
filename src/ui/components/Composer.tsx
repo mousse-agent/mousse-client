@@ -403,6 +403,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (!element || element.disabled) return
     const landed = landedCaret.current
     landedCaret.current = null
+    // A sheet or dialog open meanwhile, or another field or control outside the composer, keeps the focus it has.
+    const focused = document.activeElement
+    const elsewhere = !!focused && focused !== document.body && !element.closest('form')?.contains(focused)
+    if (elsewhere || document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return
     const spot = landed !== null ? { start: landed, end: landed } : dictationSpot(dictationRange, element.value)
     if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
     element.focus({ preventScroll: true })

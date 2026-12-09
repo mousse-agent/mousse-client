@@ -427,6 +427,35 @@ describe('dictation on the phone', () => {
     expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`)
   })
 
+  it('leaves the focus in a sheet or dialog that opened while the words were on their way', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    let finish!: (text: string) => void
+    const transcribe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await screen.findByRole('group', { name: 'Recording' })
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await screen.findByText('Transcribing…')
+    // A sheet opens meanwhile and takes the focus, as the model or attach sheet does.
+    const sheet = document.createElement('div')
+    sheet.setAttribute('role', 'dialog')
+    sheet.setAttribute('aria-modal', 'true')
+    const option = document.createElement('button')
+    option.textContent = 'An option'
+    sheet.append(option)
+    document.body.append(sheet)
+    try {
+      option.focus()
+      await act(async () => finish('the words'))
+      await waitFor(() => expect(box).toHaveValue('the words'))
+      expect(document.activeElement).toBe(option)
+    } finally {
+      sheet.remove()
+    }
+  })
+
   it('explains a denied microphone and offers a retry', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
@@ -586,6 +615,45 @@ describe('dictation with the phone recognizer', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('counts only new words against the silence limit, not results that repeat them', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+      const recognition = FakeRecognition.instances[0]!
+      act(() => recognition.audioStart())
+      await screen.findByRole('group', { name: 'Recording' })
+      act(() => recognition.hear('a short note', true))
+      // The recognizer goes on answering while the person says nothing: an empty result adds no words.
+      for (let step = 1; step <= MAX_SILENCE_SECONDS / 20; step += 1) {
+        act(() => { vi.advanceTimersByTime(20_000) })
+        act(() => recognition.hear('', false))
+      }
+      act(() => { vi.advanceTimersByTime(1500) })
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('a short note'))
+      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends on a recognizer error other than a pause, keeping the final words and starting nothing more', async () => {
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    const recognition = FakeRecognition.instances[0]!
+    const start = vi.spyOn(recognition, 'start')
+    act(() => recognition.audioStart())
+    await screen.findByRole('group', { name: 'Recording' })
+    act(() => recognition.hear('Book a table', true))
+    act(() => recognition.hear('for two', false))
+    act(() => { recognition.onerror?.({ error: 'network' }); recognition.onend?.() })
+    expect(start).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Book a table'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('shows no timer when the microphone is denied at the prompt', async () => {

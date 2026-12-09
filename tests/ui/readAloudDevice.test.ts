@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClipPlayer, DevicePlayer, paragraphs, readAloud } from '../../src/ui/speech/readAloud'
 import { dictationPath } from '../../src/ui/speech/useDictation'
-import { STOP_GRACE_MS, nativeError, startNative, webSpeechError } from '../../src/ui/speech/deviceDictation'
+import { SILENCE_LIMIT_MS, STOP_GRACE_MS, nativeError, startNative, webSpeechError } from '../../src/ui/speech/deviceDictation'
 import type { ComputerSpeech, SpeechClip } from '../../src/connection/speech'
 
 class Utterance {
@@ -181,14 +181,17 @@ describe('dictation through the phone recognizer plugin', () => {
     expect(onPartial).toHaveBeenCalledWith('turn on')
   })
 
-  it('settles with the words heard when stop never gets an answer', async () => {
+  it('settles with the words heard when stop never gets an answer, and closes the microphone the recognizer may hold', async () => {
     vi.useFakeTimers()
     const fake = fakePlugin()
     const session = await startNative(fake.plugin, { onDevice: true })
     fake.partial('almost there')
     session.stop()
+    expect(fake.plugin.cancel).not.toHaveBeenCalled()
     vi.advanceTimersByTime(STOP_GRACE_MS)
     await expect(session.done).resolves.toBe('almost there')
+    // The recorder goes now, so no recognition may still listen: one Done caught starting late is cancelled.
+    expect(fake.plugin.cancel).toHaveBeenCalledTimes(1)
   })
 
   it('turns an error after partial results into a failure the composer can fall back from', async () => {
@@ -318,6 +321,71 @@ describe('dictation through the phone recognizer plugin', () => {
     }
     await expect(nothing.done).rejects.toMatchObject({ code: 'no_speech' })
     expect(broken.plugin.start).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops listening once no new words came for minutes, however far apart the empty endings are', async () => {
+    vi.useFakeTimers()
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    let settled = false
+    void session.done.then(() => { settled = true }, () => { settled = true })
+    fake.partial('a note')
+    fake.settle.resolve({ text: 'A note' })
+    await vi.advanceTimersByTimeAsync(0)
+    // Each recognition after it hears nothing and ends 10 seconds later, as Android's does.
+    let endings = 0
+    while (!settled && endings < 40) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      fake.settle.reject(Object.assign(new Error('No speech'), { code: 'no_speech' }))
+      await vi.advanceTimersByTimeAsync(0)
+      endings += 1
+    }
+    expect(settled).toBe(true)
+    expect(endings).toBe(SILENCE_LIMIT_MS / 10_000)
+    await expect(session.done).resolves.toBe('A note')
+    const starts = fake.plugin.start.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fake.plugin.start).toHaveBeenCalledTimes(starts)
+  })
+
+  it('counts a final result that came without partials as words heard', async () => {
+    const fake = fakePlugin()
+    const onPartial = vi.fn()
+    const session = await startNative(fake.plugin, { onDevice: true, onPartial })
+    fake.settle.resolve({ text: 'Write a note' })
+    await vi.waitFor(() => expect(fake.plugin.start).toHaveBeenCalledTimes(2))
+    expect(onPartial).toHaveBeenLastCalledWith('Write a note')
+    // A final that only changes how the words heard look shows too.
+    fake.partial('about the garden')
+    fake.settle.resolve({ text: 'about the garden.' })
+    await vi.waitFor(() => expect(fake.plugin.start).toHaveBeenCalledTimes(3))
+    expect(onPartial).toHaveBeenLastCalledWith('Write a note about the garden.')
+    session.cancel()
+  })
+
+  it('marks each next recognition as a restart, and ends without the words when the plugin refuses one after the app paused', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    expect(fake.plugin.start).toHaveBeenLastCalledWith(expect.not.objectContaining({ restart: true }))
+    fake.partial('first words')
+    fake.settle.resolve({ text: 'First words' })
+    await vi.waitFor(() => expect(fake.plugin.start).toHaveBeenCalledTimes(2))
+    expect(fake.plugin.start).toHaveBeenLastCalledWith(expect.objectContaining({ restart: true }))
+    // The app paused between the two: the plugin answers the restart as cancelled rather than open the microphone.
+    fake.settle.resolve({ text: '', cancelled: true })
+    await expect(session.done).resolves.toBe('')
+    expect(fake.plugin.start).toHaveBeenCalledTimes(2)
+  })
+
+  it('ends on an error other than a pause, keeping the segments finished before it and starting nothing more', async () => {
+    const fake = fakePlugin()
+    const session = await startNative(fake.plugin, { onDevice: true })
+    fake.partial('Book a table for two')
+    fake.partial('Book a table for two at eight')
+    // The network goes after a segment: the plugin rejects with that finished segment as the error's text.
+    fake.settle.reject(Object.assign(new Error('unavailable'), { code: 'unavailable', data: { text: 'Book a table for two' } }))
+    await expect(session.done).resolves.toBe('Book a table for two')
+    expect(fake.plugin.start).toHaveBeenCalledTimes(1)
   })
 
   it('cancels while the permission prompt is still open', async () => {

@@ -87,16 +87,27 @@ export function joinPieces(before: string, piece: string): string {
 const QUICK_END_MS = 1000
 /** After this many such ends in a row, dictation settles instead of starting the recognizer again. */
 const QUICK_ENDS = 3
+/**
+ * Dictation listens through pauses until Done or Cancel. After this long with no new words it settles, as Done would,
+ * so a forgotten microphone does not listen on.
+ */
+export const SILENCE_LIMIT_MS = 3 * 60 * 1000
 
-/** Decides, each time the recognizer ends a piece, whether to listen on. */
+/**
+ * Decides, each time the recognizer ends a piece, whether to listen on: not after a few quick ends in a row with no
+ * words, nor once no words came for SILENCE_LIMIT_MS in all, however the pieces that heard none were spaced.
+ */
 function continuation() {
-  let startedAt = 0
+  let startedAt = Date.now()
+  let wordsAt = startedAt
   let quick = 0
   return {
     started: () => { startedAt = Date.now() },
     again: (words: boolean) => {
-      quick = !words && Date.now() - startedAt < QUICK_END_MS ? quick + 1 : 0
-      return quick < QUICK_ENDS
+      const now = Date.now()
+      if (words) wordsAt = now
+      quick = !words && now - startedAt < QUICK_END_MS ? quick + 1 : 0
+      return quick < QUICK_ENDS && now - wordsAt < SILENCE_LIMIT_MS
     },
   }
 }
@@ -126,10 +137,13 @@ function ending(onSettle: () => void) {
     text: (text: string) => settle(() => resolve(cancelled ? '' : text.trim())),
     fail: (error: DeviceDictationError) => settle(() => reject(error)),
     cancel: () => { cancelled = true; settle(() => resolve('')) },
-    /** Settles with `heard()` if the recognizer has not ended a while after stop. */
-    armStopTimeout: (heard: () => string) => {
+    /**
+     * Settles with `heard()` if the recognizer has not ended a while after stop, and calls `release` to close the
+     * microphone that recognizer may still hold: the recorder goes away then.
+     */
+    armStopTimeout: (heard: () => string, release: () => void) => {
       if (settled || timer) return
-      timer = setTimeout(() => settle(() => resolve(heard().trim())), STOP_GRACE_MS)
+      timer = setTimeout(() => settle(() => { release(); resolve(heard().trim()) }), STOP_GRACE_MS)
     },
   }
 }
@@ -175,7 +189,6 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
   let failure: DeviceDictationError | null = null
   let stopping = false
   let pieceWords = false
-  let restarted = false
   const pieces = continuation()
   const heard = () => joinPieces(earlier, finalText + interim)
   const live = opened()
@@ -215,21 +228,22 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
       try {
         recognition.start()
         pieces.started()
-        restarted = true
         return
       } catch {
         // It would not start again: settle with what was heard.
       }
     }
-    const text = heard().trim()
-    // Nothing heard ends with no-speech; words heard still count then, and when a later recognition fails.
-    if (ended && !(text && (ended.code === 'no_speech' || restarted))) end.fail(ended)
-    else end.text(text)
+    // Nothing more heard (no-speech) ends with every word heard so far. Any other error ends dictation keeping only
+    // finished words, the earlier recognitions' and this one's final results; with none, it shows (and the composer can
+    // fall back to the computer).
+    const kept = (ended && ended.code !== 'no_speech' ? joinPieces(earlier, finalText) : heard()).trim()
+    if (ended && !kept) end.fail(ended)
+    else end.text(kept)
   }
   recognition.start()
   pieces.started()
   return {
-    stop: () => { stopping = true; recognition.stop(); end.armStopTimeout(heard) },
+    stop: () => { stopping = true; recognition.stop(); end.armStopTimeout(heard, () => recognition.abort()) },
     cancel: () => { end.cancel(); recognition.abort() },
     done: end.done,
     listening: live.promise,
@@ -240,8 +254,11 @@ function startWeb(Recognition: WebRecognitionConstructor, options: DeviceDictati
 
 interface MousseSpeechPlugin {
   available(options: { language: string }): Promise<{ onDevice: boolean; online: boolean }>
-  /** Settles once: with the final text, `cancelled`, or a rejection whose code is the error. */
-  start(options: { language: string; onDevice: boolean }): Promise<{ text: string; cancelled?: boolean }>
+  /**
+   * Settles once: with the final text, `cancelled`, or a rejection whose code is the error. `restart`: the next piece
+   * of a dictation already listening; after the app paused it ends as cancelled instead of opening the microphone.
+   */
+  start(options: { language: string; onDevice: boolean; restart?: boolean }): Promise<{ text: string; cancelled?: boolean }>
   stop(): Promise<void>
   cancel(): Promise<void>
   /**
@@ -265,12 +282,17 @@ export function nativeError(error: unknown): DeviceDictationError {
   return dictationError('failed')
 }
 
+/** The words a recognition finished before its error, which the plugin sends as the error's data. */
+function finishedText(error: unknown): string {
+  const data = error && typeof error === 'object' && 'data' in error ? (error as { data?: { text?: unknown } }).data : undefined
+  return typeof data?.text === 'string' ? data.text : ''
+}
+
 /** Exposed for tests: drives a plugin with the MousseSpeech contract. */
 export async function startNative(speech: MousseSpeechPlugin, options: DeviceDictationOptions): Promise<DeviceDictation> {
   /** Words of the pieces the recognizer already finished, and of the one it is hearing now. */
   let earlier = ''
   let heard = ''
-  let pieces = 0
   let stopping = false
   const quick = continuation()
   const words = () => joinPieces(earlier, heard)
@@ -299,41 +321,45 @@ export async function startNative(speech: MousseSpeechPlugin, options: DeviceDic
   }).catch(() => null)
   // The recognizer ends a piece at each pause (Android's SpeechRecognizer hears one utterance; a wait with no speech
   // ends with no_speech). Dictation listens on until Done or Cancel: each piece's words are kept and the next starts.
-  const listen = (): void => {
+  const listen = (restart: boolean): void => {
     quick.started()
-    speech.start({ language: options.lang ?? language(), onDevice: options.onDevice }).then(
+    speech.start({ language: options.lang ?? language(), onDevice: options.onDevice, ...(restart ? { restart } : {}) }).then(
       (result) => {
         if (end.settled) return
         if (result.cancelled) return end.cancel()
         const piece = result.text || heard
+        const shown = words().trim()
         earlier = joinPieces(earlier, piece)
         heard = ''
-        pieces += 1
+        // A final result can bring words no partial showed: they are words heard all the same.
+        if (earlier.trim() !== shown) options.onPartial?.(earlier.trim())
         if (stopping || !quick.again(!!piece.trim())) return end.text(earlier)
-        listen()
+        listen(true)
       },
       (error: unknown) => {
         if (end.settled) return
         const failure = nativeError(error)
+        // Only a pause (no match, or silence) listens on; any other error ends dictation.
         if (failure.code === 'no_speech' && !stopping && quick.again(!!heard.trim())) {
           earlier = joinPieces(earlier, heard)
           heard = ''
-          pieces += 1
-          return listen()
+          return listen(true)
         }
-        // Words already heard count when a later piece fails, or when Done finds nothing more.
-        const said = words().trim()
-        if (said && (failure.code === 'no_speech' || pieces > 0)) return end.text(said)
+        // Nothing more heard (no_speech) ends with every word heard so far. Any other error ends dictation keeping only
+        // finished words, the earlier pieces' and the segments this one finished (the error's text); with none, it
+        // shows (and the composer can fall back to the computer).
+        const kept = (failure.code === 'no_speech' ? words() : joinPieces(earlier, finishedText(error))).trim()
+        if (kept) return end.text(kept)
         end.fail(failure)
       },
     )
   }
-  listen()
+  listen(false)
   return {
     stop: () => {
       stopping = true
       speech.stop().catch(() => undefined)
-      end.armStopTimeout(words)
+      end.armStopTimeout(words, () => { speech.cancel().catch(() => undefined) })
     },
     cancel: () => {
       end.cancel()

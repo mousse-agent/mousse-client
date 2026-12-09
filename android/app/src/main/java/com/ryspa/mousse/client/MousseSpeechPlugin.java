@@ -25,7 +25,8 @@ import java.util.ArrayList;
  * exactly once with the final text, a cancellation or an error code, after any "partial" events.
  * With onDevice set it uses the on-device recognizer (Android 12+) and never an online service.
  * On Android 13+ it asks for a segmented session, which listens through pauses until stop(); a
- * recognizer without that ends at a pause as before, and the app starts the next one.
+ * recognizer without that ends at a pause as before, and the app starts the next one with
+ * restart set. After the app pauses, those restarts are refused until a fresh start.
  */
 @CapacitorPlugin(
     name = "MousseSpeech",
@@ -61,6 +62,12 @@ public class MousseSpeechPlugin extends Plugin {
     private Runnable stopTimeout;
     /** When the last recognizer was released (uptime ms), for RELEASE_GAP_MS. */
     private long releasedAt = -RELEASE_GAP_MS;
+    /** The start waiting out RELEASE_GAP_MS. A settle (stop, cancel, the app pausing) removes it. */
+    private Runnable pendingBegin;
+    /** Between handleOnPause and handleOnResume: no start opens the microphone. */
+    private boolean paused;
+    /** The app paused since the last fresh start: that dictation's restarts are refused. */
+    private boolean interrupted;
     /** True while Android's permission prompt is up: it pauses the activity, which is not a reason to stop. */
     private boolean asking;
 
@@ -80,6 +87,17 @@ public class MousseSpeechPlugin extends Plugin {
                 call.reject("Already listening", "busy");
                 return;
             }
+            // The next piece of a dictation the app paused in must not reopen the microphone: it
+            // ends as cancelled, as the piece the pause cut off did.
+            boolean restart = Boolean.TRUE.equals(call.getBoolean("restart", false));
+            if (paused || (restart && interrupted)) {
+                JSObject result = new JSObject();
+                result.put("text", "");
+                result.put("cancelled", true);
+                call.resolve(result);
+                return;
+            }
+            if (!restart) interrupted = false;
             // The call is the attempt: cancel, the app pausing or a settle clears it, and a
             // permission answer that arrives after that never opens the microphone.
             active = call;
@@ -113,7 +131,13 @@ public class MousseSpeechPlugin extends Plugin {
         if (call == null || active != call || recognizer != null) return;
         long wait = releasedAt + RELEASE_GAP_MS - SystemClock.uptimeMillis();
         if (wait > 0) {
-            main.postDelayed(() -> begin(call), wait);
+            if (pendingBegin == null) {
+                pendingBegin = () -> {
+                    pendingBegin = null;
+                    begin(call);
+                };
+                main.postDelayed(pendingBegin, wait);
+            }
             return;
         }
         boolean onDevice = Boolean.TRUE.equals(call.getBoolean("onDevice", false));
@@ -163,6 +187,10 @@ public class MousseSpeechPlugin extends Plugin {
                     stopTimeout = () -> finish(words(), null);
                     main.postDelayed(stopTimeout, STOP_GRACE_MS);
                 }
+            } else if (active != null) {
+                // Done before the recognizer opened (waiting out RELEASE_GAP_MS, or the permission
+                // prompt): this piece heard nothing, and the delayed start never runs.
+                finish("", null);
             }
             call.resolve();
         });
@@ -181,9 +209,16 @@ public class MousseSpeechPlugin extends Plugin {
     protected void handleOnPause() {
         main.post(() -> {
             if (asking) return;
+            paused = true;
+            interrupted = true;
             if (recognizer != null) recognizer.cancel();
             settle(null, null, true);
         });
+    }
+
+    @Override
+    protected void handleOnResume() {
+        main.post(() -> paused = false);
     }
 
     @Override
@@ -193,14 +228,22 @@ public class MousseSpeechPlugin extends Plugin {
     }
 
     private void finish(String text, String error) {
-        settle(text, error, false);
+        settle(text, error, false, null);
     }
 
-    /** Settles the start() call once and releases the recognizer. */
     private void settle(String text, String error, boolean cancelled) {
+        settle(text, error, cancelled, null);
+    }
+
+    /** Settles the start() call once and releases the recognizer. An error carries errorData along. */
+    private void settle(String text, String error, boolean cancelled, JSObject errorData) {
         if (stopTimeout != null) {
             main.removeCallbacks(stopTimeout);
             stopTimeout = null;
+        }
+        if (pendingBegin != null) {
+            main.removeCallbacks(pendingBegin);
+            pendingBegin = null;
         }
         if (recognizer != null) {
             recognizer.destroy();
@@ -212,7 +255,8 @@ public class MousseSpeechPlugin extends Plugin {
         asking = false;
         if (call == null) return;
         if (error != null) {
-            call.reject(error, error);
+            if (errorData != null) call.reject(error, error, errorData);
+            else call.reject(error, error);
             return;
         }
         JSObject result = new JSObject();
@@ -332,11 +376,16 @@ public class MousseSpeechPlugin extends Plugin {
             if (recognizer != owner) return;
             String code = code(error);
             String words = words();
-            // Words already heard still count when the recognizer ends without a final match, and
-            // finished segments count whatever ends the session.
-            boolean keep = "no_speech".equals(code) || !said.trim().isEmpty();
-            if (keep && !words.trim().isEmpty()) finish(words, null);
-            else finish(null, code);
+            // A pause (no match, or silence) ends the recognition with the words heard so far, and
+            // the app listens on. Any other error ends dictation: it goes back as that error, with
+            // the segments already finished as "text" for the app to keep.
+            if ("no_speech".equals(code) && !words.trim().isEmpty()) {
+                finish(words, null);
+                return;
+            }
+            JSObject finished = new JSObject();
+            finished.put("text", said);
+            settle(null, code, false, finished);
         }
     }
 }

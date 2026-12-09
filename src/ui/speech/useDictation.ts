@@ -4,7 +4,7 @@ import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { readAloud } from './readAloud'
-import { DeviceDictationError, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
+import { DeviceDictationError, SILENCE_LIMIT_MS, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
 
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
@@ -14,7 +14,7 @@ export const MAX_RECORDING_SECONDS = 5 * 60
  * The phone's recognizer listens through pauses until Done or Cancel; after this long with no new words it stops on
  * its own, as Done would, so a forgotten microphone does not listen on.
  */
-export const MAX_SILENCE_SECONDS = 3 * 60
+export const MAX_SILENCE_SECONDS = SILENCE_LIMIT_MS / 1000
 /** Opus at this rate keeps five minutes near 1.2 MB. */
 export const AUDIO_BITS_PER_SECOND = 32_000
 /** MediaRecorder hands over audio this often, so the upload runs while recording. */
@@ -279,9 +279,12 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     let session: DeviceDictation
     /** When the words last changed, for the silence limit. */
     let wordsAt = Date.now()
+    let shown = ''
     const onPartial = (text: string) => {
       if (!current()) return
-      wordsAt = Date.now()
+      // Only new words count: a recognizer repeats the words it has, or sends none, while it listens to silence.
+      if (text !== shown) wordsAt = Date.now()
+      shown = text
       setPartial(text)
     }
     try {
