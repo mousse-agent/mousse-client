@@ -161,6 +161,50 @@ function parseJson(text: string): unknown {
   }
 }
 
+/**
+ * What a row's activity item says of its call (desktop's mousseToUI `toolPart` and `activityPart`): the runtime's
+ * boundary keeps a call's arguments there, so a row whose `toolCall` carries none still names its command, file or
+ * search, and a command its output and exit code. Undefined when the item says nothing a card reads.
+ */
+function activityTool(activity: unknown): { input?: Record<string, unknown>; output?: Record<string, unknown> } | undefined {
+  if (!isObject(activity)) return undefined
+  switch (activity.kind) {
+    case 'command': {
+      const command = str(activity.command)
+      if (!command) return undefined
+      const cwd = str(activity.cwd)
+      const running = activity.status === 'running'
+      const text = str(activity.output)
+      const exitCode = !running && typeof activity.exitCode === 'number' ? activity.exitCode : undefined
+      const output = {
+        ...(text ? { stdout: text } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(!running && typeof activity.durationMs === 'number' ? { durationMs: activity.durationMs } : {}),
+        ...(activity.outputTruncated === true ? { truncated: true } : {}),
+        ...(typeof activity.outputBytes === 'number' ? { bytes: activity.outputBytes } : {}),
+      }
+      return { input: { command, ...(cwd ? { cwd } : {}) }, ...(text || exitCode !== undefined ? { output } : {}) }
+    }
+    case 'file_change': {
+      const first = Array.isArray(activity.changes) && isObject(activity.changes[0]) ? str(activity.changes[0].path) : ''
+      return first ? { input: { file_path: first } } : undefined
+    }
+    case 'search': {
+      const query = str(activity.query)
+      const path = str(activity.path)
+      return query ? { input: { pattern: query, query, ...(path ? { path } : {}) } } : undefined
+    }
+    case 'web_search':
+      return str(activity.query) ? { input: { query: str(activity.query) } } : undefined
+    case 'todo':
+      return Array.isArray(activity.items) ? { input: { todos: activity.items } } : undefined
+    case 'generic':
+      return isObject(activity.input) ? { input: activity.input } : undefined
+    default:
+      return undefined
+  }
+}
+
 function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefined {
   const raw = message.toolCall
   if (!isObject(raw)) return undefined
@@ -178,7 +222,8 @@ function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefin
     rawName = mcpName.tool
   } else if ((kind === 'mcp_tool_call' || kind === 'mcp_tool_result') && (server || (!RICH_TOOLS.has(name) && !BUILTIN_TOOL_NAMES.has(rawName ?? '')))) name = 'Mcp'
   const response = str(raw.response)
-  const structured = isObject(raw.input) ? raw.input : parseJsonObject(response)
+  const typed = activityTool(message.activity)
+  const structured = isObject(raw.input) ? raw.input : (typed?.input ?? parseJsonObject(response))
   let input: Record<string, unknown> = structured ? { ...structured } : {}
   if (!structured) {
     const detail = (prefix: string) => details.find((line) => line.startsWith(prefix))?.slice(prefix.length).trim()
@@ -191,9 +236,10 @@ function toolCall(message: DesktopMessage, kind: string): ChatToolCall | undefin
       input = { pattern: query, query }
     }
   }
-  // A running call's response is its arguments, never its output.
+  // A running call's response is its arguments, never its output. A command's own item holds its output, as the
+  // desktop shows it.
   const argsOnly = !!structured && raw.status === 'processing'
-  const output = argsOnly || !response ? undefined : parseJson(response)
+  const output = typed?.output ?? (argsOnly || !response ? undefined : parseJson(response))
   return {
     name,
     ...(rawName ? { rawName } : {}),

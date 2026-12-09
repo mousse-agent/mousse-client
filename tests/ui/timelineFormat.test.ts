@@ -146,7 +146,8 @@ describe('timeline format', () => {
     const spawning = item('s', { kind: 'tool', role: 'tool', status: 'streaming', tool: tool('Task', { input: {} }) })
     expect(describeTurnProgress([spawning], 'tool_running', false)?.label).toBe('Starting subagent…')
     expect(describeTurnProgress([spawning, { ...spawning, id: 's2' }, bash], 'tool_running', false)?.label).toBe('Starting 2 subagents…')
-    expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toBeNull()
+    // A thought being written is part of the live row's run: the row says Thinking.
+    expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toEqual({ kind: 'thinking', label: 'Thinking…' })
     expect(describeTurnProgress([], 'queued', false)?.label).toBe('Thinking…')
     expect(describeTurnProgress([bash], 'tool_running', true)).toBeNull()
     expect(liveThoughtLine('First.\n\n**Now** checking the `relay`')).toBe('Now checking the relay')

@@ -160,6 +160,22 @@ describe('timeline items', () => {
     expect(
       chatItem(message('b2', 'assistant', '', 1, { kind: 'tool_call', toolCall: { title: 'Run', summary: 'The tool returned an error.', details: ['Command: npm test'], toolName: 'bash', status: 'complete' } })),
     ).toMatchObject({ status: 'error', tool: { input: { command: 'npm test' } } })
+    // A row with no arguments of its own reads them from its activity item, as the desktop does: a command (with its
+    // output and exit code), a file change, a search and any other tool's arguments.
+    const row = (id: string, toolName: string, activity: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      chatItem(message(id, 'assistant', '', 1, { kind: 'tool_call', toolCall: { title: toolName, summary: '', details: [], toolName, status: 'complete', ...extra }, activity }))?.tool
+    expect(row('b3', 'Bash', { kind: 'command', status: 'completed', command: 'git status', cwd: '/r', output: 'clean', exitCode: 1, durationMs: 40 }, { response: 'clean' })).toMatchObject({
+      name: 'Bash',
+      input: { command: 'git status', cwd: '/r' },
+      output: { stdout: 'clean', exitCode: 1, durationMs: 40 },
+    })
+    expect(row('b4', 'Bash', { kind: 'command', status: 'running', command: 'npm test' }, { status: 'processing' })).toMatchObject({ input: { command: 'npm test' } })
+    expect(row('b4', 'Bash', { kind: 'command', status: 'running', command: 'npm test' }, { status: 'processing' })?.output).toBeUndefined()
+    expect(row('e1', 'Edit', { kind: 'file_change', status: 'completed', changes: [{ path: '/r/src/a.ts', change: 'update' }] })).toMatchObject({ input: { file_path: '/r/src/a.ts' } })
+    expect(row('g1', 'Grep', { kind: 'search', status: 'completed', scope: 'code', query: 'routed', path: 'src' })).toMatchObject({ input: { pattern: 'routed', query: 'routed', path: 'src' } })
+    expect(row('m1', 'mcp__mousse__browser_open', { kind: 'generic', status: 'completed', input: { url: 'https://example.com' } })).toMatchObject({ name: 'Mcp', input: { url: 'https://example.com' } })
+    // The row's own arguments come first.
+    expect(row('b5', 'Bash', { kind: 'command', status: 'completed', command: 'other' }, { input: { command: 'ls' } })).toMatchObject({ input: { command: 'ls' } })
     expect(
       chatItem(message('mc', 'assistant', '', 1, { kind: 'mcp_tool_call', toolCall: { title: 'list_issues', summary: '', details: ['Server: github', 'Tool: list_issues'], toolName: 'list_issues', status: 'complete', response: '[{"type":"text","text":"[]"}]' } }))?.tool,
     ).toMatchObject({ name: 'Mcp', server: 'github', rawName: 'list_issues' })

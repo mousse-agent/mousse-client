@@ -841,3 +841,16 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-tl-lightbox__zoom[aria-disabled='true'] { opacity: 0.4; }
 .m-tl-lightbox__zoom { position: absolute; top: calc(12px + var(--safe-top)); right: 64px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.12); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-lightbox__zoom[aria-pressed='true'] { background: rgba(255, 255, 255, 0.28); }
+
+/* The live row at the end of a running turn (turn-progress.css): the current run's latest thought, then what the turn
+   does now, each one 22px line, so the row keeps its height while the turn works. Tapping the lines opens the run. */
+.m-tl-live { display: flex; flex-direction: column; min-width: 0; max-width: 100%; color: color-mix(in srgb, var(--text-secondary) 85%, transparent); }
+.m-tl-live__lines { display: flex; align-items: flex-start; gap: 4px; min-width: 0; max-width: 100%; width: fit-content; user-select: none; }
+.m-tl-live__lines[data-toggles] { cursor: pointer; }
+.m-tl-live__text { display: flex; flex-direction: column; min-width: 0; }
+.m-tl-live__thought { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; padding: 0 2px; font-size: var(--chat-font-size); line-height: 22px; }
+.m-tl-live__headline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-tl-live__failed { flex: none; white-space: nowrap; }
+.m-tl-live__toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 32px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.m-tl-live__toggle[aria-expanded='true'] .m-tl-row__chevron { transform: rotate(90deg); }
+.m-tl-live .m-tl-group-scroll { margin-top: 4px; }

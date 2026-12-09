@@ -579,15 +579,16 @@ export type Segment = { kind: 'item'; item: ChatItem } | { kind: 'group'; items:
 
 /**
  * Runs of activity rows with two or more calls fold into one group; narration between them splits them. While the
- * turn runs (`live`), a call still running folds into a group even alone: the live line under the work says what
- * runs now, so it does not show twice.
+ * turn runs (`live`), every run with a call is a group, even a run of one, so a row never turns into a group (or back)
+ * as the turn goes on (message-list.tsx `partitionTurnSegments`). The run at the very end is the live row's
+ * (`liveRunOf`) until text closes it.
  */
 export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   const segments: Segment[] = []
   let run: ChatItem[] = []
   let cards: ChatItem[] = []
   const flush = () => {
-    if (run.length >= 2 || (live && run.some(isRunningCall))) segments.push({ kind: 'group', items: run })
+    if (run.length >= 2 || (live && run.some((item) => item.kind !== 'thinking'))) segments.push({ kind: 'group', items: run })
     else for (const item of run) segments.push({ kind: 'item', item })
     run = []
     // Consecutive subagents form one list, outside any group.
@@ -608,6 +609,20 @@ export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   }
   flush()
   return segments
+}
+
+/**
+ * The turn's current run of work while it runs: its last segment, when that is thoughts and calls (message-list.tsx
+ * `liveRun`). The live row stands for it, so it has no group line of its own until text starts or the turn ends.
+ * Answers the segment's index and its rows, or undefined.
+ */
+export function liveRunOf(segments: Segment[], live: boolean): { index: number; items: ChatItem[] } | undefined {
+  if (!live) return undefined
+  const index = segments.length - 1
+  const last = segments[index]
+  if (!last || last.kind === 'cards') return undefined
+  if (last.kind === 'group') return { index, items: last.items }
+  return isActivity(last.item) ? { index, items: [last.item] } : undefined
 }
 
 /** The latest thought heading in a group, or "". */
@@ -905,7 +920,7 @@ export function describeTurnProgress(replies: ChatItem[], phase: string | undefi
   const spawning = replies.filter((item) => isSubagentItem(item) && !subagentStarted(item)).length
   if (spawning) return { kind: 'preparing-tool', label: spawning === 1 ? 'Starting subagent…' : `Starting ${spawning} subagents…` }
   if (last && isRunningCall(last)) return toolProgress(last)
-  if (isLiveThought(last)) return null
+  if (isLiveThought(last)) return { kind: 'thinking', label: 'Thinking…' }
   for (let index = replies.length - 1; index >= 0; index--) if (isRunningCall(replies[index])) return toolProgress(replies[index])
   switch (phase) {
     case 'streaming':
