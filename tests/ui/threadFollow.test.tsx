@@ -337,6 +337,23 @@ describe('older messages put in front of the reader', () => {
     expect(scroller.scrollTop).toBe(150 + 400 + 600)
   })
 
+  it('let Go to latest reach the end right after they came in', async () => {
+    const resized = observeSizes()
+    const { scroller, sizes, browser, deliver } = await openLong()
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 })
+      scroller.scrollTop = 150
+      fireEvent.scroll(scroller)
+    })
+    await act(async () => deliver())
+    fireEvent.click(host!.querySelector('.m-tl-jump')!)
+    // A message that came in is drawn at its real height while the view goes to the end: it stays at the end.
+    browser.holds = false
+    sizes.set('m5', 700)
+    resized(scroller.querySelector('.m-transcript')!)
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight - 500)
+  })
+
   it('end at the end with Go to latest asked for while they were on their way', async () => {
     const { scroller, deliver } = await openLong()
     await act(async () => {

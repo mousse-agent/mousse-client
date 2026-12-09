@@ -69,7 +69,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   // Follow the stream while the reader is at the end; leave them alone once they move up, even a little.
-  const { following, away, setFollowing, toEnd, land } = useFollowEnd(scroller, transcript)
+  const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
   // another thread, and must not add them there.
   const [addition, setAddition] = useState<{ text: string; key: number; threadId: string }>()
@@ -83,6 +83,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   /** Lets go of the row held in place after older messages came in. */
   const letGo = useRef<() => void>()
   useEffect(() => () => letGo.current?.(), [])
+  // Going to the end (Go to latest, a message sent) lets go of it first.
+  const toEnd = useCallback(() => {
+    letGo.current?.()
+    followToEnd()
+  }, [followToEnd])
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
   const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
@@ -149,6 +154,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     }
     for (let frame = 0; frame < 10 && !(element = find()); frame += 1) await nextFrame()
     if (!element) return
+    letGo.current?.()
     setFollowing(false)
     element.scrollIntoView({ block: 'center', behavior: 'smooth' })
     element.classList.remove('is-shown')
