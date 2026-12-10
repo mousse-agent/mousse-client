@@ -294,16 +294,20 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   /** Throws away whatever is in progress: recording, or waiting for text. */
   const abandon = () => {
-    const resending = kept !== null && transcription.current !== null
     attempt.current += 1
     setChooser(null)
     cancelPreparing()
     setRecordingPending(false)
     cancel()
-    // A resend cut short (the app hidden): the recording stays kept, with Retry and Dismiss in view again.
-    if (resending) fail('Dictation stopped.')
   }
   const abandonRef = useRef(abandon)
+
+  // A kept recording is never left out of sight: whenever nothing runs or asks (a start cancelled or refused, a
+  // resend or its chooser cut short by hiding the app), Retry and Dismiss show again.
+  const idle = !isRecording && !recordingPending && !transcribing && chooser === null && preparing === null
+  useEffect(() => {
+    if (kept && idle && !error) setError(`Dictation stopped. The recording is kept.`)
+  }, [kept, idle, error])
   abandonRef.current = abandon
 
   useEffect(() => {

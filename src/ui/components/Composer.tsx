@@ -382,13 +382,22 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
   // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
   const askedModel = dictation.chooser.pending
-  const startDictation = () => {
+  /** Where the words will land: the caret or selection now, else the end of the text. */
+  const markDictationSpot = () => {
     const element = field.current
     const value = element?.value ?? text
     setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value } : { start: value.length, end: value.length, value })
     landedCaret.current = null
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
+  }
+  const startDictation = () => {
+    markDictationSpot()
     dictation.start()
+  }
+  /** Sends a kept recording again; its words land where the caret is now, as a new recording's would. */
+  const resendDictation = () => {
+    markDictationSpot()
+    dictation.resend()
   }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
   const dictating = dictation.isRecording || dictation.transcribing
@@ -1141,7 +1150,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       message={dictation.error}
       retryDisabled={disabled || dictation.recordingPending || dictation.transcribing}
       resend={dictation.canResend}
-      onRetry={dictation.canResend ? dictation.resend : startDictation}
+      onRetry={dictation.canResend ? resendDictation : startDictation}
       onDismiss={dictation.dismissError}
     />
   )

@@ -668,6 +668,29 @@ describe('dictation only ever uses a computer', () => {
     expect(screen.getByLabelText('Message')).toHaveValue('')
   })
 
+  it('shows Retry again when the app is hidden while a resend asks for a model', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    const noModel = () => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    }
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(noModel).mockImplementationOnce(noModel)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).getByRole('button', { name: 'Close' }))
+    fireEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Send the recording again' }))
+    expect(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).toBeInTheDocument()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    expect(within(alert).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+  })
+
   it('keeps a recording the computer failed to turn into text, and Retry sends it again', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
