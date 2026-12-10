@@ -1,7 +1,15 @@
 // The dictation model a first recording uses when the computer has none chosen yet, by the
 // desktop's first-use rule (mousse/src/renderer/dictation/firstModel.ts): the computer never asks
 // on first use when it has something it can use.
-import type { ComputerSpeech, LocalModelState, SpeechLocalModel, SpeechOptions, SpeechSelection } from '../../connection/speech'
+import { SpeechError, type ComputerSpeech, type LocalModelState, type SpeechLocalModel, type SpeechOptions, type SpeechSelection } from '../../connection/speech'
+
+/**
+ * The computer answered that it cannot dictate at all (an older Mousse, no speech host, speech
+ * unavailable there), as opposed to having no model chosen yet.
+ */
+export function computerCannotDictate(cause: unknown): boolean {
+  return cause instanceof SpeechError && (cause.code === 'unsupported' || cause.code === 'no_host' || cause.code === 'unavailable')
+}
 
 export interface FirstModelOptions {
   /** The model is being downloaded on the computer first; `state` follows it. */
@@ -46,6 +54,7 @@ function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | nu
  * (firstLocalModel), downloaded first when it is not there. A model chosen on the computer while
  * the download ran stays chosen and is the one returned. Null when nothing can be had (no provider
  * model, no local model to pick, a download that failed or was cancelled): the chooser opens then.
+ * Throws when the computer answers that it cannot dictate (computerCannotDictate): no chooser would help.
  */
 export async function firstDictationModel(
   speech: ComputerSpeech,
@@ -75,7 +84,8 @@ export async function firstDictationModel(
       if (!now.local.some((model) => model.id === local.id)) return null
     }
     return await speech.choose('dictation', { source: 'local', modelId: local.id })
-  } catch {
+  } catch (cause) {
+    if (computerCannotDictate(cause)) throw cause
     return null
   }
 }

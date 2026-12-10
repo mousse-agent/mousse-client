@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
-import { downloadingText, firstDictationModel } from './firstModel'
+import { computerCannotDictate, downloadingText, firstDictationModel } from './firstModel'
 import { readAloud } from './readAloud'
 import { DeviceDictationError, SILENCE_LIMIT_MS, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
@@ -69,14 +69,6 @@ interface Capture {
 }
 
 export type DictationPath = 'onDevice' | 'computer' | 'online' | 'none'
-
-/**
- * The computer answered that it cannot dictate at all (an older Mousse, no speech host, speech
- * unavailable there), as opposed to having no model chosen yet.
- */
-export function computerCannotDictate(cause: unknown): boolean {
-  return cause instanceof SpeechError && (cause.code === 'unsupported' || cause.code === 'no_host' || cause.code === 'unavailable')
-}
 
 /**
  * Where dictation turns speech into text: the computer's dictation model when there is one, as on the
@@ -302,7 +294,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     } catch (cause) {
       if (!current()) return
       setRecordingPending(false)
-      return deviceFailed(cause)
+      return deviceFailed(cause, device, online)
     }
     if (!current()) return session.cancel()
     listening.current = session
@@ -348,14 +340,16 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     } catch (cause) {
       if (!current()) return
       finish()
-      deviceFailed(cause)
+      deviceFailed(cause, device, online)
     }
   }
 
-  const deviceFailed = (cause: unknown) => {
+  const deviceFailed = (cause: unknown, device: DeviceRecognizer, online: boolean) => {
     const code = cause instanceof DeviceDictationError ? cause.code : 'failed'
     if (code === 'no_speech') return showNotice(NO_SPEECH_MESSAGE)
-    // The phone's recognizer runs only when the computer cannot dictate, so there is nothing to fall back to.
+    // On-phone recognition ran because the computer cannot dictate, and failed too: the phone's online service is the
+    // last choice, once agreed to.
+    if (code !== 'denied' && !online && speech && offerOnline(device)) return
     setError(cause instanceof Error ? cause.message : microphoneError(cause))
   }
 

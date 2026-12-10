@@ -800,6 +800,26 @@ describe('dictation with the phone recognizer', () => {
     FakeRecognition.available = vi.fn(async () => 'available')
   })
 
+  it('offers online recognition when the computer cannot dictate and the recognizer fails on the phone', async () => {
+    try { localStorage.clear() } catch { /* none */ }
+    await open()
+    FakeRecognition.failWith = 'language-not-supported'
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alertdialog', { name: 'Online speech recognition' })).toBeInTheDocument()
+    expect(FakeRecognition.instances[0]!.processLocally).toBe(true)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('uses the phone recognizer when the computer cannot dictate while it picks the first model', async () => {
+    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+    vi.spyOn(FakeComputerSpeech.prototype, 'choose').mockRejectedValue(new SpeechError('no_host', 'No computer runs speech right now.'))
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
+    expect(getUserMedia).not.toHaveBeenCalled()
+  })
+
   it('explains a denied recognizer without falling back to the computer', async () => {
     await open()
     FakeRecognition.failWith = 'not-allowed'
