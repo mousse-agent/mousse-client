@@ -1,12 +1,14 @@
 // A thread's page: a full page over the thread, opened by swiping right on it (useSwipePage) or from its title bar,
 // holding one panel at a time, as the desktop's "Add a panel" offers them beside a thread: Browser, Terminal, Files,
 // Changes, Pull request, Side chats. With no panel picked yet it lists them to pick from. Only the panel shown is
-// mounted: switching unmounts the last one, which closes its terminals, streams and reads. Swiping again opens the
-// panel last used in this thread. A panel's Back goes to the list, and the list's Back to the thread.
+// mounted: switching unmounts the last one, which closes its terminals, streams and reads. A swipe always opens the
+// list. A panel's Back goes to the list, and the list's Back to the thread. Under the list, the app's Queue or Steer
+// choice for messages sent while the agent replies, as in Settings › Messages.
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { LinkedPullRequest, ThreadPanelKind, ThreadPanelView } from '../state/router'
-import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Terminal, Zap, type IconComponent } from '../components/icons'
+import { ChevronLeft, ChevronRight, Folder, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, Terminal, Zap, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
+import { SendModeChoice } from '../components/SendModeChoice'
 import type { ThreadPanelsApi } from '../../connection/threadPanels'
 import { TerminalPanel } from './TerminalPanel'
 import { FilesPanel } from './FilesPanel'
@@ -84,6 +86,19 @@ function PanelChooser({ offers, onPick }: { offers: PanelOffers; onPick(kind: Th
   )
 }
 
+/** Under the list of panels: Queue or Steer for messages sent while the agent replies, the same choice as in Settings. */
+function SendModeRow() {
+  return (
+    <div className="m-panels__setting">
+      <div className="m-panels__setting-name">
+        <span className="m-panels__icon" aria-hidden="true"><MessageSquare size={20} /></span>
+        <span className="m-panels__name" aria-hidden="true">While the agent replies</span>
+      </div>
+      <SendModeChoice label="While the agent replies" />
+    </div>
+  )
+}
+
 export interface ThreadPanelPageProps {
   nodeId: string
   threadId: string
@@ -127,7 +142,10 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, fil
     content = (
       <div className="m-screen m-panels">
         <TopBar leading={toThread} title="Panels" subtitle={threadTitle} />
-        <div className="m-scroll" data-overscroll=""><PanelChooser offers={offers} onPick={onShow} /></div>
+        <div className="m-scroll" data-overscroll="">
+          <PanelChooser offers={offers} onPick={onShow} />
+          <SendModeRow />
+        </div>
       </div>
     )
   } else if (view === 'terminal') {
