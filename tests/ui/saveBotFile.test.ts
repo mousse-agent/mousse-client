@@ -66,15 +66,43 @@ describe('a bot file on the phone', () => {
     expect(isBotFileKept(second)).toBe(true)
   })
 
-  it('downloads on the web', async () => {
+  it('opens in a new tab on the web, so the chat stays put, and downloads when shared', async () => {
     native.isNative = false
     native.platform = 'web'
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() })
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    await openBotFile(await storeBotFile('report.pdf', file))
-    expect(click).toHaveBeenCalled()
+    const clicked: Array<{ href: string; target: string; rel: string; download: string }> = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.href, target: this.target, rel: this.rel, download: this.download })
+    })
+    const stored = await storeBotFile('report.pdf', file)
+    await openBotFile(stored)
+    expect(clicked[0]).toEqual({ href: 'blob:x', target: '_blank', rel: 'noopener', download: '' })
+    await shareBotFile(stored)
+    expect(clicked[1]).toMatchObject({ target: '', download: 'report.pdf' })
     expect(native.writeFile).not.toHaveBeenCalled()
+    expect(native.open).not.toHaveBeenCalled()
     click.mockRestore()
+  })
+
+  it('downloads HTML and SVG on the web instead of opening them in the app’s origin', async () => {
+    native.isNative = false
+    native.platform = 'web'
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() })
+    const clicked: Array<{ target: string; download: string }> = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ target: this.target, download: this.download })
+    })
+    await openBotFile(await storeBotFile('page.html', file))
+    await openBotFile(await storeBotFile('art.svg', { mime: 'image/svg+xml', bytes: file.bytes }))
+    await openBotFile(await storeBotFile('art2.svg', { mime: 'audio/example+xml', bytes: file.bytes }))
+    expect(clicked).toEqual([{ target: '', download: 'page.html' }, { target: '', download: 'art.svg' }, { target: '', download: 'art2.svg' }])
+    click.mockRestore()
+  })
+
+  it('opens only exact known types in a tab', async () => {
+    const { opensInTab } = await import('../../src/ui/bots/saveBotFile')
+    for (const safe of ['application/pdf', 'image/png', 'video/mp4', 'audio/mpeg', 'text/plain']) expect(opensInTab(safe)).toBe(true)
+    for (const unsafe of ['text/html', 'image/svg+xml', 'audio/example+xml', 'video/x+xml', 'application/xhtml+xml', 'text/xml']) expect(opensInTab(unsafe)).toBe(false)
   })
 
   it('counts progress in whole percents', () => {

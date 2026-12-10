@@ -2,7 +2,7 @@
 // cache with @capacitor/filesystem. A tap opens it with the app the phone picks for its type (a PDF in a reader, an
 // .apk in the package installer, through MousseFilesPlugin); where no app opens it, or on iOS, the share sheet offers
 // it instead. Sharing stays available on its own (`shareBotFile`). On the web the file is held behind an object URL and
-// downloaded, or offered with the browser's share sheet when shared.
+// opened in a new tab, so the chat stays put; shared, it goes to the browser's share sheet or downloads.
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import type { BotFile } from '../../connection/bots'
@@ -73,7 +73,32 @@ const ready = (stored: StoredBotFile) => ({ step: 'ready' as const, size: stored
 
 /** Opens a stored file with the phone's app for its type; the share sheet where none opens it. */
 export async function openBotFile(stored: StoredBotFile): Promise<void> {
+  // On the web a file the browser shows without running anything opens in a new tab, so the chat stays where it is.
+  // Anything else (HTML, SVG, XML) downloads: from this page's blob URL it would run in the app's origin.
+  if (!stored.uri && stored.url) {
+    if (opensInTab(stored.mimeType)) openInNewTab(stored.url)
+    else await shareReplyFile(stored.name, ready(stored))
+    return
+  }
   await openReplyFile(stored.name, ready(stored))
+}
+
+/** Types a browser tab shows without running script: never HTML, SVG or XML. */
+const TAB_TYPES = new Set([
+  'application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain', 'text/csv', 'text/markdown', 'application/json',
+  'video/mp4', 'video/webm', 'video/quicktime', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/ogg',
+])
+/** Exact types only: a made-up one such as `audio/x+xml` could still be shown as a document. */
+export const opensInTab = (mimeType: string): boolean => TAB_TYPES.has(mimeType)
+
+function openInNewTab(url: string): void {
+  const link = document.createElement('a')
+  link.href = url
+  link.target = '_blank'
+  link.rel = 'noopener'
+  document.body.append(link)
+  link.click()
+  link.remove()
 }
 
 /** Offers a stored file with the share sheet (Save to Files, send to an app); a download on the web without one. */
