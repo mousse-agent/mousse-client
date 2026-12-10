@@ -2,63 +2,86 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const native = vi.hoisted(() => ({
   isNative: true,
+  platform: 'android',
   writeFile: vi.fn(async (_options: { path: string; data: string; directory: string; recursive: boolean }) => ({ uri: 'file:///cache/bot-files/x/report.pdf' })),
-  deleteFile: vi.fn(async (_options: { path: string; directory: string }) => {}),
   rmdir: vi.fn(async (_options: { path: string; directory: string; recursive: boolean }) => {}),
   share: vi.fn(async (_options: { title?: string; files?: string[] }) => ({})),
+  open: vi.fn(async (_options: { uri: string; mimeType: string }) => {}),
 }))
 
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => native.isNative } }))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => native.isNative, getPlatform: () => native.platform, convertFileSrc: (uri: string) => uri },
+  registerPlugin: () => ({ open: native.open }),
+}))
 vi.mock('@capacitor/filesystem', () => ({
   Directory: { Cache: 'CACHE' },
-  Filesystem: { writeFile: native.writeFile, deleteFile: native.deleteFile, rmdir: native.rmdir },
+  Filesystem: { writeFile: native.writeFile, rmdir: native.rmdir, deleteFile: vi.fn(async () => {}) },
 }))
 vi.mock('@capacitor/share', () => ({ Share: { share: native.share } }))
 
-import { saveBotFile, savedName } from '../../src/ui/bots/saveBotFile'
+import { isBotFileKept, openBotFile, resetBotFiles, savedName, shareBotFile, storeBotFile } from '../../src/ui/bots/saveBotFile'
+import { downloadPercent } from '../../src/ui/bots/BotImages'
 
-const file = { mime: 'application/pdf', bytes: new TextEncoder().encode('%PDF') }
+const file = { mime: 'application/octet-stream', bytes: new TextEncoder().encode('%PDF') }
 
-describe('saving a bot file on the phone', () => {
+describe('a bot file on the phone', () => {
   beforeEach(() => {
     native.isNative = true
-    for (const mock of [native.writeFile, native.deleteFile, native.rmdir, native.share]) mock.mockClear()
+    native.platform = 'android'
+    resetBotFiles()
+    for (const mock of [native.writeFile, native.rmdir, native.share, native.open]) mock.mockClear()
   })
 
-  it('writes it to the app cache and reports success only after the share sheet resolves', async () => {
-    let finish: () => void = () => {}
-    native.share.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({}) }))
-    const saving = saveBotFile('report.pdf', file)
-    let settled = false
-    void saving.then(() => (settled = true))
-    await vi.waitFor(() => expect(native.share).toHaveBeenCalled())
-    expect(settled).toBe(false)
-    finish()
-    expect(await saving).toBe('shared')
+  it('writes it to the app cache and opens it in the phone’s app for its type, not the share sheet', async () => {
+    const stored = await storeBotFile('report.pdf', file)
     expect(native.rmdir).toHaveBeenCalledWith({ path: 'bot-files', directory: 'CACHE', recursive: true })
     const written = native.writeFile.mock.calls[0]![0]
     expect(written).toMatchObject({ data: btoa('%PDF'), directory: 'CACHE', recursive: true })
     expect(written.path).toMatch(/^bot-files\/[^/]+\/report\.pdf$/)
-    expect(native.share).toHaveBeenCalledWith({ title: 'report.pdf', files: ['file:///cache/bot-files/x/report.pdf'] })
+    expect(stored).toMatchObject({ name: 'report.pdf', size: 4, mimeType: 'application/pdf', uri: 'file:///cache/bot-files/x/report.pdf' })
+    await openBotFile(stored)
+    expect(native.open).toHaveBeenCalledWith({ uri: 'file:///cache/bot-files/x/report.pdf', mimeType: 'application/pdf' })
+    expect(native.share).not.toHaveBeenCalled()
   })
 
-  it('deletes the file when the share sheet is closed or fails', async () => {
-    native.share.mockRejectedValueOnce(new Error('Share canceled'))
-    expect(await saveBotFile('report.pdf', file)).toBe('cancelled')
-    expect(native.deleteFile).toHaveBeenCalledTimes(1)
-    native.share.mockRejectedValueOnce(new Error('No app'))
-    await expect(saveBotFile('report.pdf', file)).rejects.toThrow(/couldn’t be shared/)
-    expect(native.deleteFile).toHaveBeenCalledTimes(2)
+  it('opens an .apk as a package for the installer', async () => {
+    await openBotFile(await storeBotFile('avasave-debug.apk', file))
+    expect(native.open).toHaveBeenCalledWith(expect.objectContaining({ mimeType: 'application/vnd.android.package-archive' }))
   })
 
-  it('starts a download on the web without claiming it saved', async () => {
+  it('offers the share sheet when no app opens it, and when asked to share', async () => {
+    const stored = await storeBotFile('report.pdf', file)
+    native.open.mockRejectedValueOnce(new Error('No app on this phone opens this file.'))
+    await openBotFile(stored)
+    expect(native.share).toHaveBeenCalledTimes(1)
+    await shareBotFile(stored)
+    expect(native.share).toHaveBeenLastCalledWith({ title: 'report.pdf', files: ['file:///cache/bot-files/x/report.pdf'] })
+  })
+
+  it('keeps one file at a time', async () => {
+    const first = await storeBotFile('a.pdf', file)
+    expect(isBotFileKept(first)).toBe(true)
+    const second = await storeBotFile('b.pdf', file)
+    expect(isBotFileKept(first)).toBe(false)
+    expect(isBotFileKept(second)).toBe(true)
+  })
+
+  it('downloads on the web', async () => {
     native.isNative = false
+    native.platform = 'web'
     Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() })
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    expect(await saveBotFile('report.pdf', file)).toBe('download')
+    await openBotFile(await storeBotFile('report.pdf', file))
     expect(click).toHaveBeenCalled()
     expect(native.writeFile).not.toHaveBeenCalled()
     click.mockRestore()
+  })
+
+  it('counts progress in whole percents', () => {
+    expect(downloadPercent(0)).toBeUndefined()
+    expect(downloadPercent(42, 100)).toBe(42)
+    expect(downloadPercent(1, 3)).toBe(33)
+    expect(downloadPercent(5, 4)).toBe(100)
   })
 
   it('keeps names free of folders', () => {

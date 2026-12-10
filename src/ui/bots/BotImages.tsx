@@ -10,9 +10,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { botFileRef, isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
-import { Download, Image as ImageIcon, Paperclip } from '../components/icons'
+import { Download, Image as ImageIcon, Paperclip, Share } from '../components/icons'
 import { openLink } from '../timeline/actions'
-import { saveBotFile } from './saveBotFile'
+import { isBotFileKept, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
+import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
@@ -402,36 +403,67 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-type SaveState = { kind: 'idle' } | { kind: 'reading' } | { kind: 'done'; result: 'shared' | 'download'; size: number } | { kind: 'failed'; reason: string }
+type SaveState =
+  | { kind: 'idle' }
+  | { kind: 'reading'; received: number; size?: number }
+  | { kind: 'done'; stored: StoredBotFile; action: 'open' | 'share' }
+  | { kind: 'failed'; reason: string }
 
-/** A file in the bot's files folder: a tap reads it from the computer and saves or shares it on the phone. */
+/** How far a download has come, as a whole percent; undefined before the first page names the size. */
+export function downloadPercent(received: number, size?: number): number | undefined {
+  if (!size) return undefined
+  return Math.min(100, Math.floor((received / size) * 100))
+}
+
+/**
+ * A file in the bot's files folder: a tap reads it from the computer, showing how far it has come, then opens it with
+ * the phone's app for its type. The small button beside it shares it instead.
+ */
 function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string }) {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
-  async function save() {
+  async function fetchThen(action: 'open' | 'share') {
     if (state.kind === 'reading') return
-    setState({ kind: 'reading' })
+    let stored = state.kind === 'done' && isBotFileKept(state.stored) ? state.stored : undefined
     try {
-      const read = await bots.file(botId, path)
-      const result = await saveBotFile(file.name, read)
-      setState(result === 'cancelled' ? { kind: 'idle' } : { kind: 'done', result, size: read.bytes.length })
+      if (!stored) {
+        setState({ kind: 'reading', received: 0 })
+        const read = await bots.file(botId, path, undefined, (received, size) => setState({ kind: 'reading', received, size }))
+        stored = await storeBotFile(file.name, read)
+        announce(`Downloaded ${file.name}`)
+      }
+      setState({ kind: 'done', stored, action })
+      if (action === 'open') await openBotFile(stored)
+      else await shareBotFile(stored)
     } catch (error) {
       setState({ kind: 'failed', reason: error instanceof Error && error.message ? error.message : 'This file couldn’t be read. Try again.' })
     }
   }
-  const note = state.kind === 'reading' ? 'Reading…' : state.kind === 'done'
-    ? `${state.result === 'shared' ? 'Shared' : 'Download started'} · ${formatFileSize(state.size)}`
-    : undefined
+  const percent = state.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
+  const note = state.kind === 'reading'
+    ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`)
+    : state.kind === 'done' ? `Downloaded · ${formatFileSize(state.stored.size)}` : undefined
+  const reading = state.kind === 'reading'
   return (
     <span className="bot-file-save">
-      <button
-        type="button"
-        className={`bot-file-pill is-button${state.kind === 'failed' ? ' is-failed' : ''}`}
-        aria-label={`Save ${file.name}`}
-        aria-busy={state.kind === 'reading' || undefined}
-        onClick={() => void save()}
-      >
-        <Download size={12} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
-      </button>
+      <span className="bot-file-save__row">
+        <button
+          type="button"
+          className={`bot-file-pill is-button${state.kind === 'failed' ? ' is-failed' : ''}${reading ? ' is-reading' : ''}`}
+          aria-label={`Open ${file.name}`}
+          aria-busy={reading || undefined}
+          onClick={() => void fetchThen('open')}
+        >
+          <Download size={12} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
+        </button>
+        <button type="button" className="bot-file-share" aria-label={`Share ${file.name}`} disabled={reading} onClick={() => void fetchThen('share')}>
+          <Share size={14} aria-hidden />
+        </button>
+      </span>
+      {reading && (
+        <span className="bot-file-progress" role="progressbar" aria-label={`Downloading ${file.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+          <span style={{ width: `${percent ?? 0}%` }} />
+        </span>
+      )}
       {state.kind === 'failed' && <span className="bot-file-error" role="alert">{state.reason}</span>}
     </span>
   )
@@ -439,7 +471,7 @@ function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: str
 
 /**
  * A message's other files (and its images when they can't be shown), as name pills. A file in the bot's files folder
- * saves to the phone on a tap when the computer can send it; any other shows its name only.
+ * downloads to the phone and opens on a tap when the computer can send it; any other shows its name only.
  */
 export function BotOtherFiles({ files, images, bots, botId }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string }) {
   const others = images ? files.filter((file) => !isImageAttachment(file)) : files

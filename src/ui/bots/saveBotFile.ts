@@ -1,29 +1,30 @@
 // Hands a file read from a bot's files folder to the phone. In the app (Android, iOS) it is written to the app's
-// cache with @capacitor/filesystem and offered with the system share sheet (@capacitor/share), so the owner can save
-// it to Files or send it to an app; success is reported only once the share sheet is done. On the web it uses the
-// browser's share sheet for files when there is one, otherwise starts a download, which the page can't confirm.
+// cache with @capacitor/filesystem. A tap opens it with the app the phone picks for its type (a PDF in a reader, an
+// .apk in the package installer, through MousseFilesPlugin); where no app opens it, or on iOS, the share sheet offers
+// it instead. Sharing stays available on its own (`shareBotFile`). On the web the file is held behind an object URL and
+// downloaded, or offered with the browser's share sheet when shared.
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
-import { Share } from '@capacitor/share'
 import type { BotFile } from '../../connection/bots'
+import { openReplyFile, openTypeOf, savedName as safeName, shareReplyFile } from '../lib/replyFiles'
 
-/** `shared`: the share sheet finished; `download`: a browser download started (not confirmed); `cancelled`: closed. */
-export type BotFileSaveResult = 'shared' | 'download' | 'cancelled'
+/** A bot file on the phone: in the app's cache (`uri`) or, on the web, in memory (`url`). */
+export interface StoredBotFile {
+  name: string
+  size: number
+  mimeType: string
+  uri?: string
+  url?: string
+}
 
-/** The cache folder the app writes shared files to; emptied before each new file. */
+/** The cache folder the app writes bot files to; one file is kept at a time. */
 export const BOT_FILES_CACHE = 'bot-files'
 
 /** A file name safe to save under: no folders, no control characters. */
-// eslint-disable-next-line no-control-regex
-export const savedName = (name: string): string => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim() || 'file'
+export const savedName = safeName
 
-function base64Of(bytes: Uint8Array): string {
-  let binary = ''
-  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
-  return btoa(binary)
-}
-
-const cancelled = (error: unknown) => /cancel/i.test(error instanceof Error ? error.message : String(error))
+/** The one file kept now: an .apk is large, so the one before it goes when another is stored. */
+let kept: StoredBotFile | undefined
 
 async function clearCache(): Promise<void> {
   try {
@@ -33,48 +34,62 @@ async function clearCache(): Promise<void> {
   }
 }
 
-async function saveNative(fileName: string, file: BotFile): Promise<BotFileSaveResult> {
-  // A file shared earlier is left until now: the app it went to may still be reading it after the sheet closed.
-  await clearCache()
-  const path = `${BOT_FILES_CACHE}/${crypto.randomUUID()}/${fileName}`
-  const written = await Filesystem.writeFile({ path, data: base64Of(file.bytes), directory: Directory.Cache, recursive: true })
-  try {
-    await Share.share({ title: fileName, files: [written.uri] })
-    return 'shared'
-  } catch (error) {
-    await Filesystem.deleteFile({ path, directory: Directory.Cache }).catch(() => undefined)
-    if (cancelled(error)) return 'cancelled'
-    throw new Error('This file couldn’t be shared on this phone.')
+/** Writes `file` to the phone under `name` and keeps it until the next file is stored. */
+export async function storeBotFile(name: string, file: BotFile): Promise<StoredBotFile> {
+  const fileName = savedName(name)
+  const mimeType = openTypeOf(fileName, file.mime)
+  const size = file.bytes.length
+  const before = kept
+  kept = undefined
+  if (Capacitor.isNativePlatform()) {
+    // The file before is let go only now: the app it went to may have read it until then.
+    await clearCache()
+    const path = `${BOT_FILES_CACHE}/${crypto.randomUUID()}/${fileName}`
+    const written = await Filesystem.writeFile({ path, data: base64Of(file.bytes), directory: Directory.Cache, recursive: true })
+    kept = { name: fileName, size, mimeType, uri: written.uri }
+  } else {
+    if (before?.url) URL.revokeObjectURL(before.url)
+    kept = { name: fileName, size, mimeType, url: URL.createObjectURL(new Blob([file.bytes as BlobPart], { type: mimeType })) }
   }
+  return kept
 }
 
-async function saveWeb(fileName: string, file: BotFile, type: string): Promise<BotFileSaveResult> {
-  const blob = new Blob([file.bytes as BlobPart], { type })
-  if (typeof File === 'function' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
-    const shared = new File([blob], fileName, { type })
-    if (navigator.canShare({ files: [shared] })) {
+/** Whether `stored` is still on the phone (no other file was stored since). */
+export const isBotFileKept = (stored: StoredBotFile | undefined): stored is StoredBotFile => stored !== undefined && stored === kept
+
+const ready = (stored: StoredBotFile) => ({ step: 'ready' as const, size: stored.size, mimeType: stored.mimeType, uri: stored.uri, url: stored.url })
+
+/** Opens a stored file with the phone's app for its type; the share sheet where none opens it. */
+export async function openBotFile(stored: StoredBotFile): Promise<void> {
+  await openReplyFile(stored.name, ready(stored))
+}
+
+/** Offers a stored file with the share sheet (Save to Files, send to an app); a download on the web without one. */
+export async function shareBotFile(stored: StoredBotFile): Promise<void> {
+  if (!stored.uri && stored.url && typeof File === 'function' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+    const blob = await fetch(stored.url).then((response) => response.blob()).catch(() => undefined)
+    const shared = blob && new File([blob], stored.name, { type: stored.mimeType })
+    if (shared && navigator.canShare({ files: [shared] })) {
       try {
-        await navigator.share({ files: [shared], title: fileName })
-        return 'shared'
+        await navigator.share({ files: [shared], title: stored.name })
+        return
       } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return 'cancelled'
+        if (error instanceof DOMException && error.name === 'AbortError') return
         // Sharing failed for another reason: fall back to a download.
       }
     }
   }
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = fileName
-  link.rel = 'noopener'
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 30_000)
-  return 'download'
+  await shareReplyFile(stored.name, ready(stored))
 }
 
-export function saveBotFile(name: string, file: BotFile): Promise<BotFileSaveResult> {
-  const fileName = savedName(name)
-  return Capacitor.isNativePlatform() ? saveNative(fileName, file) : saveWeb(fileName, file, file.mime || 'application/octet-stream')
+function base64Of(bytes: Uint8Array): string {
+  let binary = ''
+  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  return btoa(binary)
+}
+
+/** Forgets the kept file; tests start clean. */
+export function resetBotFiles(): void {
+  if (kept?.url) URL.revokeObjectURL(kept.url)
+  kept = undefined
 }

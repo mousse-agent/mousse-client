@@ -44,6 +44,9 @@ describe('bot applets and files on the wire', () => {
     expect(file.bytes).toEqual(bytes)
     expect(calls).toEqual([{ botId: 'bot-1', path: 'inbox/a.pdf' }, { botId: 'bot-1', path: 'inbox/a.pdf', offset: 40 * 1024 }])
     const huge = new SessionBots(async () => ({ size: 26 * 1024 * 1024, offset: 0, mime: 'video/mp4', dataB64: '' }))
+    const progress: Array<[number, number]> = []
+    await bots.file('bot-1', 'inbox/a.pdf', undefined, (received, size) => progress.push([received, size]))
+    expect(progress).toEqual([[40 * 1024, 50 * 1024], [50 * 1024, 50 * 1024]])
     await expect(huge.file('bot-1', 'big.mp4')).rejects.toThrow(/larger than 25 MB/)
     await expect(huge.file('bot-1', '../x')).rejects.toThrow(/files folder/)
   })
@@ -178,14 +181,15 @@ describe('bot applets and files in the chat', () => {
     expect(file).toHaveBeenCalledTimes(2)
   })
 
-  it('saves a file from the bot’s files folder on a tap and says its size', async () => {
+  it('downloads a file from the bot’s files folder on a tap, opens it and says its size', async () => {
     const createObjectURL = vi.fn(() => 'blob:file')
     Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
-    const save = await screen.findByRole('button', { name: 'Save statement.pdf' }, { timeout: 5000 })
-    fireEvent.click(save)
-    await waitFor(() => expect(save).toHaveTextContent('Download started · 26 B'))
+    const open = await screen.findByRole('button', { name: 'Open statement.pdf' }, { timeout: 5000 })
+    expect(screen.getByRole('button', { name: 'Share statement.pdf' })).toBeInTheDocument()
+    fireEvent.click(open)
+    await waitFor(() => expect(open).toHaveTextContent('Downloaded · 26 B'))
     expect(click).toHaveBeenCalled()
     click.mockRestore()
   })
