@@ -62,7 +62,7 @@
     <!-- A light tick when a thread's options open on press and hold (navigator.vibrate in the WebView). -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Dictation: the composer's microphone and the phone's speech recognizer. Android asks the first time. -->
+    <!-- Dictation and voice chat: the microphone records audio for the computer's speech model. Android asks the first time. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Finding a paired computer on the same Wi-Fi without the internet (multicast adverts, LAN sockets). -->
@@ -70,11 +70,4 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- An .apk a reply hands over opens in the package installer (MousseFilesPlugin); Android still asks the owner. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
-    <!-- Dictation with the phone's speech recognizer: Android 11+ only sees recognition services it declares. -->
-    <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-    </queries>
 </manifest>

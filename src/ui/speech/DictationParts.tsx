@@ -87,12 +87,13 @@ export function DictationRecorder({ phase, duration, levels, onCancel }: { phase
 }
 
 /** A microphone or dictation error under the text, with Retry and Dismiss. */
-export function DictationError({ message, retryDisabled, onRetry, onDismiss }: { message: string; retryDisabled: boolean; onRetry(): void; onDismiss(): void }) {
+/** `resend`: Retry sends the kept recording to the computer again rather than recording anew. */
+export function DictationError({ message, retryDisabled, resend = false, onRetry, onDismiss }: { message: string; retryDisabled: boolean; resend?: boolean; onRetry(): void; onDismiss(): void }) {
   return (
     <div className="m-dictation-error" role="alert">
       <CircleAlert size={18} aria-hidden="true" />
       <p>{message}</p>
-      <button type="button" className="m-dictation-error__retry" aria-label="Retry microphone" disabled={retryDisabled} onPointerDown={keepFocus} onClick={onRetry}>Retry</button>
+      <button type="button" className="m-dictation-error__retry" aria-label={resend ? 'Send the recording again' : 'Retry microphone'} disabled={retryDisabled} onPointerDown={keepFocus} onClick={onRetry}>Retry</button>
       <button type="button" className="m-dictation-error__dismiss" aria-label="Dismiss" onClick={onDismiss}><X size={18} /></button>
     </div>
   )
