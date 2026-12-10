@@ -47,7 +47,8 @@
   right: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
+  /* Its buttons are full touch targets already: no gap between them, so "1 selected" still fits beside six. */
+  gap: 0;
   min-height: calc(var(--topbar-height, 52px) + var(--safe-top, 0px));
   padding: var(--safe-top, 0px) calc(6px + var(--safe-right, 0px)) 0 calc(6px + var(--safe-left, 0px));
   border-bottom: 1px solid var(--ui-line);

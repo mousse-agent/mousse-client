@@ -302,11 +302,15 @@ class ReadAloudStore {
 
   closeChooser = (): void => this.set({ chooser: null })
 
-  /** A model was chosen: read the message that asked for it. */
-  chosen = (): void => {
+  /**
+   * A model was chosen in the chooser `asked` opened: read that message. A choice that lands after the chooser was
+   * cancelled or opened again for another message reads nothing.
+   */
+  chosen = (asked: PendingRead | null = this.state.chooser): void => {
     const pending = this.state.chooser
+    if (!pending || pending !== asked) return
     this.set({ chooser: null })
-    if (pending && !this.state.blocked) this.start(pending)
+    if (!this.state.blocked) this.start(pending)
   }
 
   /** Begins a read; its player's events reach the store only while it is the current read. */
@@ -385,8 +389,14 @@ export function useComputerSpeech(): ComputerSpeech | undefined {
  */
 export function SpeechProvider({ speech, scope, children }: { speech?: ComputerSpeech; scope?: string; children: ReactNode }) {
   const state = useReadAloud()
-  // A new thread (the wide layout keeps this mounted) or computer stops the message being read.
-  useEffect(() => () => readAloud.stop(), [speech, scope])
+  // The read this chooser was opened for: the choice it saves reads that one only.
+  const asked = state.chooser
+  // A new thread or chat (the wide layout keeps this mounted, and a link can open another) or computer stops the
+  // message being read, and drops one still waiting for a voice to be chosen, so it is never read in the next.
+  useEffect(() => () => {
+    readAloud.stop()
+    if (readAloud.get().chooser) readAloud.closeChooser()
+  }, [speech, scope])
   useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'hidden') readAloud.pause() }
     document.addEventListener('visibilitychange', onVisibility)
@@ -402,7 +412,7 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
           speech={speech}
           continues
           onClose={readAloud.closeChooser}
-          onChosen={readAloud.chosen}
+          onChosen={() => readAloud.chosen(asked)}
         />
       )}
     </SpeechContext.Provider>
@@ -414,31 +424,45 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
  * paused. Uses the computer's voice when it offers one, else the phone's. `toolbar` styles it as
  * one of the timeline's message actions.
  */
-export function ReadAloudButton({ speechKey, text, toolbar = false }: { speechKey: string; text: string; toolbar?: boolean }) {
+export function ReadAloudButton({ speechKey, text, toolbar = false, className, iconSize, onToggle }: {
+  speechKey: string
+  text: string
+  toolbar?: boolean
+  /** Styles it as another row's action (a bot reply's tools, the selection bar) instead. */
+  className?: string
+  iconSize?: number
+  /** Called after the tap started or stopped reading, as the selection bar closes. */
+  onToggle?: () => void
+}) {
   const speech = useContext(SpeechContext)
   const state = useReadAloud()
-  if (state.blocked || (!speech && !canSpeakOnDevice())) return null
+  if (state.blocked || (!speech && !canSpeakOnDevice()) || !text.trim()) return null
   const status = state.activeKey === speechKey ? state.status : 'idle'
   const error = state.error?.key === speechKey ? state.error.message : null
   const active = status !== 'idle'
   const label = active ? 'Stop reading' : 'Read aloud'
-  const size = toolbar ? 14 : 15
+  const size = iconSize ?? (toolbar ? 14 : 15)
   const icon = status === 'loading' ? <Loader2 size={size} className="m-speech-spin" /> : active ? <Stop size={size} /> : <VolumeHigh size={size} />
   const button = (
     <button
       type="button"
-      className={toolbar ? 'm-tl-action' : 'm-read-aloud__button'}
+      className={className ?? (toolbar ? 'm-tl-action' : 'm-read-aloud__button')}
       aria-label={label}
       title={status === 'loading' ? 'Loading voice, tap to stop' : label}
       aria-busy={status === 'loading' || undefined}
       data-read-aloud={status}
       {...(toolbar ? { 'data-pinned': active || undefined } : { 'data-active': active || error ? '' : undefined })}
-      onClick={() => readAloud.toggle(speech, speechKey, text)}
+      onClick={(event) => {
+        // Not the row's own tap, which would select the message.
+        event.stopPropagation()
+        readAloud.toggle(speech, speechKey, text)
+        onToggle?.()
+      }}
     >
       {icon}
     </button>
   )
-  if (toolbar) return button
+  if (toolbar || className) return button
   return <div className="m-read-aloud">{button}</div>
 }
 
