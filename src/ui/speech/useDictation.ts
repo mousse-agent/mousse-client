@@ -128,8 +128,11 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   // A passing note ("No speech was heard") is a toast, over the composer.
   const showNotice = (message: string) => { showToast({ key: 'dictation', message }) }
 
-  /** Says why dictation failed, keeping `recording` (when there is one) for Retry. */
-  const fail = (message: string, recording: Kept | null = null) => {
+  /**
+   * Says why dictation failed. `recording` replaces the one kept for Retry (null drops it); left out, a recording
+   * already kept stays, so a failed start never loses it.
+   */
+  const fail = (message: string, recording: Kept | null = kept) => {
     setKept(recording)
     setError(recording ? `${message} The recording is kept.` : message)
   }
