@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
-import type { ComputerSpeech } from '../../src/connection/speech'
+import { SpeechError, type ComputerSpeech } from '../../src/connection/speech'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { readAloud } from '../../src/ui/speech/readAloud'
 
@@ -130,6 +130,25 @@ describe('read aloud in a bot chat', () => {
     longPress(within(article('m1')).getByText('Hello there'))
     fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Stop reading' }))
     expect(reads[0]!.signal?.aborted).toBe(true)
+  })
+
+  it('another chat opened while a voice is being chosen drops the read that asked for it', async () => {
+    const { speech, reads } = fakeSpeech()
+    vi.mocked(speech.speak).mockImplementationOnce(async (text) => {
+      reads.push({ text })
+      throw new SpeechError('no_model', 'Choose a voice')
+    })
+    vi.spyOn(speech, 'options').mockResolvedValue({ kind: 'readAloud', selection: null, providers: [], local: [] })
+    const { rerender } = render(<BotChat bot={bot('bot-read-4')} bots={stubBots(chat)} speech={speech} />)
+    await screen.findByText('Hello there')
+    fireEvent.click(within(tools('m1')).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(readAloud.get().chooser?.key).toBe('bot:m1'))
+    // A link opens another bot's chat on the same computer, with the chooser still up.
+    rerender(<BotChat bot={bot('bot-read-5')} bots={stubBots([message({ text: 'Other bot' })])} speech={speech} />)
+    expect(readAloud.get().chooser).toBeNull()
+    // Choosing later reads nothing from the first chat.
+    readAloud.chosen()
+    expect(reads).toHaveLength(1)
   })
 
   it('bots.css keeps a reading reply’s tools shown', () => {

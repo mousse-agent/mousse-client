@@ -385,8 +385,12 @@ export function useComputerSpeech(): ComputerSpeech | undefined {
  */
 export function SpeechProvider({ speech, scope, children }: { speech?: ComputerSpeech; scope?: string; children: ReactNode }) {
   const state = useReadAloud()
-  // A new thread (the wide layout keeps this mounted) or computer stops the message being read.
-  useEffect(() => () => readAloud.stop(), [speech, scope])
+  // A new thread or chat (the wide layout keeps this mounted, and a link can open another) or computer stops the
+  // message being read, and drops one still waiting for a voice to be chosen, so it is never read in the next.
+  useEffect(() => () => {
+    readAloud.stop()
+    if (readAloud.get().chooser) readAloud.closeChooser()
+  }, [speech, scope])
   useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'hidden') readAloud.pause() }
     document.addEventListener('visibilitychange', onVisibility)
