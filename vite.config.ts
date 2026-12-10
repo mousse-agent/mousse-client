@@ -16,7 +16,7 @@ const DOM_TESTS = [
   'tests/ui/editingFocus.test.ts',
   'tests/ui/faceGuard.test.ts',
   'tests/ui/overscroll.test.ts',
-  'tests/ui/readAloudDevice.test.ts',
+  'tests/ui/readAloudPlayer.test.ts',
   'tests/ui/saveBotFile.test.ts',
   'tests/ui/voiceMode.test.ts'
 ]

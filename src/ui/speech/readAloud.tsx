@@ -9,8 +9,8 @@ import './speech.css'
 /**
  * Read aloud on the phone, as on the desktop (readAloudStore, ReadAloudButton): one message speaks
  * at a time; the computer voices it with its read aloud model and voice and streams the audio,
- * which plays here clip by clip while the rest is still being made. Without a computer that offers
- * speech, the phone's own voice reads it paragraph by paragraph. As in the mobile app, a bar shows
+ * which plays here clip by clip while the rest is still being made. The phone never makes speech
+ * itself: without a computer that offers speech, it says so. As in the mobile app, a bar shows
  * the message being read with pause, resume and stop, and leaving the app pauses it.
  */
 
@@ -163,69 +163,8 @@ export function plainText(markdown: string): string {
     .trim()
 }
 
-/** The message's paragraphs as plain text: what the phone's voice speaks, and resumes from. */
-export function paragraphs(markdown: string): string[] {
-  return markdown.replace(/```[\s\S]*?```/g, '\n\n').split(/\n\s*\n/).map(plainText).filter(Boolean)
-}
-
-export const canSpeakOnDevice = (): boolean =>
-  typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
-
-/**
- * Speaks paragraphs with the phone's voice. Pausing cancels the paragraph being spoken and resuming
- * starts it again, as the mobile app does on Android, where speechSynthesis.pause is unreliable.
- */
-export class DevicePlayer implements Playback {
-  private index = 0
-  private generation = 0
-  private stopped = false
-
-  constructor(private readonly parts: string[], private readonly events: PlayerEvents) {}
-
-  play(): void {
-    if (this.stopped) return
-    const generation = ++this.generation
-    const synth = window.speechSynthesis
-    synth.cancel()
-    const text = this.parts[this.index]
-    if (text === undefined) {
-      this.stopped = true
-      this.events.done()
-      return
-    }
-    const utterance = new SpeechSynthesisUtterance(text)
-    utterance.onstart = () => { if (generation === this.generation) this.events.playing() }
-    utterance.onend = () => {
-      if (generation !== this.generation || this.stopped) return
-      this.index += 1
-      this.play()
-    }
-    utterance.onerror = (event) => {
-      if (generation !== this.generation || this.stopped) return
-      if (event.error === 'interrupted' || event.error === 'canceled') return
-      this.stop()
-      this.events.failed(new Error('The phone could not read this message aloud.'))
-    }
-    synth.speak(utterance)
-  }
-
-  pause(): void {
-    if (this.stopped) return
-    this.generation += 1
-    window.speechSynthesis.cancel()
-  }
-
-  resume(): void {
-    this.play()
-  }
-
-  stop(): void {
-    if (this.stopped) return
-    this.stopped = true
-    this.generation += 1
-    window.speechSynthesis.cancel()
-  }
-}
+/** Read aloud runs only on a computer's voice; the phone plays the audio it sends, nothing more. */
+export const NO_COMPUTER_READ_MESSAGE = 'No computer is available to read aloud.'
 
 class ReadAloudStore {
   private state: ReadAloudState = { blocked: false, activeKey: null, status: 'idle', excerpt: '', error: null, chooser: null }
@@ -258,8 +197,8 @@ class ReadAloudStore {
   }
 
   /**
-   * Starts reading the message, or stops it when it is the one speaking. Without `speech` the
-   * phone's own voice reads it.
+   * Starts reading the message, or stops it when it is the one speaking. Without `speech` it says
+   * no computer can read it.
    */
   toggle(speech: ComputerSpeech | undefined, key: string, text: string): void {
     if (this.state.blocked) return
@@ -268,7 +207,7 @@ class ReadAloudStore {
       return
     }
     if (speech) this.start({ speech, key, text })
-    else this.startOnDevice(key, text)
+    else this.showError(key, NO_COMPUTER_READ_MESSAGE)
   }
 
   pause = (): void => {
@@ -337,16 +276,6 @@ class ReadAloudStore {
       },
     }
     return { id, controller, mine, finish, events }
-  }
-
-  private startOnDevice(key: string, text: string): void {
-    if (!canSpeakOnDevice()) return
-    const parts = paragraphs(text)
-    if (parts.length === 0) return
-    const { id, controller, events } = this.begin(key, text)
-    const player = new DevicePlayer(parts, events)
-    this.session = { id, controller, player }
-    player.play()
   }
 
   private start(read: PendingRead): void {
@@ -421,7 +350,7 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
 
 /**
  * The message read aloud button: speaker to start, spinner while loading, stop while playing or
- * paused. Uses the computer's voice when it offers one, else the phone's. `toolbar` styles it as
+ * paused. Uses the computer's voice; with none, a tap says so. `toolbar` styles it as
  * one of the timeline's message actions.
  */
 export function ReadAloudButton({ speechKey, text, toolbar = false, className, iconSize, onToggle }: {
@@ -436,7 +365,7 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, className, i
 }) {
   const speech = useContext(SpeechContext)
   const state = useReadAloud()
-  if (state.blocked || (!speech && !canSpeakOnDevice()) || !text.trim()) return null
+  if (state.blocked || !text.trim()) return null
   const status = state.activeKey === speechKey ? state.status : 'idle'
   const error = state.error?.key === speechKey ? state.error.message : null
   const active = status !== 'idle'

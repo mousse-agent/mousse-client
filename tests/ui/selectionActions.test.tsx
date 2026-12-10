@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useRef } from 'react'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import type { ComputerSpeech } from '../../src/connection/speech'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { SelectionActions, selectionSpeechKey } from '../../src/ui/components/SelectionReplyButton'
@@ -20,9 +21,15 @@ const items: ChatItem[] = [
 const idle: ThreadDisplayState = { questions: [] }
 const rect = (top: number, left = 20, width = 200, height = 20) => ({ top, bottom: top + height, left, right: left + width, width, height, x: left, y: top, toJSON: () => ({}) })
 
-/** The phone's own voice, as far as read aloud uses it. */
+/** The computer's voice: what it was asked to read. */
 const spoken: string[] = []
-class Utterance { onend?: () => void; onerror?: () => void; onstart?: () => void; rate = 1; constructor(public text: string) {} }
+const speech = {
+  options: vi.fn(), choose: vi.fn(), download: vi.fn(), startRecording: vi.fn(),
+  speak: vi.fn((text: string) => {
+    spoken.push(text)
+    return new Promise<void>(() => undefined)
+  }),
+} as unknown as ComputerSpeech
 
 let written: string[]
 beforeEach(() => {
@@ -30,8 +37,6 @@ beforeEach(() => {
   written = []
   spoken.length = 0
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (text: string) => { written.push(text) }) } })
-  vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
-  vi.stubGlobal('speechSynthesis', { speak: (utterance: Utterance) => { spoken.push(utterance.text); utterance.onstart?.() }, cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), getVoices: () => [] })
   // jsdom lays nothing out: a selection sits on one line near the top of a tall conversation.
   Range.prototype.getClientRects = function getClientRects() { return [rect(100)] as unknown as DOMRectList }
   Range.prototype.getBoundingClientRect = function getBoundingClientRect() { return rect(100) as DOMRect }
@@ -58,7 +63,7 @@ function Conversation() {
         <Timeline items={items} display={idle} active={false} selectionKey="t1" />
       </div>
       <textarea className="m-composer__input" aria-label="Message" />
-      <SelectionActions source={source} />
+      <SelectionActions source={source} speech={speech} />
     </div>
   )
 }

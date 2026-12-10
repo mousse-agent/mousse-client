@@ -7,7 +7,7 @@ import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import { SpeechError, type ComputerSpeech } from '../../src/connection/speech'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { readAloud } from '../../src/ui/speech/readAloud'
+import { NO_COMPUTER_READ_MESSAGE, readAloud } from '../../src/ui/speech/readAloud'
 
 const bot = (id: string): ListBot => ({
   id, name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z',
@@ -40,10 +40,6 @@ function fakeSpeech() {
   return { speech, reads }
 }
 
-/** The phone's own voice. */
-const spoken: string[] = []
-class Utterance { onend?: () => void; onerror?: () => void; onstart?: () => void; constructor(public text: string) {} }
-
 const chat = [
   message(),
   message({ seq: 2, id: 'o1', author: 'owner', text: 'Thanks' }),
@@ -62,9 +58,8 @@ function longPress(target: Element) {
 
 beforeEach(() => {
   installMatchMedia()
-  spoken.length = 0
-  vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
-  vi.stubGlobal('speechSynthesis', { speak: (utterance: Utterance) => { spoken.push(utterance.text); utterance.onstart?.() }, cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), getVoices: () => [] })
+  // The phone never speaks with its own voice: a test fails if anything reaches for it.
+  vi.stubGlobal('speechSynthesis', { speak: () => { throw new Error('the phone voice was used') }, cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), getVoices: () => [] })
 })
 afterEach(() => {
   readAloud.stop()
@@ -97,12 +92,13 @@ describe('read aloud in a bot chat', () => {
     expect(screen.queryByRole('region', { name: 'Read aloud' })).toBeNull()
   })
 
-  it('without a computer voice the phone reads it, showing it playing', async () => {
+  it('without a computer voice it says no computer can read it, and the phone reads nothing', async () => {
     render(<BotChat bot={bot('bot-read-2')} bots={stubBots(chat)} />)
     await screen.findByText('Hello there')
     fireEvent.click(within(tools('m1')).getByRole('button', { name: 'Read aloud' }))
-    expect(spoken).toEqual(['Hello there'])
-    expect(within(tools('m1')).getByRole('button', { name: 'Stop reading' }).getAttribute('data-read-aloud')).toBe('playing')
+    expect(readAloud.get().error?.message).toBe(NO_COMPUTER_READ_MESSAGE)
+    expect(within(tools('m1')).getByRole('button', { name: 'Read aloud' }).getAttribute('data-read-aloud')).toBe('idle')
+    expect(screen.queryByRole('region', { name: 'Read aloud' })).toBeNull()
   })
 
   it('a long press on a bot reply offers Read aloud in the selection bar, not on the owner’s messages', async () => {

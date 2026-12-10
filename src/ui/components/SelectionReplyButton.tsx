@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Copy, Loader2, Reply, Stop, TextSelect, VolumeHigh } from './icons'
 import { selectAllOf } from '../lib/preselect'
 import type { ComputerSpeech } from '../../connection/speech'
-import { canSpeakOnDevice, readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
+import { readAloud, useComputerSpeech, useReadAloud } from '../speech/readAloud'
 import { showToast } from '../toast/toastStore'
 import { copyText } from '../timeline/actions'
 import '../theme/quotes.css'
@@ -167,7 +167,7 @@ export function SelectionActions({ source, speech: given }: { source: RefObject<
       }
     : undefined
   const speechKey = selectionSpeechKey(spot.text)
-  const canRead = !reading.blocked && (!!speech || canSpeakOnDevice())
+  const canRead = !reading.blocked
   const status = reading.activeKey === speechKey ? reading.status : 'idle'
   const speaking = status !== 'idle'
   const copy = () => {

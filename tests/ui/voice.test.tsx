@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
-import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
 import { SpeechError } from '../../src/connection/speech'
-import { MAX_SILENCE_SECONDS, NO_SPEECH_MESSAGE } from '../../src/ui/speech/useDictation'
+import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
 const thread = (threadId: string) => [
@@ -545,283 +544,32 @@ describe('dictation on the phone', () => {
   })
 })
 
-/** The browser's speech recognizer (Web Speech API), driven by the test. */
-class FakeRecognition {
-  static instances: FakeRecognition[] = []
-  static failWith: string | null = null
-  static available = vi.fn(async () => 'available')
-  lang = ''
-  continuous = false
-  interimResults = false
-  processLocally?: boolean
-  onresult: ((event: unknown) => void) | null = null
-  onerror: ((event: { error: string }) => void) | null = null
-  onend: (() => void) | null = null
-  onaudiostart: (() => void) | null = null
-  constructor() { FakeRecognition.instances.push(this) }
-  /** The microphone opened, after any permission prompt. */
-  audioStart() { this.onaudiostart?.() }
-  start() {
-    const error = FakeRecognition.failWith
-    if (error) queueMicrotask(() => { this.onerror?.({ error }); this.onend?.() })
-  }
-  hear(text: string, isFinal: boolean) {
-    const result = Object.assign([{ transcript: text }], { isFinal })
-    this.onresult?.({ resultIndex: 0, results: [result] })
-  }
-  stop() { this.onend?.() }
-  abort() { this.onerror?.({ error: 'aborted' }); this.onend?.() }
-}
-
-describe('dictation with the phone recognizer', () => {
+describe('dictation only ever uses a computer', () => {
   beforeEach(() => {
-    resetDeviceRecognizer()
-    FakeRecognition.instances = []
-    FakeRecognition.failWith = null
-    vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
-    // The phone's recognizer is for when the computer cannot dictate (here an older Mousse).
-    vi.spyOn(FakeComputerSpeech.prototype, 'options').mockRejectedValue(new SpeechError('unsupported', 'Update Mousse on this computer to use voice from your phone.'))
+    // The phone's own recognizer must never be used: a test fails if anything reaches for it.
+    const refuse = vi.fn(() => { throw new Error('the phone recognizer was used') })
+    vi.stubGlobal('webkitSpeechRecognition', refuse)
+    vi.stubGlobal('SpeechRecognition', refuse)
   })
-  afterEach(() => resetDeviceRecognizer())
 
-  it('recognizes on the phone, shows the words as they come and types them into the composer', async () => {
-    const session = await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    const recognition = FakeRecognition.instances[0]!
-    expect(recognition.processLocally).toBe(true)
-    // No dictation model was asked for: the computer is not involved.
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    act(() => recognition.hear('hello from', false))
-    // The words heard so far, in place in the text, in the accent.
-    expect(await within(await screen.findByTestId('dictation-text')).findByText('hello from')).toHaveClass('m-dictation-text__heard')
-    act(() => recognition.hear('hello from the phone', true))
-    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('hello from the phone'))
+  it('says no computer is available, and records nothing, when there is no computer speech', () => {
+    const { result } = renderHook(() => useDictation({ disabled: false, onTranscript: vi.fn() }))
+    act(() => result.current.start())
+    expect(result.current.error).toBe(NO_COMPUTER_MESSAGE)
+    expect(result.current.canResend).toBe(false)
     expect(getUserMedia).not.toHaveBeenCalled()
-    expect(session.speech.selections.dictation).toBeNull()
   })
 
-  it('says Transcribing after Done until the recognizer gives its last words', async () => {
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    const recognition = FakeRecognition.instances[0]!
-    // A recognizer that answers stop() a moment later.
-    recognition.stop = () => undefined
-    act(() => recognition.audioStart())
-    act(() => recognition.hear('almost', false))
-    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
-    expect(await screen.findByText('Transcribing…')).toBeInTheDocument()
-    expect(within(screen.getByTestId('dictation-text')).getByText('almost')).toHaveClass('m-dictation-text__heard')
-    expect(screen.getByRole('button', { name: 'Done, insert the text' })).toBeDisabled()
-    act(() => { recognition.hear('almost there', true); recognition.onend?.() })
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('almost there'))
-    expect(screen.queryByText('Transcribing…')).not.toBeInTheDocument()
-  })
-
-  it('starts the timer only once the microphone opens, not while the permission prompt is up', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await open()
-      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-      const recognition = FakeRecognition.instances[0]!
-      // The prompt is up for a few seconds: no recording state and no time counted.
-      act(() => { vi.advanceTimersByTime(4000) })
-      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-      act(() => recognition.audioStart())
-      const recorder = await screen.findByRole('group', { name: 'Recording' })
-      expect(within(recorder).getByRole('timer')).toHaveTextContent('0:00')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('listens on when the browser ends its recognition at a pause, until Done', async () => {
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    const recognition = FakeRecognition.instances[0]!
-    const start = vi.spyOn(recognition, 'start')
-    act(() => recognition.audioStart())
-    await screen.findByRole('group', { name: 'Recording' })
-    act(() => recognition.hear('write a note', true))
-    // The browser ends even a continuous recognition after a pause: the same recognizer starts again.
-    act(() => recognition.onend?.())
-    expect(start).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
-    act(() => recognition.hear('about the garden', true))
-    expect(within(screen.getByTestId('dictation-text')).getByText('write a note about the garden')).toHaveClass('m-dictation-text__heard')
-    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('write a note about the garden'))
-  })
-
-  it('keeps listening through long pauses, and stops as Done would only after minutes with no new words', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await open()
-      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-      const recognition = FakeRecognition.instances[0]!
-      act(() => recognition.audioStart())
-      await screen.findByRole('group', { name: 'Recording' })
-      // Words now and then, longer than the computer's recording limit in all: still listening.
-      for (let minute = 1; minute <= 6; minute += 1) {
-        act(() => { vi.advanceTimersByTime(60_000) })
-        act(() => recognition.hear(`part ${minute} `, true))
-      }
-      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
-      act(() => { vi.advanceTimersByTime((MAX_SILENCE_SECONDS - 1) * 1000) })
-      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
-      act(() => { vi.advanceTimersByTime(1500) })
-      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('part 1 part 2 part 3 part 4 part 5 part 6'))
-      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('counts only new words against the silence limit, not results that repeat them', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await open()
-      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-      const recognition = FakeRecognition.instances[0]!
-      act(() => recognition.audioStart())
-      await screen.findByRole('group', { name: 'Recording' })
-      act(() => recognition.hear('a short note', true))
-      // The recognizer goes on answering while the person says nothing: an empty result adds no words.
-      for (let step = 1; step <= MAX_SILENCE_SECONDS / 20; step += 1) {
-        act(() => { vi.advanceTimersByTime(20_000) })
-        act(() => recognition.hear('', false))
-      }
-      act(() => { vi.advanceTimersByTime(1500) })
-      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('a short note'))
-      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not count words the recognizer takes back against the silence limit', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      await open()
-      fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-      await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-      const recognition = FakeRecognition.instances[0]!
-      act(() => recognition.audioStart())
-      await screen.findByRole('group', { name: 'Recording' })
-      act(() => recognition.hear('a short note', true))
-      // A guess at one more word, then the recognizer takes it back 10 seconds later.
-      act(() => { vi.advanceTimersByTime(10_000) })
-      act(() => recognition.hear(' and', false))
-      act(() => { vi.advanceTimersByTime(10_000) })
-      act(() => recognition.hear('', false))
-      // The limit runs from the last added word, not from the take-back.
-      act(() => { vi.advanceTimersByTime((MAX_SILENCE_SECONDS - 11) * 1000) })
-      expect(screen.getByRole('group', { name: 'Recording' })).toBeInTheDocument()
-      act(() => { vi.advanceTimersByTime(2000) })
-      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('a short note'))
-      expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('ends with the words heard when the browser aborts the recognition, without starting it again', async () => {
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    const recognition = FakeRecognition.instances[0]!
-    const start = vi.spyOn(recognition, 'start')
-    act(() => recognition.audioStart())
-    await screen.findByRole('group', { name: 'Recording' })
-    act(() => recognition.hear('write a note', true))
-    // Something outside the app aborts it: an aborted error, then the end.
-    act(() => recognition.abort())
-    expect(start).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('write a note'))
-  })
-
-  it('ends on a recognizer error other than a pause, keeping the final words and starting nothing more', async () => {
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    const recognition = FakeRecognition.instances[0]!
-    const start = vi.spyOn(recognition, 'start')
-    act(() => recognition.audioStart())
-    await screen.findByRole('group', { name: 'Recording' })
-    act(() => recognition.hear('Book a table', true))
-    act(() => recognition.hear('for two', false))
-    act(() => { recognition.onerror?.({ error: 'network' }); recognition.onend?.() })
-    expect(start).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Book a table'))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-
-  it('shows no timer when the microphone is denied at the prompt', async () => {
-    await open()
-    FakeRecognition.failWith = 'not-allowed'
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Speech recognition was denied/)
-    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
-  })
-
-  it('throws the words away when the app is hidden mid-dictation', async () => {
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    const recognition = FakeRecognition.instances[0]!
-    act(() => recognition.hear('private words', false))
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
-    // A late result from the recognizer changes nothing.
-    act(() => recognition.hear('private words later', true))
-    expect(screen.getByLabelText('Message')).toHaveValue('')
-  })
-
-  it('offers online recognition, once agreed to, when the computer cannot dictate', async () => {
-    FakeRecognition.available = vi.fn(async () => 'unavailable')
-    try { localStorage.clear() } catch { /* none */ }
-    const session = await open()
-    vi.spyOn(session.speech, 'options').mockRejectedValue(new SpeechError('unsupported', 'Update Mousse on this computer to use voice from your phone.'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    const consent = await screen.findByRole('alertdialog', { name: 'Online speech recognition' })
-    expect(FakeRecognition.instances).toHaveLength(0)
-    fireEvent.click(within(consent).getByRole('button', { name: 'Use online recognition' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
-    expect(FakeRecognition.instances[0]!.processLocally).toBeUndefined()
-    expect(getUserMedia).not.toHaveBeenCalled()
-    FakeRecognition.available = vi.fn(async () => 'available')
-  })
-
-  it('offers online recognition when the computer cannot dictate and the recognizer fails on the phone', async () => {
-    try { localStorage.clear() } catch { /* none */ }
-    await open()
-    FakeRecognition.failWith = 'language-not-supported'
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    expect(await screen.findByRole('alertdialog', { name: 'Online speech recognition' })).toBeInTheDocument()
-    expect(FakeRecognition.instances[0]!.processLocally).toBe(true)
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-
-  it('uses the phone recognizer when the computer cannot dictate while it picks the first model', async () => {
-    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+  it('says the computer cannot dictate when it refuses while picking the first model, without recording', async () => {
     vi.spyOn(FakeComputerSpeech.prototype, 'choose').mockRejectedValue(new SpeechError('no_host', 'No computer runs speech right now.'))
     await open()
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(await screen.findByRole('alert')).toHaveTextContent(CANNOT_DICTATE_MESSAGE)
     expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
     expect(getUserMedia).not.toHaveBeenCalled()
   })
 
-  it('clears the download line when the computer stops speech mid-download, and the phone recognizer takes over', async () => {
-    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+  it('clears the download line when the computer stops speech mid-download, and says so', async () => {
     const session = await open()
     session.speech.providers.dictation.length = 0
     let refuse!: (error: unknown) => void
@@ -829,29 +577,152 @@ describe('dictation with the phone recognizer', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     expect(await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)).toBeInTheDocument()
     act(() => refuse(new SpeechError('no_host', 'No computer runs speech right now.')))
-    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(await screen.findByRole('alert')).toHaveTextContent(CANNOT_DICTATE_MESSAGE)
     expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument()
-  })
-
-  it('explains a denied recognizer without falling back to the computer', async () => {
-    await open()
-    FakeRecognition.failWith = 'not-allowed'
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Speech recognition was denied/)
     expect(getUserMedia).not.toHaveBeenCalled()
   })
 
-  it('dictates with the computer model, not the phone recognizer, when the computer can dictate', async () => {
-    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+  it('keeps the recording when the model chooser is closed and the computer then refuses a new start', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    })
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    // The same model and vocabulary as on the desktop: the phone's recognizer never starts.
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
-    expect(getUserMedia).toHaveBeenCalled()
-    expect(FakeRecognition.instances).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    const chooser = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
+    fireEvent.click(within(chooser).getAllByRole('button', { name: /close|cancel/i })[0]!)
+    expect(await screen.findByRole('alert')).toHaveTextContent('The recording is kept.')
+    vi.spyOn(session.speech, 'options').mockRejectedValueOnce(new SpeechError('no_host', 'No computer runs speech right now.'))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(`${CANNOT_DICTATE_MESSAGE} The recording is kept.`))
+    expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+  })
+
+  it('a model choice saved after its chooser closed does not transcribe the kept recording', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { asks += 1; throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    })
+    let asks = 0
+    let save!: () => void
+    const choose = session.speech.choose.bind(session.speech)
+    vi.spyOn(session.speech, 'choose').mockImplementationOnce((kind, choice) => new Promise((resolve) => { save = () => resolve(choose(kind, choice)) }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
+    fireEvent.click((await within(sheet).findAllByRole('radio'))[0]!)
+    fireEvent.click(within(sheet).getByRole('button', { name: /^Use model/ }))
+    await waitFor(() => expect(session.speech.choose).toHaveBeenCalled())
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The recording is kept.')
+    await act(async () => { save() })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    // The old upload was not sent for text again.
+    expect(asks).toBe(1)
+    expect(session.speech.recordings).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+  })
+
+  it('keeps Retry when a new start opens the chooser and it is closed, and Cancel during a resend lets the recording go', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The recording is kept.')
+    // A new start finds no model to pick and asks; closing that question shows the kept recording again.
+    const options = session.speech.options.bind(session.speech)
+    vi.spyOn(session.speech, 'options').mockImplementationOnce(async (kind) => ({ ...(await options(kind)), selection: null, providers: [], local: [] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).getByRole('button', { name: 'Close' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    // Sending it again, then Cancel: the recording goes, and nothing is offered to send.
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return {
+        add: upload.add.bind(upload),
+        get bytes() { return upload.bytes },
+        transcribe: (_type, options = {}) => new Promise<string>((_resolve, reject) => options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
+      }
+    })
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop transcribing' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop transcribing' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Send the recording again' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('shows Retry again when the app is hidden while a resend asks for a model', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    const noModel = () => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    }
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(noModel).mockImplementationOnce(noModel)
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).getByRole('button', { name: 'Close' }))
+    fireEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Send the recording again' }))
+    expect(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).toBeInTheDocument()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    expect(within(alert).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+  })
+
+  it('keeps a recording the computer failed to turn into text, and Retry sends it again', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    const uploads: number[] = []
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => {
+      const upload = original()
+      const first = uploads.length === 0
+      uploads.push(0)
+      const index = uploads.length - 1
+      return {
+        add: (bytes) => { uploads[index] += bytes.length; upload.add(bytes) },
+        get bytes() { return upload.bytes },
+        transcribe: first ? async () => { throw new SpeechError('unavailable', 'Speech is unavailable on this computer.') } : upload.transcribe.bind(upload),
+      }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(`${CANNOT_DICTATE_MESSAGE} The recording is kept.`)
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    // A new recording whose microphone fails to open leaves the kept one in place.
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NotFoundError' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No microphone was found.')
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
+    // The same audio went again; Retry did not open the microphone.
+    expect(uploads).toEqual([2500, 2500])
+    expect(getUserMedia).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 

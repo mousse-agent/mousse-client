@@ -380,13 +380,24 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     })
   }
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
-  const startDictation = () => {
+  // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
+  const askedModel = dictation.chooser.pending
+  /** Where the words will land: the caret or selection now, else the end of the text. */
+  const markDictationSpot = () => {
     const element = field.current
     const value = element?.value ?? text
     setDictationRange(element && document.activeElement === element ? { start: element.selectionStart, end: element.selectionEnd, value } : { start: value.length, end: value.length, value })
     landedCaret.current = null
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
+  }
+  const startDictation = () => {
+    markDictationSpot()
     dictation.start()
+  }
+  /** Sends a kept recording again; its words land where the caret is now, as a new recording's would. */
+  const resendDictation = () => {
+    markDictationSpot()
+    dictation.resend()
   }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
   const dictating = dictation.isRecording || dictation.transcribing
@@ -397,8 +408,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   useEffect(() => {
     const was = wasDictating.current
     wasDictating.current = dictationBusy
-    // A question in between (the model chooser, online recognition) keeps the focus it takes.
-    if (!was || dictationBusy || dictation.chooser.open || dictation.onlineConsent.open) return
+    // A question in between (the model chooser) keeps the focus it takes.
+    if (!was || dictationBusy || dictation.chooser.open) return
     const element = field.current
     if (!element || element.disabled) return
     const landed = landedCaret.current
@@ -413,17 +424,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (!keyboardAtStart.current && !finePointer) element.setAttribute('inputmode', 'none')
     element.focus({ preventScroll: true })
     element.setSelectionRange(spot.start, spot.end)
-  }, [dictationBusy, dictation.chooser.open, dictation.onlineConsent.open])
-  const voice = dictation.available
-    ? {
-        recording: dictation.isRecording,
-        dictating,
-        busy: dictation.recordingPending || dictation.transcribing,
-        disabled: disabled || dictation.recordingPending || dictation.transcribing,
-        onStart: startDictation,
-        onStop: dictation.stop,
-      }
-    : undefined
+  }, [dictationBusy, dictation.chooser.open])
+  // The microphone is always there: with no computer that can dictate, a tap says so.
+  const voice: VoiceAction = {
+    recording: dictation.isRecording,
+    dictating,
+    busy: dictation.recordingPending || dictation.transcribing,
+    disabled: disabled || dictation.recordingPending || dictation.transcribing,
+    onStart: startDictation,
+    onStop: dictation.stop,
+  }
 
   useEffect(() => {
     if (field.current) fitField(field.current)
@@ -1068,13 +1078,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           <button type="button" className="m-composer__note-close" aria-label={`Let go of ${unsentPreview(unsent.draft)}`} onClick={dismissUnsent}><X size={18} /></button>
         </div>
       )}
-      {dictation.onlineConsent.open && (
-        <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
-          <p>Neither your computer nor this phone can turn speech into text right now. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
-          <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
-          <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
-        </div>
-      )}
       {dictation.preparing && (
         <div className="m-composer__voice-preparing" role="status">
           <p>{dictation.preparing}</p>
@@ -1146,7 +1149,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     <DictationError
       message={dictation.error}
       retryDisabled={disabled || dictation.recordingPending || dictation.transcribing}
-      onRetry={startDictation}
+      resend={dictation.canResend}
+      onRetry={dictation.canResend ? resendDictation : startDictation}
       onDismiss={dictation.dismissError}
     />
   )
@@ -1341,7 +1345,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           speech={speech}
           continues={dictation.chooser.continues}
           onClose={dictation.chooser.close}
-          onChosen={dictation.chooser.chosen}
+          onChosen={() => dictation.chooser.chosen(askedModel)}
         />
       )}
       {model && (
