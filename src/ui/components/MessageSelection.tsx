@@ -353,15 +353,15 @@ export interface MessageSelectionBarProps {
   onReply?: (message: SelectedMessage) => void
   /** Whether a message's words can be opened for picking now (its row is shown, not folded away). */
   canPickText?: (id: string) => boolean
-  /** The read aloud key of one message that can be read aloud (a bot's reply); missing or undefined: no Read aloud. */
-  readAloudKey?: (message: SelectedMessage) => string | undefined
+  /** The read aloud key and words of one message that can be read aloud (a bot's reply); undefined: no Read aloud. */
+  readAloud?: (message: SelectedMessage) => { speechKey: string; text: string } | undefined
 }
 
 /**
  * The bar over the top while messages are selected: close and how many, then Reply (one), Copy, Share and Select text
  * (one). While one message's words are open for picking it reads "Select text" with Done.
  */
-export function MessageSelectionBar({ selection, picked, onReply, canPickText, readAloudKey }: MessageSelectionBarProps) {
+export function MessageSelectionBar({ selection, picked, onReply, canPickText, readAloud }: MessageSelectionBarProps) {
   if (!selection.selecting && !selection.textOf) return null
   if (!selection.selecting) {
     return createPortal(
@@ -376,7 +376,7 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText, r
   const one = picked.length === 1 ? picked[0] : undefined
   const words = joinMessages(picked.map((message) => message.text))
   const count = selection.ids.size
-  const speechKey = one && readAloudKey?.(one)
+  const speech = one && readAloud?.(one)
   return createPortal(
     <div className="m-selection-bar" role="toolbar" aria-label="Selected messages">
       <button type="button" className="m-selection-bar__button" aria-label="Cancel selection" onClick={selection.clear}>
@@ -423,8 +423,8 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText, r
       >
         <Share size={18} aria-hidden />
       </button>
-      {one && speechKey && (
-        <ReadAloudButton speechKey={speechKey} text={one.text} className="m-selection-bar__button" iconSize={18} onToggle={selection.clear} />
+      {speech && (
+        <ReadAloudButton speechKey={speech.speechKey} text={speech.text} className="m-selection-bar__button" iconSize={18} onToggle={selection.clear} />
       )}
       {one && one.text.trim() && (canPickText?.(one.id) ?? true) && (
         <button type="button" className="m-selection-bar__button" aria-label="Select text" onClick={() => selection.pickText(one.id)}>

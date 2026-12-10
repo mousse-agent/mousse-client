@@ -151,6 +151,43 @@ describe('read aloud in a bot chat', () => {
     expect(reads).toHaveLength(1)
   })
 
+  it('the reply’s tools and the selection bar read the same words, without the cards’ plain fallback', async () => {
+    const { speech, reads } = fakeSpeech()
+    const watcher = { type: 'watcher' as const, watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }
+    const reply = message({ id: 'b1', text: 'Watching it now.\n\nBackground: Wait for deploy · gh run watch', plainFrom: 16, cards: [watcher] })
+    render(<BotChat bot={bot('bot-read-6')} bots={stubBots([reply])} speech={speech} />)
+    await screen.findByText('Watching it now.')
+    fireEvent.click(within(tools('b1')).getByRole('button', { name: 'Read aloud' }))
+    fireEvent.click(within(tools('b1')).getByRole('button', { name: 'Stop reading' }))
+    longPress(within(article('b1')).getByText('Watching it now.'))
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByRole('button', { name: 'Read aloud' }))
+    expect(reads.map((read) => read.text)).toEqual(['Watching it now.', 'Watching it now.'])
+  })
+
+  it('a voice chosen after its chooser was cancelled does not read the next message that asks for one', async () => {
+    const { speech, reads } = fakeSpeech()
+    const noModel = async (text: string) => {
+      reads.push({ text })
+      throw new SpeechError('no_model', 'Choose a voice')
+    }
+    vi.mocked(speech.speak).mockImplementationOnce(noModel).mockImplementationOnce(noModel)
+    vi.spyOn(speech, 'options').mockResolvedValue({ kind: 'readAloud', selection: null, providers: [], local: [] })
+    const two = [message(), message({ seq: 2, id: 'm2', text: 'Second reply' })]
+    render(<BotChat bot={bot('bot-read-7')} bots={stubBots(two)} speech={speech} />)
+    await screen.findByText('Second reply')
+    fireEvent.click(within(tools('m1')).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(readAloud.get().chooser?.key).toBe('bot:m1'))
+    const first = readAloud.get().chooser
+    // Cancelled while its choice was still saving, then another reply asks for a voice.
+    readAloud.closeChooser()
+    fireEvent.click(within(tools('m2')).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(readAloud.get().chooser?.key).toBe('bot:m2'))
+    // The first choice lands: the second reply still waits in its own chooser.
+    act(() => readAloud.chosen(first))
+    expect(readAloud.get().chooser?.key).toBe('bot:m2')
+    expect(reads).toHaveLength(2)
+  })
+
   it('bots.css keeps a reading reply’s tools shown', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/ui/bots/bots.css'), 'utf8')
     expect(css).toMatch(/\.bot-msg__tools:has\(\[data-read-aloud\]:not\(\[data-read-aloud="idle"\]\)\) \{ clip-path: none; \}/)

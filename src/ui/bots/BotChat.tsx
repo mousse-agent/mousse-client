@@ -292,6 +292,17 @@ function senderOf(message: BotChatMessage): string {
 /** A bot reply's read aloud key, the same from its tools and from the selection bar. */
 export const botSpeechKey = (messageId: string): string => `bot:${messageId}`
 
+/**
+ * The words a bot reply's Read aloud speaks, from its tools and the selection bar alike: another bot's message itself,
+ * else the text without the plain fallback of the cards, question or applets drawn below it.
+ */
+export function botSpeechText(message: BotChatMessage): string {
+  const from = message.author === 'bot' ? botMessageFrom(message) : undefined
+  if (from) return from.message
+  const drawn = !!message.question || !!message.cards?.length || !!message.applets?.length
+  return drawn && message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom).trimEnd() : message.text
+}
+
 /** The words Copy, Share and Select take from a message: another bot's message itself, else the text with its cards' fallback. */
 export function botMessageWords(message: BotChatMessage): string {
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
@@ -495,6 +506,7 @@ const Message = memo(function Message({
   const ms = workedMs(message, asked)
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.toLowerCase().startsWith('remembered'))
   const words = from ? from.message : message.text
+  const speechText = message.systemLine ? '' : botSpeechText(row)
   const copySource = from ? from.message : cards ? row.text : message.text
   const faceLook = sender?.look ?? DEFAULT_BOT_LOOK
   const displayName = from ? senderName(from, sender) : bot.name
@@ -523,9 +535,9 @@ const Message = memo(function Message({
         )}
         {/* Shown only on focus (keyboard, screen reader) or a mouse's hover, over the message's top right corner; a
             long press selects the message instead, and offers the reactions. */}
-        {(onReply || react || words) && (
+        {(onReply || react || speechText) && (
           <span className="bot-msg__tools">
-            {words && <ReadAloudButton speechKey={botSpeechKey(message.id)} text={words} className="bot-reply-button" />}
+            {speechText && <ReadAloudButton speechKey={botSpeechKey(message.id)} text={speechText} className="bot-reply-button" />}
             {copySource && <CopyTextButton text={copySource} />}
             {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
             {onReply && <ReplyButton onReply={() => onReply(row)} />}
@@ -1459,9 +1471,11 @@ export function BotChat({
     [messages, selection, eligible],
   )
   // As on the desktop, a bot's replies are read aloud, not the owner's messages or the chat's notices.
-  const readAloudKey = useCallback((picked: SelectedMessage) => {
+  const readAloud = useCallback((picked: SelectedMessage) => {
     const message = messages.find((candidate) => candidate.id === picked.id)
-    return message && message.author === 'bot' && !message.systemLine ? botSpeechKey(message.id) : undefined
+    if (!message || message.author !== 'bot' || message.systemLine) return undefined
+    const text = botSpeechText(message)
+    return text.trim() ? { speechKey: botSpeechKey(message.id), text } : undefined
   }, [messages])
   const stop = useCallback(() => {
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
@@ -1721,7 +1735,7 @@ export function BotChat({
               oneRow
             />}
           </div>
-          <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} readAloudKey={readAloudKey} />
+          <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} readAloud={readAloud} />
         </div>
       </MessageSelectionContext.Provider>
       </TimelineActionsContext.Provider>
