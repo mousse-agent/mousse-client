@@ -99,6 +99,8 @@ function phonePath(recognizer: DeviceRecognizer | null): DictationPath {
  */
 export function useDictation({ speech, disabled, scope, onTranscript }: { speech?: ComputerSpeech; disabled: boolean; scope?: string; onTranscript(text: string): void }) {
   const [recognizer, setRecognizer] = useState<DeviceRecognizer | null>(null)
+  /** The recognizer once found, also by a tap that came before the lookup rendered, for the phone fallback. */
+  const recognizerRef = useRef<DeviceRecognizer | null>(null)
   const listening = useRef<DeviceDictation | null>(null)
   /** Bumped whenever work in progress is thrown away; late results from an older attempt are dropped. */
   const attempt = useRef(0)
@@ -123,7 +125,10 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   useEffect(() => {
     let live = true
-    void findDeviceRecognizer().then((found) => { if (live) setRecognizer(found) }, () => undefined)
+    void findDeviceRecognizer().then((found) => {
+      recognizerRef.current = found
+      if (live) setRecognizer(found)
+    }, () => undefined)
     return () => { live = false }
   }, [])
 
@@ -360,13 +365,14 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const mine = attempt.current
     // Tapped before the phone's recognizer was looked up: wait for it rather than pick the computer.
     const device = recognizer ?? (await findDeviceRecognizer().catch(() => null))
+    recognizerRef.current ??= device
     if (!mounted.current || attempt.current !== mine) return
     if (dictationPath(device, speech) === 'computer') return startComputer()
     usePhone(device)
   }
 
   /** Dictates with the phone's recognizer: on the phone when it can, else online once agreed to. False when it has none. */
-  const usePhone = (device: DeviceRecognizer | null = recognizer): boolean => {
+  const usePhone = (device: DeviceRecognizer | null = recognizerRef.current): boolean => {
     const path = phonePath(device)
     if (path === 'onDevice') void listen(device!, false)
     else if (path === 'online') offerOnline(device)
@@ -374,7 +380,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   }
 
   /** Uses the phone's online recognizer, asking once first. False when the phone has none. */
-  const offerOnline = (device: DeviceRecognizer | null = recognizer): boolean => {
+  const offerOnline = (device: DeviceRecognizer | null = recognizerRef.current): boolean => {
     if (!device?.online) return false
     if (onlineConsentGiven()) void listen(device, true)
     else setConsentOpen(true)
