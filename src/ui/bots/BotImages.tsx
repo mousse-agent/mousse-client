@@ -12,7 +12,7 @@ import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Download, Image as ImageIcon, Paperclip, Share } from '../components/icons'
 import { openLink } from '../timeline/actions'
-import { isBotFileKept, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
+import { isBotFileKept, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 
@@ -407,7 +407,7 @@ type SaveState =
   | { kind: 'idle' }
   | { kind: 'reading'; received: number; size?: number }
   | { kind: 'done'; stored: StoredBotFile; action: 'open' | 'share' }
-  | { kind: 'failed'; reason: string }
+  | { kind: 'failed'; reason: string; stored?: StoredBotFile }
 
 /** How far a download has come, as a whole percent; undefined before the first page names the size. */
 export function downloadPercent(received: number, size?: number): number | undefined {
@@ -421,9 +421,16 @@ export function downloadPercent(received: number, size?: number): number | undef
  */
 function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string }) {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
+  // Another file stored since lets this one go: the chip stops saying it is downloaded.
+  useEffect(() => onBotFileKeptChange(() => setState((now) => {
+    if (now.kind === 'done' && !isBotFileKept(now.stored)) return { kind: 'idle' }
+    if (now.kind === 'failed' && now.stored && !isBotFileKept(now.stored)) return { kind: 'failed', reason: now.reason }
+    return now
+  })), [])
   async function fetchThen(action: 'open' | 'share') {
     if (state.kind === 'reading') return
-    let stored = state.kind === 'done' && isBotFileKept(state.stored) ? state.stored : undefined
+    // A file still kept is opened or shared again without reading it from the computer, even after that action failed.
+    let stored = (state.kind === 'done' || state.kind === 'failed') && isBotFileKept(state.stored) ? state.stored : undefined
     try {
       if (!stored) {
         setState({ kind: 'reading', received: 0 })
@@ -435,7 +442,7 @@ function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: str
       if (action === 'open') await openBotFile(stored)
       else await shareBotFile(stored)
     } catch (error) {
-      setState({ kind: 'failed', reason: error instanceof Error && error.message ? error.message : 'This file couldn’t be read. Try again.' })
+      setState({ kind: 'failed', reason: error instanceof Error && error.message ? error.message : 'This file couldn’t be read. Try again.', ...(stored ? { stored } : {}) })
     }
   }
   const percent = state.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined

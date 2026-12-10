@@ -25,6 +25,18 @@ export const savedName = safeName
 
 /** The one file kept now: an .apk is large, so the one before it goes when another is stored. */
 let kept: StoredBotFile | undefined
+const keptListeners = new Set<() => void>()
+
+function setKept(next: StoredBotFile | undefined): void {
+  kept = next
+  for (const listener of [...keptListeners]) listener()
+}
+
+/** Hears each change of the kept file, so a chip whose file went stops saying it is downloaded. */
+export function onBotFileKeptChange(listener: () => void): () => void {
+  keptListeners.add(listener)
+  return () => { keptListeners.delete(listener) }
+}
 
 async function clearCache(): Promise<void> {
   try {
@@ -40,18 +52,18 @@ export async function storeBotFile(name: string, file: BotFile): Promise<StoredB
   const mimeType = openTypeOf(fileName, file.mime)
   const size = file.bytes.length
   const before = kept
-  kept = undefined
+  setKept(undefined)
   if (Capacitor.isNativePlatform()) {
     // The file before is let go only now: the app it went to may have read it until then.
     await clearCache()
     const path = `${BOT_FILES_CACHE}/${crypto.randomUUID()}/${fileName}`
     const written = await Filesystem.writeFile({ path, data: base64Of(file.bytes), directory: Directory.Cache, recursive: true })
-    kept = { name: fileName, size, mimeType, uri: written.uri }
+    setKept({ name: fileName, size, mimeType, uri: written.uri })
   } else {
     if (before?.url) URL.revokeObjectURL(before.url)
-    kept = { name: fileName, size, mimeType, url: URL.createObjectURL(new Blob([file.bytes as BlobPart], { type: mimeType })) }
+    setKept({ name: fileName, size, mimeType, url: URL.createObjectURL(new Blob([file.bytes as BlobPart], { type: mimeType })) })
   }
-  return kept
+  return kept!
 }
 
 /** Whether `stored` is still on the phone (no other file was stored since). */
@@ -92,4 +104,5 @@ function base64Of(bytes: Uint8Array): string {
 export function resetBotFiles(): void {
   if (kept?.url) URL.revokeObjectURL(kept.url)
   kept = undefined
+  keptListeners.clear()
 }

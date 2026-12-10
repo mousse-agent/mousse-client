@@ -89,3 +89,18 @@ describe('a bot file on the phone', () => {
     expect(savedName('  ')).toBe('file')
   })
 })
+
+describe('the kept bot file', () => {
+  it('tells listeners when another file replaces it', async () => {
+    native.isNative = true
+    resetBotFiles()
+    const { onBotFileKeptChange } = await import('../../src/ui/bots/saveBotFile')
+    const first = await storeBotFile('a.pdf', file)
+    const heard: boolean[] = []
+    const stop = onBotFileKeptChange(() => heard.push(isBotFileKept(first)))
+    await storeBotFile('b.pdf', file)
+    stop()
+    expect(heard).toContain(false)
+    expect(isBotFileKept(first)).toBe(false)
+  })
+})
