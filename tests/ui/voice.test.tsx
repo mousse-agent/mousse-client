@@ -604,11 +604,15 @@ describe('dictation only ever uses a computer', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(`${CANNOT_DICTATE_MESSAGE} The recording is kept.`)
     expect(screen.getByLabelText('Message')).toHaveValue('')
-    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    // A new recording whose microphone fails to open leaves the kept one in place.
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NotFoundError' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No microphone was found.')
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
-    // The same audio went again, without opening the microphone a second time.
+    // The same audio went again; Retry did not open the microphone.
     expect(uploads).toEqual([2500, 2500])
-    expect(getUserMedia).toHaveBeenCalledTimes(1)
+    expect(getUserMedia).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

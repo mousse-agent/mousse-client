@@ -189,7 +189,6 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const mine = attempt.current
     setRecordingPending(true)
     setError(undefined)
-    setKept(null)
     dismissToastByKey('dictation')
     let stream: MediaStream | undefined
     try {
@@ -241,6 +240,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       setRecordingDuration(0)
       setLevels(() => meter?.levels ?? null)
       recorder.start(TIMESLICE_MS)
+      // A new recording replaces a kept one only once it runs: a microphone that fails to open keeps it for Retry.
+      setKept(null)
       setIsRecording(true)
       timer.current = setInterval(() => {
         const seconds = Math.floor((Date.now() - startedAt) / 1000)
