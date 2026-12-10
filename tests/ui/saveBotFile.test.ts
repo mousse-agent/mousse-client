@@ -94,8 +94,15 @@ describe('a bot file on the phone', () => {
     })
     await openBotFile(await storeBotFile('page.html', file))
     await openBotFile(await storeBotFile('art.svg', { mime: 'image/svg+xml', bytes: file.bytes }))
-    expect(clicked).toEqual([{ target: '', download: 'page.html' }, { target: '', download: 'art.svg' }])
+    await openBotFile(await storeBotFile('art2.svg', { mime: 'audio/example+xml', bytes: file.bytes }))
+    expect(clicked).toEqual([{ target: '', download: 'page.html' }, { target: '', download: 'art.svg' }, { target: '', download: 'art2.svg' }])
     click.mockRestore()
+  })
+
+  it('opens only exact known types in a tab', async () => {
+    const { opensInTab } = await import('../../src/ui/bots/saveBotFile')
+    for (const safe of ['application/pdf', 'image/png', 'video/mp4', 'audio/mpeg', 'text/plain']) expect(opensInTab(safe)).toBe(true)
+    for (const unsafe of ['text/html', 'image/svg+xml', 'audio/example+xml', 'video/x+xml', 'application/xhtml+xml', 'text/xml']) expect(opensInTab(unsafe)).toBe(false)
   })
 
   it('counts progress in whole percents', () => {

@@ -84,8 +84,12 @@ export async function openBotFile(stored: StoredBotFile): Promise<void> {
 }
 
 /** Types a browser tab shows without running script: never HTML, SVG or XML. */
-const TAB_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain', 'text/csv', 'text/markdown', 'application/json'])
-export const opensInTab = (mimeType: string): boolean => TAB_TYPES.has(mimeType) || /^(?:video|audio)\//.test(mimeType)
+const TAB_TYPES = new Set([
+  'application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain', 'text/csv', 'text/markdown', 'application/json',
+  'video/mp4', 'video/webm', 'video/quicktime', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/ogg',
+])
+/** Exact types only: a made-up one such as `audio/x+xml` could still be shown as a document. */
+export const opensInTab = (mimeType: string): boolean => TAB_TYPES.has(mimeType)
 
 function openInNewTab(url: string): void {
   const link = document.createElement('a')
