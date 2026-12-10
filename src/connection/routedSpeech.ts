@@ -64,7 +64,7 @@ export class RoutedSpeech implements ComputerSpeech {
   private skipUntil = 0
   private skipGeneration = generation
   /** The computer whose models the chooser shows: choosing or downloading goes to it. */
-  private chooser?: ComputerSpeech
+  private chooser: Partial<Record<SpeechKind, ComputerSpeech>> = {}
   /** A recording refused for having no model waits on this computer: the chooser uses it until it is done. */
   pinned?: ComputerSpeech
 
@@ -141,27 +141,27 @@ export class RoutedSpeech implements ComputerSpeech {
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
     if (this.pinned) {
-      this.chooser = this.pinned
+      this.chooser[kind] = this.pinned
       return this.pinned.options(kind)
     }
     const { value, speech } = await this.run((target) => target.options(kind))
-    this.chooser = speech
+    this.chooser[kind] = speech
     return value
   }
 
   /** Model ids belong to the computer that listed them: choosing goes there, with no other try. */
-  private chosen(): ComputerSpeech | undefined {
-    return this.pinned ?? this.chooser
+  private chosen(kind: SpeechKind): ComputerSpeech | undefined {
+    return this.pinned ?? this.chooser[kind]
   }
 
   async choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection> {
-    const bound = this.chosen()
+    const bound = this.chosen(kind)
     if (bound) return bound.choose(kind, choice)
     return (await this.run((target) => target.choose(kind, choice))).value
   }
 
   async download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState> {
-    const bound = this.chosen()
+    const bound = this.chosen(kind)
     if (bound) {
       checkAbort(options?.signal)
       return bound.download(kind, modelId, options)
@@ -181,8 +181,8 @@ export class RoutedSpeech implements ComputerSpeech {
       checkAbort(options.signal)
       return await used.speak(markdown, { ...options, onClip })
     } catch (error) {
-      // Clips already played: starting over elsewhere would repeat them.
-      if (played || !this.fallsBack(error, used, options.signal)) throw this.stands(error)
+      // Records the failure (and its skip window) first; clips already played are not read again elsewhere.
+      if (!this.fallsBack(error, used, options.signal) || played) throw this.stands(error)
       checkAbort(options.signal)
       return this.opts.fallback!.speak(markdown, options)
     }

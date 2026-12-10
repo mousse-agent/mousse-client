@@ -197,6 +197,8 @@ class RecordingUpload implements SpeechRecordingUpload {
   private total = 0
   private queue: Promise<void> = Promise.resolve()
   private failure?: unknown
+  /** The transcription's signal: once aborted, pieces not yet sent stay unsent. */
+  private signal?: AbortSignal
 
   constructor(private readonly rpc: Rpc) {}
 
@@ -213,8 +215,10 @@ class RecordingUpload implements SpeechRecordingUpload {
   }
 
   async transcribe(mimeType: string, options: { onPartial?: (text: string) => void; signal?: AbortSignal } = {}): Promise<string> {
+    this.signal = options.signal
     if (this.pendingBytes > 0) this.sendPiece(this.pendingBytes)
     await this.queue
+    options.signal?.throwIfAborted()
     if (this.failure) throw this.failure
     if (this.sent === 0) throw new SpeechError('invalid', 'Nothing was recorded.')
     const value = await this.rpc(
@@ -241,7 +245,7 @@ class RecordingUpload implements SpeechRecordingUpload {
     const index = this.sent++
     const data = bytesToBase64(piece)
     this.queue = this.queue.then(async () => {
-      if (this.failure) return
+      if (this.failure || this.signal?.aborted) return
       try {
         answer(await this.rpc('speech.upload', { upload: this.id, index, data }, { idem: crypto.randomUUID() }).catch(unsupported), 'speech.upload')
       } catch (error) {

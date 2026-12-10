@@ -258,4 +258,35 @@ describe('speech on the computer picked in Settings', () => {
     needsModel = false
     expect(await recording.transcribe('audio/webm')).toBe('A:2')
   })
+
+  it('keeps each speech kind\'s model list on the computer that sent it', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    b.options.mockImplementation(async (kind) => {
+      if (kind === 'readAloud') throw new SpeechError('unavailable', 'Off.')
+      return { kind, selection: null, voice: 'B', providers: [], local: [] }
+    })
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a, skipMs: 0 })
+    await Promise.all([speech.options('dictation'), speech.options('readAloud')])
+    await speech.choose('dictation', { source: 'local', modelId: 'b-model' })
+    await speech.choose('readAloud', { source: 'local', modelId: 'a-voice' })
+    expect(b.choose).toHaveBeenCalledWith('dictation', expect.anything())
+    expect(a.choose).toHaveBeenCalledWith('readAloud', expect.anything())
+  })
+
+  it('skips a computer that failed after playing clips, without reading again elsewhere', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    b.speak.mockImplementation(async (_text, options) => {
+      options.onClip({ index: 0, bytes: new Uint8Array([1]), mimeType: 'B', rate: 1 })
+      throw new NetError('peer_offline')
+    })
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    await expect(speech.speak('hi', { onClip: () => undefined })).rejects.toThrow()
+    expect(a.speak).not.toHaveBeenCalled()
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(1)
+    expect(a.options).toHaveBeenCalled()
+  })
 })
