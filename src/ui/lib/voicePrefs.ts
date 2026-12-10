@@ -1,3 +1,4 @@
+import { resetSpeechRouting } from '../../connection/routedSpeech'
 // Voice chat choices kept on this phone, set in Settings › Voice. Voice chats running now follow a
 // change at once.
 
@@ -53,6 +54,8 @@ export function speechComputer(): string | null {
 
 export function setSpeechComputer(nodeId: string | null): void {
   speechCached = nodeId
+  // A new choice tries every computer again, also one skipped a moment ago.
+  resetSpeechRouting()
   try {
     if (nodeId) globalThis.localStorage?.setItem(SPEECH_COMPUTER_KEY, nodeId)
     else globalThis.localStorage?.removeItem(SPEECH_COMPUTER_KEY)
