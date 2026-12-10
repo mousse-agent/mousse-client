@@ -183,7 +183,7 @@
 .bot-msg__text { font-size: var(--bot-text); line-height: var(--chat-line-height); }
 .bot-msg__meta { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-bottom: 3px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); }
 .bot-msg__meta strong { font-weight: 600; color: var(--text-primary); }
-/* Copy, React, Reply and Select. A phone has no hover, so on every message they were noise: hidden, they take no space
+/* Read aloud, Copy, React, Reply and Select. A phone has no hover, so on every message they were noise: hidden, they take no space
    and a long press selects instead, yet screen readers and the keyboard still reach them. Focused, or hovered with a
    mouse as on the desktop, they float over the message's top right, centred on a 22px name row. */
 .bot-msg__tools {
@@ -192,6 +192,9 @@
   border-radius: 10px; border: 1px solid var(--ui-line); background: var(--ui-raised);
 }
 .bot-msg__tools:not(:focus-within) { clip-path: inset(50%); }
+/* While this reply is read aloud, its tools stay in view: the speaker shows it is playing, and a tap on it stops. */
+.bot-msg__tools:has([data-read-aloud]:not([data-read-aloud="idle"])) { clip-path: none; }
+.bot-msg__tools [data-read-aloud]:not([data-read-aloud="idle"]) { color: var(--accent); }
 @media (hover: hover) and (pointer: fine) {
   .bot-msg:hover .bot-msg__tools { clip-path: none; }
 }

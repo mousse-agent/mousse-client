@@ -60,7 +60,7 @@ import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
-import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
+import { ReadAloudBar, ReadAloudButton, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
@@ -288,6 +288,9 @@ function senderOf(message: BotChatMessage): string {
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
   return from ? `bot:${from.botId ?? from.name}` : message.author
 }
+
+/** A bot reply's read aloud key, the same from its tools and from the selection bar. */
+export const botSpeechKey = (messageId: string): string => `bot:${messageId}`
 
 /** The words Copy, Share and Select take from a message: another bot's message itself, else the text with its cards' fallback. */
 export function botMessageWords(message: BotChatMessage): string {
@@ -520,8 +523,9 @@ const Message = memo(function Message({
         )}
         {/* Shown only on focus (keyboard, screen reader) or a mouse's hover, over the message's top right corner; a
             long press selects the message instead, and offers the reactions. */}
-        {(onReply || react) && (
+        {(onReply || react || words) && (
           <span className="bot-msg__tools">
+            {words && <ReadAloudButton speechKey={botSpeechKey(message.id)} text={words} className="bot-reply-button" />}
             {copySource && <CopyTextButton text={copySource} />}
             {react && <BotReactButton ref={reactButton} open={picking} onToggle={() => setPicking((open) => !open)} />}
             {onReply && <ReplyButton onReply={() => onReply(row)} />}
@@ -1454,6 +1458,11 @@ export function BotChat({
     () => (selection.selecting ? messages.filter((message) => selection.ids.has(message.id) && eligible.has(message.id)).map((message) => ({ id: message.id, text: botMessageWords(message) })) : []),
     [messages, selection, eligible],
   )
+  // As on the desktop, a bot's replies are read aloud, not the owner's messages or the chat's notices.
+  const readAloudKey = useCallback((picked: SelectedMessage) => {
+    const message = messages.find((candidate) => candidate.id === picked.id)
+    return message && message.author === 'bot' && !message.systemLine ? botSpeechKey(message.id) : undefined
+  }, [messages])
   const stop = useCallback(() => {
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
@@ -1712,7 +1721,7 @@ export function BotChat({
               oneRow
             />}
           </div>
-          <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} />
+          <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => replyById(message.id)} readAloudKey={readAloudKey} />
         </div>
       </MessageSelectionContext.Provider>
       </TimelineActionsContext.Provider>
