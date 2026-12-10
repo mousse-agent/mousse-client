@@ -84,6 +84,20 @@ describe('a bot file on the phone', () => {
     click.mockRestore()
   })
 
+  it('downloads HTML and SVG on the web instead of opening them in the app’s origin', async () => {
+    native.isNative = false
+    native.platform = 'web'
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() })
+    const clicked: Array<{ target: string; download: string }> = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ target: this.target, download: this.download })
+    })
+    await openBotFile(await storeBotFile('page.html', file))
+    await openBotFile(await storeBotFile('art.svg', { mime: 'image/svg+xml', bytes: file.bytes }))
+    expect(clicked).toEqual([{ target: '', download: 'page.html' }, { target: '', download: 'art.svg' }])
+    click.mockRestore()
+  })
+
   it('counts progress in whole percents', () => {
     expect(downloadPercent(0)).toBeUndefined()
     expect(downloadPercent(42, 100)).toBe(42)

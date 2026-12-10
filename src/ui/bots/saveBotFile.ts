@@ -73,13 +73,19 @@ const ready = (stored: StoredBotFile) => ({ step: 'ready' as const, size: stored
 
 /** Opens a stored file with the phone's app for its type; the share sheet where none opens it. */
 export async function openBotFile(stored: StoredBotFile): Promise<void> {
-  // On the web the file opens in a new tab, so the chat stays where it is; one the browser can't show downloads there.
+  // On the web a file the browser shows without running anything opens in a new tab, so the chat stays where it is.
+  // Anything else (HTML, SVG, XML) downloads: from this page's blob URL it would run in the app's origin.
   if (!stored.uri && stored.url) {
-    openInNewTab(stored.url)
+    if (opensInTab(stored.mimeType)) openInNewTab(stored.url)
+    else await shareReplyFile(stored.name, ready(stored))
     return
   }
   await openReplyFile(stored.name, ready(stored))
 }
+
+/** Types a browser tab shows without running script: never HTML, SVG or XML. */
+const TAB_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain', 'text/csv', 'text/markdown', 'application/json'])
+export const opensInTab = (mimeType: string): boolean => TAB_TYPES.has(mimeType) || /^(?:video|audio)\//.test(mimeType)
 
 function openInNewTab(url: string): void {
   const link = document.createElement('a')
