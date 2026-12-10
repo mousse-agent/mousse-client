@@ -1070,7 +1070,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       )}
       {dictation.onlineConsent.open && (
         <div className="m-composer__voice-consent" role="alertdialog" aria-label="Online speech recognition">
-          <p>This phone cannot recognize speech on its own, and your computer has no dictation model. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
+          <p>Neither your computer nor this phone can turn speech into text right now. To dictate, your voice is sent to the phone's online speech service (such as Google's or Apple's) to turn it into text.</p>
           <button type="button" onClick={dictation.onlineConsent.accept}>Use online recognition</button>
           <button type="button" onClick={dictation.onlineConsent.decline}>Not now</button>
         </div>

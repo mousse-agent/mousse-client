@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
-import { downloadingText, firstDictationModel } from './firstModel'
+import { computerCannotDictate, downloadingText, firstDictationModel } from './firstModel'
 import { readAloud } from './readAloud'
 import { DeviceDictationError, SILENCE_LIMIT_MS, findDeviceRecognizer, giveOnlineConsent, onlineConsentGiven, type DeviceDictation, type DeviceRecognizer } from './deviceDictation'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
@@ -15,8 +15,13 @@ export const MAX_RECORDING_SECONDS = 5 * 60
  * its own, as Done would, so a forgotten microphone does not listen on.
  */
 export const MAX_SILENCE_SECONDS = SILENCE_LIMIT_MS / 1000
-/** Opus at this rate keeps five minutes near 1.2 MB. */
-export const AUDIO_BITS_PER_SECOND = 32_000
+/** Opus at this rate keeps the words clear for the model and five minutes near 1.8 MB, under the computer's limit. */
+export const AUDIO_BITS_PER_SECOND = 48_000
+/**
+ * The microphone as the desktop's dictation opens it: raw. Android's echo cancellation, noise suppression and gain
+ * control are tuned for calls and smear the sounds a speech model needs, so they stay off.
+ */
+export const DICTATION_AUDIO: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
 /** MediaRecorder hands over audio this often, so the upload runs while recording. */
 export const TIMESLICE_MS = 1000
 /** Formats the computer decodes, in order of preference (Android WebView records WebM/Opus). */
@@ -66,38 +71,36 @@ interface Capture {
 export type DictationPath = 'onDevice' | 'computer' | 'online' | 'none'
 
 /**
- * The computer answered that it cannot dictate at all (an older Mousse, no speech host, speech
- * unavailable there), as opposed to having no model chosen yet.
- */
-export function computerCannotDictate(cause: unknown): boolean {
-  return cause instanceof SpeechError && (cause.code === 'unsupported' || cause.code === 'no_host' || cause.code === 'unavailable')
-}
-
-/**
- * Where dictation turns speech into text, preferring privacy as the mobile app does: on the phone
- * when it can recognize locally; else the computer's dictation model; and only when there is no
- * computer speech, the phone's online recognition service (which needs consent first). When the
- * computer then answers that it cannot dictate (computerCannotDictate), the online service is
- * offered too.
+ * Where dictation turns speech into text: the computer's dictation model when there is one, as on the
+ * desktop, with the same model and the user's vocabulary (names like Mousse); else the phone's own
+ * recognizer on the phone; and last the phone's online recognition service (which needs consent
+ * first). When the computer then answers that it cannot dictate (computerCannotDictate), the phone's
+ * recognizer takes over the same way.
  */
 export function dictationPath(recognizer: DeviceRecognizer | null, speech: ComputerSpeech | undefined): DictationPath {
-  if (recognizer?.onDevice) return 'onDevice'
   if (speech) return 'computer'
+  return phonePath(recognizer)
+}
+
+/** The phone's own recognizer: on the phone when it can, else its online service. */
+function phonePath(recognizer: DeviceRecognizer | null): DictationPath {
+  if (recognizer?.onDevice) return 'onDevice'
   if (recognizer?.online) return 'online'
   return 'none'
 }
 
 /**
- * The composer's microphone. When the phone can recognize speech on the phone, it turns speech into
- * text itself, as in the mobile app. Otherwise, as on the desktop (useDictation), it records and the
- * computer's dictation model turns the recording into text; the audio goes to the computer while
- * recording. With no model chosen on the computer yet, the first use picks one by the desktop's
- * rule (firstDictationModel) and asks only when there is none to pick. When on-phone recognition
- * fails for a reason other than a denied permission, the computer's path takes over. Hiding the app
- * or changing `scope` (the thread) throws away whatever is in progress.
+ * The composer's microphone. As on the desktop (useDictation), it records and the computer's
+ * dictation model turns the recording into text; the audio goes to the computer while recording.
+ * With no model chosen on the computer yet, the first use picks one by the desktop's rule
+ * (firstDictationModel) and asks only when there is none to pick. With no computer speech, or a
+ * computer that cannot dictate, the phone's own recognizer turns speech into text instead. Hiding
+ * the app or changing `scope` (the thread) throws away whatever is in progress.
  */
 export function useDictation({ speech, disabled, scope, onTranscript }: { speech?: ComputerSpeech; disabled: boolean; scope?: string; onTranscript(text: string): void }) {
   const [recognizer, setRecognizer] = useState<DeviceRecognizer | null>(null)
+  /** The recognizer once found, also by a tap that came before the lookup rendered, for the phone fallback. */
+  const recognizerRef = useRef<DeviceRecognizer | null>(null)
   const listening = useRef<DeviceDictation | null>(null)
   /** Bumped whenever work in progress is thrown away; late results from an older attempt are dropped. */
   const attempt = useRef(0)
@@ -122,7 +125,10 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   useEffect(() => {
     let live = true
-    void findDeviceRecognizer().then((found) => { if (live) setRecognizer(found) }, () => undefined)
+    void findDeviceRecognizer().then((found) => {
+      recognizerRef.current = found
+      if (live) setRecognizer(found)
+    }, () => undefined)
     return () => { live = false }
   }, [])
 
@@ -163,7 +169,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       else showNotice(NO_SPEECH_MESSAGE)
     } catch (cause) {
       if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
-      if (computerCannotDictate(cause) && offerOnline()) return
+      if (computerCannotDictate(cause) && usePhone()) return
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         modelKnown.delete(speech)
         setChooser({ type: 'transcribe', upload, mimeType })
@@ -193,7 +199,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
       // On Android this asks for the microphone permission the first time.
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+      stream = await navigator.mediaDevices.getUserMedia({ audio: DICTATION_AUDIO })
       if (!mounted.current || attempt.current !== mine) {
         stream.getTracks().forEach((track) => track.stop())
         return
@@ -293,7 +299,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     } catch (cause) {
       if (!current()) return
       setRecordingPending(false)
-      return deviceFailed(cause, online)
+      return deviceFailed(cause, device, online)
     }
     if (!current()) return session.cancel()
     listening.current = session
@@ -339,15 +345,16 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     } catch (cause) {
       if (!current()) return
       finish()
-      deviceFailed(cause, online)
+      deviceFailed(cause, device, online)
     }
   }
 
-  const deviceFailed = (cause: unknown, online: boolean) => {
+  const deviceFailed = (cause: unknown, device: DeviceRecognizer, online: boolean) => {
     const code = cause instanceof DeviceDictationError ? cause.code : 'failed'
     if (code === 'no_speech') return showNotice(NO_SPEECH_MESSAGE)
-    // On-phone recognition could not run: the computer's model is the next most private choice.
-    if (code !== 'denied' && !online && speech) return void startComputer()
+    // On-phone recognition ran because the computer cannot dictate (or there is none), and failed too: the phone's
+    // online service is the last choice, once agreed to.
+    if (code !== 'denied' && !online && offerOnline(device)) return
     setError(cause instanceof Error ? cause.message : microphoneError(cause))
   }
 
@@ -358,15 +365,22 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const mine = attempt.current
     // Tapped before the phone's recognizer was looked up: wait for it rather than pick the computer.
     const device = recognizer ?? (await findDeviceRecognizer().catch(() => null))
+    recognizerRef.current ??= device
     if (!mounted.current || attempt.current !== mine) return
-    const path = dictationPath(device, speech)
-    if (path === 'onDevice') return listen(device!, false)
-    if (path === 'online') return void offerOnline(device)
-    await startComputer()
+    if (dictationPath(device, speech) === 'computer') return startComputer()
+    usePhone(device)
+  }
+
+  /** Dictates with the phone's recognizer: on the phone when it can, else online once agreed to. False when it has none. */
+  const usePhone = (device: DeviceRecognizer | null = recognizerRef.current): boolean => {
+    const path = phonePath(device)
+    if (path === 'onDevice') void listen(device!, false)
+    else if (path === 'online') offerOnline(device)
+    return path !== 'none'
   }
 
   /** Uses the phone's online recognizer, asking once first. False when the phone has none. */
-  const offerOnline = (device: DeviceRecognizer | null = recognizer): boolean => {
+  const offerOnline = (device: DeviceRecognizer | null = recognizerRef.current): boolean => {
     if (!device?.online) return false
     if (onlineConsentGiven()) void listen(device, true)
     else setConsentOpen(true)
@@ -433,8 +447,10 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       } catch (cause) {
         release()
         if (!current()) return
+        // A refusal can come mid-download: its progress line goes before the phone takes over or the error shows.
+        setPreparing(null)
         setRecordingPending(false)
-        if (computerCannotDictate(cause) && offerOnline()) return
+        if (computerCannotDictate(cause) && usePhone()) return
         setError(errorMessage(cause))
         return
       }

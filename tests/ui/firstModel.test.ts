@@ -41,6 +41,12 @@ describe('first dictation model on the computer', () => {
     expect(speech.selections.dictation).toBeNull()
   })
 
+  it('throws, so the phone can dictate instead, when the computer answers that it cannot dictate', async () => {
+    const speech = new FakeComputerSpeech(1)
+    vi.spyOn(speech, 'choose').mockRejectedValueOnce(new SpeechError('no_host', 'No computer runs speech right now.'))
+    await expect(firstDictationModel(speech, await speech.options('dictation'))).rejects.toMatchObject({ code: 'no_host' })
+  })
+
   it('keeps a model chosen on the computer while the first-use download ran', async () => {
     const speech = new FakeComputerSpeech(1)
     speech.providers.dictation.length = 0

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
-import { FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
+import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { resetDeviceRecognizer } from '../../src/ui/speech/deviceDictation'
 import { SpeechError } from '../../src/connection/speech'
@@ -23,8 +23,10 @@ class FakeRecorder {
   ondataavailable: ((event: { data: Blob }) => void) | null = null
   onstop: (() => void) | null = null
   onerror: (() => void) | null = null
-  constructor(readonly stream: MediaStream, options: { mimeType?: string } = {}) {
+  audioBitsPerSecond?: number
+  constructor(readonly stream: MediaStream, options: { mimeType?: string; audioBitsPerSecond?: number } = {}) {
     this.mimeType = options.mimeType ?? 'audio/webm'
+    this.audioBitsPerSecond = options.audioBitsPerSecond
     FakeRecorder.instances.push(this)
   }
   start() {
@@ -134,8 +136,10 @@ describe('dictation on the phone', () => {
     expect(within(recorder).getByRole('timer')).toHaveTextContent(/^\d:\d\d$/)
     expect(session.speech.selections.dictation).toMatchObject({ source: 'provider', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' })
     expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
-    expect(getUserMedia).toHaveBeenCalledWith({ audio: expect.objectContaining({ echoCancellation: true, noiseSuppression: true }) })
+    // The microphone is raw, as on the desktop: Android's call processing smears the words for the model.
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } })
     expect(FakeRecorder.instances[0].mimeType).toBe('audio/webm;codecs=opus')
+    expect(FakeRecorder.instances[0].audioBitsPerSecond).toBe(48_000)
 
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
@@ -575,6 +579,8 @@ describe('dictation with the phone recognizer', () => {
     FakeRecognition.instances = []
     FakeRecognition.failWith = null
     vi.stubGlobal('webkitSpeechRecognition', FakeRecognition)
+    // The phone's recognizer is for when the computer cannot dictate (here an older Mousse).
+    vi.spyOn(FakeComputerSpeech.prototype, 'options').mockRejectedValue(new SpeechError('unsupported', 'Update Mousse on this computer to use voice from your phone.'))
   })
   afterEach(() => resetDeviceRecognizer())
 
@@ -794,6 +800,39 @@ describe('dictation with the phone recognizer', () => {
     FakeRecognition.available = vi.fn(async () => 'available')
   })
 
+  it('offers online recognition when the computer cannot dictate and the recognizer fails on the phone', async () => {
+    try { localStorage.clear() } catch { /* none */ }
+    await open()
+    FakeRecognition.failWith = 'language-not-supported'
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alertdialog', { name: 'Online speech recognition' })).toBeInTheDocument()
+    expect(FakeRecognition.instances[0]!.processLocally).toBe(true)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('uses the phone recognizer when the computer cannot dictate while it picks the first model', async () => {
+    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+    vi.spyOn(FakeComputerSpeech.prototype, 'choose').mockRejectedValue(new SpeechError('no_host', 'No computer runs speech right now.'))
+    await open()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument()
+    expect(getUserMedia).not.toHaveBeenCalled()
+  })
+
+  it('clears the download line when the computer stops speech mid-download, and the phone recognizer takes over', async () => {
+    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+    const session = await open()
+    session.speech.providers.dictation.length = 0
+    let refuse!: (error: unknown) => void
+    vi.spyOn(session.speech, 'download').mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)).toBeInTheDocument()
+    act(() => refuse(new SpeechError('no_host', 'No computer runs speech right now.')))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument()
+  })
+
   it('explains a denied recognizer without falling back to the computer', async () => {
     await open()
     FakeRecognition.failWith = 'not-allowed'
@@ -802,14 +841,17 @@ describe('dictation with the phone recognizer', () => {
     expect(getUserMedia).not.toHaveBeenCalled()
   })
 
-  it('falls back to recording for the computer when the recognizer fails', async () => {
+  it('dictates with the computer model, not the phone recognizer, when the computer can dictate', async () => {
+    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
     const session = await open()
-    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
-    FakeRecognition.failWith = 'language-not-supported'
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    // The recognizer's own listening ends; then the computer's recording starts.
-    await waitFor(() => expect(getUserMedia).toHaveBeenCalled())
+    // The same model and vocabulary as on the desktop: the phone's recognizer never starts.
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    expect(getUserMedia).toHaveBeenCalled()
+    expect(FakeRecognition.instances).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
   })
 })
 
