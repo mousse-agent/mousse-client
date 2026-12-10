@@ -2,8 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AutoJoin, joinQueue, type AutoJoinView, type JoinQueue } from '../../connection/autoJoin'
 import { ComputerStore, storageListsCache, type ComputerView, type ListsCache } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
+import { routeSpeech } from '../../connection/routedSpeech'
+import type { ComputerSpeech } from '../../connection/speech'
 import type { AccountState, Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { defaultDeviceName } from '../lib/deviceName'
+import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { errorMessage } from './useAsync'
 
 /** The account's computers as last read, kept between app starts so saved lists show before Mousse ID answers. */
@@ -317,6 +320,8 @@ export function useAutoJoin(): AutoJoinView & { check(): void; rejoin(): Promise
   }), [view, join, connection])
 }
 
+const noSubscribe = (): (() => void) => () => undefined
+
 const IDLE: AutoJoinView = { state: 'idle' }
 
 /** The account's computers: the last known list right away, refreshed when a screen mounts. */
@@ -325,6 +330,33 @@ export function useComputers(): ComputersView & { reload(): void } {
   const view = useSyncExternalStore(computers.subscribe, computers.get)
   useEffect(() => { computers.reload() }, [computers])
   return useMemo(() => ({ ...view, loading: view.loading && !view.data, reload: computers.reload }), [view, computers])
+}
+
+/**
+ * The computer picked in Settings › Voice, while it is still one of the account's computers this
+ * phone can open; null means the thread's computer. A removed computer counts as no choice.
+ */
+export function speechComputerIn(picked: string | null, computers: Computer[] | undefined): string | null {
+  if (!picked || !computers) return picked
+  return computers.some((device) => device.nodeId === picked && device.kind === 'computer' && device.enrolled) ? picked : null
+}
+
+/**
+ * The speech for a thread on `nodeId`: the computer picked in Settings › Voice first, with the
+ * thread's computer (`speech`) when the picked one cannot help. Reuses the picked computer's shared
+ * session; it opens no thread streams.
+ */
+export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | undefined): ComputerSpeech | undefined {
+  // Outside a ConnectionProvider (some tests and previews) there is no other computer to pick.
+  const context = useContext(ConnectionContext)
+  const picked = useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer)
+  const list = useSyncExternalStore(context?.computers.subscribe ?? noSubscribe, () => context?.computers.get().data)
+  const preferred = context ? speechComputerIn(picked, list) : null
+  const session = context?.session
+  return useMemo(
+    () => (session ? routeSpeech(speech, nodeId, preferred, (id) => session(id).then((opened) => opened.speech)) : speech),
+    [speech, nodeId, preferred, session],
+  )
 }
 
 export function useAccount(): AccountState {

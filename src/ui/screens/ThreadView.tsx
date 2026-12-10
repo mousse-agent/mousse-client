@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
+import { useSpeech } from '../hooks/connection'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace } from '../lib/keepInPlace'
@@ -58,6 +59,7 @@ const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame((
 
 export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread }: ThreadViewProps) {
   const thread = useThread(session, threadId)
+  const speech = useSpeech(session.speech, session.nodeId)
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
@@ -240,7 +242,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const onShowQuoted = useCallback((id: string) => { void showQuoted(id) }, [showQuoted])
 
   return (
-    <SpeechProvider speech={session.speech} scope={threadId}>
+    <SpeechProvider speech={speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <div className="m-thread m-thread--timeline">

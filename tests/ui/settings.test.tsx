@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FAKE_ID_ORIGIN } from '../../src/ui/dev/fakeConnection'
-import { interruptByVoice, setInterruptByVoice } from '../../src/ui/lib/voicePrefs'
+import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -47,6 +47,32 @@ describe('settings', () => {
     expect(within(control).getByRole('tab', { name: 'On' })).toHaveAttribute('aria-selected', 'true')
     expect(interruptByVoice()).toBe(true)
     setInterruptByVoice(false)
+  })
+
+  it('picks the computer for speech under Voice from the paired computers, the thread\'s computer by default, and remembers it', async () => {
+    setSpeechComputer(null)
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    const voice = screen.getByRole('region', { name: 'Voice' })
+    const group = await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
+    expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
+    // Only computers this phone can open: not phones, not computers it was not added to.
+    expect(within(group).getByRole('radio', { name: /Studio Mac/ })).toBeInTheDocument()
+    expect(within(group).queryByRole('radio', { name: /Linux workstation/ })).not.toBeInTheDocument()
+
+    fireEvent.click(within(group).getByRole('radio', { name: /Studio Mac/ }))
+    expect(within(group).getByRole('radio', { name: /Studio Mac/ })).toHaveAttribute('aria-checked', 'true')
+    expect(speechComputer()).toBe('node-studio')
+    setSpeechComputer(null)
+  })
+
+  it('shows a removed speech computer as the thread\'s computer', async () => {
+    setSpeechComputer('node-gone')
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    const group = await within(screen.getByRole('region', { name: 'Voice' })).findByRole('radiogroup', { name: 'Speech runs on' })
+    expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
+    setSpeechComputer(null)
   })
 
   it('keeps where messages go while the agent replies under Messages, Queue by default, and remembers the choice', () => {

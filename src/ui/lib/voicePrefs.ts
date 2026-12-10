@@ -35,3 +35,29 @@ export function subscribeVoicePrefs(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
+
+const SPEECH_COMPUTER_KEY = 'mousse.voice.speechComputer'
+let speechCached: string | null | undefined
+
+/** The computer picked for dictation, read aloud and voice chat, or null for the thread's computer. */
+export function speechComputer(): string | null {
+  if (speechCached === undefined) {
+    try {
+      speechCached = globalThis.localStorage?.getItem(SPEECH_COMPUTER_KEY) || null
+    } catch {
+      speechCached = null
+    }
+  }
+  return speechCached
+}
+
+export function setSpeechComputer(nodeId: string | null): void {
+  speechCached = nodeId
+  try {
+    if (nodeId) globalThis.localStorage?.setItem(SPEECH_COMPUTER_KEY, nodeId)
+    else globalThis.localStorage?.removeItem(SPEECH_COMPUTER_KEY)
+  } catch {
+    // As above: the choice holds until the app closes.
+  }
+  for (const listener of listeners) listener()
+}

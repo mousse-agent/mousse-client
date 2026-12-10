@@ -3,7 +3,7 @@ import type { ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
-import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext } from '../hooks/connection'
+import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
@@ -758,6 +758,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, listsState, session, store } = computer
+  const speech = useSpeech(session?.speech, nodeId)
   const [memory, setMemory] = useState<{ open: boolean; focus?: string }>({ open: false })
   const [menu, setMenu] = useState<{ open: boolean; view: BotMenuView }>({ open: false, view: 'menu' })
   const [findSignal, setFindSignal] = useState(0)
@@ -843,7 +844,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             bot={bot}
             allBots={lists?.bots ?? []}
             bots={botsApi}
-            speech={session.speech}
+            speech={speech}
             computerName={name}
             findSignal={findSignal}
             prefill={prefill}

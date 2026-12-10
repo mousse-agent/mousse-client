@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
-import { accountEmail, deviceUsage, useAccount, useAutoJoin, useComputers, useConnection } from '../hooks/connection'
+import { accountEmail, deviceUsage, speechComputerIn, useAccount, useAutoJoin, useComputers, useConnection } from '../hooks/connection'
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
@@ -10,7 +10,7 @@ import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } 
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
-import { interruptByVoice, setInterruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { SendModeChoice } from '../components/SendModeChoice'
 import { Collapse } from '../components/Collapse'
 import { showToast } from '../toast/toastStore'
@@ -55,11 +55,45 @@ function MessagesSection() {
   )
 }
 
-/** Voice chat on this phone, as the desktop's Settings › Pill › Voice: whether speaking over a reply cuts it short. */
-function VoiceSection() {
+/**
+ * Voice on this phone, as the desktop's Settings › Pill › Voice: whether speaking over a reply cuts it short, and
+ * which computer turns speech into text and reads aloud. A computer that is gone shows as the thread's computer.
+ */
+function VoiceSection({ computers }: { computers?: Computer[] }) {
   const interrupt = useSyncExternalStore(subscribeVoicePrefs, interruptByVoice, interruptByVoice)
+  const picked = speechComputerIn(useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer), computers)
+  const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled)
+  const options = [{ nodeId: null as string | null, name: 'Thread’s computer', detail: 'The computer of the open thread or bot.' }, ...choices.map((device) => ({ nodeId: device.nodeId as string | null, name: device.name, detail: lastSeen(device) }))]
   return (
     <SettingsGroup title="Voice" icon={Mic}>
+      {choices.length > 0 && (
+        <SettingsRow
+          title="Speech runs on"
+          description="Dictation, read aloud and voice chat use this computer. If it can’t help, the thread’s computer does."
+        >
+          <div className="m-set-choices" role="radiogroup" aria-label="Speech runs on">
+            {options.map((option) => {
+              const selected = option.nodeId === picked
+              return (
+                <button
+                  key={option.nodeId ?? 'thread'}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className="m-set-choice"
+                  onClick={() => setSpeechComputer(option.nodeId)}
+                >
+                  <span className="m-set-choice__text">
+                    <span className="m-set-choice__name">{option.name}</span>
+                    <span className="m-set-choice__detail">{option.detail}</span>
+                  </span>
+                  {selected && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
+                </button>
+              )
+            })}
+          </div>
+        </SettingsRow>
+      )}
       <SettingsRow
         title="Interrupt by voice"
         description="Talk over a reply to stop it."
@@ -316,7 +350,7 @@ export function SettingsScreen() {
 
         <MessagesSection />
 
-        <VoiceSection />
+        <VoiceSection computers={devices.data} />
 
         {LIVE_FACES && <BotFacesSection />}
 
