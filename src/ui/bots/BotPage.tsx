@@ -107,7 +107,7 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
           <div className="bot-about__row">
             <span>
               <span className="bot-about__title-line">Show above the composer</span>
-              <small>A small pill with how much is done, while it has tasks.</small>
+              <small>A small pill with how many tasks are open, while any are.</small>
             </span>
             <div className="bot-about__controls">
               <PermissionSwitch label="Show the checklist above the composer" checked={!checklistHidden} onChange={(shown) => setBotChecklistHidden(bot.id, !shown)} />

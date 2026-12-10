@@ -901,14 +901,14 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     const busyBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Reply to Sam', status: 'pending' }] })
     const { container, unmount } = render(<BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />)
     await screen.findByPlaceholderText('Message Pip')
-    expect(screen.queryByRole('button', { name: 'Checklist, 1 of 2 done' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Checklist, 1 open' })).toBeNull()
     expect(container.querySelector('.bot-transcript')).not.toHaveAttribute('data-tasks-pill')
     unmount()
 
     // The menu opens the checklist while the pill is hidden, and offers to show the pill.
     const onClose = vi.fn()
     const menu = render(<BotMenuSheet open bot={busyBot} bots={stubBots()} onClose={onClose} onOpenTasks={onOpenTasks} />)
-    fireEvent.click(screen.getByRole('menuitem', { name: /Checklist\s*1 of 2 done/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /Checklist\s*1 open/ }))
     expect(onOpenTasks).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Show checklist' }))
     expect(JSON.parse(localStorage.getItem('mousse.bots.checklistShown') ?? '[]')).toEqual(['bot-1'])
@@ -917,7 +917,33 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     // A restart reads the choice back.
     resetBotChecklistSettingForTests()
     render(<BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />)
-    expect(await screen.findByRole('button', { name: 'Checklist, 1 of 2 done' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Checklist, 1 open' })).toBeInTheDocument()
+  })
+
+  it('counts only open tasks on the pill and hides it when none are open', async () => {
+    const finishedBot = stubBot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }, { id: 't2', text: 'Old ask', status: 'cancelled' }] })
+    setBotChecklistHidden(finishedBot.id, false)
+    const { container } = render(<BotChat bot={finishedBot} bots={stubBots()} onOpenTasks={vi.fn()} />)
+    await screen.findByPlaceholderText('Message Pip')
+    expect(screen.queryByRole('button', { name: /^Checklist/ })).toBeNull()
+    expect(container.querySelector('.bot-transcript')).not.toHaveAttribute('data-tasks-pill')
+  })
+
+  it('lists open tasks first and folds finished ones under a closed Done section', () => {
+    const { container } = render(<BotTasksList tasks={[
+      { id: 't1', text: 'Read bills', status: 'completed' },
+      { id: 't2', text: 'Reply to Sam', status: 'pending' },
+      { id: 't3', text: 'Old ask', status: 'cancelled' },
+      { id: 't4', text: 'Fix the bug', status: 'in_progress' },
+    ]} />)
+    expect(screen.getByText('2 open')).toBeInTheDocument()
+    const done = container.querySelector('details.bot-tasks-done') as HTMLDetailsElement
+    expect(done.open).toBe(false)
+    expect(within(done).getByText('Done')).toBeInTheDocument()
+    expect(within(done).getByText('Read bills')).toBeInTheDocument()
+    expect(within(done).getByText('Old ask')).toBeInTheDocument()
+    expect(done.contains(screen.getByText('Reply to Sam'))).toBe(false)
+    expect(done.contains(screen.getByText('Fix the bug'))).toBe(false)
   })
 
   it('floats the checklist pill above the composer instead of in the header', async () => {
@@ -930,8 +956,9 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
         <BotChat bot={busyBot} bots={stubBots()} onOpenTasks={onOpenTasks} />
       </>,
     )
-    const pill = await screen.findByRole('button', { name: 'Checklist, 1 of 2 done' })
-    expect(pill).toHaveTextContent('1/2')
+    const pill = await screen.findByRole('button', { name: 'Checklist, 1 open' })
+    expect(pill).toHaveTextContent('1')
+    expect(pill).not.toHaveTextContent('/')
     expect(pill.closest('.bot-chat__composer')).not.toBeNull()
     expect(container.querySelector('.bot-header')?.contains(pill)).toBe(false)
     // The end of the transcript leaves room for the pill.
@@ -972,7 +999,7 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     )
 
     // The header leaves the checklist to the pill above the composer, so only the standalone button shows.
-    expect(screen.getAllByRole('button', { name: 'Checklist, 1 of 2 done' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Checklist, 1 open' })).toHaveLength(1)
     expect(screen.getByText('Reply to Sam')).toBeInTheDocument()
 
     // Now says the header's status in words, as a touch can't show the icon's tooltip.

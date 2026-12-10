@@ -167,7 +167,8 @@ describe('BotPage tabs', () => {
     let hidden: boolean | undefined
     function Probe() { hidden = useBotChecklistHidden('b1'); return null }
     render(<><Probe /><BotPage bot={bot({ tasks: [{ id: 't1', text: 'Read bills', status: 'completed' }] })} bots={bots()} tab="checklist" live onTab={vi.fn()} onClose={vi.fn()} onError={vi.fn()} onStopWork={vi.fn()} onOpenMemory={vi.fn()} /></>)
-    expect(screen.getByText('1 of 1 done')).toBeInTheDocument()
+    expect(screen.getByText('Nothing open.')).toBeInTheDocument()
+    expect(screen.getByText('Read bills').closest('details.bot-tasks-done')).not.toBeNull()
     const pill = screen.getByRole('switch', { name: 'Show the checklist above the composer' })
     expect(pill).toHaveAttribute('aria-checked', 'false')
     expect(hidden).toBe(true)

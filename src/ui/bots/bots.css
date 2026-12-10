@@ -1110,6 +1110,13 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-tasks-item.is-failed > svg { color: var(--danger, #e79090); }
 .bot-tasks-item__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bot-tasks-item__note { font-size: 12.5px; color: var(--text-secondary); }
+/* Finished tasks fold under "Done" below the open ones, closed by default. */
+.bot-tasks-done > summary { display: flex; align-items: center; gap: 4px; padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); cursor: pointer; list-style: none; }
+.bot-tasks-done > summary::-webkit-details-marker { display: none; }
+.bot-tasks-done__chevron { transition: transform 140ms ease; }
+.bot-tasks-done[open] .bot-tasks-done__chevron { transform: rotate(90deg); }
+.bot-tasks-done__count { font-weight: 400; color: var(--ui-faint); font-variant-numeric: tabular-nums; }
+.bot-tasks-done > .bot-tasks-list { margin-top: 6px; }
 
 /* ---------- New bot sheet ---------- */
 .bot-new { display: flex; flex-direction: column; gap: 6px; }
