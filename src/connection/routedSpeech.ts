@@ -111,13 +111,13 @@ export class RoutedSpeech implements ComputerSpeech {
   }
 
   /** Whether to try the thread's computer after `error` from `used`. */
-  private fallsBack(error: unknown, used: ComputerSpeech | undefined, signal?: AbortSignal): boolean {
+  private fallsBack(error: unknown, used: ComputerSpeech | undefined, signal: AbortSignal | undefined, started: number): boolean {
     const fallback = this.opts.fallback
     // The picked computer is the thread's computer: its error stands, without a second try.
     if (signal?.aborted || !fallback || used === fallback || !shouldFallBack(error)) return false
     // Only a real failure starts the skip window; a request skipped during it does not make it longer.
-    if (!(error instanceof Unreachable && error.skipped)) {
-      // A window written now belongs to the current choice in Settings, so the next check keeps it.
+    // A failure that started before the last change in Settings says nothing about the new choice.
+    if (!(error instanceof Unreachable && error.skipped) && started === generation) {
       this.skipGeneration = generation
       this.skipUntil = this.now() + (this.opts.skipMs ?? PREFERRED_SKIP_MS)
     }
@@ -131,12 +131,13 @@ export class RoutedSpeech implements ComputerSpeech {
   /** Runs `call` on the picked computer, else on the thread's; resolves with the computer that answered. */
   private async run<T>(call: (speech: ComputerSpeech) => Promise<T>, signal?: AbortSignal): Promise<{ value: T; speech: ComputerSpeech }> {
     let used: ComputerSpeech | undefined
+    const started = generation
     try {
       used = await this.target(signal)
       checkAbort(signal)
       return { value: await call(used), speech: used }
     } catch (error) {
-      if (!this.fallsBack(error, used, signal)) throw this.stands(error)
+      if (!this.fallsBack(error, used, signal, started)) throw this.stands(error)
       checkAbort(signal)
       const fallback = this.opts.fallback!
       return { value: await call(fallback), speech: fallback }
@@ -145,6 +146,7 @@ export class RoutedSpeech implements ComputerSpeech {
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
     const pinned = this.pinned
+    const started = generation
     if (pinned) {
       try {
         const value = await pinned.options(kind)
@@ -154,7 +156,7 @@ export class RoutedSpeech implements ComputerSpeech {
         // The waiting recording's computer cannot list models now: let the chooser route as usual.
         if (!shouldFallBack(error)) throw error
         // Starts its skip window when it is the picked computer, so routing does not ask it again at once.
-        this.fallsBack(error, pinned)
+        this.fallsBack(error, pinned, undefined, started)
         if (this.pinned === pinned) this.pinned = undefined
       }
     }
@@ -190,13 +192,14 @@ export class RoutedSpeech implements ComputerSpeech {
       options.onClip(clip)
     }
     let used: ComputerSpeech | undefined
+    const started = generation
     try {
       used = await this.target(options.signal)
       checkAbort(options.signal)
       return await used.speak(markdown, { ...options, onClip })
     } catch (error) {
       // Records the failure (and its skip window) first; clips already played are not read again elsewhere.
-      if (!this.fallsBack(error, used, options.signal) || played) throw this.stands(error)
+      if (!this.fallsBack(error, used, options.signal, started) || played) throw this.stands(error)
       checkAbort(options.signal)
       return this.opts.fallback!.speak(markdown, options)
     }
@@ -213,8 +216,8 @@ export class RoutedSpeech implements ComputerSpeech {
   }
 
   /** @internal for RoutedRecording */
-  switchAfter(error: unknown, used: ComputerSpeech | undefined, signal?: AbortSignal): ComputerSpeech | undefined {
-    return this.fallsBack(error, used, signal) ? this.opts.fallback : undefined
+  switchAfter(error: unknown, used: ComputerSpeech | undefined, signal: AbortSignal | undefined, started: number): ComputerSpeech | undefined {
+    return this.fallsBack(error, used, signal, started) ? this.opts.fallback : undefined
   }
 
   /** @internal for RoutedRecording */
@@ -234,6 +237,8 @@ class RoutedRecording implements SpeechRecordingUpload {
   private upload?: { speech: ComputerSpeech | undefined; upload?: SpeechRecordingUpload; error?: unknown }
   private readonly controller = new AbortController()
   private readonly ready: Promise<void>
+
+  private readonly started = generation
 
   constructor(private readonly routed: RoutedSpeech) {
     this.ready = routed.pick(this.controller.signal).then(
@@ -275,7 +280,7 @@ class RoutedRecording implements SpeechRecordingUpload {
         if (current.error !== undefined) throw current.error
         return await this.settle(current.speech, current.upload!.transcribe(mimeType, options))
       } catch (error) {
-        const next = this.routed.switchAfter(error, current.speech, signal)
+        const next = this.routed.switchAfter(error, current.speech, signal, this.started)
         if (!next) throw this.routed.standing(error)
         checkAbort(signal)
         const upload = next.startRecording()

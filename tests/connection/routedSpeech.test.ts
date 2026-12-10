@@ -323,4 +323,19 @@ describe('speech on the computer picked in Settings', () => {
     expect((await speech.options('dictation')).voice).toBe('A')
     expect(preferred).not.toHaveBeenCalled()
   })
+
+  it('does not skip the picked computer for a failure that started before the choice in Settings changed', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    let fail!: (error: unknown) => void
+    b.options.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    const listing = speech.options('dictation')
+    await vi.waitFor(() => expect(b.options).toHaveBeenCalledTimes(1))
+    resetSpeechRouting()
+    fail(new NetError('peer_offline'))
+    expect((await listing).voice).toBe('A')
+    expect((await speech.options('dictation')).voice).toBe('B')
+  })
 })
