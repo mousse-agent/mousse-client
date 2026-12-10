@@ -830,7 +830,8 @@ export interface ComputerBots {
    * The file at `path` in the bot's files folder (`bots.chat.file`), whole. `types`: only a file the computer calls one
    * of these types is read; any other is refused after its first page.
    */
-  file?(botId: string, path: string, types?: ReadonlySet<string>): Promise<BotFile>
+  /** `onProgress` hears the bytes read so far and the file's size after each page. */
+  file?(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void): Promise<BotFile>
   /** The source of an applet message `messageId` published (`bots.applets.get`), checked against its hash. */
   appletSource?(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission>
   /** About → Automations → Remove. */
@@ -1689,6 +1690,7 @@ async function readPages(
   tooLarge: string,
   broken: string,
   refused?: (mime: string | undefined) => string | undefined,
+  onProgress?: (received: number, size: number) => void,
 ): Promise<{ mime?: string; bytes: Uint8Array }> {
   const parts: Uint8Array[] = []
   let offset = 0
@@ -1708,6 +1710,7 @@ async function readPages(
     first ??= { size: page.size, mime: page.mime }
     parts.push(page.bytes)
     offset += page.bytes.length
+    onProgress?.(Math.min(offset, first.size), first.size)
     if (offset >= first.size) break
     if (page.bytes.length !== PAGE_BYTES) throw new Error(broken)
   }
@@ -2410,7 +2413,7 @@ export class SessionBots implements ComputerBots {
     throw new Error('This file can’t be shown here.')
   }
 
-  async file(botId: string, path: string, types?: ReadonlySet<string>): Promise<BotFile> {
+  async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void): Promise<BotFile> {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     const read = await readPages(
       (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false),
@@ -2418,6 +2421,7 @@ export class SessionBots implements ComputerBots {
       `This file is larger than ${MAX_BOT_READ_BYTES / 1024 / 1024} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
       types ? (mime) => (mime && types.has(mime) ? undefined : 'This file can’t be shown here.') : undefined,
+      onProgress,
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
   }

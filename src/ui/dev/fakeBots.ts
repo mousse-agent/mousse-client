@@ -558,10 +558,11 @@ export class FakeBots implements ComputerBots {
     return { mimeType: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) }
   }
 
-  async file(botId: string, path: string): Promise<BotFile> {
+  async file(botId: string, path: string, _types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void): Promise<BotFile> {
     this.find(botId)
     const file = DEMO_FILES[path]
     if (!file) throw new Error('This file is gone.')
+    onProgress?.(file.bytes.length, file.bytes.length)
     return file
   }
 
