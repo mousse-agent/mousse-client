@@ -289,4 +289,14 @@ describe('speech on the computer picked in Settings', () => {
     expect(preferred).toHaveBeenCalledTimes(1)
     expect(a.options).toHaveBeenCalled()
   })
+
+  it('releases the chooser from a recording\'s computer that can no longer be reached', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    speech.pinned = a
+    a.options.mockRejectedValueOnce(new NetError('peer_offline'))
+    expect((await speech.options('dictation')).voice).toBe('B')
+    expect(speech.pinned).toBeUndefined()
+  })
 })

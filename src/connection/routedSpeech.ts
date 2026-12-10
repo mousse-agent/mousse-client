@@ -140,9 +140,17 @@ export class RoutedSpeech implements ComputerSpeech {
   }
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
-    if (this.pinned) {
-      this.chooser[kind] = this.pinned
-      return this.pinned.options(kind)
+    const pinned = this.pinned
+    if (pinned) {
+      try {
+        const value = await pinned.options(kind)
+        this.chooser[kind] = pinned
+        return value
+      } catch (error) {
+        // The waiting recording's computer cannot list models now: let the chooser route as usual.
+        if (!shouldFallBack(error)) throw error
+        if (this.pinned === pinned) this.pinned = undefined
+      }
     }
     const { value, speech } = await this.run((target) => target.options(kind))
     this.chooser[kind] = speech
