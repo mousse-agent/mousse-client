@@ -311,4 +311,16 @@ describe('speech on the computer picked in Settings', () => {
     expect(preferred).not.toHaveBeenCalled()
     expect(b.options).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps the skip window from a pinned failure after the choice in Settings changed', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    speech.pinned = b
+    resetSpeechRouting()
+    b.options.mockRejectedValueOnce(new SpeechError('unavailable', 'Off.'))
+    expect((await speech.options('dictation')).voice).toBe('A')
+    expect(preferred).not.toHaveBeenCalled()
+  })
 })

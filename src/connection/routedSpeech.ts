@@ -116,7 +116,11 @@ export class RoutedSpeech implements ComputerSpeech {
     // The picked computer is the thread's computer: its error stands, without a second try.
     if (signal?.aborted || !fallback || used === fallback || !shouldFallBack(error)) return false
     // Only a real failure starts the skip window; a request skipped during it does not make it longer.
-    if (!(error instanceof Unreachable && error.skipped)) this.skipUntil = this.now() + (this.opts.skipMs ?? PREFERRED_SKIP_MS)
+    if (!(error instanceof Unreachable && error.skipped)) {
+      // A window written now belongs to the current choice in Settings, so the next check keeps it.
+      this.skipGeneration = generation
+      this.skipUntil = this.now() + (this.opts.skipMs ?? PREFERRED_SKIP_MS)
+    }
     return true
   }
 
