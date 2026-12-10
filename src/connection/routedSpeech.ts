@@ -149,6 +149,8 @@ export class RoutedSpeech implements ComputerSpeech {
       } catch (error) {
         // The waiting recording's computer cannot list models now: let the chooser route as usual.
         if (!shouldFallBack(error)) throw error
+        // Starts its skip window when it is the picked computer, so routing does not ask it again at once.
+        this.fallsBack(error, pinned)
         if (this.pinned === pinned) this.pinned = undefined
       }
     }
