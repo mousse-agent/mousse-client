@@ -1,0 +1,341 @@
+import { describe, expect, it, vi } from 'vitest'
+import { NetError } from '../../src/net/errors'
+import { RoutedSpeech, resetSpeechRouting, routeSpeech } from '../../src/connection/routedSpeech'
+import { setSpeechComputer } from '../../src/ui/lib/voicePrefs'
+import { SpeechError, type ComputerSpeech, type SpeechRecordingUpload } from '../../src/connection/speech'
+import { speechComputerIn } from '../../src/ui/hooks/connection'
+import type { Computer } from '../../src/connection/types'
+
+function fakeSpeech(name: string, fail?: () => unknown) {
+  const uploads: Uint8Array[][] = []
+  const speech = {
+    options: vi.fn(async (kind) => {
+      if (fail) throw fail()
+      return { kind, selection: null, voice: name, providers: [], local: [] }
+    }),
+    choose: vi.fn(async () => ({ source: 'local' as const, modelId: name, label: name })),
+    download: vi.fn(async () => ({ status: 'downloaded' as const })),
+    speak: vi.fn(async (_text: string, options: { onClip: (clip: { index: number; bytes: Uint8Array; mimeType: string; rate: number }) => void }) => {
+      if (fail) throw fail()
+      options.onClip({ index: 0, bytes: new Uint8Array([1]), mimeType: name, rate: 1 })
+    }),
+    startRecording: vi.fn((): SpeechRecordingUpload => {
+      const parts: Uint8Array[] = []
+      uploads.push(parts)
+      return {
+        add: (bytes) => { parts.push(bytes) },
+        get bytes() { return parts.reduce((sum, part) => sum + part.length, 0) },
+        transcribe: async () => {
+          if (fail) throw fail()
+          return `${name}:${parts.reduce((sum, part) => sum + part.length, 0)}`
+        },
+      }
+    }),
+  } satisfies ComputerSpeech
+  return Object.assign(speech, { uploads })
+}
+
+describe('speech on the computer picked in Settings', () => {
+  it('uses the thread\'s computer when none is picked or the picked one is the thread\'s', () => {
+    const a = fakeSpeech('A')
+    const open = vi.fn()
+    expect(routeSpeech(a, 'node-a', null, open)).toBe(a)
+    expect(routeSpeech(a, 'node-a', 'node-a', open)).toBe(a)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('sends dictation, read aloud and options to the picked computer while a thread on another is open', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const open = vi.fn(async () => b)
+    const speech = routeSpeech(a, 'node-a', 'node-b', open)!
+    // Screens of one thread share it, so the model chooser recognises it.
+    expect(routeSpeech(a, 'node-a', 'node-b', open)).toBe(speech)
+
+    expect((await speech.options('dictation')).voice).toBe('B')
+    const clips: string[] = []
+    await speech.speak('hi', { onClip: (clip) => clips.push(clip.mimeType) })
+    expect(clips).toEqual(['B'])
+    const upload = speech.startRecording()
+    upload.add(new Uint8Array(3))
+    expect(await upload.transcribe('audio/webm')).toBe('B:3')
+    expect(open).toHaveBeenCalledWith('node-b')
+    expect(a.options).not.toHaveBeenCalled()
+    expect(a.speak).not.toHaveBeenCalled()
+    expect(a.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the thread\'s computer when the picked one is offline', async () => {
+    const a = fakeSpeech('A')
+    const speech = new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: a })
+    expect((await speech.options('readAloud')).voice).toBe('A')
+    const upload = speech.startRecording()
+    upload.add(new Uint8Array(5))
+    expect(await upload.transcribe('audio/webm')).toBe('A:5')
+  })
+
+  it('falls back when the picked computer does not answer in time', async () => {
+    vi.useFakeTimers()
+    try {
+      const a = fakeSpeech('A')
+      const speech = new RoutedSpeech({ preferred: () => new Promise(() => undefined), fallback: a, connectMs: 1000 })
+      const options = speech.options('dictation')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect((await options).voice).toBe('A')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back when speech is off on the picked computer, sending the whole recording again', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B', () => new SpeechError('unavailable', 'Speech is off.'))
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    const upload = speech.startRecording()
+    upload.add(new Uint8Array(2))
+    await Promise.resolve()
+    upload.add(new Uint8Array(4))
+    expect(await upload.transcribe('audio/webm')).toBe('A:6')
+    expect(b.uploads[0]!.length).toBe(2)
+    const clips: string[] = []
+    await speech.speak('hi', { onClip: (clip) => clips.push(clip.mimeType) })
+    expect(clips).toEqual(['A'])
+  })
+
+  it('skips the failed computer for a while, then tries it again', async () => {
+    let now = 0
+    const a = fakeSpeech('A')
+    const preferred = vi.fn(() => Promise.reject(new NetError('route_unreachable')))
+    const speech = new RoutedSpeech({ preferred, fallback: a, skipMs: 100, now: () => now })
+    await speech.options('dictation')
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(1)
+    now = 200
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not try twice when the picked computer is the thread\'s and it fails', async () => {
+    const a = fakeSpeech('A', () => new SpeechError('unavailable', 'Speech is off.'))
+    const speech = new RoutedSpeech({ preferred: async () => a, fallback: a })
+    await expect(speech.options('dictation')).rejects.toThrow('Speech is off.')
+    expect(a.options).toHaveBeenCalledTimes(1)
+    const upload = speech.startRecording()
+    upload.add(new Uint8Array(1))
+    await expect(upload.transcribe('audio/webm')).rejects.toThrow('Speech is off.')
+    expect(a.startRecording).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps other refusals from the picked computer, and does not repeat clips already played', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B', () => new SpeechError('no_model', 'Pick a model.'))
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    await expect(speech.options('dictation')).rejects.toThrow('Pick a model.')
+    expect(a.options).not.toHaveBeenCalled()
+
+    const partial = fakeSpeech('B')
+    partial.speak.mockImplementation(async (_text, options) => {
+      options.onClip({ index: 0, bytes: new Uint8Array([1]), mimeType: 'B', rate: 1 })
+      throw new NetError('peer_offline')
+    })
+    const reading = new RoutedSpeech({ preferred: async () => partial, fallback: a })
+    await expect(reading.speak('hi', { onClip: () => undefined })).rejects.toThrow()
+    expect(a.speak).not.toHaveBeenCalled()
+  })
+
+  it('treats a removed computer as no choice', () => {
+    const computers: Computer[] = [{ nodeId: 'node-a', name: 'A', kind: 'computer', online: true, enrolled: true }]
+    expect(speechComputerIn('node-a', computers)).toBe('node-a')
+    expect(speechComputerIn('node-b', computers)).toBeNull()
+    // Before the list arrives, the choice stands; a failed open still falls back.
+    expect(speechComputerIn('node-b', undefined)).toBe('node-b')
+  })
+
+  it('does not make the skip window longer while requests skip the picked computer', async () => {
+    let now = 0
+    const a = fakeSpeech('A')
+    const preferred = vi.fn(() => Promise.reject(new NetError('peer_offline')))
+    const speech = new RoutedSpeech({ preferred, fallback: a, skipMs: 100, now: () => now })
+    await speech.options('dictation')
+    for (const at of [50, 90, 99]) {
+      now = at
+      await speech.options('dictation')
+    }
+    expect(preferred).toHaveBeenCalledTimes(1)
+    now = 100
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(2)
+  })
+
+  it('tries the picked computer again at once after the choice in Settings changes', async () => {
+    const a = fakeSpeech('A')
+    const preferred = vi.fn(() => Promise.reject(new NetError('peer_offline')))
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    await speech.options('dictation')
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(1)
+    setSpeechComputer(null)
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(2)
+    resetSpeechRouting()
+  })
+
+  it('sends nothing to either computer when cancelled while waiting for the picked one', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    let open!: (speech: ComputerSpeech) => void
+    const speech = new RoutedSpeech({ preferred: () => new Promise((resolve) => { open = resolve }), fallback: a, connectMs: 8000 })
+
+    const reading = new AbortController()
+    const spoken = speech.speak('hi', { onClip: () => undefined, signal: reading.signal })
+    const recording = new AbortController()
+    const upload = speech.startRecording()
+    upload.add(new Uint8Array(3))
+    const transcribed = upload.transcribe('audio/webm', { signal: recording.signal })
+    reading.abort()
+    recording.abort()
+    await expect(spoken).rejects.toThrow('cancelled')
+    await expect(transcribed).rejects.toThrow('cancelled')
+    open(b)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const fake of [a, b]) {
+      expect(fake.speak).not.toHaveBeenCalled()
+      expect(fake.startRecording).not.toHaveBeenCalled()
+    }
+  })
+
+  it('sends nothing for a request cancelled before it starts', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    const signal = AbortSignal.abort()
+    await expect(speech.speak('hi', { onClip: () => undefined, signal })).rejects.toThrow()
+    await expect(speech.download('dictation', 'm', { signal })).rejects.toThrow()
+    expect(a.speak).not.toHaveBeenCalled()
+    expect(b.speak).not.toHaveBeenCalled()
+    expect(a.download).not.toHaveBeenCalled()
+    expect(b.download).not.toHaveBeenCalled()
+  })
+
+  it('keeps the model chooser on the computer that listed the models', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    expect((await speech.options('dictation')).voice).toBe('B')
+    // B drops after listing: its model ids go to B, never to A.
+    b.choose.mockRejectedValueOnce(new NetError('peer_offline'))
+    await expect(speech.choose('dictation', { source: 'local', modelId: 'b-model' })).rejects.toThrow()
+    expect(a.choose).not.toHaveBeenCalled()
+    await speech.download('dictation', 'b-model')
+    expect(b.download).toHaveBeenCalled()
+    expect(a.download).not.toHaveBeenCalled()
+  })
+
+  it('keeps the chooser and the retried recording on the computer the recording waits on', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B', () => new SpeechError('unavailable', 'Speech is off.'))
+    let needsModel = true
+    const plain = a.startRecording.getMockImplementation()!
+    a.startRecording.mockImplementation(() => {
+      const inner = plain()
+      return { add: inner.add, get bytes() { return inner.bytes }, transcribe: async (...args) => {
+        if (needsModel) throw new SpeechError('no_model', 'Pick a model.')
+        return inner.transcribe(...args)
+      } }
+    })
+    let now = 0
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a, skipMs: 10, now: () => now })
+    const recording = speech.startRecording()
+    recording.add(new Uint8Array(2))
+    await expect(recording.transcribe('audio/webm')).rejects.toThrow('Pick a model.')
+    // B would be tried again now, but the chooser stays on A, where the recording waits.
+    now = 100
+    b.options.mockClear()
+    expect((await speech.options('dictation')).voice).toBe('A')
+    await speech.choose('dictation', { source: 'local', modelId: 'a-model' })
+    expect(b.options).not.toHaveBeenCalled()
+    expect(b.choose).not.toHaveBeenCalled()
+    needsModel = false
+    expect(await recording.transcribe('audio/webm')).toBe('A:2')
+  })
+
+  it('keeps each speech kind\'s model list on the computer that sent it', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    b.options.mockImplementation(async (kind) => {
+      if (kind === 'readAloud') throw new SpeechError('unavailable', 'Off.')
+      return { kind, selection: null, voice: 'B', providers: [], local: [] }
+    })
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a, skipMs: 0 })
+    await Promise.all([speech.options('dictation'), speech.options('readAloud')])
+    await speech.choose('dictation', { source: 'local', modelId: 'b-model' })
+    await speech.choose('readAloud', { source: 'local', modelId: 'a-voice' })
+    expect(b.choose).toHaveBeenCalledWith('dictation', expect.anything())
+    expect(a.choose).toHaveBeenCalledWith('readAloud', expect.anything())
+  })
+
+  it('skips a computer that failed after playing clips, without reading again elsewhere', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    b.speak.mockImplementation(async (_text, options) => {
+      options.onClip({ index: 0, bytes: new Uint8Array([1]), mimeType: 'B', rate: 1 })
+      throw new NetError('peer_offline')
+    })
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    await expect(speech.speak('hi', { onClip: () => undefined })).rejects.toThrow()
+    expect(a.speak).not.toHaveBeenCalled()
+    await speech.options('dictation')
+    expect(preferred).toHaveBeenCalledTimes(1)
+    expect(a.options).toHaveBeenCalled()
+  })
+
+  it('releases the chooser from a recording\'s computer that can no longer be reached', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
+    speech.pinned = a
+    a.options.mockRejectedValueOnce(new NetError('peer_offline'))
+    expect((await speech.options('dictation')).voice).toBe('B')
+    expect(speech.pinned).toBeUndefined()
+  })
+
+  it('skips the picked computer after the chooser pinned to it fails', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    speech.pinned = b
+    b.options.mockRejectedValueOnce(new SpeechError('unavailable', 'Off.'))
+    expect((await speech.options('dictation')).voice).toBe('A')
+    expect(preferred).not.toHaveBeenCalled()
+    expect(b.options).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the skip window from a pinned failure after the choice in Settings changed', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    speech.pinned = b
+    resetSpeechRouting()
+    b.options.mockRejectedValueOnce(new SpeechError('unavailable', 'Off.'))
+    expect((await speech.options('dictation')).voice).toBe('A')
+    expect(preferred).not.toHaveBeenCalled()
+  })
+
+  it('does not skip the picked computer for a failure that started before the choice in Settings changed', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    let fail!: (error: unknown) => void
+    b.options.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const preferred = vi.fn(async () => b)
+    const speech = new RoutedSpeech({ preferred, fallback: a, now: () => 0 })
+    const listing = speech.options('dictation')
+    await vi.waitFor(() => expect(b.options).toHaveBeenCalledTimes(1))
+    resetSpeechRouting()
+    fail(new NetError('peer_offline'))
+    expect((await listing).voice).toBe('A')
+    expect((await speech.options('dictation')).voice).toBe('B')
+  })
+})

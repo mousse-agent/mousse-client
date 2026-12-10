@@ -1427,6 +1427,16 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
 .m-set-row__control { flex: none; display: inline-flex; align-items: center; }
 .m-set-row__value { font-size: 14px; color: var(--text-secondary); }
 .m-set-after { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+/* A short list of choices under a setting's title, one per line, the chosen one checked. */
+.m-set-choices { display: flex; flex-direction: column; }
+.m-set-choice {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 0;
+  background: none; border: 0; border-top: 1px solid var(--ui-line); color: var(--accent); text-align: left; cursor: pointer;
+}
+.m-set-choice:first-child { border-top: 0; }
+.m-set-choice__text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.m-set-choice__name { font-size: 15px; color: var(--text-primary); overflow-wrap: anywhere; }
+.m-set-choice__detail { font-size: 13px; color: var(--settings-desc); overflow-wrap: anywhere; }
 
 /* The fold: a heading-sized toggle whose chevron turns to point down when open. */
 .m-set-fold__toggle {

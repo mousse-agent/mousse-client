@@ -1,0 +1,333 @@
+// Speech on a computer the user picked in Settings › Voice, whichever computer the open thread is on.
+// Each request goes to the picked computer first; when it cannot be reached, does not answer in time,
+// or has no speech to offer, the request goes to the thread's computer instead. After such a failure
+// the picked computer is skipped for a while, so an offline one does not slow every request down.
+import { NetError } from '../net/errors'
+import {
+  SpeechError,
+  type ComputerSpeech,
+  type LocalModelState,
+  type SpeechChoice,
+  type SpeechClip,
+  type SpeechKind,
+  type SpeechOptions,
+  type SpeechRecordingUpload,
+  type SpeechSelection,
+} from './speech'
+
+/** How long to wait for the picked computer's session before using the thread's computer. */
+export const PREFERRED_CONNECT_MS = 8_000
+/** How long the picked computer is skipped after it failed. */
+export const PREFERRED_SKIP_MS = 30_000
+
+export interface RoutedSpeechOptions {
+  /** The picked computer's speech: opens or reuses its session. Rejects or resolves undefined when it has none. */
+  preferred(): Promise<ComputerSpeech | undefined>
+  /** The thread's computer's speech, used when the picked computer fails. */
+  fallback?: ComputerSpeech
+  connectMs?: number
+  skipMs?: number
+  now?(): number
+}
+
+class Unreachable extends Error {
+  constructor(message = 'The computer chosen for speech could not be reached.', readonly skipped = false) {
+    super(message)
+    this.name = 'Unreachable'
+  }
+}
+
+/** Whether `error` means the picked computer cannot do speech now, so the thread's computer should try. */
+export function shouldFallBack(error: unknown): boolean {
+  if (error instanceof Unreachable) return true
+  if (error instanceof SpeechError) return error.code === 'unavailable' || error.code === 'unsupported' || error.code === 'no_host'
+  if (error instanceof NetError) return error.code !== 'cancelled'
+  return false
+}
+
+function abortError(): Error {
+  return new DOMException('The request was cancelled.', 'AbortError')
+}
+
+/** Throws when `signal` is aborted, so nothing is sent for a cancelled request. */
+function checkAbort(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw abortError()
+}
+
+/** Every router started before the last change in Settings › Voice forgets its skip window. */
+let generation = 0
+export function resetSpeechRouting(): void {
+  generation++
+}
+
+export class RoutedSpeech implements ComputerSpeech {
+  private skipUntil = 0
+  private skipGeneration = generation
+  /** The computer whose models the chooser shows: choosing or downloading goes to it. */
+  private chooser: Partial<Record<SpeechKind, ComputerSpeech>> = {}
+  /** A recording refused for having no model waits on this computer: the chooser uses it until it is done. */
+  pinned?: ComputerSpeech
+
+  constructor(private readonly opts: RoutedSpeechOptions) {}
+
+  private now(): number {
+    return this.opts.now?.() ?? Date.now()
+  }
+
+  private skipping(): boolean {
+    if (this.skipGeneration !== generation) {
+      this.skipGeneration = generation
+      this.skipUntil = 0
+    }
+    return !!this.opts.fallback && this.now() < this.skipUntil
+  }
+
+  /**
+   * The picked computer's speech, or an Unreachable error; never waits longer than `connectMs`.
+   * Aborting `signal` ends the wait at once.
+   */
+  private async target(signal?: AbortSignal): Promise<ComputerSpeech> {
+    checkAbort(signal)
+    if (this.skipping()) throw new Unreachable(undefined, true)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+    const stop = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Unreachable()), this.opts.connectMs ?? PREFERRED_CONNECT_MS)
+      onAbort = () => reject(abortError())
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      const speech = await Promise.race([this.opts.preferred(), stop])
+      if (!speech) throw new Unreachable('The computer chosen for speech does not offer it.')
+      return speech
+    } catch (error) {
+      if (signal?.aborted) throw abortError()
+      // Any failure to open its session means it cannot be reached now.
+      throw error instanceof Unreachable ? error : new Unreachable()
+    } finally {
+      clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /** Whether to try the thread's computer after `error` from `used`. */
+  private fallsBack(error: unknown, used: ComputerSpeech | undefined, signal: AbortSignal | undefined, started: number): boolean {
+    const fallback = this.opts.fallback
+    // The picked computer is the thread's computer: its error stands, without a second try.
+    if (signal?.aborted || !fallback || used === fallback || !shouldFallBack(error)) return false
+    // Only a real failure starts the skip window; a request skipped during it does not make it longer.
+    // A failure that started before the last change in Settings says nothing about the new choice.
+    if (!(error instanceof Unreachable && error.skipped) && started === generation) {
+      this.skipGeneration = generation
+      this.skipUntil = this.now() + (this.opts.skipMs ?? PREFERRED_SKIP_MS)
+    }
+    return true
+  }
+
+  private stands(error: unknown): unknown {
+    return error instanceof Unreachable && !this.opts.fallback ? new SpeechError('unavailable', error.message) : error
+  }
+
+  /** Runs `call` on the picked computer, else on the thread's; resolves with the computer that answered. */
+  private async run<T>(call: (speech: ComputerSpeech) => Promise<T>, signal?: AbortSignal): Promise<{ value: T; speech: ComputerSpeech }> {
+    let used: ComputerSpeech | undefined
+    const started = generation
+    try {
+      used = await this.target(signal)
+      checkAbort(signal)
+      return { value: await call(used), speech: used }
+    } catch (error) {
+      if (!this.fallsBack(error, used, signal, started)) throw this.stands(error)
+      checkAbort(signal)
+      const fallback = this.opts.fallback!
+      return { value: await call(fallback), speech: fallback }
+    }
+  }
+
+  async options(kind: SpeechKind): Promise<SpeechOptions> {
+    const pinned = this.pinned
+    const started = generation
+    if (pinned) {
+      try {
+        const value = await pinned.options(kind)
+        this.chooser[kind] = pinned
+        return value
+      } catch (error) {
+        // The waiting recording's computer cannot list models now: let the chooser route as usual.
+        if (!shouldFallBack(error)) throw error
+        // Starts its skip window when it is the picked computer, so routing does not ask it again at once.
+        this.fallsBack(error, pinned, undefined, started)
+        if (this.pinned === pinned) this.pinned = undefined
+      }
+    }
+    const { value, speech } = await this.run((target) => target.options(kind))
+    this.chooser[kind] = speech
+    return value
+  }
+
+  /** Model ids belong to the computer that listed them: choosing goes there, with no other try. */
+  private chosen(kind: SpeechKind): ComputerSpeech | undefined {
+    return this.pinned ?? this.chooser[kind]
+  }
+
+  async choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection> {
+    const bound = this.chosen(kind)
+    if (bound) return bound.choose(kind, choice)
+    return (await this.run((target) => target.choose(kind, choice))).value
+  }
+
+  async download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState> {
+    const bound = this.chosen(kind)
+    if (bound) {
+      checkAbort(options?.signal)
+      return bound.download(kind, modelId, options)
+    }
+    return (await this.run((target) => target.download(kind, modelId, options), options?.signal)).value
+  }
+
+  async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {
+    let played = false
+    const onClip = (clip: SpeechClip) => {
+      played = true
+      options.onClip(clip)
+    }
+    let used: ComputerSpeech | undefined
+    const started = generation
+    try {
+      used = await this.target(options.signal)
+      checkAbort(options.signal)
+      return await used.speak(markdown, { ...options, onClip })
+    } catch (error) {
+      // Records the failure (and its skip window) first; clips already played are not read again elsewhere.
+      if (!this.fallsBack(error, used, options.signal, started) || played) throw this.stands(error)
+      checkAbort(options.signal)
+      return this.opts.fallback!.speak(markdown, options)
+    }
+  }
+
+  startRecording(): SpeechRecordingUpload {
+    this.pinned = undefined
+    return new RoutedRecording(this)
+  }
+
+  /** @internal for RoutedRecording */
+  pick(signal?: AbortSignal): Promise<ComputerSpeech> {
+    return this.target(signal)
+  }
+
+  /** @internal for RoutedRecording */
+  switchAfter(error: unknown, used: ComputerSpeech | undefined, signal: AbortSignal | undefined, started: number): ComputerSpeech | undefined {
+    return this.fallsBack(error, used, signal, started) ? this.opts.fallback : undefined
+  }
+
+  /** @internal for RoutedRecording */
+  standing(error: unknown): unknown {
+    return this.stands(error)
+  }
+}
+
+/**
+ * A recording sent to the picked computer while it is made. The phone keeps the bytes too, so a
+ * failed transcription can be sent again to the thread's computer. Nothing is sent before the
+ * picked computer answers, and nothing at all once the recording is cancelled.
+ */
+class RoutedRecording implements SpeechRecordingUpload {
+  private readonly parts: Uint8Array[] = []
+  private total = 0
+  private upload?: { speech: ComputerSpeech | undefined; upload?: SpeechRecordingUpload; error?: unknown }
+  private readonly controller = new AbortController()
+  private readonly ready: Promise<void>
+
+  private readonly started = generation
+
+  constructor(private readonly routed: RoutedSpeech) {
+    this.ready = routed.pick(this.controller.signal).then(
+      (speech) => {
+        if (this.controller.signal.aborted) {
+          this.upload = { speech: undefined, error: abortError() }
+          return
+        }
+        const upload = speech.startRecording()
+        for (const part of this.parts) upload.add(part)
+        this.upload = { speech, upload }
+      },
+      (error: unknown) => { this.upload = { speech: undefined, error } },
+    )
+  }
+
+  get bytes(): number {
+    return this.total
+  }
+
+  add(bytes: Uint8Array): void {
+    if (!bytes.length || this.controller.signal.aborted) return
+    this.parts.push(bytes)
+    this.total += bytes.length
+    this.upload?.upload?.add(bytes)
+  }
+
+  async transcribe(mimeType: string, options?: { onPartial?: (text: string) => void; signal?: AbortSignal }): Promise<string> {
+    const signal = options?.signal
+    const cancel = () => this.controller.abort()
+    if (signal?.aborted) cancel()
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      checkAbort(signal)
+      await this.ready
+      checkAbort(signal)
+      const current = this.upload!
+      try {
+        if (current.error !== undefined) throw current.error
+        return await this.settle(current.speech, current.upload!.transcribe(mimeType, options))
+      } catch (error) {
+        const next = this.routed.switchAfter(error, current.speech, signal, this.started)
+        if (!next) throw this.routed.standing(error)
+        checkAbort(signal)
+        const upload = next.startRecording()
+        for (const part of this.parts) upload.add(part)
+        // Later tries (after a `no_model` refusal) go to the thread's computer too.
+        this.upload = { speech: next, upload }
+        return await this.settle(next, upload.transcribe(mimeType, options))
+      }
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+    }
+  }
+
+  /** A `no_model` refusal keeps the model chooser on the computer this recording waits on. */
+  private async settle(speech: ComputerSpeech | undefined, result: Promise<string>): Promise<string> {
+    try {
+      const text = await result
+      if (this.routed.pinned === speech) this.routed.pinned = undefined
+      return text
+    } catch (error) {
+      if (error instanceof SpeechError && error.code === 'no_model' && speech) this.routed.pinned = speech
+      throw error
+    }
+  }
+}
+
+const cache = new WeakMap<object, Map<string, RoutedSpeech>>()
+const NO_FALLBACK = {}
+
+/**
+ * The speech to use in a thread on `threadNodeId`: the thread's own when no other computer is picked
+ * (or the picked one is the thread's), else one RoutedSpeech per pair, kept so screens share it.
+ */
+export function routeSpeech(
+  threadSpeech: ComputerSpeech | undefined,
+  threadNodeId: string | undefined,
+  preferredNodeId: string | null,
+  open: (nodeId: string) => Promise<ComputerSpeech | undefined>,
+): ComputerSpeech | undefined {
+  if (!preferredNodeId || preferredNodeId === threadNodeId) return threadSpeech
+  const key = threadSpeech ?? NO_FALLBACK
+  let byNode = cache.get(key)
+  if (!byNode) cache.set(key, (byNode = new Map()))
+  let routed = byNode.get(preferredNodeId)
+  if (!routed) {
+    routed = new RoutedSpeech({ preferred: () => open(preferredNodeId), ...(threadSpeech ? { fallback: threadSpeech } : {}) })
+    byNode.set(preferredNodeId, routed)
+  }
+  return routed
+}

@@ -70,6 +70,18 @@ describe('computer speech client', () => {
     expect(calls[0].options.deadlineMs).toBeGreaterThan(30 * 60_000)
   })
 
+  it('sends no more pieces and no transcription once the transcription is cancelled', async () => {
+    const abort = new AbortController()
+    const { rpc, calls } = fakeRpc((call) => {
+      if (call.method === 'speech.upload') abort.abort()
+      return { ok: true, bytes: 0, text: 'x' }
+    })
+    const upload = new LeafComputerSpeech(rpc).startRecording()
+    upload.add(new Uint8Array(UPLOAD_PIECE_BYTES * 2 + 3))
+    await expect(upload.transcribe('audio/webm', { signal: abort.signal })).rejects.toThrow()
+    expect(calls.map((call) => call.method)).toEqual(['speech.upload'])
+  })
+
   it('uploads a recording in ordered pieces while it records, then transcribes it with partial text', async () => {
     const { rpc, calls } = fakeRpc((call) => {
       if (call.method === 'speech.upload') return { ok: true, bytes: 0 }

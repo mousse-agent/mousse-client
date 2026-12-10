@@ -94,4 +94,12 @@ describe('first dictation model on the computer', () => {
     expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 100, totalBytes: 100 })).toBe('99% · Downloading Parakeet on the computer')
     expect(downloadingText('Parakeet', { status: 'downloading', receivedBytes: 0, totalBytes: 0 })).toBe('Downloading Parakeet on the computer')
   })
+
+  it('gives up when the list after the download comes from a computer that does not have the model', async () => {
+    const { speech, computer, local } = olderComputer([['parakeet-unified-en-0.6b', 'not-downloaded']])
+    speech.options.mockResolvedValueOnce({ kind: 'dictation', selection: null, providers: [], local: [] })
+    expect(await firstDictationModel(computer, { providers: [], local })).toBeNull()
+    expect(speech.download).toHaveBeenCalled()
+    expect(speech.choose).not.toHaveBeenCalled()
+  })
 })

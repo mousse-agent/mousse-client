@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelSelection, PermissionMode, ProjectBranches } from '../../connection/types'
-import { useComputer, useComputers, useComputerViews } from '../hooks/connection'
+import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { ACCESS_ORDER, modelSelection } from '../hooks/useThreadSettings'
 import { useRouter } from '../state/router'
@@ -234,6 +234,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
 }) {
   const router = useRouter()
   const { lists, session, link, error: linkError } = useComputer(computer.nodeId)
+  const speech = useSpeech(session?.speech, computer.nodeId)
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
   const [worktreePick, setWorktreePick] = useState<boolean>()
   // The branch a new worktree starts from, as picked here ('' for the folder's own branch).
@@ -386,7 +387,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           disabled={!session || noneOnline}
           draftKey={`${computer.nodeId}.new`}
           controls={settings.controls}
-          speech={session?.speech}
+          speech={speech}
           onSend={send}
           onStop={() => undefined}
           onDraftLength={setDraftLength}

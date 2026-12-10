@@ -71,6 +71,8 @@ export async function firstDictationModel(
       const now = await speech.options('dictation')
       if (signal?.aborted) return null
       if (now.selection) return now.selection
+      // The list may now come from another computer (the picked one dropped): its model ids only go where they were listed.
+      if (!now.local.some((model) => model.id === local.id)) return null
     }
     return await speech.choose('dictation', { source: 'local', modelId: local.id })
   } catch {

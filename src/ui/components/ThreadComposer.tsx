@@ -7,6 +7,7 @@ import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { errorMessage } from '../hooks/useAsync'
+import { useSpeech } from '../hooks/connection'
 import { useRouter } from '../state/router'
 import { sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
@@ -30,6 +31,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   // Where a message sent while a reply runs goes: one choice for the app, set in Settings › Messages.
   const sendMode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
   const scope = `${session.nodeId}.${threadId}`
+  const speech = useSpeech(session.speech, session.nodeId)
   useEffect(() => {
     if (addition) setPrefill({ ...addition, append: true })
   }, [addition])
@@ -131,7 +133,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     },
     send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
   })
-  const voice = useVoiceChat(session.speech, {
+  const voice = useVoiceChat(speech, {
     working: active || thread.sending,
     messages: voiceMessages,
     send: sendSpoken,
@@ -148,12 +150,12 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   return (
     <>
       {(error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>}
-      {voice.open ? <VoiceChatBar voice={voice} speech={session.speech} /> : <Composer
+      {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
         active={active}
         draftKey={scope}
         prefill={prefill}
         controls={controls}
-        speech={session.speech}
+        speech={speech}
         onSend={send}
         threadFiles={session.threadFiles ? { support: filesSupport, ...(computerName ? { computerName } : {}) } : undefined}
         onVoiceChat={voice.available ? voice.start : undefined}
