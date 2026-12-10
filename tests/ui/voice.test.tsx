@@ -820,6 +820,19 @@ describe('dictation with the phone recognizer', () => {
     expect(getUserMedia).not.toHaveBeenCalled()
   })
 
+  it('clears the download line when the computer stops speech mid-download, and the phone recognizer takes over', async () => {
+    vi.mocked(FakeComputerSpeech.prototype.options).mockRestore()
+    const session = await open()
+    session.speech.providers.dictation.length = 0
+    let refuse!: (error: unknown) => void
+    vi.spyOn(session.speech, 'download').mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByText(/Downloading Parakeet TDT 110M on the computer$/)).toBeInTheDocument()
+    act(() => refuse(new SpeechError('no_host', 'No computer runs speech right now.')))
+    await waitFor(() => expect(FakeRecognition.instances).toHaveLength(1))
+    expect(screen.queryByText(/Downloading Parakeet/)).not.toBeInTheDocument()
+  })
+
   it('explains a denied recognizer without falling back to the computer', async () => {
     await open()
     FakeRecognition.failWith = 'not-allowed'

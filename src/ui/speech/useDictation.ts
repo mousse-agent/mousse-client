@@ -441,6 +441,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       } catch (cause) {
         release()
         if (!current()) return
+        // A refusal can come mid-download: its progress line goes before the phone takes over or the error shows.
+        setPreparing(null)
         setRecordingPending(false)
         if (computerCannotDictate(cause) && usePhone()) return
         setError(errorMessage(cause))
