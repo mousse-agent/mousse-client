@@ -402,8 +402,9 @@ describe('dictation through the phone recognizer plugin', () => {
 describe('where dictation turns speech into text', () => {
   const speech = {} as ComputerSpeech
   const recognizer = (onDevice: boolean, online: boolean) => ({ onDevice, online, start: vi.fn() })
-  it('prefers the phone on its own, then the computer, and an online service only without the computer', () => {
-    expect(dictationPath(recognizer(true, true), speech)).toBe('onDevice')
+  it('prefers the computer model, then the phone on its own, and an online service last', () => {
+    expect(dictationPath(recognizer(true, true), speech)).toBe('computer')
+    expect(dictationPath(recognizer(true, true), undefined)).toBe('onDevice')
     expect(dictationPath(recognizer(false, true), speech)).toBe('computer')
     expect(dictationPath(recognizer(false, true), undefined)).toBe('online')
     expect(dictationPath(null, speech)).toBe('computer')
