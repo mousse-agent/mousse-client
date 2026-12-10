@@ -10,6 +10,7 @@ export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 /** Dictation runs only on a computer's speech model; the phone records and plays audio, nothing more. */
 export const NO_COMPUTER_MESSAGE = 'No computer is available for dictation.'
 export const CANNOT_DICTATE_MESSAGE = 'The computer can’t do dictation right now.'
+const CHOOSE_MODEL_MESSAGE = 'Choose a dictation model to turn the recording into text.'
 /** Recordings stop on their own after this long, well inside the computer's size limit. */
 export const MAX_RECORDING_SECONDS = 5 * 60
 /** Opus at this rate keeps the words clear for the model and five minutes near 1.8 MB, under the computer's limit. */
@@ -293,11 +294,14 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   /** Throws away whatever is in progress: recording, or waiting for text. */
   const abandon = () => {
+    const resending = kept !== null && transcription.current !== null
     attempt.current += 1
     setChooser(null)
     cancelPreparing()
     setRecordingPending(false)
     cancel()
+    // A resend cut short (the app hidden): the recording stays kept, with Retry and Dismiss in view again.
+    if (resending) fail('Dictation stopped.')
   }
   const abandonRef = useRef(abandon)
   abandonRef.current = abandon
@@ -413,7 +417,11 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     cancelPreparing,
     start,
     stop,
-    cancel,
+    /** Throws the recording away, or stops waiting for its text; a kept recording being sent again goes too. */
+    cancel: () => {
+      cancel()
+      setKept(null)
+    },
     chooser: {
       open: chooser !== null,
       continues: chooser !== null,
@@ -422,8 +430,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       close: () => {
         const pending = chooserRef.current
         setChooser(null)
-        // Closed without a model: the recording waits for Retry.
-        if (pending?.type === 'transcribe') fail('Choose a dictation model to turn the recording into text.', pending.kept)
+        // Closed without a model: the recording (this one, or one kept from before) waits for Retry.
+        if (pending?.type === 'transcribe') fail(CHOOSE_MODEL_MESSAGE, pending.kept)
+        else if (pending && kept) fail(CHOOSE_MODEL_MESSAGE)
       },
       /** A model was chosen for `asked`: continues only while the chooser is still open for that same question. */
       chosen: (asked: Pending | null = chooserRef.current) => {

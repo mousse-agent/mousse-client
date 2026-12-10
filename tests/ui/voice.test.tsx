@@ -632,6 +632,42 @@ describe('dictation only ever uses a computer', () => {
     expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
   })
 
+  it('keeps Retry when a new start opens the chooser and it is closed, and Cancel during a resend lets the recording go', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The recording is kept.')
+    // A new start finds no model to pick and asks; closing that question shows the kept recording again.
+    const options = session.speech.options.bind(session.speech)
+    vi.spyOn(session.speech, 'options').mockImplementationOnce(async (kind) => ({ ...(await options(kind)), selection: null, providers: [], local: [] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Choose a dictation model' })).getByRole('button', { name: 'Close' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    // Sending it again, then Cancel: the recording goes, and nothing is offered to send.
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return {
+        add: upload.add.bind(upload),
+        get bytes() { return upload.bytes },
+        transcribe: (_type, options = {}) => new Promise<string>((_resolve, reject) => options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
+      }
+    })
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop transcribing' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop transcribing' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Send the recording again' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
   it('keeps a recording the computer failed to turn into text, and Retry sends it again', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
