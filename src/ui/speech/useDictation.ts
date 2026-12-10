@@ -98,7 +98,13 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   const [levels, setLevels] = useState<AudioLevels | null>(null)
   const [error, setError] = useState<string>()
   const [kept, setKept] = useState<Kept | null>(null)
-  const [chooser, setChooser] = useState<Pending | null>(null)
+  const [chooser, setChooserState] = useState<Pending | null>(null)
+  /** The chooser's question now, so a choice that lands after it was closed or asked again continues nothing. */
+  const chooserRef = useRef<Pending | null>(null)
+  const setChooser = (pending: Pending | null) => {
+    chooserRef.current = pending
+    setChooserState(pending)
+  }
   /** The first use's model download on the computer, in words, while it runs. */
   const [preparing, setPreparing] = useState<string | null>(null)
   const preparation = useRef<AbortController | null>(null)
@@ -411,18 +417,22 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     chooser: {
       open: chooser !== null,
       continues: chooser !== null,
+      /** The question the chooser is open for: pass it back to `chosen`. */
+      pending: chooser,
       close: () => {
-        const pending = chooser
+        const pending = chooserRef.current
         setChooser(null)
         // Closed without a model: the recording waits for Retry.
         if (pending?.type === 'transcribe') fail('Choose a dictation model to turn the recording into text.', pending.kept)
       },
-      chosen: () => {
-        const pending = chooser
+      /** A model was chosen for `asked`: continues only while the chooser is still open for that same question. */
+      chosen: (asked: Pending | null = chooserRef.current) => {
+        const pending = chooserRef.current
+        if (!pending || pending !== asked) return
         setChooser(null)
         if (speech) modelKnown.set(speech, true)
-        if (pending?.type === 'record') void begin()
-        else if (pending?.type === 'transcribe') void transcribe(pending.upload, pending.mimeType, pending.kept)
+        if (pending.type === 'record') void begin()
+        else void transcribe(pending.upload, pending.mimeType, pending.kept)
       },
     },
   }

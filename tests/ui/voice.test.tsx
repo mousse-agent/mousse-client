@@ -602,6 +602,36 @@ describe('dictation only ever uses a computer', () => {
     expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
   })
 
+  it('a model choice saved after its chooser closed does not transcribe the kept recording', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
+      const upload = original()
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { asks += 1; throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+    })
+    let asks = 0
+    let save!: () => void
+    const choose = session.speech.choose.bind(session.speech)
+    vi.spyOn(session.speech, 'choose').mockImplementationOnce((kind, choice) => new Promise((resolve) => { save = () => resolve(choose(kind, choice)) }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Choose a dictation model' })
+    fireEvent.click((await within(sheet).findAllByRole('radio'))[0]!)
+    fireEvent.click(within(sheet).getByRole('button', { name: /^Use model/ }))
+    await waitFor(() => expect(session.speech.choose).toHaveBeenCalled())
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The recording is kept.')
+    await act(async () => { save() })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    // The old upload was not sent for text again.
+    expect(asks).toBe(1)
+    expect(session.speech.recordings).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
+  })
+
   it('keeps a recording the computer failed to turn into text, and Retry sends it again', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }

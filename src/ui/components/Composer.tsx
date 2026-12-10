@@ -380,6 +380,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     })
   }
   const dictation = useDictation({ speech, disabled, scope: draftKey, onTranscript: insertDictation })
+  // The question the model chooser was opened for: a choice saved after it closed or was asked again continues nothing.
+  const askedModel = dictation.chooser.pending
   const startDictation = () => {
     const element = field.current
     const value = element?.value ?? text
@@ -1334,7 +1336,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           speech={speech}
           continues={dictation.chooser.continues}
           onClose={dictation.chooser.close}
-          onChosen={dictation.chooser.chosen}
+          onChosen={() => dictation.chooser.chosen(askedModel)}
         />
       )}
       {model && (
