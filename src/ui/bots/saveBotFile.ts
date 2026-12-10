@@ -2,7 +2,7 @@
 // cache with @capacitor/filesystem. A tap opens it with the app the phone picks for its type (a PDF in a reader, an
 // .apk in the package installer, through MousseFilesPlugin); where no app opens it, or on iOS, the share sheet offers
 // it instead. Sharing stays available on its own (`shareBotFile`). On the web the file is held behind an object URL and
-// downloaded, or offered with the browser's share sheet when shared.
+// opened in a new tab, so the chat stays put; shared, it goes to the browser's share sheet or downloads.
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import type { BotFile } from '../../connection/bots'
@@ -73,7 +73,22 @@ const ready = (stored: StoredBotFile) => ({ step: 'ready' as const, size: stored
 
 /** Opens a stored file with the phone's app for its type; the share sheet where none opens it. */
 export async function openBotFile(stored: StoredBotFile): Promise<void> {
+  // On the web the file opens in a new tab, so the chat stays where it is; one the browser can't show downloads there.
+  if (!stored.uri && stored.url) {
+    openInNewTab(stored.url)
+    return
+  }
   await openReplyFile(stored.name, ready(stored))
+}
+
+function openInNewTab(url: string): void {
+  const link = document.createElement('a')
+  link.href = url
+  link.target = '_blank'
+  link.rel = 'noopener'
+  document.body.append(link)
+  link.click()
+  link.remove()
 }
 
 /** Offers a stored file with the share sheet (Save to Files, send to an app); a download on the web without one. */
