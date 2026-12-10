@@ -6,6 +6,7 @@ import { Eye, EyeOff, Image as ImageIcon, Info, Pause, Pencil, Play, RowTodo, Se
 import { Button, Field, Notice, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSetting'
+import { openBotTaskCount } from './BotTasksSheet'
 import { BotLookPicker } from './face/BotLookPicker'
 
 export type BotMenuView = 'menu' | 'rename' | 'look'
@@ -31,7 +32,7 @@ export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing =
   const [error, setError] = useState<string>()
   const checklistHidden = useBotChecklistHidden(bot.id)
   const tasks = bot.tasks ?? []
-  const tasksDone = tasks.filter((task) => task.status === 'completed').length
+  const tasksOpen = openBotTaskCount(tasks)
 
   useEffect(() => {
     if (!open) return
@@ -114,7 +115,7 @@ export function BotMenuSheet({ open, initialView = 'menu', bot, bots, existing =
               <span className="m-option__leading"><RowTodo size={16} /></span>
               <span className="m-option__body">
                 <span className="m-option__title">Checklist</span>
-                <span className="m-option__detail">{tasksDone} of {tasks.length} done</span>
+                <span className="m-option__detail">{tasksOpen} open</span>
               </span>
             </button>
           )}

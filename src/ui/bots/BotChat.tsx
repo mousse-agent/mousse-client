@@ -79,7 +79,7 @@ import { workDoing, workElapsed } from './BotPresenceSheet'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { BotSteps } from './BotSteps'
-import { BotTasksButton } from './BotTasksSheet'
+import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
   chatRows,
@@ -1146,7 +1146,7 @@ export function BotChat({
 
   // The checklist pill floats above the composer; the transcript leaves room for it at the end.
   const checklistHidden = useBotChecklistHidden(bot.id)
-  const tasksPill = Boolean(onOpenTasks && bot.tasks?.length) && !checklistHidden
+  const tasksPill = Boolean(onOpenTasks && openBotTaskCount(bot.tasks)) && !checklistHidden
   const anchor = useRef<{ firstId?: string; lastSeq?: number; height: number; atEnd: boolean }>({ height: 0, atEnd: true })
   const [unseen, setUnseen] = useState(false)
   const [away, setAway] = useState(false)
