@@ -29,9 +29,9 @@ function stubBots(messages: BotChatMessage[]): ComputerBots {
 /** The computer's voice, which never sends a clip: the read stays loading until stopped. */
 function fakeSpeech() {
   const reads: { text: string; signal?: AbortSignal }[] = []
-  const unused = vi.fn(async () => { throw new Error('unused') })
+  const unused = () => vi.fn(async () => { throw new Error('unused') })
   const speech = {
-    options: unused, choose: unused, download: unused, startRecording: vi.fn(),
+    options: unused(), choose: unused(), download: unused(), startRecording: vi.fn(),
     speak: vi.fn((text: string, options: { signal?: AbortSignal }) => {
       reads.push({ text, signal: options.signal })
       return new Promise<void>(() => undefined)
@@ -171,21 +171,31 @@ describe('read aloud in a bot chat', () => {
       throw new SpeechError('no_model', 'Choose a voice')
     }
     vi.mocked(speech.speak).mockImplementationOnce(noModel).mockImplementationOnce(noModel)
-    vi.spyOn(speech, 'options').mockResolvedValue({ kind: 'readAloud', selection: null, providers: [], local: [] })
+    const model = { providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }
+    vi.spyOn(speech, 'options').mockResolvedValue({ kind: 'readAloud', selection: null, providers: [model], local: [] })
+    // The first choice is still saving on the computer when its chooser is cancelled.
+    let saved!: () => void
+    vi.spyOn(speech, 'choose').mockImplementationOnce(() => new Promise((resolve) => {
+      saved = () => resolve({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'TTS 1' })
+    }))
     const two = [message(), message({ seq: 2, id: 'm2', text: 'Second reply' })]
     render(<BotChat bot={bot('bot-read-7')} bots={stubBots(two)} speech={speech} />)
     await screen.findByText('Second reply')
+
     fireEvent.click(within(tools('m1')).getByRole('button', { name: 'Read aloud' }))
     await waitFor(() => expect(readAloud.get().chooser?.key).toBe('bot:m1'))
-    const first = readAloud.get().chooser
-    // Cancelled while its choice was still saving, then another reply asks for a voice.
-    readAloud.closeChooser()
+    // A tap on a ready voice saves it and goes on at once.
+    fireEvent.click(await screen.findByRole('radio', { name: /TTS 1/ }))
+    await waitFor(() => expect(speech.choose).toHaveBeenCalledTimes(1))
+    act(() => readAloud.closeChooser())
+
+    // Another reply asks for a voice; then the first choice lands.
     fireEvent.click(within(tools('m2')).getByRole('button', { name: 'Read aloud' }))
     await waitFor(() => expect(readAloud.get().chooser?.key).toBe('bot:m2'))
-    // The first choice lands: the second reply still waits in its own chooser.
-    act(() => readAloud.chosen(first))
+    await act(async () => { saved(); await Promise.resolve() })
+    // The second reply still waits in its own chooser, and nothing more was read.
     expect(readAloud.get().chooser?.key).toBe('bot:m2')
-    expect(reads).toHaveLength(2)
+    expect(reads.map((read) => read.text)).toEqual(['Hello there', 'Second reply'])
   })
 
   it('bots.css keeps a reading reply’s tools shown', () => {
