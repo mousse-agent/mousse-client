@@ -352,9 +352,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   const deviceFailed = (cause: unknown, device: DeviceRecognizer, online: boolean) => {
     const code = cause instanceof DeviceDictationError ? cause.code : 'failed'
     if (code === 'no_speech') return showNotice(NO_SPEECH_MESSAGE)
-    // On-phone recognition ran because the computer cannot dictate, and failed too: the phone's online service is the
-    // last choice, once agreed to.
-    if (code !== 'denied' && !online && speech && offerOnline(device)) return
+    // On-phone recognition ran because the computer cannot dictate (or there is none), and failed too: the phone's
+    // online service is the last choice, once agreed to.
+    if (code !== 'denied' && !online && offerOnline(device)) return
     setError(cause instanceof Error ? cause.message : microphoneError(cause))
   }
 
