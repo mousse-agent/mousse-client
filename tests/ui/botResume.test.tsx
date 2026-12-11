@@ -59,3 +59,30 @@ describe('bot chat across a background-resume', () => {
     expect(screen.queryByText(/Lost the connection/)).not.toBeInTheDocument()
   })
 })
+
+describe('bot header after a reconnect', () => {
+  it('says it is connecting only when the live lists stay away for a while after the link is back', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    await screen.findByPlaceholderText('Message Juno')
+    await waitFor(() => expect(document.querySelectorAll('.bot-msg').length).toBeGreaterThan(0))
+    let overridden = 0
+    // The next session opens, but never sends its lists.
+    const open = connection.openComputer.bind(connection)
+    connection.openComputer = async (nodeId) => {
+      const session = await open(nodeId)
+      session.watchLists = () => () => undefined
+      overridden++
+      return session
+    }
+    const first = (connection as unknown as { lastSession: Closeable }).lastSession
+    act(() => first.close('The relay closed the connection (code 1006).', 'lost'))
+    // Back on the link (the first quiet retry is a second later): the header says nothing yet.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1_500)))
+    const plate = () => document.querySelector('.bot-header__plate')!.getAttribute('data-status')
+    expect(plate()).not.toBe('connecting')
+    // Still no live lists past the hint's wait: the header says so instead of showing old activity as current.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 3_500)))
+    expect(overridden).toBe(1)
+    expect(plate()).toBe('connecting')
+  }, 10_000)
+})

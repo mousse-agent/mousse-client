@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { ComputerView } from '../../connection/computerStore'
+import { RECONNECTING_HINT_MS, type ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
@@ -761,6 +761,20 @@ function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: str
   )
 }
 
+/** Whether `on` has stayed true for `ms`: false again at once when it turns false. */
+function useHeldFor(on: boolean, ms: number): boolean {
+  const [held, setHeld] = useState(false)
+  useEffect(() => {
+    if (!on) {
+      setHeld(false)
+      return
+    }
+    const timer = setTimeout(() => setHeld(true), ms)
+    return () => clearTimeout(timer)
+  }, [on, ms])
+  return on && held
+}
+
 /** One bot's chat on its computer, or why it cannot open; its page (BotPage.tsx) opens over it at `panel`. */
 function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: string; panel?: BotPageTab; name: string; wide: boolean }) {
   const router = useRouter()
@@ -777,10 +791,14 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   // The computer's bots, the same object across reconnects: the chat stays on screen while the link comes back.
   const botsApi = store.bots()
   const linkUp = botHeaderLink(link, listsState) === 'open'
+  // Back on the link, the bot's state is the saved one until live lists arrive: said only if that takes a while.
+  const staleLong = useHeldFor(Boolean(botsApi) && link === 'open' && !linkUp, RECONNECTING_HINT_MS)
   // A link that was open and is coming back keeps the header as it was; only a reconnect that takes a while says so.
-  const headerLink: BotHeaderLink = botsApi && (link === 'connecting' || link === 'open')
+  const headerLink: BotHeaderLink = botsApi && link === 'connecting'
     ? (computer.reconnecting ? 'reconnecting' : 'open')
-    : botHeaderLink(link, listsState)
+    : botsApi && link === 'open' && !linkUp
+      ? (staleLong ? 'connecting' : 'open')
+      : botHeaderLink(link, listsState)
   const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
   const more = bot && botsApi
