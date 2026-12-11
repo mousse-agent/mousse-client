@@ -54,6 +54,17 @@ describe('escapeCasualMarkdown', () => {
     // A bare marker does not start a list, and a fence after a list ends it: the indented code after either stays code.
     expect(escapeCasualMarkdown('-\n\n    echo hello\n    -')).toBe('\\-\n\n    echo hello\n    -')
     expect(escapeCasualMarkdown('- item\n\n```\nx\n```\n\n    code\n    -')).toBe('- item\n\n```\nx\n```\n\n    code\n    -')
+    expect(escapeCasualMarkdown('- item\n\n ```\nx\n ```\n\n    code\n    -')).toBe('- item\n\n ```\nx\n ```\n\n    code\n    -')
+    // A fence inside the item keeps the list going; so does a nested item's outer text.
+    expect(escapeCasualMarkdown('- item\n\n  ```\n  x\n  ```\n\n    continuation\n    -')).toBe('- item\n\n  ```\n  x\n  ```\n\n    continuation\n    \\-')
+    expect(escapeCasualMarkdown('- a\n  - b\n\n  more a\n\n    -')).toBe('- a\n  - b\n\n  more a\n\n    \\-')
+    // Code indented four past a list item's words is code.
+    expect(escapeCasualMarkdown('- item\n\n      code\n      -')).toBe('- item\n\n      code\n      -')
+  })
+
+  it('applies the same guards inside a quote, and leaves a fence there as written', () => {
+    expect(escapeCasualMarkdown('> quote\n> ---\n> -')).toBe('> quote\n> \\---\n> \\-')
+    expect(escapeCasualMarkdown('> ```\n> -\n> ```\n> text\n> ===')).toBe('> ```\n> -\n> ```\n> text\n> \\===')
   })
 
   it('leaves an indented code block as written, and escapes again after it', () => {
