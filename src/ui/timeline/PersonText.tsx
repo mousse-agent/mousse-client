@@ -77,7 +77,8 @@ export function escapeCasualMarkdown(text: string): string {
   // Every pass undoes at least one escape, so this ends.
   for (;;) {
     const tagged = lines.map((line, index) => (escaped.has(index) ? `${escaped.get(index)} \uE000${index}\uE001` : line)).join('\n')
-    const undo = escapesToUndo(tagged, underlines)
+    // Only escapes still in place count, so tag-like characters already in the text cannot keep this going.
+    const undo = escapesToUndo(tagged, underlines).filter((index) => escaped.has(index))
     if (!undo.length) break
     for (const index of undo) escaped.delete(index)
   }

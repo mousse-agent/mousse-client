@@ -78,6 +78,8 @@ describe('escapeCasualMarkdown', () => {
     expect(escapeCasualMarkdown('`\n*\n`')).toBe('`\n*\n`')
     expect(escapeCasualMarkdown('```\nx\n```\n---')).toBe('```\nx\n```\n---')
     expect(escapeCasualMarkdown('```\nx\n```\n---\n---\n---\n---')).toBe('```\nx\n```\n---\n---\n---\n---')
+    // Text that already holds tag-like characters still ends.
+    expect(escapeCasualMarkdown('```\n\uE000999\uE001\n-\n```')).toBe('```\n\uE000999\uE001\n-\n```')
     // A code span that only the escape made does not undo it: the line stays words, not a heading.
     expect(escapeCasualMarkdown('Use `code\n---\nhere`')).toBe('Use `code\n\\---\nhere`')
     // The same escaped words in code and in text: only the code keeps them as typed.
