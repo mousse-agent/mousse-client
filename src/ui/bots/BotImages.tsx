@@ -6,8 +6,8 @@
 // files folder is read from there the same way (`bots.chat.file`); a path anywhere else shows its name.
 // A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
 // tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { botFileRef, isBotsUnsupported, type BotChatFile, type BotFile, type ComputerBots } from '../../connection/bots'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { botFileRef, isBotsUnsupported, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
@@ -18,7 +18,7 @@ import { ImageLightbox } from '../timeline/ImageLightbox'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
-import { botFileKind, fileAnchor, useBotFileInfo } from './botFiles'
+import { botFileKind, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
 import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
 import { durationText } from '../components/AttachmentTile'
 import { isVideoFile } from '../lib/pendingFiles'
@@ -742,7 +742,7 @@ export interface BotFilesCache { nodeId: string; messageId: string; clientReques
  * with how far the read has come. A copy kept on this phone opens with no read. Undefined when the file can't be read
  * from here (no place there, or an older Mousse).
  */
-export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
+export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache, info?: BotFileInfo): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
   // Another file stored since lets this one go: the chip stops saying it is downloaded.
   useEffect(() => onBotFileKeptChange(() => setState((now) => {
@@ -750,13 +750,20 @@ export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots
     if (now.kind === 'failed' && now.stored && !isBotFileKept(now.stored)) return { kind: 'failed', reason: now.reason }
     return now
   })), [])
+  // The file was written again at its place since it was read: the copy read before is not opened for it.
+  const version = info?.head
+  const seen = useRef(version)
+  useEffect(() => {
+    if (seen.current && version && version !== seen.current) setState((now) => (now.kind === 'reading' ? now : { kind: 'idle' }))
+    if (version) seen.current = version
+  }, [version])
   async function fetchThen(action: 'open' | 'share') {
     if (state.kind === 'reading' || !bots || !path) return
     // A file still kept is opened or shared again without reading it from the computer, even after that action failed.
     let stored = (state.kind === 'done' || state.kind === 'failed') && isBotFileKept(state.stored) ? state.stored : undefined
     try {
       // Sent from this phone, or read before: opened from the copy kept here, without reading it again.
-      const kept = cache && botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path)
+      const kept = cache && versionedKey(botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path), info)
       if (!stored && cache) {
         const sent = cache.clientRequestId ? [botSentMediaKey(cache.nodeId, botId, cache.clientRequestId, index)] : []
         stored = await cachedBotFile(file.name, [...sent, kept!])
@@ -778,9 +785,9 @@ export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots
 }
 
 function BotFileChip({ file, path, bots, botId, index, cache, anchor }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; index: number; cache?: BotFilesCache; anchor?: string }) {
-  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId, index, cache)!
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, path, near)
+  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId, index, cache, info)!
   const percent = state.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
   const note = state.kind === 'reading'
     ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`)

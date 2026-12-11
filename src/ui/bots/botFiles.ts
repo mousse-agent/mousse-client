@@ -106,6 +106,12 @@ export const fileAnchor = (messageId: string, path: string): string => `${messag
 
 // ---- What a file is, from its first page ----
 
+/**
+ * A kept copy's media cache key with the file's size and first-page hash when known: a file written again at its place
+ * is read again, never the old copy opened for it.
+ */
+export const versionedKey = (key: string, info?: BotFileInfo): string => (info?.head ? `${key}\n${info.size ?? '?'}\n${info.head}` : key)
+
 const infos = new Map<string, Promise<BotFileInfo>>()
 /** What each file was when last read: shown at once, and read again once per chat opening (`refreshBotFileInfo`). */
 const known = new Map<string, BotFileInfo>()

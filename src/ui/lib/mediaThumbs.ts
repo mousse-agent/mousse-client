@@ -116,7 +116,13 @@ export function useMediaThumb(key: string | undefined): MediaThumb | undefined {
   )
 }
 
-/** Forgets every thumbnail, in memory and stored; tests start clean, and Settings may clear the media kept. */
+/** About how many bytes the kept thumbnails take (Settings counts them with the media cache). */
+export function mediaThumbBytes(): number {
+  load()
+  return chars
+}
+
+/** Forgets every thumbnail, in memory and stored; tests start clean. */
 export function resetMediaThumbs(): void {
   clearTimeout(saveTimer)
   entries = undefined
@@ -126,4 +132,10 @@ export function resetMediaThumbs(): void {
   } catch {
     // Nothing kept.
   }
+}
+
+/** Clear media cache in Settings: every thumbnail goes, and previews on screen show theirs gone. */
+export function clearMediaThumbs(): void {
+  resetMediaThumbs()
+  for (const listener of [...listeners]) listener()
 }

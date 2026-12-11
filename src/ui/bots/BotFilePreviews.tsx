@@ -33,7 +33,7 @@ import { readVideoPreview, readVideoPreviewAt, videoFrame, type VideoPreview } f
 import { showToast } from '../toast/toastStore'
 import { VideoViewer } from '../timeline/VideoViewer'
 import { BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen, type BotFilesCache } from './BotImages'
-import { botFileInfo, botFileKind, useBotFileInfo, type BotFileKind } from './botFiles'
+import { botFileInfo, botFileKind, useBotFileInfo, versionedKey, type BotFileKind } from './botFiles'
 import { botFileMediaKey, botSentMediaKey, opensInTab, openBotFile, shareBotFile, storeBotFile } from './saveBotFile'
 import { hasCachedMedia } from '../lib/mediaCache'
 
@@ -138,13 +138,13 @@ export interface BotFileKept {
 }
 
 /** The media cache key of a file: the copy this phone sent, when it is still kept, else the one read from the computer. */
-async function keptKeyOf(kept: BotFileKept, botId: string, path: string): Promise<string> {
+async function keptKeyOf(kept: BotFileKept, botId: string, path: string, info?: BotFileInfo): Promise<string> {
   const { cache, index } = kept
   if (cache.clientRequestId) {
     const sent = botSentMediaKey(cache.nodeId, botId, cache.clientRequestId, index)
     if (await hasCachedMedia(sent)) return sent
   }
-  return botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path)
+  return versionedKey(botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path), info)
 }
 
 /**
@@ -159,7 +159,7 @@ export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, fi
   const fetch = bots?.filePieces && file.path
     ? async () => {
       const known = info ?? await botFileInfo(bots, botId, file.path!)?.catch(() => undefined)
-      const cacheKey = kept ? await keptKeyOf(kept, botId, file.path!).catch(() => undefined) : undefined
+      const cacheKey = kept ? await keptKeyOf(kept, botId, file.path!, known).catch(() => undefined) : undefined
       return fetchReplyFile(
         diskKey(bots, botId, file.path!, known),
         { name: file.name, size: known?.size ?? 0 },
@@ -528,7 +528,7 @@ export function BotPdfCard({ bots, botId, file, anchor, cache, index }: { bots: 
     }, () => live)
     return () => { live = false; letGo() }
   }, [near, thumb, thumbKey])
-  const open = useBotFileOpen(file, file.path, reader, botId, index ?? 0, cache)
+  const open = useBotFileOpen(file, file.path, reader, botId, index ?? 0, cache, info)
   const state = open?.state
   const reading = state?.kind === 'reading'
   const percent = state?.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined

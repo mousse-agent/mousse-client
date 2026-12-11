@@ -15,6 +15,7 @@ import { SendModeChoice } from '../components/SendModeChoice'
 import { Collapse } from '../components/Collapse'
 import { showToast } from '../toast/toastStore'
 import { MEDIA_CACHE_LIMIT, clearMediaCache, mediaCacheBytes, onMediaCacheChange } from '../lib/mediaCache'
+import { clearMediaThumbs, mediaThumbBytes } from '../lib/mediaThumbs'
 import { fileSizeText } from '../lib/replyFiles'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
@@ -49,7 +50,7 @@ function StorageSection() {
   const [clearing, setClearing] = useState(false)
   useEffect(() => {
     let live = true
-    const read = () => { void mediaCacheBytes().then((total) => { if (live) setBytes(total) }, () => undefined) }
+    const read = () => { void mediaCacheBytes().then((total) => { if (live) setBytes(total + mediaThumbBytes()) }, () => undefined) }
     read()
     const off = onMediaCacheChange(read)
     return () => {
@@ -60,6 +61,8 @@ function StorageSection() {
   async function clear() {
     setClearing(true)
     try {
+      // Posters and first pages go too, so a file kept from before shows nothing of it.
+      clearMediaThumbs()
       await clearMediaCache()
       showToast({ key: 'media-cache', message: 'Media cache cleared' })
     } finally {
