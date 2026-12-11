@@ -816,7 +816,19 @@ export interface ComputerBots {
   get(botId: string): Promise<BotDetail>
   pause(botId: string): Promise<ListBot>
   resume(botId: string): Promise<ListBot>
-  create(input: { look: BotLook; description: string; name?: string }): Promise<ListBot>
+  /**
+   * New bot: makes a bot here. Its models (`slots`), the devices that reach it (`access`) and its sandbox go only to a
+   * computer whose `bots.create` takes them; `newBotChoices` says which it offers. Throws `BotModelGoneError` when a
+   * model picked is no longer offered there.
+   */
+  create(input: NewBotInput): Promise<ListBot>
+  /** Whether this phone can make a bot on this computer (net.info's bot versions and `bridge.access.mine`). */
+  newBotHost?(): Promise<NewBotHost>
+  /**
+   * What New bot offers on this computer (`bots.model.choices`): its models, the owner's newest bot's picks, its other
+   * devices and whether it takes a sandbox. Undefined from a computer without it.
+   */
+  newBotChoices?(): Promise<NewBotChoices | undefined>
   update?(botId: string, change: { name?: string; look?: BotLook }): Promise<ListBot>
   /** Cancels a waiting reminder; it never fires. */
   cancelReminder(botId: string, reminderId: string): Promise<BotDetail>
@@ -923,6 +935,104 @@ export type BotModelsRead =
   | { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
   | { needsFull: true }
 
+/** Every row of a new bot, each with a pick. */
+export type BotModelRows = Record<BotModelSlotKey, BotModelPick>
+
+/**
+ * Whether this phone can make a bot on a computer: `ready`, `needsFull` (this phone is at Use there), `off` (bots are
+ * off for this phone there) or `older` (its Mousse makes no bots for other devices).
+ */
+export type NewBotHost = 'ready' | 'needsFull' | 'off' | 'older'
+
+/** Another of the owner's devices a new bot can reach (New bot's Devices step). This phone always reaches it. */
+export interface NewBotDevice {
+  node: string
+  name: string
+  kind: 'computer' | 'phone' | 'unknown'
+  /** Bots are off for that device on the bot's computer: it reaches none of them, whatever is picked. */
+  botsOff?: true
+}
+
+/** What New bot offers on one computer (`bots.model.choices`), as far as its `bots.create` takes it from a phone. */
+export interface NewBotChoices {
+  /** The entries and models a bot can run on there; empty where `bots.create` takes no models from a phone. */
+  entries: BotModelEntry[]
+  /** The owner's newest bot's picks there that are still offered, which a new bot starts from. */
+  last: Partial<BotModelRows>
+  /** The owner's other devices, for the Devices step; empty where `bots.create` takes no `access`. */
+  devices: NewBotDevice[]
+  /** `bots.create` takes a sandbox there (the Sandbox step). */
+  sandbox: boolean
+}
+
+/** New bot's Sandbox step: whether commands are limited, and the network they get then. */
+export interface NewBotSandbox {
+  sandbox: 'on' | 'off'
+  network: { kind: BotSandboxNetworkKind }
+}
+
+/** The devices a new bot reaches besides its computer and this phone, which it always reaches. */
+export type NewBotAccess = { mode: 'this_computer' } | { mode: 'chosen'; nodes: string[] }
+
+export interface NewBotInput {
+  look: BotLook
+  description: string
+  name?: string
+  slots?: BotModelRows
+  access?: NewBotAccess
+  sandbox?: NewBotSandbox
+}
+
+/** `bots.create` was refused because a model picked is no longer offered on the computer (`model_unavailable`). */
+export class BotModelGoneError extends Error {
+  constructor() {
+    super('A model you picked is no longer offered on that computer. Pick again.')
+    this.name = 'BotModelGoneError'
+  }
+}
+
+const isDeviceKind = (value: unknown): value is NewBotDevice['kind'] => value === 'computer' || value === 'phone' || value === 'unknown'
+
+/**
+ * `bots.model.choices`'s answer as New bot uses it, keeping only what this computer's `bots.create` takes from a phone
+ * at `createVersion`: models from 3, devices from 3 (with `reachOnCreate`), the sandbox from 4 (with `sandboxOnCreate`).
+ * The device asking (`caller`) is left out of the devices: it always reaches the bot. Undefined when it is not an answer.
+ */
+export function parseNewBotChoices(value: unknown, createVersion: number): NewBotChoices | undefined {
+  if (!isObject(value)) return undefined
+  const providers = Array.isArray(value.providers) ? value.providers.filter(isObject) : []
+  const entries = createVersion >= 3 ? modelEntriesOf(providers) : []
+  // A pick as offered now: on the one entry that has its model (named, else the first), at a level it still offers
+  // (else its default level). Undefined when no entry offers its model.
+  const offered = (pick: BotModelPick | null): BotModelPick | undefined => {
+    if (!pick) return undefined
+    const entry = entries.find((item) => (!pick.instanceId || item.instanceId === pick.instanceId) && item.models.some((model) => model.id === pick.model))
+    const model = entry?.models.find((item) => item.id === pick.model)
+    if (!entry || !model) return undefined
+    const effort = pick.effort && model.efforts.includes(pick.effort) ? pick.effort : model.defaultEffort
+    return { instanceId: entry.instanceId, model: model.id, ...(effort ? { effort } : {}) }
+  }
+  const lastRows = isObject(value.last) ? value.last : {}
+  const last: Partial<BotModelRows> = {}
+  for (const key of BOT_MODEL_SLOT_KEYS) {
+    const pick = offered(pickOf(lastRows[key]))
+    if (pick) last[key] = pick
+  }
+  const devices: NewBotDevice[] = []
+  if (createVersion >= 3 && value.reachOnCreate === true && Array.isArray(value.devices)) {
+    for (const device of value.devices.filter(isObject)) {
+      if (!str(device.node) || device.caller === true) continue
+      devices.push({
+        node: device.node as string,
+        name: str(device.name) ? device.name as string : device.node as string,
+        kind: isDeviceKind(device.kind) ? device.kind : 'unknown',
+        ...(device.botsOff === true ? { botsOff: true as const } : {}),
+      })
+    }
+  }
+  return { entries, last, devices, sandbox: createVersion >= 4 && value.sandboxOnCreate === true }
+}
+
 type ModelLevel = BotModelSlotKey
 const MODEL_LEVELS: ReadonlyArray<readonly [ModelLevel, string]> = [['talk', 'Talk'], ['light', 'Light work'], ['medium', 'Medium work'], ['hard', 'Hard work']]
 /** The row an unpicked row runs on: the first picked one in this order (desktop `pickSourceOf`, modelSlots.ts). */
@@ -981,6 +1091,11 @@ export function parseModels(value: unknown): BotModelsRead | undefined {
   }
 }
 
+/** A pick as the computer takes it: no empty keys. */
+function pickParams(pick: BotModelPick): BotModelPick {
+  return { model: pick.model, ...(pick.instanceId ? { instanceId: pick.instanceId } : {}), ...(pick.effort ? { effort: pick.effort } : {}) }
+}
+
 function pickOf(value: unknown): BotModelPick | null {
   if (!isObject(value) || !str(value.model)) return null
   return { model: value.model as string, ...(str(value.instanceId) ? { instanceId: value.instanceId as string } : {}), ...(str(value.effort) ? { effort: value.effort as string } : {}) }
@@ -988,6 +1103,13 @@ function pickOf(value: unknown): BotModelPick | null {
 
 /** The entries Runs on offers (each with an entry id and at least one model) and the rows' picks; none without entries. */
 function modelChoicesOf(providers: ReadonlyArray<Record<string, unknown>>, slots: Record<string, unknown>): BotModelChoices | undefined {
+  const entries = modelEntriesOf(providers)
+  if (!entries.length) return undefined
+  return { entries, slots: { talk: pickOf(slots.talk), light: pickOf(slots.light), medium: pickOf(slots.medium), hard: pickOf(slots.hard) } }
+}
+
+/** The entries a bot can be put on: each with an entry id and at least one model. */
+function modelEntriesOf(providers: ReadonlyArray<Record<string, unknown>>): BotModelEntry[] {
   const entries: BotModelEntry[] = []
   for (const provider of providers) {
     if (!str(provider.instanceId)) continue
@@ -999,8 +1121,7 @@ function modelChoicesOf(providers: ReadonlyArray<Record<string, unknown>>, slots
     }
     if (models.length) entries.push({ instanceId: provider.instanceId as string, providerId: str(provider.id) ? provider.id as string : '', label: str(provider.label) ? provider.label as string : provider.instanceId as string, models })
   }
-  if (!entries.length) return undefined
-  return { entries, slots: { talk: pickOf(slots.talk), light: pickOf(slots.light), medium: pickOf(slots.medium), hard: pickOf(slots.hard) } }
+  return entries
 }
 
 /** One limit of the provider a bot talks on: its window, the share left (0 to 100) and when it next resets. */
@@ -1984,6 +2105,8 @@ export function plainBotError(method: string, error: unknown): unknown {
     return new Error('This phone may not do this on the computer.')
   }
   if (code === 'stream_unknown') return method === 'bots.chat.list' ? new BotGoneError() : new Error(GONE[method] ?? 'This bot is gone.')
+  // New bot: a model picked is no longer offered there, refused before anything of the bot existed.
+  if (method === 'bots.create' && code === 'conflict' && reason === 'model_unavailable') return new BotModelGoneError()
   // An ask another device's memory export is answering now: nothing changed.
   if (code === 'conflict' && reason === 'ask_busy') return new Error('This is being answered on another device.')
   // A setting changed on another device since the revision this change was made on: what holds there now shows.
@@ -2349,10 +2472,37 @@ export class SessionBots implements ComputerBots {
     return this.summary('bots.personal.resume', { botId })
   }
 
-  create(input: { look: BotLook; description: string; name?: string }): Promise<ListBot> {
+  async create(input: NewBotInput): Promise<ListBot> {
     const description = input.description.trim()
-    if (!description) return Promise.reject(new Error('Say what the bot should do.'))
-    return this.summary('bots.create', { look: input.look, description, ...(input.name?.trim() ? { name: input.name.trim() } : {}), clientRequestId: crypto.randomUUID() })
+    if (!description) throw new Error('Say what the bot should do.')
+    // Models and devices only to a computer whose `bots.create` takes them from a phone (3), the sandbox from 4: an
+    // older one refuses a key it does not know.
+    const version = input.slots || input.access || input.sandbox ? await this.botVersion('bots.create') : 0
+    const params: Record<string, unknown> = { look: input.look, description, ...(input.name?.trim() ? { name: input.name.trim() } : {}), clientRequestId: crypto.randomUUID() }
+    if (input.slots && version >= 3) params.slots = Object.fromEntries(BOT_MODEL_SLOT_KEYS.map((key) => [key, pickParams(input.slots![key])]))
+    if (input.access && version >= 3) params.access = input.access
+    if (input.sandbox && version >= 4) params.sandbox = input.sandbox
+    return this.summary('bots.create', params)
+  }
+
+  async newBotHost(): Promise<NewBotHost> {
+    // A computer that can't be asked throws: whether it makes bots is not known then.
+    const versions = await this.botVersions()
+    if (typeof versions['bots.create'] !== 'number') return 'older'
+    // What this phone may do there; a computer that does not say lets the phone try, and says why if not.
+    const mine = await this.rpc('bridge.access.mine', {}).catch(() => undefined)
+    const level = isObject(mine) ? mine.bots : undefined
+    if (level === 'off') return 'off'
+    if (level === 'use') return 'needsFull'
+    return 'ready'
+  }
+
+  async newBotChoices(): Promise<NewBotChoices | undefined> {
+    const versions = await this.botVersions()
+    if (typeof versions['bots.model.choices'] !== 'number') return undefined
+    const choices = parseNewBotChoices(await this.call('bots.model.choices', {}, false), await this.botVersion('bots.create'))
+    if (!choices) throw new Error('The computer sent an unexpected answer to bots.model.choices.')
+    return choices
   }
 
   update(botId: string, change: { name?: string; look?: BotLook }): Promise<ListBot> {
@@ -2467,11 +2617,7 @@ export class SessionBots implements ComputerBots {
 
   setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
     // Only the keys a computer takes from a client: the entry, the model and its reasoning level.
-    const rows = Object.fromEntries(Object.entries(slots).map(([key, pick]) => [key, {
-      model: pick!.model,
-      ...(pick!.instanceId ? { instanceId: pick!.instanceId } : {}),
-      ...(pick!.effort ? { effort: pick!.effort } : {}),
-    }]))
+    const rows = Object.fromEntries(Object.entries(slots).map(([key, pick]) => [key, pickParams(pick!)]))
     return this.summary('bots.model.setSlots', { botId, slots: rows })
   }
 

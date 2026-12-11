@@ -29,6 +29,8 @@ import { DOCK_TABS, dockTabOf, mergedKey, mergeLists, savedListView, saveListVie
 import { TAB_MS, TAB_SHIFT_PX, useEnterOnChange } from '../lib/transitions'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
+import { loadLastBotComputer } from '../bots/newBotFlow'
+import type { NewBotComputer } from '../bots/NewBotSheet'
 import { threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
 import { ThreadPanelPage, type PanelOffers } from './ThreadPanels'
@@ -217,13 +219,19 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     // The project shows on the Projects tab once the computer's lists say so.
     changeTab('projects')
   }, [changeTab])
-  const created = useCallback((bot: ListBot) => {
+  const created = useCallback((bot: ListBot, nodeId: string) => {
     setNewBotOpen(false)
-    if (!createComputer) return
-    const route = { name: 'bot' as const, nodeId: createComputer.nodeId, botId: bot.id }
+    const route = { name: 'bot' as const, nodeId, botId: bot.id }
     if (open && wide) router.unwind(besideList, route)
     else router.push(route)
-  }, [createComputer, open, wide, router])
+  }, [open, wide, router])
+  // New bot's Computer step: every computer, with its bots while connected and whether it lists any.
+  const botComputers = useMemo((): NewBotComputer[] => enrolled.map((computer) => {
+    const view = views.get(computer.nodeId)
+    const offline = isOffline(computer, view)
+    const bots = !offline && view?.link === 'open' ? view.session?.bots : undefined
+    return { nodeId: computer.nodeId, name: computer.name, offline, ...(bots ? { bots } : {}), hasBots: !!view?.lists?.bots.length }
+  }), [enrolled, views])
 
   const openThread = useCallback((thread: ListThread) => {
     const key = splitKey(thread.id)
@@ -399,12 +407,12 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const key = splitKey(botOptionsKey)
     return key ? <SidebarBotMenuHost key={botOptionsKey} nodeId={key.nodeId} botId={key.id} onClose={() => setBotOptionsKey(undefined)} onOpenBot={() => { setBotOptionsKey(undefined); router.push({ name: 'bot', nodeId: key.nodeId, botId: key.id }) }} /> : null
   })() : null
-  const newBot = createComputer && (
+  // Mounted whether or not a computer is online now, so an open New bot keeps its draft while its computer drops.
+  const newBot = (
     <NewBotHost
-      key={createComputer.nodeId}
       open={newBotOpen}
-      nodeId={createComputer.nodeId}
-      computerName={labelled ? createComputer.name : undefined}
+      computers={botComputers}
+      existing={lists?.bots ?? []}
       onClose={() => setNewBotOpen(false)}
       onCreated={created}
     />
@@ -718,12 +726,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   )
 }
 
-function NewBotHost({ open, nodeId, computerName, onClose, onCreated }: { open: boolean; nodeId: string; computerName?: string; onClose(): void; onCreated(bot: ListBot): void }) {
-  const { session, lists } = useComputer(nodeId)
+function NewBotHost({ open, computers, existing, onClose, onCreated }: { open: boolean; computers: readonly NewBotComputer[]; existing: readonly ListBot[]; onClose(): void; onCreated(bot: ListBot, nodeId: string): void }) {
   const [opened, setOpened] = useState(open)
   useEffect(() => { if (open) setOpened(true) }, [open])
   if (!opened && !open) return null
-  return <BotBoundary resetKey={open}><Suspense fallback={null}><NewBotSheet open={open} computerName={computerName} bots={session?.bots} existing={lists?.bots ?? []} onClose={onClose} onCreated={onCreated} /></Suspense></BotBoundary>
+  return <BotBoundary resetKey={open}><Suspense fallback={null}><NewBotSheet open={open} computers={computers} existing={existing} preferred={[loadLastBotComputer(), loadLastComputer()]} onClose={onClose} onCreated={onCreated} /></Suspense></BotBoundary>
 }
 
 function NewProjectHost({ open, nodeId, computerName, onClose, onCreated }: { open: boolean; nodeId: string; computerName: string; onClose(): void; onCreated(project: Project): void }) {

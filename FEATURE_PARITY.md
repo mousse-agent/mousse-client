@@ -11,7 +11,7 @@
 | File read/write and Git | Full core | `files.*`, `git.*`; paths are server-relative |
 | Terminal | Basic | Routed `pty.*` rows and the terminal's own stream: list, open, close and attach to a thread's terminals, type, send keys and resize. Output shows as plain text, so full-screen programs are not drawn |
 | Scheduled jobs | Full core | `scheduled.*` |
-| Personal bots | Full remote | `bots.*` (chat, cards, held action reviews, quick-reply asks/questions/reminders, slash commands, Find in chat, presence/tasks/menu/memory/About sheets, per-permission switches, rename/look, empty-page mascot). Computer-only features (`bots.model.*`, `bots.files.*`, `bots.browser.*`, `bots.chat.react`, `secrets.*`, applets, prompt/device/delete/clear/forget/reset) are not exposed remotely by MMS |
+| Personal bots | Full remote | `bots.*` (chat, cards, held action reviews, quick-reply asks/questions/reminders, slash commands, Find in chat, presence/tasks/menu/memory/About sheets, per-permission switches, rename/look, empty-page mascot, New bot in steps: look, what it does, computer, models, sandbox, devices, review). Computer-only features (`bots.model.*`, `bots.files.*`, `bots.browser.*`, `bots.chat.react`, `secrets.*`, applets, prompt/device/delete/clear/forget/reset) are not exposed remotely by MMS |
 | Channel activity/configuration | Full core | `channels.*` |
 | Providers, MCP, skills and settings | Full core | `providers.*`, `mcp.*`, `skills.*`, `settings.*`; credentials remain write-only |
 | Offline/reconnect and event replay | Full | Reconnecting SSE, last event ID, reset snapshot reload, lifecycle suspension |

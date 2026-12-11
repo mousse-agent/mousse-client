@@ -32,7 +32,7 @@ import type {
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
-import { BotsFullNeededError, BotStaleError, parseModels, parseTalkUsage } from '../../connection/bots'
+import { BotsFullNeededError, BotStaleError, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
 import type {
   BotFileAccessChange,
   BotFileAccessEntry,
@@ -628,8 +628,30 @@ export class FakeBots implements ComputerBots {
     return { ...entry.bot }
   }
 
-  async create(input: { look: BotLook; description: string; name?: string }): Promise<ListBot> {
+  async newBotHost(): Promise<NewBotHost> {
+    return 'ready'
+  }
+
+  async newBotChoices(): Promise<NewBotChoices | undefined> {
+    return parseNewBotChoices({
+      ...DEMO_MODEL_ANSWER,
+      // The newest bot's picks: one made here, else the demo's.
+      last: this.lastSlots ?? DEMO_MODEL_ANSWER.slots,
+      reachOnCreate: true,
+      sandboxOnCreate: true,
+      devices: [{ node: 'phone', name: 'This phone', kind: 'phone', caller: true }, { node: 'laptop', name: 'Laptop', kind: 'computer' }],
+    }, 4)
+  }
+
+  /** The rows of the last bot New bot made here. */
+  private lastSlots?: Record<string, unknown>
+
+  async create(input: NewBotInput): Promise<ListBot> {
     const id = `bot-${++this.seq}`
+    if (input.slots) {
+      this.slots.set(id, { ...input.slots })
+      this.lastSlots = { ...input.slots }
+    }
     const name = input.name?.trim() || 'Nova'
     const entry: FakeBot = { bot: { id, name, description: input.description, look: input.look, state: 'idle', stateText: '', unread: 1, createdAt: new Date().toISOString() }, messages: [], reminders: [], memory: [], schedules: [], permissions: [] }
     this.bots.push(entry)
