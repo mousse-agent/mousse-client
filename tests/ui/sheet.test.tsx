@@ -3,9 +3,20 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { Sheet } from '../../src/ui/components/Sheet'
 import { pushBackLayer, resetBackLayers } from '../../src/ui/state/backLayers'
 
+class TestPointerEvent extends MouseEvent {
+  readonly isPrimary: boolean
+  readonly pointerId: number
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init)
+    this.isPrimary = init.isPrimary ?? true
+    this.pointerId = init.pointerId ?? 1
+  }
+}
+
 afterEach(() => {
   cleanup()
   resetBackLayers()
+  vi.unstubAllGlobals()
 })
 
 describe('Sheet focus', () => {
@@ -37,5 +48,20 @@ describe('Sheet focus', () => {
     one.focus()
     fireEvent.keyDown(document, { key: 'Tab' })
     expect(document.activeElement).toBe(one)
+  })
+})
+
+describe('Sheet swipe', () => {
+  it('settles back when swiping turns off mid-drag, such as when the sheet goes busy', () => {
+    if (typeof window.PointerEvent === 'undefined') vi.stubGlobal('PointerEvent', TestPointerEvent)
+    const sheet = (dismissible: boolean) => <Sheet open swipeToClose dismissible={dismissible} title="Pick" onClose={vi.fn()}><p>Body</p></Sheet>
+    const { rerender } = render(sheet(true))
+    const area = screen.getByTestId('sheet-swipe')
+    fireEvent.pointerDown(area, { isPrimary: true, pointerId: 1, clientY: 100 })
+    fireEvent.pointerMove(area, { isPrimary: true, pointerId: 1, clientY: 160 })
+    const panel = screen.getByRole('dialog', { name: 'Pick' })
+    expect(panel.style.transform).toBe('translateY(60px)')
+    rerender(sheet(false))
+    expect(panel.style.transform).toBe('')
   })
 })

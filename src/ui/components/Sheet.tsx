@@ -162,6 +162,12 @@ function SwipeArea({ panel, enabled, onSwipe, children }: { panel: RefObject<HTM
     sheet.style.transition = settle ? 'transform 160ms ease-out' : 'none'
     sheet.style.transform = dy > 0 ? `translateY(${dy}px)` : ''
   }
+  // A drag still held when swiping turns off (the sheet goes busy) gets no release here: drop it and settle back.
+  useEffect(() => {
+    if (enabled || !drag.current) return
+    drag.current = null
+    place(0, true)
+  }, [enabled]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!enabled) return <>{children}</>
   return (
     <div
