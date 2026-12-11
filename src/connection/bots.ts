@@ -16,6 +16,7 @@ import { NetError } from '../net/errors'
 
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
+import { endUpload, reportUpload } from './uploadProgress'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
@@ -2202,12 +2203,24 @@ export class SessionBots implements ComputerBots {
     }
     // Each file goes up first, one at a time; the message names what the computer holds. A staged file is used once,
     // so a send that fails sends its files again.
-    const staged: string[] = []
-    for (const file of files) staged.push(await this.stage(botId, file))
-    const value = await this.call('bots.chat.send', { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(staged.length ? { staged } : {}) }, true)
-    const message = isObject(value) ? parseBotMessage(value.message) : undefined
-    if (!message) throw new Error('The computer sent an unexpected answer to bots.chat.send.')
-    return message
+    // How far they have gone up is kept by the message's key, for the progress ring on its pictures in the chat.
+    const total = files.reduce((sum, file) => sum + file.size, 0)
+    let before = 0
+    try {
+      const staged: string[] = []
+      if (files.length) reportUpload(clientRequestId, 0, total)
+      for (const file of files) {
+        const done = before
+        staged.push(await this.stage(botId, file, (sent) => reportUpload(clientRequestId, done + sent, total)))
+        before += file.size
+      }
+      const value = await this.call('bots.chat.send', { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(staged.length ? { staged } : {}) }, true)
+      const message = isObject(value) ? parseBotMessage(value.message) : undefined
+      if (!message) throw new Error('The computer sent an unexpected answer to bots.chat.send.')
+      return message
+    } finally {
+      if (files.length) endUpload(clientRequestId)
+    }
   }
 
   /**
@@ -2215,7 +2228,7 @@ export class SessionBots implements ComputerBots {
    * the first part names the file and its size, each later one the staged file it adds to. Answers the staged id.
    * Each part carries its own request id, so a part the connection sends again is written once.
    */
-  private async stage(botId: string, file: BotOutgoingFile): Promise<string> {
+  private async stage(botId: string, file: BotOutgoingFile, onSent?: (sent: number) => void): Promise<string> {
     const name = file.name || 'file'
     let stage: string | undefined
     for (let offset = 0; offset < file.size;) {
@@ -2244,6 +2257,7 @@ export class SessionBots implements ComputerBots {
         throw new Error('The computer sent an unexpected answer to bots.stage.')
       stage = answer.stage
       offset += bytes.length
+      onSent?.(offset)
     }
     if (stage === undefined) throw new Error(`${name} is empty.`)
     return stage

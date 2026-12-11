@@ -320,7 +320,7 @@ export class RoutedSessionLink implements SessionLink {
    * (`stage.put` on `mousse.put`), then answers the ids the call names in `stagedValues`. `idem` is the call's own, so
    * a retry of the same request finds the bytes already there.
    */
-  async stageValues(method: string, values: Record<string, unknown>, idem: string): Promise<Record<string, string>> {
+  async stageValues(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     const keys = Object.keys(values)
     if (!keys.length || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
@@ -352,12 +352,23 @@ export class RoutedSessionLink implements SessionLink {
       )
         throw new NetError('bad_request', 'The computer sent an unexpected answer to routed.send.open.')
       const stages = answered.map((item) => item.stage as string)
+      // How far the whole send has come: what the computer holds of each value, as it says so.
+      const total = staged.reduce((sum, value) => sum + value.size, 0)
+      const holds = answered.map((item, index) => (opened.state === 'accepted' ? staged[index]!.size : (item.received as number)))
+      const report = () => onProgress?.(holds.reduce((sum, value) => sum + value, 0), total)
+      report()
       try {
         if (opened.state !== 'accepted')
           for (const [index, value] of staged.entries()) {
             const from = answered[index]!.received as number
             if (from >= value.size) continue
-            const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from))
+            const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from), {
+              // Only what the computer says it holds counts: bytes written out of this phone may still be on their way.
+              // A resumed value starts from what the computer already had (`from`).
+              onHeld: (received) => { holds[index] = Math.max(from, Math.min(value.size, received)); report() },
+            })
+            holds[index] = held
+            report()
             if (held !== value.size) throw new NetError('bad_request', `The computer did not keep the whole ${what.one}.`)
           }
       } catch (error) {

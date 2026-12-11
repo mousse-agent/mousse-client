@@ -5,7 +5,14 @@ if (typeof window !== 'undefined') {
   // Toasts live in one module-wide stack: each test starts with none.
   const { afterEach } = await import('vitest')
   const { resetToasts } = await import('../src/ui/toast/toastStore')
-  afterEach(() => resetToasts())
+  // Thread messages on their way live in one module-wide store too, and so do upload progress counts.
+  const { resetOutgoing } = await import('../src/ui/lib/outgoingMessages')
+  const { resetUploads } = await import('../src/connection/uploadProgress')
+  afterEach(() => {
+    resetToasts()
+    resetOutgoing()
+    resetUploads()
+  })
   if (!window.crypto || !window.crypto.subtle) {
     Object.defineProperty(window, 'crypto', {
       value: globalThis.crypto,

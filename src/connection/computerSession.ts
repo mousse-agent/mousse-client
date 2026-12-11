@@ -1671,12 +1671,19 @@ export class RealComputerSession implements ComputerSession {
       checkThreadFiles(options.files, await this.threadFiles())
       if (!this.leaf.stageValues) throw new NetError('upgrade_required', 'Update Mousse on this computer to send files from the phone.')
       const images = options.images?.length ? { images: this.stagedImages(options.images) } : {}
-      extras.stagedValues = await this.leaf.stageValues(method, { ...images, files: await threadFileValues(options.files) }, idem)
+      extras.stagedValues = await this.leaf.stageValues(method, { ...images, files: await threadFileValues(options.files) }, idem, options.onProgress)
     } else if (options.images?.length && this.leaf.stageValues) {
-      extras.stagedValues = await this.leaf.stageValues(method, { images: this.stagedImages(options.images) }, idem)
+      extras.stagedValues = await this.leaf.stageValues(method, { images: this.stagedImages(options.images) }, idem, options.onProgress)
     } else if (options.images?.length) {
       const ids: string[] = []
-      for (const image of options.images) ids.push(await this.stageImage(image))
+      const total = options.images.reduce((sum, image) => sum + image.data.length, 0)
+      let before = 0
+      options.onProgress?.(0, total)
+      for (const image of options.images) {
+        const done = before
+        ids.push(await this.stageImage(image, (sent) => options.onProgress?.(done + sent, total)))
+        before += image.data.length
+      }
       extras.attachments = ids
     }
     return extras
@@ -1699,7 +1706,7 @@ export class RealComputerSession implements ComputerSession {
   }
 
   /** Uploads one image in chunks the computer reassembles; returns the id a send names. */
-  private async stageImage(image: ImageAttachment): Promise<string> {
+  private async stageImage(image: ImageAttachment, onSent?: (sent: number) => void): Promise<string> {
     if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
     const upload = uploadId()
     const total = Math.max(1, Math.ceil(image.data.length / IMAGE_CHUNK_CHARS))
@@ -1711,6 +1718,7 @@ export class RealComputerSession implements ComputerSession {
         { idem: crypto.randomUUID() },
       )
       refusal(value)
+      onSent?.(Math.min(image.data.length, (index + 1) * IMAGE_CHUNK_CHARS))
     }
     return upload
   }

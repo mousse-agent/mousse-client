@@ -15,7 +15,7 @@ import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib/pendingFiles'
-import { readVideoPreview } from '../lib/videoPreview'
+import { videoPreviewOf } from '../lib/videoPreview'
 import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { AttachmentTile } from './AttachmentTile'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -298,7 +298,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     for (const entry of files) {
       if (entry.kind !== 'video' || entry.poster || entry.durationMs !== undefined || readingPosters.current.has(entry.id)) continue
       readingPosters.current.add(entry.id)
-      void readVideoPreview(entry.file).then((preview) => {
+      void videoPreviewOf(entry.file).then((preview) => {
         if (!preview.poster && preview.durationMs === undefined) return
         setFiles((current) => current.map((item) => (item.id === entry.id ? { ...item, ...preview } : item)))
       })

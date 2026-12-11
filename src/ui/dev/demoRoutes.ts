@@ -8,6 +8,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=new:node-studio
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=bot:node-studio:bot-inbox
+ *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
  */
 export function demoRoutesFromQuery(search: string): Route[] | undefined {

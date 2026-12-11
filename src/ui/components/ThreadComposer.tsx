@@ -3,6 +3,8 @@ import type { ComputerSession, SendOptions } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { NetError } from '../../net/errors'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
+import { addOutgoing, removeOutgoing, setThreadRows, setThreadSender, settleOutgoing, threadRows, threadSender, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
+import { isVideoName } from './AttachmentTile'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
@@ -63,6 +65,19 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
 
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
+  // A message with attachments on its way goes once the thread shows the computer's copy.
+  useEffect(() => settleOutgoing(scope, thread.items), [scope, thread.items])
+  // The send of the thread as it is now, for a Retry pressed later (`threadSender`).
+  const threadSend = thread.send
+  useEffect(() => {
+    setThreadSender(scope, threadSend)
+    return () => { if (threadSender(scope) === threadSend) setThreadSender(scope, undefined) }
+  }, [scope, threadSend])
+  useEffect(() => {
+    const read = () => items.current
+    setThreadRows(scope, read)
+    return () => { if (threadRows(scope) === read) setThreadRows(scope, undefined) }
+  }, [scope])
   const items = useRef(thread.items)
   items.current = thread.items
 
@@ -77,8 +92,9 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     const details = (sent.files ?? []).map((file, index) => ({ size: file.size, ...(file.type ? { mimeType: file.type } : {}), ...fileDetails?.[index], original: file }))
     const accepted = (receipt: SendReceipt) => {
       keepSentAttachments(scope, receipt, details)
-      // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change.
-      bindSentAttachments(scope, items.current)
+      // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change,
+      // against the rows of the thread's screen open now (a Retry may answer after the screen opened again).
+      bindSentAttachments(scope, (threadRows(scope) ?? (() => items.current))())
     }
     const sendOptions: SendOptions = { ...sent, ...(details.length ? { accepted } : {}) }
     // A file the computer refused, or a send whose outcome is not known, is shown in the composer, not as the
@@ -103,7 +119,58 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       }, handled)
       return result(queued)
     }
-    return result(await thread.send(text, sendOptions, handled))
+    if (!sent.images?.length && !sent.files?.length) return result(await thread.send(text, sendOptions, handled))
+    // With pictures or files the message shows at the end of the thread at once, with their thumbnails and how far they
+    // have gone up. Not sent, it stays there with Retry (the composer is free for the next one); a refused file or a
+    // send that may have arrived comes back to the composer as before.
+    const id = crypto.randomUUID()
+    const last = items.current.at(-1)?.id
+    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', ...(last ? { after: last } : {}) })
+    // The run the computer started for it tells the thread's copy apart from anything else that arrives meanwhile.
+    const takenAs = (receipt: SendReceipt) => {
+      sendOptions.accepted?.(receipt)
+      if (receipt.runId) updateOutgoing(scope, id, { runId: receipt.runId })
+    }
+    /** `again`: Retry, after the composer let the message go: whatever happens, it stays here with why. */
+    const go = async (again: boolean): Promise<boolean> => {
+      // A Retry looks for its copy only after the rows shown when it was pressed: a message sent since the failure is
+      // never taken for it, and a run named for the first try no longer counts.
+      const anchor = again ? ((threadRows(scope) ?? (() => items.current))().at(-1)?.id ?? undefined) : undefined
+      updateOutgoing(scope, id, { state: 'sending', percent: undefined, ...(again ? { after: anchor, runId: undefined } : {}) })
+      refused = undefined
+      uncertain = false
+      let failure: unknown
+      const onProgress = (done: number, total: number) => { if (total > 0) updateOutgoing(scope, id, { percent: Math.min(100, Math.floor((done / total) * 100)) }) }
+      // A Retry goes through the thread's send as it is when pressed: the link may have changed since the first try.
+      const send = (again && threadSender(scope)) || thread.send
+      const done = await send(text, { ...sendOptions, accepted: takenAs, onProgress }, (cause) => {
+        failure = cause
+        return true
+      })
+      if (done) {
+        updateOutgoing(scope, id, { state: 'sent', percent: 100 })
+        settleOutgoing(scope, items.current)
+        return true
+      }
+      if (handled(failure)) {
+        // The first time the composer takes it back and says why. On Retry the composer may hold another message by
+        // now: it stays here, with why, and no Retry (a refused file is refused again; one that may have arrived must
+        // not go twice).
+        if (!again) {
+          removeOutgoing(scope, id)
+          return false
+        }
+        const refusal = refused as FileRefusal | undefined
+        const why = refusal ? `${refusal.file}: ${refusal.message}` : 'It may have been sent. Check the thread before you send it again'
+        updateOutgoing(scope, id, { state: 'failed', error: why, retry: undefined })
+        return true
+      }
+      updateOutgoing(scope, id, { state: 'failed', error: errorMessage(failure), retry: () => { onSend?.(); void go(true) } })
+      return true
+    }
+    // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
+    const kept = await go(false)
+    return refused ? { refused } : uncertain ? { uncertain: true } : kept
   }
 
   // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
@@ -175,6 +242,19 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
 }
 
 /** The reply a Steer was pinned to has ended (or the message already left the queue): it simply stays queued. */
+/** What a message's tiles show while it goes up: its pictures, then its videos' frames and its files, as sent. */
+function tilesOf(sent: Pick<SendExtras, 'images' | 'files'>, details: SendExtras['fileDetails']): OutgoingTile[] {
+  const pictures = (sent.images ?? []).map((image): OutgoingTile => ({ kind: 'picture', name: image.name, src: `data:${image.mimeType};base64,${image.data}` }))
+  const files = (sent.files ?? []).map((file, index): OutgoingTile => {
+    const detail = details?.[index]
+    return isVideoName(file.name || '')
+      ? { kind: 'video', name: file.name || 'video', ...(detail?.poster ? { src: detail.poster } : {}), ...(detail?.durationMs !== undefined ? { durationMs: detail.durationMs } : {}) }
+      : { kind: 'file', name: file.name || 'file', size: file.size }
+  })
+  // The sent message shows its videos before its other files (SentFiles.tsx): the same order here.
+  return [...pictures, ...files.filter((tile) => tile.kind === 'video'), ...files.filter((tile) => tile.kind !== 'video')]
+}
+
 function runEnded(cause: unknown): boolean {
   return cause instanceof NetError && ['run_not_active', 'run_paused', 'queue_item_not_found'].includes(cause.code)
 }

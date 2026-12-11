@@ -14,6 +14,7 @@ import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../comp
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
+import { OutgoingMessages } from '../timeline/OutgoingMessages'
 import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
@@ -299,6 +300,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
             />
             </ThreadPicturesProvider>
           )}
+          <OutgoingMessages scope={`${session.nodeId}.${threadId}`} items={thread.items} />
           {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />

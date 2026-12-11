@@ -1,7 +1,7 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
-import { FakeBots, demoQuotesOf } from './fakeBots'
+import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
 import type {
   AccountState,
@@ -67,6 +67,8 @@ export interface FakeConnectionOptions {
   googleSignIn?: 'ok' | 'cancelled' | 'failed'
   /** Whether this phone is already among the account's computers (default true). Otherwise it joins through Studio Mac. */
   phoneJoined?: boolean
+  /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
+  uploadMs?: number
 }
 
 export const FAKE_PASSWORD_REJECTED = 'wrong'
@@ -283,6 +285,7 @@ export class FakeSession implements ComputerSession {
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
+    this.bots.uploadMs = opts.uploadMs
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -420,6 +423,7 @@ export class FakeSession implements ComputerSession {
   }
 
   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {
+    if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
     await sleep(this.opts.latencyMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
@@ -747,7 +751,8 @@ export class FakeMousseConnection implements MousseConnection {
       stageDelayMs: options.stageDelayMs ?? 1200,
       tickMs: options.tickMs ?? 60,
       latencyMs: options.latencyMs ?? 250,
-      googleSignIn: options.googleSignIn ?? 'ok'
+      googleSignIn: options.googleSignIn ?? 'ok',
+      uploadMs: options.uploadMs ?? 0
     }
     if (this.opts.signedIn) this.setSignedIn(options.email === undefined ? 'demo@mousse.dev' : options.email)
   }
