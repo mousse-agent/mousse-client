@@ -1366,10 +1366,11 @@ export function BotChat({
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
     anchor.current.atEnd = true
+    const botId = bot.id
     const again = outbox?.retry('bot.send', key)
-    // Its outcome shows in the chat: the message arrives, or it is marked not sent again.
-    if (again) again.catch(() => undefined)
-  }, [outbox])
+    // The sent message goes into the chat at once, as a first send's does; a failure marks it not sent again.
+    if (again) again.then((sent) => { if (isView(bots, botId)) put([sent as BotChatMessage]) }, () => undefined)
+  }, [outbox, bot.id, bots, put])
 
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)

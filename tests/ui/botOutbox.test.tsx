@@ -90,9 +90,13 @@ describe('a send that fails through the outbox', () => {
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
     expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
     await open()
+    // The read after the send fails too: the sent message still shows, from Retry's own answer.
+    bots.chat = vi.fn(async () => { throw new Error('The computer stopped answering.') })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(delivered).toEqual([{ text: 'Book the table', key }]))
     expect(outbox.items()).toEqual([])
+    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
+    expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
   })
 
   it('leaves the draft alone: a newer message being written is not replaced', async () => {
