@@ -73,7 +73,7 @@ function StorageSection() {
         title="Media cache"
         description={`Pictures, videos and files you sent or opened, kept so they open without downloading again.${used}`}
         testId="media-cache"
-        control={<Button variant="secondary" icon={<Trash2 size={16} />} busy={clearing} disabled={bytes === 0} onClick={() => void clear()}>Clear media cache</Button>}
+        control={<Button variant="secondary" icon={<Trash2 size={16} />} busy={clearing} disabled={bytes === 0} aria-label="Clear media cache" onClick={() => void clear()}>Clear</Button>}
       />
     </SettingsGroup>
   )
