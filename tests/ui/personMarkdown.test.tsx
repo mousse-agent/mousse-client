@@ -67,6 +67,16 @@ describe('escapeCasualMarkdown', () => {
     expect(escapeCasualMarkdown('> ```\n> -\n> ```\n> text\n> ===')).toBe('> ```\n> -\n> ```\n> text\n> \\===')
   })
 
+  it('reads code the way Markdown does: over-indented fences, quoted fences and raw HTML keep their lines', () => {
+    for (const text of ['```\n    ```\n-\n```', '> ````\n> ```\n> -\n> ````', '<div>\n-\n</div>', '- item\n\n ```\nx\n ```\n\n    code\n    -']) {
+      expect(escapeCasualMarkdown(text)).toBe(text)
+    }
+    expect(escapeCasualMarkdown('> ```\n> x\n\n-')).toBe('> ```\n> x\n\n\\-')
+    expect(escapeCasualMarkdown('> - item\n>\n>     continuation\n>     -')).toBe('> - item\n>\n>     continuation\n>     \\-')
+    // The same escaped words in code and in text: only the code keeps them as typed.
+    expect(escapeCasualMarkdown('Plain\n-\nmore\n\n    code\n    -')).toBe('Plain\n\\-\nmore\n\n    code\n    -')
+  })
+
   it('leaves an indented code block as written, and escapes again after it', () => {
     expect(escapeCasualMarkdown('Example:\n\n    echo hello\n    -\n\n    1.\nafter\n-')).toBe('Example:\n\n    echo hello\n    -\n\n    1.\nafter\n\\-')
   })
