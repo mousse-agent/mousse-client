@@ -136,11 +136,12 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   const newestRef = useRef(newest)
   newestRef.current = newest
   // The newest row when the view last started following, or the reply it last stopped on: not one to stop on again.
-  // Null when the conversation was empty then (every reply after is new); undefined until the view first has rows.
+  // Undefined until the view first has rows (a thread whose history is on its way); null when the reader went to the end
+  // of an empty conversation (a send), so every reply after is new.
   const passed = useRef<string | null>()
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
-    if (on) passed.current = newestRef.current?.()?.id ?? null
+    if (on) passed.current = newestRef.current?.()?.id
     setAway(!on)
   }, [])
   const land = useCallback(() => {
@@ -161,6 +162,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   }, [scroller, setFollowing])
   const toEnd = useCallback(() => {
     setFollowing(true)
+    if (passed.current === undefined) passed.current = null
     land()
   }, [setFollowing, land])
 

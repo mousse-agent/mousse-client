@@ -70,6 +70,16 @@ describe('following the end stops on a new reply', () => {
     expect(result.current.away).toBe(true)
   })
 
+  it('does not stop on a reply of history that comes after the view starts following an empty thread', () => {
+    const { state, reply, result } = follow()
+    act(() => result.current.setFollowing(true))
+    state.height = 4000
+    state.newest = { id: 'reply-1', reply }
+    act(() => result.current.land())
+    expect(state.top).toBe(3500)
+    expect(result.current.away).toBe(false)
+  })
+
   it('does not stop on a reply that was there when the view opened', () => {
     const { state, reply, result } = follow()
     state.height = 4000
