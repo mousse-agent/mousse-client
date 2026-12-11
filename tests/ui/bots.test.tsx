@@ -381,10 +381,19 @@ describe('bots', () => {
       fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
       fireEvent.click(await screen.findByRole('button', { name: 'New bot' }))
       // The sheet loads the first time it opens, which can take a while when the whole suite runs.
-      const create = await screen.findByRole('button', { name: 'Create bot' }, { timeout: 5000 })
-      expect(create).toBeDisabled()
+      // Look first, then What it does, whose Next waits for a sentence.
+      fireEvent.click(await screen.findByRole('button', { name: 'Next' }, { timeout: 5000 }))
+      expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
       fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Tell me which PRs wait for me.' } })
-      fireEvent.click(create)
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      // Computer: one that makes bots is picked already.
+      await waitFor(() => expect(screen.getByRole('radio', { checked: true })).toBeInTheDocument())
+      // Then Next through the steps the computer offers, to Review and Create bot.
+      for (let steps = 0; steps < 6 && !screen.queryByRole('button', { name: 'Create bot' }); steps += 1) {
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled())
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
       expect(await screen.findByPlaceholderText(/^Message /)).toBeInTheDocument()
     })
   })

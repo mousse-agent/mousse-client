@@ -32,7 +32,7 @@ import type {
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
-import { BotsFullNeededError, BotStaleError, parseModels, parseTalkUsage } from '../../connection/bots'
+import { BotsFullNeededError, BotStaleError, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
 import type {
   BotFileAccessChange,
   BotFileAccessEntry,
@@ -628,7 +628,21 @@ export class FakeBots implements ComputerBots {
     return { ...entry.bot }
   }
 
-  async create(input: { look: BotLook; description: string; name?: string }): Promise<ListBot> {
+  async newBotHost(): Promise<NewBotHost> {
+    return 'ready'
+  }
+
+  async newBotChoices(): Promise<NewBotChoices | undefined> {
+    return parseNewBotChoices({
+      ...DEMO_MODEL_ANSWER,
+      last: DEMO_MODEL_ANSWER.slots,
+      reachOnCreate: true,
+      sandboxOnCreate: true,
+      devices: [{ node: 'phone', name: 'This phone', kind: 'phone', caller: true }, { node: 'laptop', name: 'Laptop', kind: 'computer' }],
+    }, 4)
+  }
+
+  async create(input: NewBotInput): Promise<ListBot> {
     const id = `bot-${++this.seq}`
     const name = input.name?.trim() || 'Nova'
     const entry: FakeBot = { bot: { id, name, description: input.description, look: input.look, state: 'idle', stateText: '', unread: 1, createdAt: new Date().toISOString() }, messages: [], reminders: [], memory: [], schedules: [], permissions: [] }

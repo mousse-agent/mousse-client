@@ -164,49 +164,70 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
           (ModelFamilyMenu's `model-picker-list.is-switched`). */}
       <Sheet open={!!picking} title={picking?.step === 'effort' ? 'Effort' : picking ? `${picking.row.label} model` : 'Model'} onClose={() => setPicking(undefined)}>
         {picking?.step === 'model' && (
-          <div key="model" className="m-options bot-runs-on__models bot-runs-on__step" role="menu" aria-label={`${picking.row.label} model`}>
-            {entries.map((entry) => (
-              <div key={entry.instanceId} role="group" aria-label={entry.label}>
-                {entries.length > 1 && (
-                  <h4 className="m-model-heading">
-                    <span className="m-model-heading__mark" aria-hidden="true">{entry.providerId ? <ProviderIcon providerId={entry.providerId} size={18} /> : <Sparkles size={18} />}</span>
-                    {entry.label}
-                  </h4>
-                )}
-                {entry.models.map((model) => (
-                  <SheetOption
-                    key={model.id}
-                    selected={current?.model === model.id && (!current.instanceId || current.instanceId === entry.instanceId)}
-                    leading={entry.providerId ? <ProviderIcon providerId={entry.providerId} size={20} /> : <Sparkles size={20} />}
-                    title={model.label}
-                    detail={model.efforts.length ? `${model.efforts.length} effort levels` : undefined}
-                    onClick={() => pickModel(picking.row, entry, model)}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
+          <BotModelOptions key="model" label={`${picking.row.label} model`} entries={entries} current={current} onPick={(entry, model) => pickModel(picking.row, entry, model)} />
         )}
         {picking?.step === 'effort' && (
-          <div key="effort" className="m-options bot-runs-on__step is-switched" role="menu" aria-label="Effort">
-            {picking.model.efforts.map((level) => {
-              const chosen = current?.model === picking.model.id && current.instanceId === picking.entry.instanceId
-                ? current.effort ?? picking.model.defaultEffort
-                : picking.model.defaultEffort
-              return (
-                <SheetOption
-                  key={level}
-                  selected={chosen === level}
-                  leading={<EffortIcon level={level} />}
-                  title={reasoningLevelLabel(level)}
-                  {...(level === picking.model.defaultEffort ? { detail: 'Default' } : {})}
-                  onClick={() => void save(picking.row, { instanceId: picking.entry.instanceId, model: picking.model.id, effort: level })}
-                />
-              )
-            })}
-          </div>
+          <BotEffortOptions key="effort" entry={picking.entry} model={picking.model} current={current}
+            onPick={(level) => void save(picking.row, { instanceId: picking.entry.instanceId, model: picking.model.id, effort: level })} />
         )}
       </Sheet>
     </PageSection>
+  )
+}
+
+/** The models a row can run on, by entry (headed when there are several): the Runs on picker's first step. */
+export function BotModelOptions({ label, entries, current, onPick }: {
+  label: string
+  entries: readonly BotModelEntry[]
+  current: BotModelPick | null
+  onPick(entry: BotModelEntry, model: BotModelOption): void
+}) {
+  return (
+    <div className="m-options bot-runs-on__models bot-runs-on__step" role="menu" aria-label={label}>
+      {entries.map((entry) => (
+        <div key={entry.instanceId} role="group" aria-label={entry.label}>
+          {entries.length > 1 && (
+            <h4 className="m-model-heading">
+              <span className="m-model-heading__mark" aria-hidden="true">{entry.providerId ? <ProviderIcon providerId={entry.providerId} size={18} /> : <Sparkles size={18} />}</span>
+              {entry.label}
+            </h4>
+          )}
+          {entry.models.map((model) => (
+            <SheetOption
+              key={model.id}
+              selected={current?.model === model.id && (!current.instanceId || current.instanceId === entry.instanceId)}
+              leading={entry.providerId ? <ProviderIcon providerId={entry.providerId} size={20} /> : <Sparkles size={20} />}
+              title={model.label}
+              detail={model.efforts.length ? `${model.efforts.length} effort levels` : undefined}
+              onClick={() => onPick(entry, model)}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** A model's reasoning levels, its default marked: the Runs on picker's second step, fading in where the models were. */
+export function BotEffortOptions({ entry, model, current, onPick }: {
+  entry: BotModelEntry
+  model: BotModelOption
+  current: BotModelPick | null
+  onPick(level: string): void
+}) {
+  const chosen = current?.model === model.id && current.instanceId === entry.instanceId ? current.effort ?? model.defaultEffort : model.defaultEffort
+  return (
+    <div className="m-options bot-runs-on__step is-switched" role="menu" aria-label="Effort">
+      {model.efforts.map((level) => (
+        <SheetOption
+          key={level}
+          selected={chosen === level}
+          leading={<EffortIcon level={level} />}
+          title={reasoningLevelLabel(level)}
+          {...(level === model.defaultEffort ? { detail: 'Default' } : {})}
+          onClick={() => onPick(level)}
+        />
+      ))}
+    </div>
   )
 }
