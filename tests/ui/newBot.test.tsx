@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { BotModelGoneError, parseNewBotChoices, SessionBots, type ComputerBots, type ListBot, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../src/connection/bots'
 import { NetError } from '../../src/net/errors'
 import { NewBotSheet, type NewBotComputer } from '../../src/ui/bots/NewBotSheet'
+import { closeTopLayer, resetBackLayers } from '../../src/ui/state/backLayers'
 import { defaultNewBotComputer, defaultNewBotRows, loadLastBotComputer, newBotComputerRows, newBotSteps, type NewBotComputerRow } from '../../src/ui/bots/newBotFlow'
 
 function memoryStorage(): Storage {
@@ -170,6 +171,17 @@ describe('New bot steps', () => {
     expect(defaultNewBotComputer(rows.filter((row) => row.host !== 'ready'), [])).toBeUndefined()
   })
 })
+
+/** jsdom has no PointerEvent: a MouseEvent that carries what a swipe reads. */
+class TestPointerEvent extends MouseEvent {
+  readonly isPrimary: boolean
+  readonly pointerId: number
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init)
+    this.isPrimary = init.isPrimary ?? true
+    this.pointerId = init.pointerId ?? 1
+  }
+}
 
 describe('NewBotSheet', () => {
   const bot = (id: string): ListBot => ({ id, name: 'Nova', description: '', look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: 'now' })
@@ -408,6 +420,98 @@ describe('NewBotSheet', () => {
     rerender(<NewBotSheet {...props} open computers={list(true)} />)
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     await waitFor(() => expect(screen.getByRole('radio', { name: /Laptop/ })).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  describe('closing', () => {
+    const one = (bots = fakeBots('ready')): NewBotComputer[] => [{ nodeId: 'studio', name: 'Studio', offline: false, bots }]
+    const sheet = () => screen.getByRole('dialog', { name: 'New bot' })
+    const swipe = (distance: number) => {
+      const area = within(sheet()).getByTestId('sheet-swipe')
+      fireEvent.pointerDown(area, { isPrimary: true, pointerId: 1, clientY: 100 })
+      fireEvent.pointerMove(area, { isPrimary: true, pointerId: 1, clientY: 100 + distance })
+      fireEvent.pointerUp(area, { isPrimary: true, pointerId: 1, clientY: 100 + distance })
+    }
+    afterEach(() => resetBackLayers())
+    beforeEach(() => {
+      if (typeof window.PointerEvent === 'undefined') vi.stubGlobal('PointerEvent', TestPointerEvent)
+    })
+
+    it('has a Close button on every step, and closes at once while nothing changed', async () => {
+      const onClose = vi.fn()
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)
+      await next()
+      // Back shows beside Next past the first step, and Close stays in the header.
+      expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+      expect(within(sheet()).getByRole('button', { name: 'Close' })).toBeInTheDocument()
+      fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('dialog', { name: 'Discard this new bot?' })).toBeNull()
+    })
+
+    it('asks “Discard this new bot?” once anything changed; Keep editing keeps it, Discard drops it', async () => {
+      const onClose = vi.fn()
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)
+      await next()
+      fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+      fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }))
+      const ask = await screen.findByRole('dialog', { name: 'Discard this new bot?' })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.click(within(ask).getByRole('button', { name: 'Keep editing' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard this new bot?' })).toBeNull())
+      expect(screen.getByLabelText('What should it do?')).toHaveValue('Watch the builds.')
+
+      fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }))
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Discard this new bot?' })).getByRole('button', { name: 'Discard' }))
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks first for a change beyond typing too, such as another look', async () => {
+      const onClose = vi.fn()
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Shuffle/ }))
+      fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }))
+      expect(await screen.findByRole('dialog', { name: 'Discard this new bot?' })).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('goes back one step on Back, and on the first step closes as Close does', async () => {
+      const onClose = vi.fn()
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)
+      await next()
+      fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+      await next()
+      expect(screen.getByRole('list', { name: /: Computer$/ })).toBeInTheDocument()
+      act(() => { closeTopLayer() })
+      expect(screen.getByRole('list', { name: /: What it does$/ })).toBeInTheDocument()
+      act(() => { closeTopLayer() })
+      expect(screen.getByRole('list', { name: /: Look$/ })).toBeInTheDocument()
+      act(() => { closeTopLayer() })
+      expect(await screen.findByRole('dialog', { name: 'Discard this new bot?' })).toBeInTheDocument()
+      // Back again answers the question first: the sheet stays.
+      act(() => { closeTopLayer() })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard this new bot?' })).toBeNull())
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('closes on a swipe down as Close does; a short drag settles back', async () => {
+      const onClose = vi.fn()
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)
+      swipe(16)
+      expect(sheet().style.transform).toBe('')
+      expect(onClose).not.toHaveBeenCalled()
+      swipe(200)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks first on a swipe down once anything changed', async () => {
+      const onClose = vi.fn()
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)
+      await next()
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nova' } })
+      swipe(200)
+      expect(await screen.findByRole('dialog', { name: 'Discard this new bot?' })).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
+    })
   })
 
   it('says so when no computer makes bots for this phone', async () => {

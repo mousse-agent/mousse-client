@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useBackLayer } from '../state/backLayers'
 import { X } from './icons'
@@ -13,7 +13,15 @@ export interface SheetProps {
   footer?: ReactNode
   /** Prevent closing by backdrop tap or Escape, e.g. while waiting on a computer. */
   dismissible?: boolean
+  /** What Back (Android's back, Escape) does instead of `onClose`, e.g. going back one step of a sheet in steps. */
+  onBack?(): void
+  /** Dragging the grabber or the header down past a short distance runs `onClose`, as the close button does. */
+  swipeToClose?: boolean
 }
+
+/** How far the sheet must be dragged down to close, or how fast a shorter flick must be (px per ms). */
+export const SWIPE_CLOSE_PX = 96
+const SWIPE_CLOSE_SPEED = 0.6
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -48,7 +56,7 @@ function reducedMotion(): boolean {
  * closes (a centred dialog fades and settles instead); with reduced motion, or where the page cannot animate, it goes
  * at once.
  */
-export function Sheet({ open, title, onClose, children, footer, dismissible = true }: SheetProps) {
+export function Sheet({ open, title, onClose, children, footer, dismissible = true, onBack, swipeToClose = false }: SheetProps) {
   const titleId = useId()
   const panel = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
@@ -56,7 +64,8 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
   const [shown, setShown] = useState(open)
   if (open && !shown) setShown(true)
   const closing = shown && !open
-  const onTop = useBackLayer(open, onClose, dismissible)
+  const back = onBack ?? onClose
+  const onTop = useBackLayer(open, back, dismissible)
 
   useEffect(() => {
     // React 18 has no `inert` prop: a sheet on its way out takes no taps or focus.
@@ -86,8 +95,8 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
 
   // The latest close and whether it may close, read when a key is pressed: a new `onClose` on each render of the page
   // under it must not move the focus, which the sheet takes once when it opens and gives back when it closes.
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
+  const closeRef = useRef(back)
+  closeRef.current = back
   const dismissibleRef = useRef(dismissible)
   dismissibleRef.current = dismissible
   useEffect(() => {
@@ -117,15 +126,60 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="m-sheet__grabber" aria-hidden="true" />
-        <div className="m-sheet__header">
-          <h2 id={titleId}>{title}</h2>
-          {dismissible && <IconButton label="Close" onClick={onClose}><X /></IconButton>}
-        </div>
+        <SwipeArea panel={panel} enabled={swipeToClose && dismissible && !closing} onSwipe={onClose}>
+          <div className="m-sheet__grabber" aria-hidden="true" />
+          <div className="m-sheet__header">
+            <h2 id={titleId}>{title}</h2>
+            {dismissible && <IconButton label="Close" onClick={onClose}><X /></IconButton>}
+          </div>
+        </SwipeArea>
         <div className="m-sheet__body" data-overscroll="">{children}</div>
         {footer && <div className="m-sheet__footer">{footer}</div>}
       </div>
     </div>,
     document.body
+  )
+}
+
+/**
+ * The grabber and header of a sheet that closes by dragging it down: the panel follows the finger, and a drag past
+ * `SWIPE_CLOSE_PX` (or a quick flick) runs `onSwipe`; a shorter one settles back. Buttons in the header still tap.
+ */
+function SwipeArea({ panel, enabled, onSwipe, children }: { panel: RefObject<HTMLDivElement>; enabled: boolean; onSwipe(): void; children: ReactNode }) {
+  const drag = useRef<{ id: number; y: number; at: number; dy: number } | null>(null)
+  const place = (dy: number, settle: boolean) => {
+    const sheet = panel.current
+    if (!sheet) return
+    sheet.style.transition = settle ? 'transform 160ms ease-out' : 'none'
+    sheet.style.transform = dy > 0 ? `translateY(${dy}px)` : ''
+  }
+  if (!enabled) return <>{children}</>
+  return (
+    <div
+      className="m-sheet__swipe"
+      data-testid="sheet-swipe"
+      onPointerDown={(event) => {
+        if (!event.isPrimary || (event.target as HTMLElement).closest('button')) return
+        drag.current = { id: event.pointerId, y: event.clientY, at: event.timeStamp, dy: 0 }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+      }}
+      onPointerMove={(event) => {
+        const now = drag.current
+        if (!now || now.id !== event.pointerId) return
+        now.dy = Math.max(0, event.clientY - now.y)
+        place(now.dy, false)
+      }}
+      onPointerUp={(event) => {
+        const now = drag.current
+        if (!now || now.id !== event.pointerId) return
+        drag.current = null
+        const speed = now.dy / Math.max(1, event.timeStamp - now.at)
+        place(0, true)
+        if (now.dy >= SWIPE_CLOSE_PX || (now.dy >= 24 && speed >= SWIPE_CLOSE_SPEED)) onSwipe()
+      }}
+      onPointerCancel={() => { drag.current = null; place(0, true) }}
+    >
+      {children}
+    </div>
   )
 }
