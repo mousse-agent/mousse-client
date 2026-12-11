@@ -25,7 +25,7 @@ const TAG = /\uE000(\d+)\uE001/g
 
 /**
  * The tagged lines Markdown reads in a way their escape would spoil: inside code (a block or a span) or raw HTML, where
- * the backslash would show, and an underline that starts a paragraph of its own, as nothing above it is text (it was a
+ * the backslash would show (an underline aside in a code span, which it would have ended), and an underline that starts a paragraph of its own, as nothing above it is text (it was a
  * rule, as after a closing code fence).
  */
 function escapesToUndo(tagged: string, underlines: ReadonlySet<number>): number[] {
@@ -33,7 +33,9 @@ function escapesToUndo(tagged: string, underlines: ReadonlySet<number>): number[
   const tags = (raw: string) => [...raw.matchAll(TAG)].map((match) => Number(match[1]))
   const walk = (tokens: Token[] | undefined) => {
     for (const token of tokens ?? []) {
-      if (token.type === 'code' || token.type === 'codespan' || (token.type === 'html' && (token as Tokens.HTML).block)) undo.push(...tags(token.raw))
+      if (token.type === 'code' || (token.type === 'html' && (token as Tokens.HTML).block)) undo.push(...tags(token.raw))
+      // An underline ends a paragraph before its code spans are read, so a span across one exists only by its escape.
+      else if (token.type === 'codespan') undo.push(...tags(token.raw).filter((index) => !underlines.has(index)))
       else if (token.type === 'paragraph' || (token.type === 'text' && 'tokens' in token)) {
         undo.push(...tags(token.raw.split('\n', 1)[0]!).filter((index) => underlines.has(index)))
       }
@@ -72,7 +74,8 @@ export function escapeCasualMarkdown(text: string): string {
   const join = () => lines.map((line, index) => escaped.get(index) ?? line).join('\n')
   // Each escaped line is tagged and the text read as Markdown reads it; escapes it would spoil (escapesToUndo) go back
   // to how they were typed. Read again after undoing, as an undone line can change what follows it.
-  for (let pass = 0; pass < 3; pass++) {
+  // Every pass undoes at least one escape, so this ends.
+  for (;;) {
     const tagged = lines.map((line, index) => (escaped.has(index) ? `${escaped.get(index)} \uE000${index}\uE001` : line)).join('\n')
     const undo = escapesToUndo(tagged, underlines)
     if (!undo.length) break

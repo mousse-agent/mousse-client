@@ -77,6 +77,9 @@ describe('escapeCasualMarkdown', () => {
     // A code span over several lines keeps its marker; a rule after a closing fence stays a rule.
     expect(escapeCasualMarkdown('`\n*\n`')).toBe('`\n*\n`')
     expect(escapeCasualMarkdown('```\nx\n```\n---')).toBe('```\nx\n```\n---')
+    expect(escapeCasualMarkdown('```\nx\n```\n---\n---\n---\n---')).toBe('```\nx\n```\n---\n---\n---\n---')
+    // A code span that only the escape made does not undo it: the line stays words, not a heading.
+    expect(escapeCasualMarkdown('Use `code\n---\nhere`')).toBe('Use `code\n\\---\nhere`')
     // The same escaped words in code and in text: only the code keeps them as typed.
     expect(escapeCasualMarkdown('Plain\n-\nmore\n\n    code\n    -')).toBe('Plain\n\\-\nmore\n\n    code\n    -')
   })
