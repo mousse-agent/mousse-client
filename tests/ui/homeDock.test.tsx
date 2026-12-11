@@ -108,3 +108,20 @@ describe('create button ink', () => {
     }
   })
 })
+
+describe('Bots tab icon', () => {
+  it('shows the outline mascot, then the filled one that wiggles once when picked, and not on first load', async () => {
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    const bots = within(dock()).getByRole('tab', { name: 'Bots' })
+    const icon = () => bots.querySelector('svg')!
+    expect(icon()).toHaveAttribute('data-icon-library', 'mousse')
+    expect(icon().querySelector('mask')).toBeNull()
+    expect(icon().outerHTML).toMatchSnapshot('outline')
+    fireEvent.click(bots)
+    expect(icon().querySelector('mask')).not.toBeNull()
+    expect(icon()).toHaveClass('mascot--cheer')
+    expect(icon().querySelectorAll('.mascot__ear')).toHaveLength(2)
+    expect(icon().outerHTML.replace(/id="[^"]+"|url\(#[^)]+\)/g, '')).toMatchSnapshot('filled')
+  })
+})

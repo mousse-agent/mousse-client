@@ -1,10 +1,10 @@
 // Same wrapper as mousse/src/renderer/lib/icons.tsx: Hugeicons Stroke Rounded at stroke 1.5, exported under the
 // desktop's names with the desktop's icon for each name, so screens read the same. The default size is 18, a step up
 // from the desktop's 16 for touch, as the phone's type and controls are.
-import { forwardRef, type ForwardRefExoticComponent, type RefAttributes, type SVGProps } from 'react'
+import { forwardRef, useId, type ForwardRefExoticComponent, type RefAttributes, type SVGProps } from 'react'
+import './mascotIcon.css'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import Alert02Icon from '@hugeicons/core-free-icons/Alert02Icon'
-import Robot01Icon from '@hugeicons/core-free-icons/Robot01Icon'
 import Clock01Icon from '@hugeicons/core-free-icons/Clock01Icon'
 import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon'
 import ArchiveRestoreIcon from '@hugeicons/core-free-icons/ArchiveRestoreIcon'
@@ -233,7 +233,7 @@ export const SignalFull = /* @__PURE__ */ createIcon('SignalFull', SignalFull01I
 
 // Bots (the desktop names, from mousse/src/renderer/lib/icons.tsx).
 export const AlertTriangle = /* @__PURE__ */ createIcon('AlertTriangle', Alert02Icon)
-export const Bot = /* @__PURE__ */ createIcon('Bot', Robot01Icon)
+export const Bot = /* @__PURE__ */ createMascotIcon('Bot', false)
 export const Clock = /* @__PURE__ */ createIcon('Clock', Clock01Icon)
 export const Camera = /* @__PURE__ */ createIcon('Camera', Camera01Icon)
 export const FileText = /* @__PURE__ */ createIcon('FileText', File02Icon)
@@ -277,3 +277,67 @@ export const TerminalSquare = /* @__PURE__ */ createIcon('TerminalSquare', Compu
 export const Share = /* @__PURE__ */ createIcon('Share', Share08Icon)
 export const TextSelect = /* @__PURE__ */ createIcon('TextSelect', TextSelectionIcon)
 export const SelectMessage = /* @__PURE__ */ createIcon('SelectMessage', CheckmarkSquare02Icon)
+
+// The Mousse mascot's head, drawn to sit level with the Hugeicons set: the head and ears span about 19 of the 24
+// units, centred, so it reads as large as the chat bubble and gauge beside it. `Bot` is the outline with two eyes;
+// `BotActive` is the filled head with the eyes cut out, for a selected Bots tab. Its fill stops at the outline's
+// stroke centreline, with no stroke of its own, so picking the tab does not make the head grow. The filled head is built from parts
+// (head, two ears, eyes) so `cheer` can play a short happy wiggle once, the eyes turning to ^ ^ for a moment (mascotIcon.css).
+const MASCOT_OUTLINE = 'M5.08 11.34A7.79 6.64 0 1 0 19.01 11.3A4.3 4.3 0 1 0 12.91 7.68A7.79 6.64 0 0 0 11.09 7.7A4.3 4.3 0 1 0 5.08 11.34Z'
+const MASCOT_EYES = [8.93, 15.18]
+
+export interface MascotIconProps extends IconProps {
+  /** Plays the happy wiggle once as the icon mounts. */
+  cheer?: boolean
+}
+
+function createMascotIcon(name: string, filled: boolean): ForwardRefExoticComponent<MascotIconProps & RefAttributes<SVGSVGElement>> {
+  const Component = forwardRef<SVGSVGElement, MascotIconProps>(function MascotIcon({ size = 18, stroke, strokeWidth, cheer, className = '', ...props }, ref) {
+    const width = strokeWidth === undefined ? (typeof stroke === 'number' ? stroke : 1.5) : Number(strokeWidth)
+    const color = typeof stroke === 'string' ? stroke : 'currentColor'
+    const mask = useId()
+    const eyes = MASCOT_EYES.map((cx) => <ellipse key={cx} className="mascot__eye" cx={cx} cy={15.1} rx={1.21} ry={2.11} />)
+    return (
+      <svg
+        ref={ref}
+        xmlns="http://www.w3.org/2000/svg"
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden={props['aria-label'] ? undefined : true}
+        data-icon-library="mousse"
+        className={`mousse-icon mascot${cheer ? ' mascot--cheer' : ''} ${className}`.trim()}
+        {...props}
+      >
+        {filled ? (
+          <>
+            <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+              <rect width="24" height="24" fill="#fff" />
+              <g fill="#000">{eyes}</g>
+              {cheer && (
+                <g className="mascot__smile" fill="none" stroke="#000" strokeWidth={1.3} strokeLinecap="round">
+                  {MASCOT_EYES.map((cx) => <path key={cx} d={`M${cx - 0.85} 16.6C${cx - 0.85} 14.2 ${cx + 0.85} 14.2 ${cx + 0.85} 16.6`} />)}
+                </g>
+              )}
+            </mask>
+            <g className="mascot__body" fill={color} mask={`url(#${mask})`}>
+              <circle className="mascot__ear mascot__ear--left" cx={6.79} cy={7.38} r={4.3} />
+              <circle className="mascot__ear mascot__ear--right" cx={17.21} cy={7.38} r={4.3} />
+              <ellipse className="mascot__head" cx={12.05} cy={14.29} rx={7.79} ry={6.64} />
+            </g>
+          </>
+        ) : (
+          <>
+            <path d={MASCOT_OUTLINE} stroke={color} strokeWidth={width} strokeLinejoin="round" />
+            <g fill={color}>{eyes}</g>
+          </>
+        )}
+      </svg>
+    )
+  })
+  Component.displayName = name
+  return Component
+}
+
+export const BotActive = /* @__PURE__ */ createMascotIcon('BotActive', true)

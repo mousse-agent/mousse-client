@@ -2,17 +2,17 @@
 // Threads, Bots and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
 // end a round accent button that makes what the open tab lists (a thread, a project or a bot). Usage lists nothing to
 // make, so there it starts a thread: the button never comes and goes, so the tabs keep their places.
-import { useRef, type KeyboardEvent } from 'react'
-import { Bot, CircleGauge, FolderKanban, MessageSquare, type IconComponent } from '../components/icons'
+import { useRef, type ComponentType, useState, type KeyboardEvent } from 'react'
+import { Bot, BotActive, CircleGauge, FolderKanban, MessageSquare, type IconComponent, type MascotIconProps } from '../components/icons'
 import { useToastFloor } from '../toast/ToastHost'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
 import './homeDock.css'
 
 /** Each list's name (read by screen readers: the bar shows icons only) and the icon its tab shows. */
-export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent }> = {
+export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent; activeIcon?: ComponentType<MascotIconProps> }> = {
   projects: { label: 'Projects', icon: FolderKanban },
   threads: { label: 'Threads', icon: MessageSquare },
-  chats: { label: 'Bots', icon: Bot },
+  chats: { label: 'Bots', icon: Bot, activeIcon: BotActive },
   usage: { label: 'Usage', icon: CircleGauge },
 }
 
@@ -20,6 +20,12 @@ export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent }
 export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(tab: DockTab): void }) {
   const current = dockTabOf(value)
   const refs = useRef<Record<string, HTMLButtonElement | null>>({})
+  // The tab the person last picked: its active icon plays its happy wiggle once. Nothing plays on first load.
+  const [picked, setPicked] = useState<DockTab>()
+  const pick = (tab: DockTab) => {
+    if (tab !== current) setPicked(tab)
+    onChange(tab)
+  }
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     const index = DOCK_TABS.indexOf(current)
     const next =
@@ -30,14 +36,15 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
       : undefined
     if (!next) return
     event.preventDefault()
-    onChange(next)
+    pick(next)
     refs.current[next]?.focus()
   }
   return (
     <div className="m-sidebar-tabs" role="tablist" aria-label="Home" onKeyDown={move}>
       {DOCK_TABS.map((tab) => {
-        const { label, icon: Icon } = TAB_META[tab]
+        const { label, icon: Icon, activeIcon } = TAB_META[tab]
         const active = tab === current
+        const ActiveIcon = active ? activeIcon : undefined
         return (
           <button
             key={tab}
@@ -50,9 +57,11 @@ export function SidebarTabs({ value, onChange }: { value: SidebarTab; onChange(t
             aria-label={label}
             tabIndex={active ? 0 : -1}
             className={`m-sidebar-tab${active ? ' is-active' : ''}`}
-            onClick={() => onChange(tab)}
+            onClick={() => pick(tab)}
           >
-            <Icon size={24} strokeWidth={1.75} />
+            {ActiveIcon
+              ? <ActiveIcon size={24} strokeWidth={1.75} cheer={picked === tab} />
+              : <Icon size={24} strokeWidth={1.75} />}
           </button>
         )
       })}
