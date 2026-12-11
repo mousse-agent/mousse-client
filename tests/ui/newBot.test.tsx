@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { BotModelGoneError, parseNewBotChoices, SessionBots, type ComputerBots, type ListBot, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../src/connection/bots'
 import { NetError } from '../../src/net/errors'
 import { NewBotSheet, type NewBotComputer } from '../../src/ui/bots/NewBotSheet'
@@ -167,7 +167,7 @@ describe('NewBotSheet', () => {
   function fakeBots(host: NewBotHost, choices: NewBotChoices | undefined = parseNewBotChoices(CHOICES_ANSWER, 4)) {
     return {
       create: vi.fn(async (_input: NewBotInput) => bot('made')),
-      newBotHost: vi.fn(async () => host),
+      newBotHost: vi.fn(async (): Promise<NewBotHost> => host),
       newBotChoices: vi.fn(async () => choices),
     } as unknown as ComputerBots & { create: ReturnType<typeof vi.fn>; newBotChoices: ReturnType<typeof vi.fn> }
   }
@@ -267,6 +267,55 @@ describe('NewBotSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     expect(await screen.findByText(/no longer offered/)).toBeInTheDocument()
     expect(screen.getByRole('list', { name: /: Models$/ })).toBeInTheDocument()
+    await waitFor(() => expect(studio.newBotChoices).toHaveBeenCalledTimes(2))
+  })
+
+  it('says when the models can’t be read, with Try again', async () => {
+    const studio = fakeBots('ready')
+    studio.newBotChoices.mockRejectedValueOnce(new Error('Studio didn’t answer.'))
+    render(<NewBotSheet open computers={[{ nodeId: 'studio', name: 'Studio', offline: false, bots: studio }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
+    await next()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+    await next()
+    await next()
+    expect(await screen.findByText(/Studio didn’t answer/)).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: /: Models$/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: /^Talk, / })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled()
+  })
+
+  it('keeps the computer shown once past the Computer step, when a slower one answers later', async () => {
+    const quick = fakeBots('ready')
+    const slow = fakeBots('ready')
+    let answer!: (host: NewBotHost) => void
+    ;(slow as unknown as { newBotHost: ReturnType<typeof vi.fn> }).newBotHost.mockReturnValueOnce(new Promise<NewBotHost>((resolve) => { answer = resolve }))
+    const onCreated = vi.fn()
+    render(<NewBotSheet open computers={[{ nodeId: 'quick', name: 'Quick', offline: false, bots: quick }, { nodeId: 'slow', name: 'Slow', offline: false, bots: slow }]}
+      existing={[]} preferred={['slow']} onClose={vi.fn()} onCreated={onCreated} />)
+    await next()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+    await next()
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Quick/ })).toHaveAttribute('aria-checked', 'true'))
+    await next()
+    // The preferred computer answers now: the one moved on with stays.
+    answer('ready')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    for (let step = 0; step < 3; step += 1) await next()
+    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.anything(), 'quick'))
+    expect(slow.create).not.toHaveBeenCalled()
+  })
+
+  it('reads the computer’s choices again after a bot is made, so the next starts from its picks', async () => {
+    const studio = fakeBots('ready')
+    render(<NewBotSheet open computers={[{ nodeId: 'studio', name: 'Studio', offline: false, bots: studio }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
+    await next()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+    for (let step = 0; step < 5; step += 1) await next()
+    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    await waitFor(() => expect(studio.create).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(studio.newBotChoices).toHaveBeenCalledTimes(2))
   })
 

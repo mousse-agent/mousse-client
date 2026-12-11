@@ -124,7 +124,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   }))), [computers, hosts, known])
 
   // The computer follows the default (the last one a bot was made on, else the last used, else the first that can be
-  // picked) until one is picked here.
+  // picked) until one is picked here or the owner moves on from the Computer step with the one shown.
   const preferredKey = preferred.join('\n')
   useEffect(() => {
     if (picked.current && listed.some((entry) => entry.nodeId === nodeId)) return
@@ -142,7 +142,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const loadChoices = useCallback(() => {
     if (!bots || !nodeId) return
     const count = ++reads.current
-    setRead({ nodeId, loading: true })
+    // Read again for the same computer, what it offered stays shown meanwhile.
+    setRead((before) => (before?.nodeId === nodeId && 'choices' in before ? before : { nodeId, loading: true }))
     const load = bots.newBotChoices ? bots.newBotChoices() : Promise.resolve(undefined)
     load.then((choices) => {
       if (count !== reads.current) return
@@ -163,9 +164,17 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     return () => { reads.current += 1 }
   }, [loadChoices])
 
+  // Opened again: what the computer offers now (its devices, its newest bot's picks); the rows picked stay.
+  const wasOpen = useRef(open)
+  useEffect(() => {
+    if (open && !wasOpen.current) loadChoices()
+    wasOpen.current = open
+  }, [open, loadChoices])
+
   const choicesNow = read && read.nodeId === nodeId ? read : undefined
   const choices = choicesNow && 'choices' in choicesNow ? choicesNow.choices : undefined
-  const steps = newBotSteps(choicesNow && 'error' in choicesNow ? null : choices)
+  // Models stays while its read failed, to say so with Try again.
+  const steps = newBotSteps(choices)
   const step = steps.includes(current) ? current : 'review'
   const index = steps.indexOf(step)
   const last = step === 'review'
@@ -206,9 +215,11 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
       setDescription('')
       setCurrent('look')
       setLook(pickDistinctLook([...existing.map((entry) => entry.look), bot.look]))
-      setRows(choices ? defaultNewBotRows(choices) : undefined)
       setDevices([])
       setSandbox(SANDBOX_DEFAULT)
+      // The next bot starts from this one's picks, as the computer has them now.
+      setRows(undefined)
+      loadChoices()
       onCreated(bot, nodeId)
     } catch (failure) {
       if (failure instanceof BotModelGoneError) {
@@ -223,7 +234,13 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     }
   }
 
-  const primary = () => { if (last) void submit(); else if (canGo) goTo(steps[index + 1]!) }
+  const primary = () => {
+    if (last) { void submit(); return }
+    if (!canGo) return
+    // Past the Computer step, the computer shown stays: a slower computer answering later doesn't take its place.
+    if (step === 'computer') picked.current = true
+    goTo(steps[index + 1]!)
+  }
   const touched = !!(name.trim() || description.trim())
   const title = NEW_BOT_STEP_LABELS[step]
 
@@ -380,7 +397,7 @@ function NewBotModels({ choices, error, rows, picking, onPicking, onPick, onRetr
   if (error) {
     return <Notice>{error} <button type="button" className="bot-new__retry" onClick={onRetry}>Try again</button></Notice>
   }
-  if (choices === undefined) return <p className="bot-new__hint"><Spinner size={14} /> Reading the models on {computerName ?? 'the computer'}…</p>
+  if (choices === undefined || (choices?.entries.length && !rows)) return <p className="bot-new__hint"><Spinner size={14} /> Reading the models on {computerName ?? 'the computer'}…</p>
   if (!choices || !rows) return <p className="bot-new__hint">Mousse picks its models on {computerName ?? 'the computer'}.</p>
   const entries = choices.entries
   if (picking) {
