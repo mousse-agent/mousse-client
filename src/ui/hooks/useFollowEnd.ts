@@ -5,7 +5,12 @@
 // for the first time, a picture loads or the browser keeps what is on screen in place, and none of those is the
 // reader leaving. Like the desktop's follow mode (virtual/follow-mode.ts), without its 80px "near the end": a reader
 // who scrolls up a little is left there.
+//
+// A new reply taller than the view is read from its top, as in other chat apps: once the reply no longer fits, the view
+// stops following with its top just under the header and lets it grow below (replyTop). The reader is away from the end
+// then, and Go to latest shows.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { replyTop } from '../lib/replyTop'
 
 /** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
 export const END_SLACK = 2
@@ -111,27 +116,62 @@ export interface FollowEnd {
   toEnd(): void
   /** Puts a view that follows the end back on it, after something in it changed. */
   land(): void
+  /** Follows the end of another conversation: its first rows set where new replies start, as on opening. */
+  restart(): void
+}
+
+/** The newest row of a conversation: its id, and its element when it is a reply to read from its top. */
+export interface NewestRow {
+  id: string
+  reply?: Element | null
 }
 
 /**
  * Follows the end of `scroller`. The view lands on the end whenever `scroller` or `content` changes size while it
- * follows, and the caller lands it after each change it draws (`land`).
+ * follows, and the caller lands it after each change it draws (`land`). With `newest`, a reply that comes while the view
+ * follows is read from its top once it no longer fits: never the one that was there when the view opened or started
+ * following again (Go to latest goes to the end).
  */
-export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObject<HTMLElement>): FollowEnd {
+export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObject<HTMLElement>, newest?: () => NewestRow | undefined): FollowEnd {
   const following = useRef(true)
   const [away, setAway] = useState(false)
+  const newestRef = useRef(newest)
+  newestRef.current = newest
+  // The newest row when the view last started following, or the reply it last stopped on: not one to stop on again.
+  // Undefined until the view first has rows (a thread whose history is on its way); null when the reader went to the end
+  // of an empty conversation (a send), so every reply after is new.
+  const passed = useRef<string | null>()
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
+    if (on) passed.current = newestRef.current?.()?.id
     setAway(!on)
   }, [])
   const land = useCallback(() => {
     const element = scroller.current
-    if (element && following.current) element.scrollTop = element.scrollHeight
-  }, [scroller])
+    if (!element || !following.current) return
+    const row = newestRef.current?.()
+    if (row && passed.current === undefined) passed.current = row.id
+    if (row?.reply && row.id !== passed.current) {
+      const top = replyTop(element, row.reply, END_SLACK)
+      if (top !== undefined) {
+        passed.current = row.id
+        element.scrollTop = top
+        setFollowing(false)
+        return
+      }
+    }
+    element.scrollTop = element.scrollHeight
+  }, [scroller, setFollowing])
   const toEnd = useCallback(() => {
     setFollowing(true)
+    if (passed.current === undefined) passed.current = null
     land()
   }, [setFollowing, land])
+  const restart = useCallback(() => {
+    following.current = true
+    passed.current = undefined
+    setAway(false)
+  }, [])
 
   useEffect(() => {
     const element = scroller.current
@@ -158,5 +198,5 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     }
   }, [scroller, content, land, setFollowing])
 
-  return { following, away, setFollowing, toEnd, land }
+  return { following, away, setFollowing, toEnd, land, restart }
 }

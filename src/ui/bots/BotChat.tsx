@@ -79,6 +79,7 @@ import { botWorkJobs } from './botWorkJobs'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
+import { replyTop } from '../lib/replyTop'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -757,6 +758,9 @@ const NO_PLANS: ReadonlySet<string> = new Set()
 
 const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.length && a.every((file, index) => file === b[index])
 
+/** How close to the end (px) the chat counts as at it. */
+const NEAR_END = 60
+
 /** The chat of one bot on its computer. `bot` follows the computer's lists. */
 export function BotChat({
   bot,
@@ -1126,10 +1130,25 @@ export function BotChat({
     const element = scroller.current
     if (!element) return
     const held = anchor.current
-    if (held.firstId && firstId !== held.firstId && !held.atEnd) element.scrollTop += element.scrollHeight - held.height
-    else if (held.atEnd) element.scrollTop = element.scrollHeight
-    if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
-    anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd: held.atEnd }
+    let atEnd = held.atEnd
+    const fresh = held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot'
+    // A new reply taller than the view is read from its top, just under the header (replyTop); one that fits shows
+    // whole at the end.
+    // The first new reply drawn: a message kept off the chat (background work) has no row.
+    const row = fresh && atEnd
+      ? messages.filter((message) => message.seq > held.lastSeq! && message.author === 'bot')
+        .map((message) => element.querySelector(`[data-message-id="${CSS.escape(message.id)}"]`))
+        .find((found) => found) ?? null
+      : null
+    const top = row ? replyTop(element, row, NEAR_END) : undefined
+    if (top !== undefined) {
+      element.scrollTop = top
+      atEnd = false
+      setAway(true)
+    } else if (held.firstId && firstId !== held.firstId && !atEnd) element.scrollTop += element.scrollHeight - held.height
+    else if (atEnd) element.scrollTop = element.scrollHeight
+    if (!held.atEnd && fresh) setUnseen(true)
+    anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
   }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
@@ -1499,7 +1518,7 @@ export function BotChat({
             {...{ [QUOTE_SOURCE_ATTRIBUTE]: '' }}
             onScroll={(event) => {
               const element = event.currentTarget
-              anchor.current.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 60
+              anchor.current.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END
               anchor.current.height = element.scrollHeight
               if (anchor.current.atEnd) setUnseen(false)
               setAway(!anchor.current.atEnd)

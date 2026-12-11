@@ -51,6 +51,10 @@ export function demoQuotesOf(text: string): { quotes: string[]; words: string } 
 }
 
 function demoBotReply(text: string): string {
+  // Asking for a long answer gets one taller than the screen, to see how a long reply lands.
+  if (/\blong answer\b/i.test(text)) {
+    return Array.from({ length: 14 }, (_, index) => `${index + 1}. Part ${index + 1} of the long answer. It runs on for a few lines, so the reply is taller than the screen and shows where the chat lands when it comes in.`).join('\n\n')
+  }
   const { quotes, words } = demoQuotesOf(text)
   if (quotes.length) return `On it. You replied to “${quotes[0]!.slice(0, 60)}”${words ? ` with “${words.slice(0, 60)}”` : ''}; I’ll report back here.`
   return `On it. I noted “${text.slice(0, 60)}” and I’ll report back here.`

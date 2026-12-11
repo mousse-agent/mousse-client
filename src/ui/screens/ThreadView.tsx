@@ -111,8 +111,17 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   useToastFloor(composerArea)
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
-  // Follow the stream while the reader is at the end; leave them alone once they move up, even a little.
-  const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript)
+  // Follow the stream while the reader is at the end; leave them alone once they move up, even a little. A long reply
+  // is read from its top: the newest row, when it is the agent's message.
+  const items = useRef(thread.items)
+  items.current = thread.items
+  const newest = useCallback(() => {
+    const item = items.current.at(-1)
+    if (!item) return undefined
+    const reply = item.role === 'assistant' && (item.kind ?? 'message') === 'message'
+    return { id: item.id, reply: reply && scroller.current ? rowOf(scroller.current, item.id) : null }
+  }, [])
+  const { following, away, setFollowing, toEnd: followToEnd, land, restart } = useFollowEnd(scroller, transcript, newest)
   // A long thread draws its newest turns, and older ones as the reader scrolls up to them.
   const turnWindow = useRef<TurnWindow>(null)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
@@ -200,7 +209,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     if (element && element.scrollHeight <= element.clientHeight) readEarlier()
   }, [thread.items, readEarlier])
 
-  useEffect(() => { setFollowing(true); setAddition(undefined) }, [threadId, setFollowing])
+  // Another thread: its own rows set where new replies start, never the last thread's.
+  useEffect(() => { restart(); setAddition(undefined) }, [threadId, restart])
 
   // A sent reply's quote goes to the message it quoted; one not loaded yet is loaded first, page by page, as the
   // bot chat's quotes do.

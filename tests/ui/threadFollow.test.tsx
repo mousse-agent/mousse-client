@@ -63,7 +63,7 @@ function send(text: string) {
 
 describe('following the end of a thread', () => {
   beforeEach(() => installMatchMedia())
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
   it('lands a reader who scrolled up exactly on the end when they send, though what is above the end is drawn taller after the jump', async () => {
     const resized = observeSizes()
@@ -111,6 +111,42 @@ describe('following the end of a thread', () => {
     expect(jumpShown()).toBe(false)
     view.height += 200
     resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+  })
+
+  it('stops a long reply with its top under the header and lets it grow below, until the reader asks for the latest', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open({ tickMs: 150 })
+    const { view, end } = layout(scroller, 3000)
+    send('Long job')
+    await screen.findByRole('button', { name: 'Stop' })
+    expect(scroller.scrollTop).toBe(end())
+    // The reply starts at 3000; jsdom draws nothing, so its box is set here.
+    const reply = await waitFor(() => document.querySelector('[data-role="assistant"][aria-busy="true"]')!.getAttribute('data-item-id')!)
+    const original = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.getAttribute('data-item-id') === reply ? { top: 3000 - view.top, bottom: view.height - view.top, height: view.height - 3000 } as DOMRect : original.call(this)
+    })
+    // While it fits, the view follows the end as before.
+    view.height = 3300
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+    expect(jumpShown()).toBe(false)
+    // Taller than the view: its top stays just under the header, and it grows below.
+    view.height = 4000
+    act(() => resized(transcript))
+    expect(scroller.scrollTop).toBe(3000 - 8)
+    expect(jumpShown()).toBe(true)
+    view.height = 5000
+    fireEvent.scroll(scroller)
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(3000 - 8)
+    // Go to latest goes to the end, and follows it from there: the reply is not stopped on again.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to latest' }))
+    expect(scroller.scrollTop).toBe(end())
+    expect(jumpShown()).toBe(false)
+    view.height = 5400
+    act(() => resized(transcript))
     expect(scroller.scrollTop).toBe(end())
   })
 
