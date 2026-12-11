@@ -70,6 +70,17 @@ describe('a bot’s page', () => {
     expect(document.querySelector('.bot-page-layer')).toBeNull()
   })
 
+  it('opens on Now from a chip of the work rail above the composer, and the work stops there, not from the chip', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    await screen.findByPlaceholderText('Message Juno')
+    const rail = await screen.findByRole('region', { name: 'Background work' })
+    expect(within(rail).queryByRole('button', { name: /^Stop/ })).toBeNull()
+    fireEvent.click(within(rail).getByRole('button', { name: /^Work: Check tonight’s nightly, running/ }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Now' })).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('region', { name: 'Work' })).getByRole('button', { name: 'Stop Check tonight’s nightly' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop Check tonight’s nightly' })).toBeNull())
+  })
+
   it('goes at once when motion is reduced', async () => {
     installMatchMedia((query) => query.includes('reduced-motion'))
     await openChat()

@@ -2,7 +2,8 @@
 // a row of small pills that scrolls sideways, one per job (subagents, commands, monitors, holds, wake-ups, scheduled
 // jobs), each with a ring in its kind's colour that turns while it works, its title and its time; a subagent's ring holds
 // its provider's logo. A tap opens a sheet that lists them all, with Open for a subagent's thread and Stop or Cancel
-// where the computer lets this phone.
+// where the computer lets this phone. A bot's chat reuses the rail with `onOpen`: a tap shows the work on the bot's page,
+// where its Stop is, and no sheet opens.
 import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
@@ -84,9 +85,10 @@ const KIND_ICONS: Record<BackgroundJobKind, IconComponent> = {
   schedule: Repeat,
 }
 
-/** The ring's colour: the desktop island's tones (a subagent that needs you, a hold that waits as a monitor does). */
+/** The ring's colour: the desktop island's tones (work that needs you, a hold that waits as a monitor does). */
 function toneOf(job: BackgroundJob): string {
-  if (job.kind === 'subagent') return job.asks ? 'attention' : 'agent'
+  if (job.asks) return 'attention'
+  if (job.kind === 'subagent') return 'agent'
   if (job.kind === 'waiting') return 'monitor'
   return job.kind
 }
@@ -122,6 +124,7 @@ export function jobMeta(job: BackgroundJob, now: number): string {
 /** What a job is doing, for screen readers only: the rail shows it by its ring. */
 function stateWords(job: BackgroundJob): string {
   if (job.finished) return 'finished, not read yet'
+  if (job.stateWord) return job.stateWord
   if (job.asks) return 'needs input'
   if (job.kind === 'schedule') return job.paused ? 'paused' : 'scheduled'
   if (job.kind === 'wake') return 'waiting to wake'
@@ -130,7 +133,8 @@ function stateWords(job: BackgroundJob): string {
 }
 
 export function jobLabel(job: BackgroundJob, now: number): string {
-  return [`${KIND_WORDS[job.kind]}: ${job.title}`, stateWords(job), jobMeta(job, now)].filter(Boolean).join(', ')
+  // A state and a wait that say the same ("queued") are said once.
+  return [`${job.kindWord ?? KIND_WORDS[job.kind]}: ${job.title}`, stateWords(job), jobMeta(job, now)].filter((part, index, all) => part && all.indexOf(part) === index).join(', ')
 }
 
 /** The share of a timed wake-up's wait already gone, 0 to 1. */
@@ -187,12 +191,15 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
  * The rail above the composer: hidden while nothing runs, it slides in when work starts and out when the last ends
  * (at once with reduced motion).
  */
-export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }: {
+export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, onOpen }: {
   jobs: readonly BackgroundJob[]
   access?: BackgroundAccess
   threadId: string
-  onStop(job: BackgroundJob): Promise<void>
+  /** Stop or Cancel in the sheet; none without one (with `onOpen`, the sheet never opens). */
+  onStop?(job: BackgroundJob): Promise<void>
   onOpenThread?(threadId: string): void
+  /** A tap shows the job somewhere else (a bot's page), in place of the sheet. */
+  onOpen?(job: BackgroundJob): void
 }) {
   const still = useMotionScale() === 0
   const [shown, setShown] = useState<readonly BackgroundJob[]>(jobs)
@@ -242,7 +249,7 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }:
               const logo = job.kind === 'subagent'
               return (
                 <li key={job.key}>
-                  <button type="button" className="m-bg-pill" aria-label={jobLabel(job, now)} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+                  <button type="button" className="m-bg-pill" aria-label={jobLabel(job, now)} {...(onOpen ? {} : { 'aria-haspopup': 'dialog' as const })} onClick={() => (onOpen ? onOpen(job) : setOpen(true))}>
                     <span className="m-bg-pill__face" data-tone={toneOf(job)} data-logo={logo || undefined}>
                       <Ring job={job} now={now} size={logo ? PILL_LOGO_RING : PILL_RING} icon={logo} />
                       <span className="m-bg-pill__title">{job.title}</span>
@@ -256,7 +263,7 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread }:
           </ul>
         </section>
       )}
-      <BackgroundSheet open={open} jobs={shown} access={access} now={now} onClose={() => setOpen(false)} onStop={onStop} {...(onOpenThread ? { onOpenThread } : {})} />
+      {!onOpen && onStop && <BackgroundSheet open={open} jobs={shown} access={access} now={now} onClose={() => setOpen(false)} onStop={onStop} {...(onOpenThread ? { onOpenThread } : {})} />}
     </>
   )
 }

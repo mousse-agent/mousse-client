@@ -852,6 +852,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             onOpenAbout={() => openPage('now')}
             onOpenThread={openThread}
             onOpenTasks={() => openPage('checklist')}
+            onOpenWork={() => openPage('now')}
           />
         </Suspense>
       </BotBoundary>

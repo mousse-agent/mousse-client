@@ -819,15 +819,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-empty p { margin: 0; max-width: 34ch; font-size: 14px; line-height: 1.5; color: var(--text-secondary); }
 
 /* Work lines above composer. */
-.bot-work { list-style: none; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
-.bot-work-line { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 0 0 8px; font-size: 13px; color: var(--text-secondary); }
-.bot-work-line svg { flex: none; }
-.bot-work-line.is-running > svg { color: var(--accent-text); }
-.bot-work-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--text-secondary) 45%, transparent); margin: 0 3px; }
-.bot-work-title { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.bot-work-doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-work-line button { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--text-secondary); }
-.bot-work-line button:active { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 
 /* ---------- About sheet (BotAboutSheet.tsx) ---------- */
 .bot-about { display: flex; flex-direction: column; gap: 10px; }

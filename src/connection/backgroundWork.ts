@@ -19,6 +19,10 @@ export interface BackgroundJob {
   /** Unique in the list. */
   key: string
   kind: BackgroundJobKind
+  /** What its label calls it in place of its kind's word ("Work" for a bot's own work). */
+  kindWord?: string
+  /** What its label says it is doing, in place of the word its kind and state give ("held", "queued" for a bot's work). */
+  stateWord?: string
   title: string
   /** Where or what it runs: a subagent's model, a monitor's address, what a wake-up waits for, a job's cadence. */
   detail?: string

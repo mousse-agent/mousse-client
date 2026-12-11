@@ -2,7 +2,8 @@
 // messenger-shaped transcript (botChatShape), inter-bot bubbles (#1543), typing dots (#1275),
 // failed-turn Retry (#1630), held tool action cards (#1390/#1556/#1545), quick-reply asks/questions/
 // reminders, structured cards, expandable steps, memory tag, slash commands (#1266), find in chat,
-// pinned open ask/error, work summary above composer, and pill composer.
+// pinned open ask/error, the background rail of its work above the composer (chips that open its page, where Stop is),
+// and pill composer.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   botFileRefusal,
@@ -50,7 +51,6 @@ import {
   Search,
   Shield,
   Sparkles,
-  Terminal,
   User,
   X,
   type IconComponent,
@@ -75,7 +75,8 @@ import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
 import { BotImageFiles, BotImageMessage, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
-import { workDoing, workElapsed } from './BotPresenceSheet'
+import { botWorkJobs } from './botWorkJobs'
+import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { BotSteps } from './BotSteps'
@@ -86,7 +87,6 @@ import {
   formatWorkedFor,
   liveResumeLine,
   plainCards,
-  runningFor,
   withNotes,
   workedMs,
   type BotChatRow,
@@ -703,40 +703,6 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
   )
 }
 
-const WorkLine = memo(function WorkLine({ item, chip, onStop }: { item: BotWorkItem; chip?: BotChip; onStop(): void }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    return () => window.clearInterval(timer)
-  }, [])
-  const running = item.status === 'running'
-  return (
-    <li className={`bot-work-line${running ? ' is-running' : ''}`}>
-      {running ? <Loader2 size={13} className="m-sb-spin" aria-hidden /> : <span className="bot-work-dot" aria-hidden />}
-      <span className="bot-work-title">{item.title}</span>
-      <span className="bot-work-doing">{workDoing(item, chip)} · {workElapsed(item.startedAt, now)}</span>
-      <button type="button" aria-label={`Stop ${item.title}`} onClick={onStop}><X size={13} aria-hidden /></button>
-    </li>
-  )
-})
-
-/** A background command the bot left running: listed above the composer with its Stop, never in the transcript. */
-const WatcherLine = memo(function WatcherLine({ item, onStop }: { item: BotWatcherItem; onStop(): void }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    return () => window.clearInterval(timer)
-  }, [])
-  return (
-    <li className="bot-work-line is-background" title={item.command}>
-      <Terminal size={13} aria-hidden />
-      <span className="bot-work-title">{item.title}</span>
-      <span className="bot-work-doing">Background · {runningFor(item.startedAt, now)}</span>
-      <button type="button" aria-label={`Stop ${item.title}`} onClick={onStop}><X size={13} aria-hidden /></button>
-    </li>
-  )
-})
-
 /**
  * The computer answered request `request` with an empty chat, or refused it for lost access (`bots_off`/`setting_off`
  * drops every saved chat of the computer, a gone bot or an empty chat its own). Copies saved from requests that started
@@ -749,8 +715,6 @@ function purgeFor(bots: ComputerBots, botId: string, request: number | undefined
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
-const NO_WORK: BotWorkItem[] = []
-const NO_WATCHERS: BotWatcherItem[] = []
 const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
 
@@ -774,11 +738,16 @@ export interface BotChatProps {
   onOpenThread?(threadId: string): void
   /** Opens the bot's checklist; the checklist pill floats above the composer when the bot has tasks. */
   onOpenTasks?(): void
+  /** Opens the bot's page on Now, where its work and commands each have Stop: what a chip of the rail above the composer does. */
+  onOpenWork?(): void
   /** The computer's speech models: the composer's microphone types a transcript, as in a thread. */
   speech?: ComputerSpeech
   /** The bot's computer, by name: where a folder ask's folder is, where a memory export is saved, and where `/secform` stores the secrets. */
   computerName?: string
 }
+
+const NO_WORK: BotWorkItem[] = []
+const NO_WATCHERS: BotWatcherItem[] = []
 
 /** What the composer attaches to a bot message: any file the computer takes from a phone. */
 const BOT_COMPOSER_FILES: ComposerFiles = { max: MAX_BOT_FILES, refusal: botFileRefusal }
@@ -797,6 +766,7 @@ export function BotChat({
   prefill,
   onOpenMemory,
   onOpenAbout,
+  onOpenWork,
   onOpenThread,
   onOpenTasks,
   speech,
@@ -1105,6 +1075,8 @@ export function BotChat({
   const offline = bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet'
   const work = bot.work ?? NO_WORK
   const watchers = bot.watchers ?? NO_WATCHERS
+  const activity = bot.chat ? undefined : bot.activity
+  const jobs = useMemo(() => botWorkJobs(work, watchers, activity), [work, watchers, activity])
 
   const resumeOn = useMemo(() => liveResumeLine(messages, { state: bot.state }), [messages, bot.state])
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
@@ -1158,7 +1130,7 @@ export function BotChat({
     else if (held.atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd: held.atEnd }
-  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, work.length, watchers.length, tasksPill])
+  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
     const element = scroller.current
@@ -1441,14 +1413,6 @@ export function BotChat({
     }
   }, [bot.id, bots, put])
 
-  const stopWatcher = useCallback(async (watcherId: string) => {
-    try {
-      await bots.stopWork(bot.id, watcherId)
-    } catch (failure) {
-      botFailure(errorText(failure))
-    }
-  }, [bot.id, bots])
-
   const resume = useCallback(() => {
     void bots.resume(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
@@ -1689,16 +1653,8 @@ export function BotChat({
                 <button type="button" aria-label="Dismiss" onClick={() => setError(undefined)}><X size={14} aria-hidden /></button>
               </div>
             )}
-            {!!(work.length || watchers.length) && (
-              <ul className="bot-work" aria-label={`${bot.name}'s work`}>
-                {work.map((item) => (
-                  <WorkLine key={item.id} item={item} chip={item.status === 'running' && !bot.chat ? bot.activity : undefined} onStop={() => void bots.stopWork(bot.id, item.id).catch((failure) => botFailure(errorText(failure)))} />
-                ))}
-                {watchers.map((item) => (
-                  <WatcherLine key={item.id} item={item} onStop={() => void stopWatcher(item.id)} />
-                ))}
-              </ul>
-            )}
+            {/* The thread's rail of small chips: none stops anything; a tap opens the bot's page on Now, where Stop is. */}
+            <BackgroundRail jobs={jobs} threadId={bot.id} {...(onOpenWork ? { onOpen: () => onOpenWork() } : {})} />
             {replying && (
               <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
                 <QuoteLine quote={replying} botName={bot.name} />
