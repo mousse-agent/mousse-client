@@ -1479,6 +1479,7 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-audio__text { display: flex; flex-direction: column; min-width: 0; }
 .bot-audio__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--text-primary); }
 .bot-audio__meta { font-size: var(--bot-meta); color: var(--text-secondary); }
+.bot-audio__controls { display: block; }
 .bot-audio__player { width: 100%; height: 36px; }
 .bot-same-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .bot-you .bot-same-files { justify-content: flex-end; }

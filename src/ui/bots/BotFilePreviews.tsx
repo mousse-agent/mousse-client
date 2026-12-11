@@ -6,7 +6,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type ComputerBots } from '../../connection/bots'
+import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
+import { NetError } from '../../net/errors'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { Copy, Download, ExternalLink, Image as ImageIcon, Pause, Play, Share } from '../components/icons'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
@@ -54,22 +55,35 @@ export function botFileFailureLine(reason: ReplyFileFailure): string {
 
 let queue: Promise<unknown> = Promise.resolve()
 const making = new Set<string>()
+/** Files this phone can't draw (a video it can't decode, a PDF pdf.js can't): never read again this app run. */
+const unmakeable = new Set<string>()
 
-/** Makes the thumbnail of `key` once, after any other being made: a chat with many files never reads them together. */
-function makeThumb(key: string, make: () => Promise<MediaThumb | undefined>): void {
-  if (making.has(key) || mediaThumb(key)) return
+/**
+ * Makes the thumbnail of `key` once, after any other being made: a chat with many files never reads them together.
+ * `wanted` is asked when its turn comes: one whose preview left the screen (or the chat) meanwhile is not read.
+ */
+function makeThumb(key: string, make: () => Promise<MediaThumb | undefined>, wanted: () => boolean = () => true): void {
+  if (making.has(key) || unmakeable.has(key) || mediaThumb(key)) return
   making.add(key)
   const run = queue.then(async () => {
     try {
+      if (!wanted()) return
       const thumb = await make()
       if (thumb && (thumb.src || thumb.pages)) keepMediaThumb(key, thumb)
-    } catch {
-      // Not made: the preview keeps its type icon, and tries again next time it comes near.
+      else unmakeable.add(key)
+    } catch (error) {
+      // Not read (the link, the computer): tried again next time it comes near. Read but not drawn: never again.
+      if (!(error as { code?: unknown } | undefined)?.code && !(error instanceof NetError)) unmakeable.add(key)
     } finally {
       making.delete(key)
     }
   })
   queue = run
+}
+
+/** Forgets which files couldn't be drawn; tests start clean. */
+export function resetMadeThumbs(): void {
+  unmakeable.clear()
 }
 
 /** A video's poster and length, as a kept thumbnail. */
@@ -82,11 +96,14 @@ const posterThumb = (preview: VideoPreview): MediaThumb => ({
 
 const computers = new WeakMap<ComputerBots, number>()
 let nextComputer = 0
-/** The key of a bot file in the phone's file store (`replyFiles.ts`). */
-function diskKey(bots: ComputerBots, botId: string, path: string): string {
+/**
+ * The key of a bot file in the phone's file store (`replyFiles.ts`): with its size and first page, so a file written
+ * again at its place is read again, not the old copy played.
+ */
+function diskKey(bots: ComputerBots, botId: string, path: string, info?: BotFileInfo): string {
   let id = computers.get(bots)
   if (id === undefined) computers.set(bots, (id = nextComputer++))
-  return `bot\n${id}\n${botId}\n${path}`
+  return `bot\n${id}\n${botId}\n${path}\n${info?.size ?? '?'}\n${info?.head ?? ''}`
 }
 
 export interface BotDiskFile {
@@ -97,8 +114,9 @@ export interface BotDiskFile {
 }
 
 /** A file of the bot's files folder read page by page to the phone (its disk in the app, memory on the web). */
-export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, file: BotChatFile, size?: number): BotDiskFile {
-  const key = bots && file.path ? diskKey(bots, botId, file.path) : `none\n${file.name}`
+export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, file: BotChatFile, info?: BotFileInfo): BotDiskFile {
+  const size = info?.size
+  const key = bots && file.path ? diskKey(bots, botId, file.path, info) : `none\n${file.name}`
   const load = useReplyFile(key)
   const fetch = bots?.filePieces && file.path
     ? () => fetchReplyFile(key, { name: file.name, size: size ?? 0 }, (sink, signal) => bots.filePieces!(botId, file.path!, sink, signal))
@@ -280,20 +298,22 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
 }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
-  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size) : undefined
+  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size, info.head) : undefined
   const stored = useMediaThumb(thumbKey)
   const poster = sent?.poster ?? stored?.src
   const durationMs = sent?.durationMs ?? stored?.durationMs
-  const disk = useBotDiskFile(bots, botId, file, info?.size)
+  const disk = useBotDiskFile(bots, botId, file, info)
   const large = !!info && (info.tooLarge || (info.size ?? 0) > MAX_BOT_READ_BYTES)
   const reader = readerOf(bots)
   // A small video's poster is read on its own, once, one video at a time, and its bytes let go at once.
   useEffect(() => {
-    if (!near || poster || !thumbKey || !reader || !file.path || large || (info?.size ?? Infinity) > VIDEO_POSTER_BYTES) return
+    if (!near || poster || !thumbKey || !reader || !file.path || large || (info?.size ?? Infinity) > VIDEO_POSTER_BYTES) return undefined
+    let live = true
     makeThumb(thumbKey, async () => {
       const read = await reader.file(botId, file.path!, undefined, undefined, VIDEO_POSTER_BYTES)
       return posterThumb(await readVideoPreview(new Blob([read.bytes as BlobPart], { type: openTypeOf(file.name, read.mime) })))
-    })
+    }, () => live)
+    return () => { live = false }
   }, [near, poster, thumbKey, large])
   const ready = disk.load.step === 'ready' ? disk.load : undefined
   const address = ready ? shownAddress(ready) : undefined
@@ -372,13 +392,16 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
 export function BotAudio({ bots, botId, file, anchor }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
-  const disk = useBotDiskFile(bots, botId, file, info?.size)
+  const disk = useBotDiskFile(bots, botId, file, info)
   const ready = disk.load.step === 'ready' ? disk.load : undefined
   const src = ready ? shownAddress(ready) : undefined
   const reading = disk.load.step === 'reading'
   const percent = disk.load.step === 'reading' ? downloadPercent(disk.load.received, disk.load.size) : undefined
   const failure = disk.load.step === 'failed' && disk.load.reason !== 'cancelled' ? botFileFailureLine(disk.load.reason) : undefined
   const audio = useRef<HTMLAudioElement>(null)
+  // Plays on its own only right after its play button was tapped here: never because a menu action read it, or when
+  // the chat opens again on a sound read before.
+  const [asked, setAsked] = useState(false)
   const native = Capacitor.isNativePlatform()
   const withFile = async (use: (ready: Extract<ReplyFileLoad, { step: 'ready' }>) => Promise<void>) => {
     const end = disk.load.step === 'ready' ? disk.load : await disk.fetch?.()
@@ -399,7 +422,11 @@ export function BotAudio({ bots, botId, file, anchor }: { bots: ComputerBots; bo
             aria-label={reading ? `Stop getting ${file.name}` : `Play ${file.name}`}
             aria-busy={reading || undefined}
             disabled={!disk.fetch}
-            onClick={() => (reading ? disk.stop() : void disk.fetch?.())}
+            onClick={() => {
+              if (reading) { setAsked(false); disk.stop(); return }
+              setAsked(true)
+              void disk.fetch?.()
+            }}
           >
             {reading ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}
           </button>
@@ -410,16 +437,19 @@ export function BotAudio({ bots, botId, file, anchor }: { bots: ComputerBots; bo
         </span>
       </FileHold>
       {src && (
-        <audio
-          ref={audio}
-          className="bot-audio__player"
-          src={src}
-          controls
-          autoPlay
-          preload="metadata"
-          aria-label={file.name}
-          onPlay={(event) => pauseOtherMedia(event.currentTarget)}
-        />
+        // Its seek bar and buttons keep their presses: a drag or a hold there never swipes or selects the message.
+        <span className="bot-audio__controls" {...{ [OWN_TAPS_ATTRIBUTE]: '' }}>
+          <audio
+            ref={audio}
+            className="bot-audio__player"
+            src={src}
+            controls
+            autoPlay={asked}
+            preload="metadata"
+            aria-label={file.name}
+            onPlay={(event) => { setAsked(false); pauseOtherMedia(event.currentTarget) }}
+          />
+        </span>
       )}
       {failure && <span className="bot-file-error" role="alert">{failure}</span>}
     </span>
@@ -435,15 +465,17 @@ export function BotAudio({ bots, botId, file, anchor }: { bots: ComputerBots; bo
 export function BotPdfCard({ bots, botId, file, anchor }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
-  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size) : undefined
+  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size, info.head) : undefined
   const thumb = useMediaThumb(thumbKey)
   const reader = readerOf(bots)
   useEffect(() => {
-    if (!near || thumb || !thumbKey || !reader || !file.path || info?.size === undefined || info.size > PDF_THUMB_BYTES) return
+    if (!near || thumb || !thumbKey || !reader || !file.path || info?.size === undefined || info.size > PDF_THUMB_BYTES) return undefined
+    let live = true
     makeThumb(thumbKey, async () => {
       const read = await reader.file(botId, file.path!, undefined, undefined, PDF_THUMB_BYTES)
       return pdfFirstPage(read.bytes)
-    })
+    }, () => live)
+    return () => { live = false }
   }, [near, thumb, thumbKey])
   const open = useBotFileOpen(file, file.path, reader, botId)
   const state = open?.state

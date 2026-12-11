@@ -463,6 +463,21 @@ export interface BotFileInfo {
   size?: number
   mime: string
   tooLarge?: true
+  /**
+   * A short hash of the file's first page: with `size`, what tells this file from one written again at the same place
+   * (the link gives no change time), so a preview or a copy read to the phone of the old one is not shown for it.
+   */
+  head?: string
+}
+
+/** FNV-1a of a page's base64, as 8 hex digits: cheap, and only to tell two versions of one place apart. */
+export function pageHash(base64: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < base64.length; index += 1) {
+    hash ^= base64.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
 export interface BotChatQuote {
@@ -2657,7 +2672,11 @@ export class SessionBots implements ComputerBots {
     // Only the size and type are wanted: a file over any limit still names them on its first page.
     const page = isObject(raw) && typeof raw.size === 'number' && Number.isSafeInteger(raw.size) && raw.size >= 0 ? raw : undefined
     if (!page) throw new Error('This file couldn’t be read. Try again.')
-    return { size: page.size as number, mime: str(page.mime)?.slice(0, 128) ?? 'application/octet-stream' }
+    return {
+      size: page.size as number,
+      mime: str(page.mime)?.slice(0, 128) ?? 'application/octet-stream',
+      ...(typeof page.dataB64 === 'string' ? { head: pageHash(page.dataB64) } : {}),
+    }
   }
 
   async filePieces(botId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }> {

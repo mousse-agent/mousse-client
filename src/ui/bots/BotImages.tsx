@@ -140,24 +140,38 @@ function touch(key: string): FileImage | undefined {
 /**
  * A downscaled copy for the thumbnail, so a 12-megapixel photo is not decoded at full size in a
  * small box. Undefined when the picture is already small or the webview can't scale it; the original is shown then.
+ * `still`: always a drawn copy (a large GIF's first frame, never the animated original), at most `edge` on its long side.
  */
-export async function scaledThumbnail(blob: Blob, edge = THUMB_EDGE): Promise<Blob | undefined> {
-  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') return undefined
+export async function scaledThumbnail(blob: Blob, edge = THUMB_EDGE, still = false): Promise<Blob | undefined> {
+  if (typeof createImageBitmap !== 'function') return undefined
+  const offscreen = typeof OffscreenCanvas === 'function'
+  if (!offscreen && !still) return undefined
   let bitmap: ImageBitmap | undefined
   try {
     bitmap = await createImageBitmap(blob)
-    const scale = edge / Math.max(bitmap.width, bitmap.height)
-    if (!(scale < 1)) return undefined
+    const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height))
+    if (!(scale < 1) && !still) return undefined
     const width = Math.max(1, Math.round(bitmap.width * scale))
     const height = Math.max(1, Math.round(bitmap.height * scale))
-    const canvas = new OffscreenCanvas(width, height)
-    const context = canvas.getContext('2d')
-    if (!context) return undefined
-    context.drawImage(bitmap, 0, 0, width, height)
+    let thumb: Blob | null
+    if (offscreen) {
+      const canvas = new OffscreenCanvas(width, height)
+      const context = canvas.getContext('2d')
+      if (!context) return undefined
+      context.drawImage(bitmap, 0, 0, width, height)
+      thumb = await canvas.convertToBlob({ type: 'image/webp', quality: 0.85 })
+    } else {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) return undefined
+      context.drawImage(bitmap, 0, 0, width, height)
+      thumb = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85))
+    }
     bitmap.close()
     bitmap = undefined
-    const thumb = await canvas.convertToBlob({ type: 'image/webp', quality: 0.85 })
-    return thumb.size < blob.size ? thumb : undefined
+    return thumb && (still || thumb.size < blob.size) ? thumb : undefined
   } catch {
     return undefined
   } finally {
@@ -199,7 +213,10 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
         // Only the thumbnail is kept; the original goes once it is scaled. A small GIF is kept as it is, to animate.
         const gif = image.mimeType.toLowerCase() === 'image/gif'
-        const thumb = gif && image.bytes.length <= GIF_ANIMATED_BYTES ? undefined : await scaledThumbnail(blob)
+        const small = image.bytes.length <= GIF_ANIMATED_BYTES
+        const thumb = gif && small ? undefined : await scaledThumbnail(blob, THUMB_EDGE, gif)
+        // A large GIF is only ever its first frame: never the animated original held whole.
+        if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
         return { blob: thumb ?? blob, original: !thumb, animated: gif && !thumb, still: gif && !!thumb }
       }, () => mounted.has(key))
       remember(key, {

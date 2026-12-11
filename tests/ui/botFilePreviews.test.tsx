@@ -6,7 +6,9 @@ import { MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, SessionBots, type BotChat
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
-import { botFileKind, earlierFiles, inlinePicturePaths, resetBotFileInfo, shownFiles } from '../../src/ui/bots/botFiles'
+import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles } from '../../src/ui/bots/botFiles'
+import { resetMadeThumbs } from '../../src/ui/bots/BotFilePreviews'
+import { isBotRead } from '../../src/connection/computerStore'
 import { MEDIA_THUMB_LIMITS, botMediaKey, keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
 import { pauseOtherMedia } from '../../src/ui/lib/playOne'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
@@ -63,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   resetBotFileImages()
   resetBotFileInfo()
+  resetMadeThumbs()
   resetMediaThumbs()
   resetReplyFiles()
   resetBotFiles()
@@ -107,6 +110,27 @@ describe('what each bot file shows as', () => {
     expect([...repeats.keys()]).toEqual(['m2'])
     expect(repeats.get('m2')).toEqual(new Map([['a.pdf', 'm1']]))
   })
+
+  it('keeps a preview on screen when older messages with the same file load above it', () => {
+    const decided = new Map<string, Map<string, string | null>>()
+    const m2 = { id: 'm2', author: 'bot' as const, attachments: [{ name: 'a.pdf', path: 'a.pdf' }] }
+    const m3 = { id: 'm3', author: 'bot' as const, attachments: [{ name: 'a.pdf', path: 'a.pdf' }] }
+    expect(earlierFiles([m2], decided).size).toBe(0)
+    const m1 = { id: 'm1', author: 'bot' as const, attachments: [{ name: 'a.pdf', path: 'a.pdf' }] }
+    // m2 was a preview before m1 loaded: it stays one. A new message links to the first preview.
+    const repeats = earlierFiles([m1, m2, m3], decided)
+    expect(repeats.has('m2')).toBe(false)
+    expect(repeats.get('m3')).toEqual(new Map([['a.pdf', 'm1']]))
+    // A link whose message is no longer loaded shows the preview again.
+    expect(earlierFiles([m2, m3], decided).has('m3')).toBe(false)
+  })
+
+  it('still shows a file its words name only inside code', () => {
+    const folder = '/home/me/.mousse/bots/files/bot-1'
+    expect(inlinePicturePaths(`Write \`![chart](${folder}/chart.png)\` to show it`, 'bot-1').size).toBe(0)
+    expect(inlinePicturePaths(`\`\`\`md\n![chart](${folder}/chart.png)\n\`\`\`\nDone`, 'bot-1').size).toBe(0)
+    expect(inlinePicturePaths(`\`code\` and ![chart](${folder}/chart.png)`, 'bot-1')).toEqual(new Set(['chart.png']))
+  })
 })
 
 describe('reading bot files', () => {
@@ -116,7 +140,7 @@ describe('reading bot files', () => {
       calls.push([method, params])
       return { size: 30 * 1024 * 1024, offset: 0, mime: 'video/mp4', dataB64: b64('x') }
     })
-    expect(await bots.fileInfo('bot-1', 'clip.mp4')).toEqual({ size: 30 * 1024 * 1024, mime: 'video/mp4' })
+    expect(await bots.fileInfo('bot-1', 'clip.mp4')).toEqual({ size: 30 * 1024 * 1024, mime: 'video/mp4', head: expect.stringMatching(/^[0-9a-f]{8}$/) })
     expect(calls).toEqual([['bots.chat.file', { botId: 'bot-1', path: 'clip.mp4' }]])
     const refusing = new SessionBots(async () => { throw Object.assign(new Error('too large'), { code: 'too_large' }) })
     expect(await refusing.fileInfo('bot-1', 'huge.mp4')).toEqual({ mime: 'application/octet-stream', tooLarge: true })
@@ -148,6 +172,23 @@ describe('reading bot files', () => {
     expect(stored).toHaveLength(MEDIA_THUMB_LIMITS.entries)
     // A size change is another file: its thumbnail is made again.
     expect(botMediaKey('bot-1', 'a.pdf', 10)).not.toBe(botMediaKey('bot-1', 'a.pdf', 11))
+  })
+
+  it('waits for the link while it comes back to tell or read a file, as other reads do', () => {
+    expect(isBotRead('fileInfo', [])).toBe(true)
+    expect(isBotRead('filePieces', [])).toBe(true)
+  })
+
+  it('reads what a file is again when its chat opens, as it may have been written again at its place', async () => {
+    const { bots, fileInfo } = folderBots({ 'a.pdf': { mime: 'application/pdf', text: '%PDF' } })
+    await botFileInfo(bots, 'bot-1', 'a.pdf')
+    await botFileInfo(bots, 'bot-1', 'a.pdf')
+    expect(fileInfo).toHaveBeenCalledTimes(1)
+    refreshBotFileInfo('bot-1')
+    await botFileInfo(bots, 'bot-1', 'a.pdf')
+    expect(fileInfo).toHaveBeenCalledTimes(2)
+    // A file written again with the same size but other bytes is another file: its poster and copy are made again.
+    expect(botMediaKey('bot-1', 'a.pdf', 10, 'aaaaaaaa')).not.toBe(botMediaKey('bot-1', 'a.pdf', 10, 'bbbbbbbb'))
   })
 
   it('lets only one video or sound play at a time', () => {
@@ -184,6 +225,38 @@ describe('previews in the chat', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Play song.mp3' }))
     await waitFor(() => expect(document.querySelector('audio')).toHaveAttribute('controls'))
     expect(filePieces).toHaveBeenCalledWith('bot-1', 'song.mp3', expect.any(Function), expect.any(AbortSignal))
+  })
+
+  it('plays a sound on its own only after its play button, never after a menu action read it', async () => {
+    const { bots } = folderBots({ 'song.mp3': { mime: 'audio/mpeg', text: 'ID3 song' } })
+    const view = render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play song.mp3' }))
+    const player = await waitFor(() => {
+      const found = document.querySelector('audio')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    expect(player.autoplay).toBe(true)
+    // Its controls keep their presses: a drag on the seek bar never swipes the message.
+    expect(player.closest('[data-own-taps]')).not.toBeNull()
+    view.unmount()
+    // Shown again (the chat opened again) on the sound already read: it waits for a tap.
+    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
+    expect(document.querySelector('audio')!.autoplay).toBe(false)
+  })
+
+  it('reads a video whose poster this phone can’t draw once, not each time it comes near', async () => {
+    video.readVideoPreview.mockResolvedValueOnce({} as never)
+    const { bots, file } = folderBots({ 'odd.mov': { mime: 'video/quicktime', text: 'hevc' } })
+    const view = render(<BotImageFiles files={[{ name: 'odd.mov', path: 'odd.mov' }]} bots={bots} botId="bot-1" messageId="m1" />)
+    await waitFor(() => expect(video.readVideoPreview).toHaveBeenCalledTimes(1))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    view.unmount()
+    render(<BotImageFiles files={[{ name: 'odd.mov', path: 'odd.mov' }]} bots={bots} botId="bot-1" messageId="m2" />)
+    await screen.findByRole('button', { name: 'Open Video: odd.mov' })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    expect(file).toHaveBeenCalledTimes(1)
   })
 
   it('gives another file a chip with its type icon and size', async () => {
@@ -256,6 +329,25 @@ describe('previews in the chat', () => {
     expect(GIF_ANIMATED_BYTES).toBe(8 * 1024 * 1024)
   })
 
+  it('shows a large GIF as its first frame even when it is small on screen, never the whole animation', async () => {
+    const bitmap = { width: 200, height: 100, close: vi.fn() }
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => bitmap))
+    const drawn: unknown[] = []
+    class Canvas {
+      constructor(public width: number, public height: number) {}
+      getContext() { return { drawImage: (...args: unknown[]) => drawn.push(args) } }
+      async convertToBlob() { return new Blob(['frame'], { type: 'image/webp' }) }
+    }
+    vi.stubGlobal('OffscreenCanvas', Canvas)
+    const big = new Uint8Array(GIF_ANIMATED_BYTES + 1)
+    const { bots } = folderBots({}, { attachment: vi.fn(async () => ({ mimeType: 'image/gif', bytes: big })) as never })
+    render(<BotImageFiles files={[{ name: 'big.gif', image: true }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: /big\.gif/ })
+    await waitFor(() => expect(tile.querySelector('img')).not.toBeNull())
+    expect(drawn).toHaveLength(1)
+    expect(tile).not.toHaveClass('is-animated')
+  })
+
   it('opens a file menu on a long press of a preview, with Copy image for a picture and Save frame for a video', async () => {
     const { bots } = folderBots({ 'clip.mp4': { mime: 'video/mp4', text: 'mp4' } })
     render(<BotImageFiles files={[{ name: 'fun.gif', image: true }, { name: 'clip.mp4', path: 'clip.mp4' }]} bots={bots} botId="bot-1" messageId="m1" />)
@@ -299,6 +391,19 @@ describe('one preview per file in a bot chat', () => {
     first.scrollIntoView = scroll
     fireEvent.click(link)
     await waitFor(() => expect(scroll).toHaveBeenCalled())
+  })
+
+  it('shows a gallery card’s pictures once, in the card, not again among the files', async () => {
+    const { bots } = folderBots({})
+    ;(bots.chat as ReturnType<typeof vi.fn>).mockResolvedValue({ messages: [message({
+      text: 'Two shots',
+      cards: [{ type: 'gallery', files: [{ name: 'a.png', index: 0 }, { name: 'b.png', index: 1 }] }],
+      attachments: [{ name: 'a.png', image: true, path: 'a.png' }, { name: 'b.png', image: true, path: 'b.png' }],
+    })] })
+    render(<BotChat bot={bot} bots={bots} />)
+    await screen.findByText(/Two shots/)
+    await waitFor(() => expect(document.querySelectorAll('[aria-label*="a.png"]').length).toBeGreaterThan(0))
+    expect(document.querySelector('.bot-you-files')).toBeNull()
   })
 
   it('shows a picture its words show inline once, not again among its files', async () => {

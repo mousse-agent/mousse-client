@@ -80,7 +80,7 @@ import { keepSentBotFiles } from './saveBotFile'
 import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
-import { earlierFiles, shownFiles } from './botFiles'
+import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
@@ -478,7 +478,8 @@ const Message = memo(function Message({
   }), [kept, repeats])
   const gallery = useMemo(() => galleryIndices(cards), [cards])
   const skipImages = useMemo(() => (hidden.size ? new Set([...gallery, ...hidden]) : gallery), [gallery, hidden])
-  const unique = useMemo(() => (hidden.size ? files.filter((_file, index) => !hidden.has(index)) : files), [files, hidden])
+  // A gallery card's pictures are shown by the card, never again among the files.
+  const unique = useMemo(() => (skipImages.size ? files.filter((_file, index) => !skipImages.has(index)) : files), [files, skipImages])
   const images = !pending && files.some((file, index) => isMediaAttachment(file) && !skipImages.has(index))
   // On its way: its pictures from the files on this phone, in the boxes the sent message's take; other files by name.
   const local = pending && localFiles?.some(isLocalMediaFile) ? localFiles : undefined
@@ -1318,7 +1319,10 @@ export function BotChat({
     }
   }, [secretShares])
   // The files each loaded message shares with an earlier one: shown there, linked here.
-  const repeatsOf = useMemo(() => earlierFiles(rows.flatMap((row) => (row.kind === 'message' ? [row.message] : []))), [rows])
+  const fileLinks = useRef(new Map<string, Map<string, string | null>>())
+  const repeatsOf = useMemo(() => earlierFiles(rows.flatMap((row) => (row.kind === 'message' ? [row.message] : [])), fileLinks.current), [rows])
+  // A file may have been written again at its place since this chat was last open: what each is is read again.
+  useEffect(() => { refreshBotFileInfo(bot.id) }, [bot.id])
   const places = useMemo(
     () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],

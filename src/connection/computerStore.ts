@@ -213,7 +213,7 @@ export const RECONNECTING_HINT_MS = 3_000
  * bot action needs the link open at the moment it is asked for (see `liveApi`).
  */
 const BOT_READS: ReadonlySet<string> = new Set([
-  'chat', 'get', 'memory', 'attachment', 'file', 'appletSource', 'canReact', 'models', 'talkUsage', 'folders',
+  'chat', 'get', 'memory', 'attachment', 'file', 'fileInfo', 'filePieces', 'appletSource', 'canReact', 'models', 'talkUsage', 'folders',
   'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'newBotChoices', 'newBotHost',
 ])
 /**

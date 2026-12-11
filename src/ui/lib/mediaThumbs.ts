@@ -2,7 +2,7 @@
 // first page and page count. Kept in the WebView's storage, by a key that names the file (its bot, its place and its
 // size, so a file written again at the same place with another size gets a new one), within a small budget: the least
 // recently shown go first. The files themselves are never kept here.
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 
 export interface MediaThumb {
   /** A small JPEG or WebP, as a data: URL. */
@@ -69,14 +69,15 @@ function save(): void {
   }, 300)
 }
 
-/** The key of a bot file's thumbnail: its bot, its place in the bot's files folder and its size. */
-export const botMediaKey = (botId: string, path: string, size: number | undefined): string => `bot\n${botId}\n${path}\n${size ?? '?'}`
+/** The key of a bot file's thumbnail: its bot, its place in the bot's files folder, its size and its first page's hash. */
+export const botMediaKey = (botId: string, path: string, size: number | undefined, head?: string): string =>
+  `bot\n${botId}\n${path}\n${size ?? '?'}${head ? `\n${head}` : ''}`
 
 export function mediaThumb(key: string): MediaThumb | undefined {
   return load().get(key)
 }
 
-/** Keeps a thumbnail, letting go of the least recently made ones over the budget. */
+/** Keeps a thumbnail, letting go of the least recently shown ones over the budget. */
 export function keepMediaThumb(key: string, thumb: MediaThumb): void {
   const map = load()
   const before = map.get(key)
@@ -96,8 +97,19 @@ export function keepMediaThumb(key: string, thumb: MediaThumb): void {
   for (const listener of [...listeners]) listener()
 }
 
-/** The thumbnail of `key` as it changes; undefined until one is made. */
+/** Marks a thumbnail as just shown, so the budget lets it go last. */
+function touchMediaThumb(key: string): void {
+  const map = load()
+  const thumb = map.get(key)
+  if (!thumb) return
+  map.delete(key)
+  map.set(key, thumb)
+  save()
+}
+
+/** The thumbnail of `key` as it changes; undefined until one is made. Showing it keeps it longest. */
 export function useMediaThumb(key: string | undefined): MediaThumb | undefined {
+  useEffect(() => { if (key) touchMediaThumb(key) }, [key])
   return useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     () => (key ? load().get(key) : undefined),
