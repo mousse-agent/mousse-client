@@ -465,6 +465,24 @@ describe('NewBotSheet', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps Tab inside “Discard this new bot?”, so a keyboard can reach Discard', async () => {
+      render(<NewBotSheet open computers={one()} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: /Shuffle/ }))
+      fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }))
+      const ask = await screen.findByRole('dialog', { name: 'Discard this new bot?' })
+      const discard = within(ask).getByRole('button', { name: 'Discard' })
+      discard.focus()
+      // Only the top sheet wraps Tab: the New bot sheet under it must not pull the focus out of the question.
+      fireEvent.keyDown(document, { key: 'Tab' })
+      expect(document.activeElement).toBe(discard)
+      fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(discard)
+      // At the edges the question still wraps within itself.
+      within(ask).getByRole('button', { name: 'Keep editing' }).focus()
+      fireEvent.keyDown(document, { key: 'Tab' })
+      expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Close' }))
+    })
+
     it('asks first for a change beyond typing too, such as another look', async () => {
       const onClose = vi.fn()
       render(<NewBotSheet open computers={one()} existing={[]} onClose={onClose} onCreated={vi.fn()} />)

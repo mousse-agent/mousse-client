@@ -105,7 +105,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
     panel.current?.focus()
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && dismissibleRef.current && onTop()) { event.stopPropagation(); closeRef.current() }
-      if (event.key === 'Tab' && panel.current) containTab(panel.current, event)
+      if (event.key === 'Tab' && panel.current && onTop()) containTab(panel.current, event)
     }
     document.addEventListener('keydown', onKey)
     return () => {
