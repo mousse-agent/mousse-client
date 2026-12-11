@@ -9,7 +9,7 @@ import { BotFilesComputer, BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, res
 import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles, useBotFileInfo } from '../../src/ui/bots/botFiles'
 import { resetMadeThumbs } from '../../src/ui/bots/BotFilePreviews'
 import { isBotRead } from '../../src/connection/computerStore'
-import { MEDIA_THUMB_LIMITS, botMediaKey, keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
+import { MEDIA_THUMB_LIMITS, botMediaKey, clearMediaThumbs, keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
 import { pauseOtherMedia } from '../../src/ui/lib/playOne'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { resetBotFiles } from '../../src/ui/bots/saveBotFile'
@@ -387,6 +387,20 @@ describe('previews in the chat', () => {
     await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
     expect(file).toHaveBeenCalledTimes(1)
+  })
+
+  it('draws a PDF again when it is asked for after Clear media cache while its old drawing was still going', async () => {
+    let finish!: () => void
+    pdfFirstPage.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ src: 'data:image/jpeg;base64,b2xk', pages: 1 }) }))
+    const { bots } = folderBots({ 'r.pdf': { mime: 'application/pdf', text: '%PDF' } })
+    const first = render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(1))
+    first.unmount()
+    clearMediaThumbs()
+    render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    await act(async () => { finish() })
+    await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(document.querySelector('.bot-pdf__page img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm'))
   })
 
   it('gives another file a chip with its type icon and size', async () => {

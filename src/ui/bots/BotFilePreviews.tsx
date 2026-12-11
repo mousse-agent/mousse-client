@@ -55,8 +55,8 @@ export function botFileFailureLine(reason: ReplyFileFailure): string {
 // ---- One at a time ----
 
 let queue: Promise<unknown> = Promise.resolve()
-/** Thumbnails waiting or being made, with whether each preview asking for it still wants it. */
-const making = new Map<string, Set<() => boolean>>()
+/** Thumbnails waiting or being made: whether each preview asking for it still wants it, and the Clear it follows. */
+const making = new Map<string, { wishes: Set<() => boolean>; generation: number }>()
 /** Files this phone read but can't draw (a video it can't decode, a PDF pdf.js can't): never read again this app run. */
 const unmakeable = new Set<string>()
 
@@ -64,34 +64,35 @@ const unmakeable = new Set<string>()
  * Makes the thumbnail of `key` once, after any other being made: a chat with many files never reads them together.
  * `wanted` is asked when its turn comes: one no preview still wants (each left the screen, or the chat) is not read.
  * `make` throws only when the file couldn't be read (tried again next time it comes near), and gives undefined when it
- * was read but couldn't be drawn. Returns what lets go of this preview's wish.
+ * was read but couldn't be drawn. A job begun before Clear media cache keeps nothing; a preview asking after Clear gets
+ * a job of its own. Returns what lets go of this preview's wish.
  */
 function makeThumb(key: string, make: () => Promise<MediaThumb | undefined>, wanted: () => boolean = () => true): () => void {
-  const wishes = making.get(key)
-  if (wishes) {
-    wishes.add(wanted)
-    return () => wishes.delete(wanted)
+  const generation = mediaThumbGeneration()
+  const joined = making.get(key)
+  if (joined && joined.generation === generation) {
+    joined.wishes.add(wanted)
+    return () => joined.wishes.delete(wanted)
   }
   if (unmakeable.has(key) || mediaThumb(key)) return () => undefined
-  const asked = new Set([wanted])
-  making.set(key, asked)
+  const job = { wishes: new Set([wanted]), generation }
+  making.set(key, job)
   const run = queue.then(async () => {
     try {
-      if (![...asked].some((wish) => wish())) return
-      const cleared = mediaThumbGeneration()
+      if (job.generation !== mediaThumbGeneration() || ![...job.wishes].some((wish) => wish())) return
       const thumb = await make()
       // The media cache was cleared meanwhile: what was read before it is not kept again.
-      if (cleared !== mediaThumbGeneration()) return
+      if (job.generation !== mediaThumbGeneration()) return
       if (thumb && (thumb.src || thumb.pages)) keepMediaThumb(key, thumb)
       else unmakeable.add(key)
     } catch {
       // Not read (the link, the computer, a file still being written): tried again next time it comes near.
     } finally {
-      making.delete(key)
+      if (making.get(key) === job) making.delete(key)
     }
   })
   queue = run
-  return () => asked.delete(wanted)
+  return () => job.wishes.delete(wanted)
 }
 
 /** Draws what was read: undefined when this phone can't, so the file is not read again. */
