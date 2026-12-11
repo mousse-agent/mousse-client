@@ -85,9 +85,10 @@ const KIND_ICONS: Record<BackgroundJobKind, IconComponent> = {
   schedule: Repeat,
 }
 
-/** The ring's colour: the desktop island's tones (a subagent that needs you, a hold that waits as a monitor does). */
+/** The ring's colour: the desktop island's tones (work that needs you, a hold that waits as a monitor does). */
 function toneOf(job: BackgroundJob): string {
-  if (job.kind === 'subagent') return job.asks ? 'attention' : 'agent'
+  if (job.asks) return 'attention'
+  if (job.kind === 'subagent') return 'agent'
   if (job.kind === 'waiting') return 'monitor'
   return job.kind
 }

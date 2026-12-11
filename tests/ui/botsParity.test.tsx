@@ -925,6 +925,15 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(jobLabel(jobs[2]!, now)).toBe('Work: Digest, queued')
   })
 
+  it('colours the chip of work that waits on an answer for attention, keeping its time', async () => {
+    const bot = stubBot({ work: [{ id: 'a', title: 'Inbox sort', status: 'paused', waitsFor: 'answer', startedAt: new Date(Date.now() - 60_000).toISOString() }] })
+    render(<BotChat bot={bot} bots={stubBots()} onOpenWork={vi.fn()} />)
+    const chip = within(await screen.findByRole('region', { name: 'Background work' })).getByRole('button')
+    expect(chip).toHaveAccessibleName(/^Work: Inbox sort, waiting on you, 1m 0\ds$/)
+    expect(chip.querySelector('.m-bg-pill__face')).toHaveAttribute('data-tone', 'attention')
+    expect(chip.querySelector('.m-bg-pill__meta')?.textContent).toMatch(/^1m 0\ds$/)
+  })
+
   it('shows no rail while the bot runs nothing', async () => {
     render(<BotChat bot={stubBot()} bots={stubBots()} onOpenWork={vi.fn()} />)
     await screen.findByPlaceholderText('Message Pip')
