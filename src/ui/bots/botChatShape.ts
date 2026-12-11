@@ -317,7 +317,8 @@ export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'wa
 }
 
 /** Whether the phone can reach the computer the bot runs on, for the chat header's status icon. */
-export type BotHeaderLink = 'open' | 'connecting' | 'lost' | 'removed'
+/** `reconnecting`: a link that was open has been coming back for a while (`ComputerView.reconnecting`). */
+export type BotHeaderLink = 'open' | 'connecting' | 'reconnecting' | 'lost' | 'removed'
 
 /**
  * The header's link from the computer's link and lists. Lists saved from before a reconnect can
@@ -360,6 +361,7 @@ export function botHeaderStatus(
   if (link === 'removed') return undefined
   if (link === 'lost') return { kind: 'disconnected', label: 'Computer offline' }
   if (link === 'connecting') return { kind: 'connecting', label: 'Connecting…' }
+  if (link === 'reconnecting') return { kind: 'connecting', label: 'Reconnecting…' }
   if (!bot) return undefined
   if (bot.state === 'paused') return { kind: 'paused', label: 'Paused' }
   // Only these states' text is about what the bot needs; with the flag alone it describes other work.

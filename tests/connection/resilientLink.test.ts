@@ -1,0 +1,212 @@
+// The connection principle (docs/connection.md) at the store: a drop is retried quietly with backoff, short blips never
+// reach the screen, the hint and the error wait their turn, and the parts screens hold (bots, the outbox) survive a
+// reconnect, including a return from the background.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ComputerStore, memoryListsCache, QUIET_RECONNECT_MS, RECONNECTING_HINT_MS } from '../../src/connection/computerStore'
+import { manualNetworkSignals } from '../../src/connection/networkSignals'
+import type { ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
+import { isLinkDown, unreachable } from '../../src/connection/types'
+import type { BotChatMessage, ComputerBots } from '../../src/connection/bots'
+import { NetError } from '../../src/net/errors'
+
+class Session {
+  readonly nodeId = 'node'
+  current: SessionState = 'open'
+  reason: SessionEndReason = 'ended'
+  private listeners = new Set<(state: SessionState) => void>()
+  readonly sent: Array<{ botId: string; text: string; key?: string }> = []
+  sendFails: Error[] = []
+  readonly bots = {
+    saved: undefined,
+    chat: vi.fn(async () => ({ messages: [], hasMore: false })),
+    send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
+      const failure = this.sendFails.shift()
+      if (failure) throw failure
+      this.sent.push({ botId, text, key })
+      return { seq: this.sent.length, id: `m${this.sent.length}`, at: new Date().toISOString(), author: 'owner', kind: 'text', text, chips: [], ...(key ? { clientRequestId: key } : {}) }
+    }),
+  }
+  state() { return this.current }
+  onStateChange(listener: (state: SessionState) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  endReason() { return this.current === 'closed' ? this.reason : undefined }
+  watchLists(_handlers: ListsHandlers) { return () => undefined }
+  close(reason: SessionEndReason) { this.reason = reason; this.current = 'closed'; for (const listener of [...this.listeners]) listener('closed') }
+}
+
+const offline = () => unreachable(new NetError('peer_offline', 'The other computer stopped answering.'))
+
+function setup(reachable: () => boolean = () => true) {
+  const sessions: Session[] = []
+  const network = manualNetworkSignals()
+  const store = new ComputerStore({
+    nodeId: 'node',
+    accountId: 'acct',
+    cache: memoryListsCache(),
+    network,
+    drop: () => undefined,
+    open: async () => {
+      if (!reachable()) throw offline()
+      sessions.push(new Session())
+      return sessions.at(-1)! as unknown as ComputerSession
+    },
+  })
+  const links: string[] = []
+  const hints: boolean[] = []
+  store.subscribe(() => { links.push(store.view().link); hints.push(Boolean(store.view().reconnecting)) })
+  return { store, sessions, links, hints, network }
+}
+
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers() })
+
+describe('quiet reconnect', () => {
+  it('keeps a short blip off the screen: no hint, no error', async () => {
+    const { store, sessions, links, hints } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    links.length = 0
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    expect(links).not.toContain('closed')
+    expect(links).not.toContain('error')
+    expect(hints).not.toContain(true)
+    store.dispose()
+  })
+
+  it('shows the reconnecting hint only after its wait, and the error only after the quiet window', async () => {
+    let reachable = true
+    const { store, sessions } = setup(() => reachable)
+    await vi.advanceTimersByTimeAsync(0)
+    reachable = false
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(RECONNECTING_HINT_MS - 1)
+    expect(store.view()).toMatchObject({ link: 'connecting' })
+    expect(store.view().reconnecting).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(store.view().reconnecting).toBe(true)
+    // Still quiet well into the window.
+    await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS - 10_000)
+    expect(store.view().link).toBe('connecting')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(store.view().link).toBe('error')
+    expect(store.view().reconnecting).toBeUndefined()
+    // Back: the hint is gone at once.
+    reachable = true
+    store.retry()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.view()).toMatchObject({ link: 'open' })
+    expect(store.view().reconnecting).toBeUndefined()
+    store.dispose()
+  })
+
+  it('retries a first attempt that could not reach the computer quietly too', async () => {
+    let reachable = false
+    const { store, links } = setup(() => reachable)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.view().link).toBe('connecting')
+    reachable = true
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    expect(links).not.toContain('error')
+    store.dispose()
+  })
+
+  it('still shows a refusal at once', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    sessions[0]!.close('ended')
+    expect(store.view().link).toBe('closed')
+    store.dispose()
+  })
+})
+
+describe('what screens hold across a reconnect', () => {
+  it('keeps the same bots object; its calls wait for the link and go to the new session', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()!
+    expect(bots).toBeDefined()
+    sessions[0]!.close('lost')
+    expect(store.view().session).toBeUndefined()
+    expect(store.bots()).toBe(bots)
+    const read = bots.chat('bot-1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(read).resolves.toEqual({ messages: [], hasMore: false })
+    expect(sessions[0]!.bots.chat).not.toHaveBeenCalled()
+    expect(sessions[1]!.bots.chat).toHaveBeenCalledWith('bot-1')
+    expect(store.bots()).toBe(bots)
+    store.dispose()
+  })
+
+  it('gives up a waiting call with a link-down error once the failure is real', async () => {
+    let reachable = true
+    const { store, sessions } = setup(() => reachable)
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()!
+    reachable = false
+    sessions[0]!.close('lost')
+    const read = bots.chat('bot-1').catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS + 30_000)
+    expect(isLinkDown(await read)).toBe(true)
+    store.dispose()
+  })
+
+  it('comes back from the background without a banner, keeping the bots object', async () => {
+    let reachable = true
+    const { store, sessions, links, network } = setup(() => reachable)
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()
+    // The app goes to the background; the link drops and the phone is away for two minutes.
+    reachable = false
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(store.view().link).toBe('error')
+    // Back in the app: the first attempt still fails while the path wakes up, then it connects. No new error shows.
+    links.length = 0
+    network.fire()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.view().link).toBe('connecting')
+    reachable = true
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    expect(links).not.toContain('error')
+    expect(links).not.toContain('closed')
+    expect(store.bots()).toBe(bots)
+    store.dispose()
+  })
+})
+
+describe('offline sends', () => {
+  it('queues a message sent while the link is down and sends it once, in order, when it is back', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots() as ComputerBots
+    sessions[0]!.close('lost')
+    const first = bots.send('bot-1', 'one', undefined, 'key-1')
+    const second = bots.send('bot-1', 'two', undefined, 'key-2')
+    expect(store.outbox.items().map((item) => [item.key, item.state])).toEqual([['key-1', 'waiting'], ['key-2', 'waiting']])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(first).resolves.toMatchObject({ text: 'one' })
+    await expect(second).resolves.toMatchObject({ text: 'two' })
+    expect(sessions[1]!.sent).toEqual([{ botId: 'bot-1', text: 'one', key: 'key-1' }, { botId: 'bot-1', text: 'two', key: 'key-2' }])
+    expect(store.outbox.items()).toEqual([])
+    store.dispose()
+  })
+
+  it('tries a send cut off on its way again with the same key, and a send of the same key twice goes once', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots() as ComputerBots
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    sessions[1]!.sendFails.push(offline())
+    const sent = bots.send('bot-1', 'hello', undefined, 'key-1')
+    const again = bots.send('bot-1', 'hello', undefined, 'key-1')
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(sent).resolves.toMatchObject({ text: 'hello' })
+    await expect(again).resolves.toMatchObject({ text: 'hello' })
+    expect(sessions[1]!.bots.send.mock.calls.map((call) => call[3])).toEqual(['key-1', 'key-1'])
+    expect(sessions[1]!.sent).toHaveLength(1)
+    store.dispose()
+  })
+})

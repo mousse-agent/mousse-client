@@ -30,7 +30,8 @@ import {
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
 import { SecretShareUncertainError, type SecretShareView } from '../../connection/botSecrets'
 import type { ComposerCommand } from '../../connection/types'
-import { isUnreachable } from '../../connection/types'
+import { isLinkDown, isUnreachable } from '../../connection/types'
+import type { Outbox, OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -681,10 +682,10 @@ const Message = memo(function Message({
   )
 }, sameMessage)
 
-function GroupTime({ message, pending }: { message: BotChatMessage; pending: boolean }) {
+function GroupTime({ message, pending, waiting }: { message: BotChatMessage; pending: boolean; waiting?: boolean }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
-      {pending ? <span>Sending…</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
+      {pending ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
     </div>
   )
 }
@@ -718,6 +719,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
+const NO_OUTBOX: readonly OutboxItem[] = []
 
 interface ChatCache { messages: BotChatMessage[]; hasMore: boolean; loadingOlder: boolean }
 
@@ -732,6 +734,13 @@ export interface BotChatProps {
   bot: ListBot
   allBots?: readonly ListBot[]
   bots: ComputerBots
+  /**
+   * Whether the computer's link is up. While it is down the chat stays as it is and a message waits in the outbox;
+   * when it comes back, the newest page is read again and merged into what shows.
+   */
+  live?: boolean
+  /** The computer's outbox: a message sent from this chat that is still waiting shows, also after the chat reopens. */
+  outbox?: Outbox
   findSignal?: number
   prefill?: { text: string; key: number; append?: boolean }
   onOpenMemory?(focus?: string): void
@@ -766,6 +775,8 @@ export function BotChat({
   bot,
   allBots = NO_BOTS,
   bots,
+  live = true,
+  outbox,
   findSignal = 0,
   prefill,
   onOpenMemory,
@@ -789,6 +800,25 @@ export function BotChat({
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
+  // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
+  const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
+  const queued = useSyncExternalStore(subscribeOutbox, () => outbox?.items() ?? NO_OUTBOX)
+  const allPending = useMemo(() => {
+    const own = new Set(pending.map((message) => message.id))
+    const waiting = queued.flatMap((item): BotChatMessage[] => {
+      const meta = item.meta as { botId?: unknown; text?: unknown }
+      if (item.kind !== 'bot.send' || meta.botId !== bot.id || typeof meta.text !== 'string' || own.has(`pending:${item.key}`)) return []
+      return [{ seq: Number.MAX_SAFE_INTEGER, id: `pending:${item.key}`, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [] }]
+    })
+    return waiting.length ? [...pending, ...waiting] : pending
+  }, [pending, queued, bot.id])
+  // One of those went: read the chat for the message it became.
+  const queuedHere = allPending.length - pending.length
+  const queuedBefore = useRef(queuedHere)
+  useEffect(() => {
+    if (queuedHere < queuedBefore.current) void loadLatestRef.current?.()
+    queuedBefore.current = queuedHere
+  }, [queuedHere])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
   /**
@@ -890,7 +920,9 @@ export function BotChat({
       // It is read again a few times; a computer still out of reach after that shows the failure.
       if (chatRef.current) {
         const quietTry = quietReads.current
-        if (isUnreachable(failure) && quietTry < QUIET_READ_RETRIES_MS.length) {
+        // The link is down for real: the connection notice says so, and the chat reads again once it is back.
+        if (isLinkDown(failure)) quietReads.current = 0
+        else if (isUnreachable(failure) && quietTry < QUIET_READ_RETRIES_MS.length) {
           quietReads.current = quietTry + 1
           clearTimeout(quietReadTimer.current)
           quietReadTimer.current = setTimeout(() => { if (run === reads.current) void loadLatestRef.current?.() }, QUIET_READ_RETRIES_MS[quietTry])
@@ -904,6 +936,16 @@ export function BotChat({
   }, [bot.id, bots, put])
   loadLatestRef.current = loadLatest
   useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
+  // Back after the link was down: only what changed meanwhile is read (the newest page, merged into what shows).
+  const wasLive = useRef(live)
+  useEffect(() => {
+    const back = live && !wasLive.current
+    wasLive.current = live
+    if (back) {
+      quietReads.current = 0
+      void loadLatestRef.current?.()
+    }
+  }, [live])
   // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])
 
@@ -1091,8 +1133,8 @@ export function BotChat({
   }, [messages, resumeOn, bot.name, notes])
 
   const shown = useMemo<BotChatRow[]>(
-    () => (pending.length ? [...rows, ...pending.map((message) => ({ kind: 'message' as const, message }))] : rows),
-    [rows, pending],
+    () => (allPending.length ? [...rows, ...allPending.map((message) => ({ kind: 'message' as const, message }))] : rows),
+    [rows, allPending],
   )
 
   // `/secform`'s chips: what was shared with the bot, read again when a chip's line arrives (shared here or elsewhere).
@@ -1149,7 +1191,7 @@ export function BotChat({
     else if (atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && fresh) setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
-  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
+  }, [firstId, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
     const element = scroller.current
@@ -1204,7 +1246,7 @@ export function BotChat({
     onScreenRef.current = visible
     setOnScreen(visible)
   }, [pinnedKey])
-  useLayoutEffect(() => { measure() }, [measure, messages.length, pending.length])
+  useLayoutEffect(() => { measure() }, [measure, messages.length, allPending.length])
   const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = []) => {
@@ -1628,7 +1670,7 @@ export function BotChat({
                       reactionPhase={message.author === 'bot' ? waitingPhase(reactionJournal.get(bot.id, message.id)?.phase) : undefined}
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
-                    {place.ends && <GroupTime message={message} pending={sending} />}
+                    {place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} />}
                   </Fragment>
                 )
               })}

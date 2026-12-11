@@ -443,9 +443,11 @@ describe('computer store', () => {
       expect(sessions).toHaveLength(2)
       expect(states.filter((state) => state.startsWith('closed') || state.startsWith('error'))).toEqual([])
 
-      // A relay that stays down is reported once the quiet window is over.
+      // A relay that stays down is reported once the quiet window (45 s from the first drop) is over, not before.
       down = true
       sessions[1].close('lost', 'The relay closed the connection (code 1006).')
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(store.view().link).toBe('connecting')
       await vi.advanceTimersByTimeAsync(20_000)
       expect(store.view()).toMatchObject({ link: 'error', error: 'Studio Mac is offline. Open Mousse on it and try again.' })
     } finally {

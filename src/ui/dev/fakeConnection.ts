@@ -239,6 +239,7 @@ export class FakeSession implements ComputerSession {
   private streams = new Map<string, ReturnType<typeof setInterval>>()
   private nextId = 1
   private endedWith?: string
+  private endedAs: SessionEndReason = 'ended'
   private listWatchers = new Set<ListsHandlers>()
   private chats = initialChats()
   private projects = PROJECTS.map((project) => ({ ...project }))
@@ -337,7 +338,7 @@ export class FakeSession implements ComputerSession {
 
   state(): SessionState { return this.sessionState }
 
-  endReason(): SessionEndReason | undefined { return this.sessionState === 'closed' ? 'ended' : undefined }
+  endReason(): SessionEndReason | undefined { return this.sessionState === 'closed' ? this.endedAs : undefined }
 
   endMessage(): string | undefined { return this.sessionState === 'closed' ? this.endedWith : undefined }
 
@@ -626,9 +627,13 @@ export class FakeSession implements ComputerSession {
     this.runIds.set(threadId, `run-${this.nextId++}`)
   }
 
-  /** Closes the session; `message` stands in for the close error a real session reports. */
-  close(message?: string): void {
+  /**
+   * Closes the session; `message` stands in for the close error a real session reports. `reason` `lost` is a drop
+   * that only lost the path (the app was in the background, the network changed), which the phone retries quietly.
+   */
+  close(message?: string, reason: SessionEndReason = 'ended'): void {
     this.endedWith = message
+    this.endedAs = reason
     for (const timer of this.streams.values()) clearInterval(timer)
     this.streams.clear()
     this.watchers.clear()

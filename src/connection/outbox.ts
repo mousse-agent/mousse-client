@@ -1,0 +1,132 @@
+// One computer's outbox: messages and actions sent while its link is down wait here and go, in the order they were
+// queued, once it is back. Each item carries an idempotency key that every attempt reuses, so a send tried again after
+// a dropped answer is the same send to the computer, never a second one. An item fails only on a real failure: the
+// computer refused it, or the link is still down after the quiet window (see docs/connection.md).
+import { isUnreachable } from './types'
+
+export interface OutboxItem<Meta = unknown> {
+  /** The idempotency key: the same on every attempt of this item. */
+  readonly key: string
+  /** What kind of action this is, such as `bot.send`. */
+  readonly kind: string
+  /** What a screen needs to show the item, such as the bot and the text. */
+  readonly meta: Meta
+  /** Waiting for the link, or on its way to the computer now. */
+  readonly state: 'waiting' | 'sending'
+  readonly queuedAt: number
+}
+
+export interface OutboxGate {
+  /** Resolves when the link is open; rejects once the failure is real (the quiet window is over, or a refusal). */
+  whenOpen(): Promise<unknown>
+}
+
+export interface OutboxOptions {
+  /** Waits before trying an item again after an attempt that could not reach the computer. */
+  retryDelaysMs?: number[]
+  /** How long one item keeps trying after it was queued before its failure shows. */
+  giveUpAfterMs?: number
+}
+
+export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
+export const OUTBOX_GIVE_UP_MS = 60_000
+
+interface Entry {
+  item: OutboxItem
+  run: (key: string) => Promise<unknown>
+  resolve(value: unknown): void
+  reject(error: unknown): void
+}
+
+export class Outbox {
+  private readonly queue: Entry[] = []
+  private readonly listeners = new Set<() => void>()
+  private snapshot: readonly OutboxItem[] = []
+  private draining = false
+
+  constructor(private readonly gate: OutboxGate, private readonly options: OutboxOptions = {}) {}
+
+  /**
+   * Queues `run`, called with the item's key on each attempt, behind everything queued before. Settles with the first
+   * attempt that the computer answered, or with the real failure. A key already queued joins that item instead.
+   */
+  enqueue<T>(kind: string, key: string, meta: unknown, run: (key: string) => Promise<T>): Promise<T> {
+    const same = this.queue.find((entry) => entry.item.key === key && entry.item.kind === kind)
+    if (same) {
+      return new Promise<T>((resolve, reject) => {
+        const { resolve: was, reject: wasReject } = same
+        same.resolve = (value) => { was(value); resolve(value as T) }
+        same.reject = (error) => { wasReject(error); reject(error) }
+      })
+    }
+    return new Promise<T>((resolve, reject) => {
+      this.queue.push({ item: { key, kind, meta, state: 'waiting', queuedAt: Date.now() }, run, resolve: resolve as (value: unknown) => void, reject })
+      this.changed()
+      void this.drain()
+    })
+  }
+
+  /** What is queued, oldest first; the same array until something changes. */
+  items(): readonly OutboxItem[] {
+    return this.snapshot
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private async drain(): Promise<void> {
+    if (this.draining) return
+    this.draining = true
+    try {
+      while (this.queue.length) {
+        const entry = this.queue[0]!
+        // Settled through `entry` after the attempt: an enqueue of the same key meanwhile joined it.
+        let outcome: { value: unknown } | { error: unknown }
+        try {
+          outcome = { value: await this.attempt(entry) }
+        } catch (error) {
+          outcome = { error }
+        }
+        if ('value' in outcome) entry.resolve(outcome.value)
+        else entry.reject(outcome.error)
+        this.queue.shift()
+        this.changed()
+      }
+    } finally {
+      this.draining = false
+    }
+  }
+
+  private async attempt(entry: Entry): Promise<unknown> {
+    const delays = this.options.retryDelaysMs ?? OUTBOX_RETRY_DELAYS_MS
+    const until = entry.item.queuedAt + (this.options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS)
+    for (let tries = 0; ; tries++) {
+      this.mark(entry, 'waiting')
+      await this.gate.whenOpen()
+      this.mark(entry, 'sending')
+      try {
+        return await entry.run(entry.item.key)
+      } catch (error) {
+        // Only a failure to reach the computer is tried again, with the same key; a refusal is the answer.
+        const wait = delays[Math.min(tries, delays.length - 1)] ?? 0
+        if (!isUnreachable(error) || Date.now() + wait > until) throw error
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
+    }
+  }
+
+  private mark(entry: Entry, state: OutboxItem['state']): void {
+    if (entry.item.state === state) return
+    entry.item = { ...entry.item, state }
+    this.changed()
+  }
+
+  private changed(): void {
+    this.snapshot = this.queue.map((entry) => entry.item)
+    for (const listener of [...this.listeners]) listener()
+  }
+}

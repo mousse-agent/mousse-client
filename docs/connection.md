@@ -1,0 +1,57 @@
+# Staying connected
+
+A phone loses its link to a computer all the time: the app goes to the background, the screen locks, the network
+changes, the relay restarts. Almost every drop heals by itself within seconds. The app must not punish the person for
+that. This is the rule for every screen that talks to a computer.
+
+## The principle
+
+1. **Keep what is on screen.** A dropped link never unmounts a screen, clears its state, resets its scroll or reloads
+   it. The screen keeps showing what it had (from memory, then from the phone's saved copy) while the link comes back.
+2. **Retry quietly.** The phone reconnects on its own, with backoff, for about 45 seconds (`QUIET_RECONNECT_MS`) before
+   it says anything. A return to the app or a network change tries again at once.
+3. **Debounce every state change.** A blip shorter than `RECONNECTING_HINT_MS` (3 seconds) never shows. A longer one
+   shows at most a small "Reconnecting…" line or header status, never a banner.
+4. **Queue what the person does.** A message or action sent while the link is down waits in the computer's outbox
+   with a small pending mark and goes, in order, once the link is back. Each one keeps one idempotency key on every
+   attempt, so a retry never sends it twice.
+5. **Resync only what changed.** When the link is back, a screen reads the newest part again and merges it into what
+   it shows; it does not throw away what it has and read everything again.
+6. **Show only real failures.** An error shows only when the link is still down after the quiet window, or when the
+   computer refused (removed this phone, access withdrawn, over the account's budget). It is a calm line with Retry
+   (`ConnectionNotice`), never a red alert, and a screen does not add a second error or toast for the same cause.
+
+## The shared layer
+
+Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instead of building it themselves:
+
+- **Link state.** `ComputerView.link` stays `connecting` through the quiet window: `closed` and `error` mean a real
+  failure. `ComputerView.reconnecting` is the debounced hint.
+- **Parts that outlive a session.** `store.bots()` is the same object across reconnects (`liveApi`,
+  `src/connection/liveApi.ts`). A call made while the link is down waits for it; once the failure is real the call
+  fails with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice.
+- **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
+  their order, retries a send that could not reach the computer with the same key, and fails it only on a refusal or
+  a real link failure. Screens read `outbox.items()` to show what is waiting, also after they are opened again.
+- **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
+  is down.
+
+## Writing a screen
+
+- Hold the part you need through the store (`store.bots()` and the like), not `view.session`: `session` is undefined
+  while the link reconnects, so a screen keyed on it unmounts.
+- Do not show a spinner, an error or a toast for a call that failed with `isLinkDown` or `isUnreachable` while
+  `ConnectionNotice` covers it.
+- Send through the outbox with an idempotency key; show a pending mark from its items.
+- On the link coming back (`link` returns to `open`), read what may have changed and merge it.
+
+## Where the app is now
+
+Bot chats follow this. These screens still key on `view.session` or show their own error and move over next:
+
+- Threads (`ThreadPane` and `ThreadView`): the thread unmounts while the link reconnects; sends and steers need the
+  outbox.
+- Home and the lists: the red "Lost the connection… Showing saved lists" banner moves to `ConnectionNotice`.
+- Files, the Files panel and downloads, terminals and the Browser panel.
+- Speech: dictation and read aloud through the computer.
+- Settings screens that read from a computer.

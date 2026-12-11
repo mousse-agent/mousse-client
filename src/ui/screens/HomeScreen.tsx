@@ -42,7 +42,8 @@ import { BotBoundary } from '../bots/BotBoundary'
 import { BotThreadHeader } from '../bots/BotThreadHeader'
 import { Mascot } from '../bots/Mascot'
 import type { BotMenuView } from '../bots/BotMenuSheet'
-import { botChatActivity, botHeaderLink, botHeaderStatus } from '../bots/botChatShape'
+import { botChatActivity, botHeaderLink, botHeaderStatus, type BotHeaderLink } from '../bots/botChatShape'
+import { ConnectionNotice } from '../components/ConnectionNotice'
 import { useSwipePage } from '../hooks/useSwipeOpen'
 import { showToast } from '../toast/toastStore'
 import { MarkdownWebLinkOpener } from '../timeline/Markdown'
@@ -773,10 +774,16 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   // A change from the bot's page that did not go through (a Stop, Pause, a permission) is a toast.
   const fail = useCallback((message: string) => { showToast({ key: 'bot-page-error', tone: 'error', message }) }, [])
   const bot = lists?.bots?.find((entry) => entry.id === botId)
-  const headerLink = botHeaderLink(link, listsState)
+  // The computer's bots, the same object across reconnects: the chat stays on screen while the link comes back.
+  const botsApi = store.bots()
+  const linkUp = botHeaderLink(link, listsState) === 'open'
+  // A link that was open and is coming back keeps the header as it was; only a reconnect that takes a while says so.
+  const headerLink: BotHeaderLink = botsApi && (link === 'connecting' || link === 'open')
+    ? (computer.reconnecting ? 'reconnecting' : 'open')
+    : botHeaderLink(link, listsState)
   const status = botHeaderStatus(bot, botChatActivity(bot), headerLink)
   const back = wide ? undefined : <IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>
-  const more = bot && session?.bots
+  const more = bot && botsApi
     ? <IconButton label="Bot menu" onClick={() => setMenu({ open: true, view: 'menu' })}><MoreHorizontal /></IconButton>
     : undefined
 
@@ -789,7 +796,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
 
   // Swipe right on the chat: the page follows the finger in from the left, and opens on Now when let go far enough.
   const screen = useRef<HTMLElement>(null)
-  const pageReady = Boolean(bot && session?.bots)
+  const pageReady = Boolean(bot && botsApi)
   const swipePage = useSwipePage(screen, panel, pageReady && !menu.open && !memory.open, () => openPage('now'))
 
   const openThread = useCallback((threadId: string) => {
@@ -813,8 +820,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
     body = <div className="m-scroll"><div className="m-content"><EmptyState title="This bot is gone" body={`It was deleted on ${name}.`} /></div></div>
   } else if (session && bot && !session.bots) {
     body = <div className="m-scroll"><div className="m-content"><Notice tone="info">{`Update Mousse on ${name} to chat with ${bot.name} from this phone.`}</Notice></div></div>
-  } else if (session && bot && session.bots) {
-    const botsApi = session.bots
+  } else if (bot && botsApi) {
     const stopWork = (workId: string) => void botsApi.stopWork(bot.id, workId).catch((failure) => fail(failure instanceof Error ? failure.message : 'Something went wrong.'))
     if (swipePage.present) {
       page = (
@@ -826,7 +832,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
                 bots={botsApi}
                 tab={swipePage.shown ?? 'now'}
                 {...(status ? { status } : {})}
-                live={headerLink === 'open'}
+                live={linkUp}
                 onTab={openPage}
                 onClose={closePage}
                 onError={fail}
@@ -842,6 +848,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
       )
     }
     body = <>
+      <ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} note="Showing saved messages." hint={false} />
       <BotBoundary resetKey={botId} fallback={(retry) => (
         <div className="m-scroll"><div className="m-content"><Notice>{`Couldn't show ${bot.name}'s chat.`}</Notice><Button onClick={retry}>Try again</Button></div></div>
       )}>
@@ -851,6 +858,8 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             bot={bot}
             allBots={lists?.bots ?? []}
             bots={botsApi}
+            live={linkUp}
+            outbox={store.outbox}
             speech={speech}
             computerName={name}
             findSignal={findSignal}
@@ -900,7 +909,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
     body = (
       <div className="m-scroll"><div className="m-content">
         {failed
-          ? <><Notice>{lostMessage(name, computer)}</Notice><Button onClick={() => store.retry()}>Try again</Button></>
+          ? <ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} />
           : <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
       </div></div>
     )
