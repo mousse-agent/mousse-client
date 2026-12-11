@@ -132,6 +132,8 @@ describe('what each bot file shows as', () => {
     expect(inlinePicturePaths(`\`code\` and ![chart](${folder}/chart.png)`, 'bot-1')).toEqual(new Set(['chart.png']))
     // An indented block is code too.
     expect(inlinePicturePaths(`    ![chart](${folder}/chart.png)`, 'bot-1').size).toBe(0)
+    // A place is read as the chat draws it: decoded once, never twice.
+    expect(inlinePicturePaths(`![x](${folder}/a%2520b.png)`, 'bot-1')).toEqual(new Set(['a%20b.png']))
   })
 })
 
@@ -367,6 +369,24 @@ describe('previews in the chat', () => {
     render(<BotFilesComputer.Provider value="n2"><BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={two.bots} botId="bot-1" message={{ id: 'm1' }} /></BotFilesComputer.Provider>)
     await waitFor(() => expect(two.file).toHaveBeenCalled())
     await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(2))
+  })
+
+  it('reads a large picture from the files folder once, after learning what it is', async () => {
+    let tell!: () => void
+    const { bots, file, fileInfo } = folderBots({ 'big.png': { mime: 'image/png', text: 'png' } })
+    const info = fileInfo.getMockImplementation()!
+    fileInfo.mockImplementation(async (botId: string, path: string) => {
+      await new Promise<void>((resolve) => { tell = resolve })
+      return { ...(await info(botId, path)), head: 'aaaaaaaa' }
+    })
+    render(<BotOtherFiles files={[{ name: 'big.png', path: 'big.png' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    await waitFor(() => expect(fileInfo).toHaveBeenCalled())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    expect(file).not.toHaveBeenCalled()
+    await act(async () => { tell() })
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(file).toHaveBeenCalledTimes(1)
   })
 
   it('gives another file a chip with its type icon and size', async () => {

@@ -18,7 +18,7 @@ import { ImageLightbox } from '../timeline/ImageLightbox'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
-import { botFileKind, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
+import { botFileInfo, botFileKind, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
 import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
 import { durationText } from '../components/AttachmentTile'
 import { isVideoFile } from '../lib/pendingFiles'
@@ -393,8 +393,10 @@ function Thumb({ url, readFull, name, failed, className, rootRef, animated, stil
  * A thumbnail of a picture read from the computer (`read`, kept under `cacheKey`) once it is near the screen. `pill`:
  * the computer can't send this kind of picture, so its name shows instead.
  */
-function ReadThumb({ cacheKey, read, name, className, pill, unsupported }: {
+function ReadThumb({ cacheKey, read, name, className, pill, unsupported, hold }: {
   cacheKey: string
+  /** Not read yet, though near: what the picture is (its key) is still being learned. */
+  hold?: boolean
   read: PictureRead
   name: string
   className?: string
@@ -404,7 +406,7 @@ function ReadThumb({ cacheKey, read, name, className, pill, unsupported }: {
   const [rootRef, onScreen] = useNearScreen()
   const [tapped, setTapped] = useState(false)
   const near = onScreen || tapped
-  const image = useFileImage(cacheKey, read, near, unsupported)
+  const image = useFileImage(cacheKey, read, near && !hold, unsupported)
   const readFull = useCallback(async () => {
     const full = await read()
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
@@ -461,7 +463,7 @@ function pictureActions(name: string, read: () => Promise<BotFile>): FileAction[
  * A picture a reply names by its place in the bot's files folder (`fileRef`), read from there (`bots.chat.file`). Only
  * bytes the computer says are a PNG, JPEG, GIF or WebP show; anything else shows its name in the box.
  */
-function FolderThumb({ bots, botId, fileRef, name, className, message, version }: {
+function FolderThumb({ bots, botId, fileRef, name, className, message, version, hold }: {
   bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }
   botId: string
   fileRef: string
@@ -471,6 +473,8 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version }
   message?: string
   /** What tells this file from one written again at its place (its size and first page), when known. */
   version?: string
+  /** Its version is still being learned: it is read once that is known, under the key it keeps. */
+  hold?: boolean
 }) {
   const shownIn = useContext(BotImageMessage)
   const messageId = message ?? shownIn ?? ''
@@ -490,7 +494,7 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version }
   }), [name, read])
   return (
     <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
-      <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}${version ? `\n${version}` : ''}`} read={read} name={name} {...(className ? {} : { className: 'is-inline' })} />
+      <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}${version ? `\n${version}` : ''}`} read={read} name={name} hold={hold} {...(className ? {} : { className: 'is-inline' })} />
     </FileHold>
   )
 }
@@ -501,9 +505,20 @@ function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: C
   // A file written again at its place since (read again when the chat opens) is a new picture, not the one kept.
   const info = useBotFileInfo(bots, botId, path, near)
   const version = info?.head ? `${info.size ?? '?'}\n${info.head}` : undefined
+  // The picture is read once what it is now is known (or can't be told), so it is read once, under its final key.
+  const [learned, setLearned] = useState(!bots.fileInfo)
+  useEffect(() => {
+    if (learned || !near) return undefined
+    let live = true
+    const done = () => { if (live) setLearned(true) }
+    const asked = botFileInfo(bots, botId, path)
+    if (asked) asked.then(done, done)
+    else done()
+    return () => { live = false }
+  }, [learned, near, bots, botId, path])
   return (
     <span ref={rootRef} className="bot-images" data-count={1} data-file-anchor={anchor}>
-      <FolderThumb bots={bots} botId={botId} fileRef={path} name={name} className="bot-media-slot" {...(messageId ? { message: messageId } : {})} {...(version ? { version } : {})} />
+      <FolderThumb bots={bots} botId={botId} fileRef={path} name={name} className="bot-media-slot" hold={!learned} {...(messageId ? { message: messageId } : {})} {...(version ? { version } : {})} />
     </span>
   )
 }

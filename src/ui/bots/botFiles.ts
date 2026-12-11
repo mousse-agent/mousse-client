@@ -40,10 +40,9 @@ export function inlinePicturePaths(text: string, botId: string): Set<string> {
     if (!value || typeof value !== 'object') return
     const token = value as { type?: string; href?: string; tokens?: unknown; items?: unknown; header?: unknown; rows?: unknown }
     if (token.type === 'image' && token.href) {
-      for (const href of new Set([token.href, safeDecode(token.href)])) {
-        const source = botImageSource(href, botId)
-        if (source.kind === 'file') found.add(source.ref)
-      }
+      // Resolved as the chat resolves it to draw it (`botImageSource` decodes it once).
+      const source = botImageSource(token.href, botId)
+      if (source.kind === 'file') found.add(source.ref)
     }
     visit(token.tokens)
     visit(token.items)
@@ -52,14 +51,6 @@ export function inlinePicturePaths(text: string, botId: string): Set<string> {
   }
   visit(lexMarkdown(text))
   return found
-}
-
-function safeDecode(href: string): string {
-  try {
-    return decodeURI(href)
-  } catch {
-    return href
-  }
 }
 
 /** A message's file with its place among all of them (as the computer counts them, for `bots.chat.attachment`). */
