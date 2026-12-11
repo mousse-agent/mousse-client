@@ -280,8 +280,9 @@ export const SelectMessage = /* @__PURE__ */ createIcon('SelectMessage', Checkma
 
 // The Mousse mascot's head, drawn to sit level with the Hugeicons set: the head and ears span about 19 of the 24
 // units, centred, so it reads as large as the chat bubble and gauge beside it. `Bot` is the outline with two eyes;
-// `BotActive` is the filled head with the eyes cut out, for a selected Bots tab. The filled head is built from parts
-// (head, two ears, eyes) so `cheer` can play a short happy wiggle once (mascotIcon.css).
+// `BotActive` is the filled head with the eyes cut out, for a selected Bots tab. Its fill stops at the outline's
+// stroke centreline, with no stroke of its own, so picking the tab does not make the head grow. The filled head is built from parts
+// (head, two ears, eyes) so `cheer` can play a short happy wiggle once, the eyes turning to ^ ^ for a moment (mascotIcon.css).
 const MASCOT_OUTLINE = 'M5.08 11.34A7.79 6.64 0 1 0 19.01 11.3A4.3 4.3 0 1 0 12.91 7.68A7.79 6.64 0 0 0 11.09 7.7A4.3 4.3 0 1 0 5.08 11.34Z'
 const MASCOT_EYES = [8.93, 15.18]
 
@@ -314,8 +315,13 @@ function createMascotIcon(name: string, filled: boolean): ForwardRefExoticCompon
             <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
               <rect width="24" height="24" fill="#fff" />
               <g fill="#000">{eyes}</g>
+              {cheer && (
+                <g className="mascot__smile" fill="none" stroke="#000" strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round">
+                  {MASCOT_EYES.map((cx) => <path key={cx} d={`M${cx - 1.5} 16.1L${cx} 14.3L${cx + 1.5} 16.1`} />)}
+                </g>
+              )}
             </mask>
-            <g className="mascot__body" fill={color} stroke={color} strokeWidth={width} mask={`url(#${mask})`}>
+            <g className="mascot__body" fill={color} mask={`url(#${mask})`}>
               <circle className="mascot__ear mascot__ear--left" cx={6.79} cy={7.38} r={4.3} />
               <circle className="mascot__ear mascot__ear--right" cx={17.21} cy={7.38} r={4.3} />
               <ellipse className="mascot__head" cx={12.05} cy={14.29} rx={7.79} ry={6.64} />
