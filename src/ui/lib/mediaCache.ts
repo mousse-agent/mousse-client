@@ -71,13 +71,22 @@ function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRe
   return database().then((db) => new Promise<T | undefined>((resolve) => {
     if (!db) { resolve(undefined); return }
     try {
-      const request = work(db.transaction(STORE, mode).objectStore(STORE))
-      request.onsuccess = () => resolve(request.result)
+      const transaction = db.transaction(STORE, mode)
+      const request = work(transaction.objectStore(STORE))
+      // A write counts only once its transaction is committed; a read answers as soon as it is there.
+      if (mode === 'readonly') request.onsuccess = () => resolve(request.result)
+      else transaction.oncomplete = () => resolve(request.result)
       request.onerror = () => resolve(undefined)
+      transaction.onabort = () => resolve(undefined)
     } catch {
       resolve(undefined)
     }
   }))
+}
+
+/** Stores `value` as `key`; false when the write failed. */
+async function put(value: unknown, key: string): Promise<boolean> {
+  return (await run('readwrite', (store) => store.put(value, key))) !== undefined
 }
 
 const available = async () => (await database()) !== undefined
@@ -102,8 +111,8 @@ function index(): Promise<Map<string, Entry>> {
   return loading
 }
 
-function saveIndex(entries: Map<string, Entry>): Promise<unknown> {
-  return run('readwrite', (store) => store.put(Object.fromEntries(entries), INDEX))
+function saveIndex(entries: Map<string, Entry>): Promise<boolean> {
+  return put(Object.fromEntries(entries), INDEX)
 }
 
 /** Runs `work` after every earlier change. */
@@ -171,7 +180,11 @@ async function record(key: string, entry: Omit<Entry, 'usedAt'>): Promise<void> 
   const entries = await index()
   entries.set(key, { ...entry, usedAt: ++clock })
   await evict(entries, key)
-  await saveIndex(entries)
+  if (!(await saveIndex(entries))) {
+    entries.delete(key)
+    tellChanged()
+    throw new Error('The media cache index was not saved.')
+  }
   tellChanged()
 }
 
@@ -262,7 +275,7 @@ export async function keepMedia(key: string, name: string, data: Blob, mimeType?
         const { uri } = await Filesystem.getUri({ path, directory: Directory.Cache })
         return { name, size: data.size, mimeType: type, uri }
       }
-      await run('readwrite', (store) => store.put(data, blobKey(key)))
+      if (!(await put(data, blobKey(key)))) return undefined
       await record(key, { name, size: data.size, mimeType: type })
       return { name, size: data.size, mimeType: type, url: URL.createObjectURL(data) }
     } catch {
@@ -275,14 +288,18 @@ export async function keepMedia(key: string, name: string, data: Blob, mimeType?
 export async function adoptMediaFile(key: string, name: string, size: number, mimeType: string): Promise<boolean> {
   if (!(await available()) || size > MEDIA_CACHE_LIMIT) return false
   return serial(async () => {
-    await record(key, { name, size, mimeType, path: mediaCachePath(key, name) })
-    return true
+    try {
+      await record(key, { name, size, mimeType, path: mediaCachePath(key, name) })
+      return true
+    } catch {
+      return false
+    }
   })
 }
 
 /** Keeps small details beside the file of `key` (they go with it). */
 export async function keepMediaDetails(key: string, details: MediaDetails): Promise<void> {
-  await run('readwrite', (store) => store.put(details, detailsKey(key)))
+  await put(details, detailsKey(key))
 }
 
 /** The details kept beside the file of `key`, while the file is kept. */

@@ -9,7 +9,7 @@ import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import type { BotFile } from '../../connection/bots'
 import { openReplyFile, openTypeOf, savedName as safeName, shareReplyFile } from '../lib/replyFiles'
-import { cachedMedia, keepMedia, type CachedMedia } from '../lib/mediaCache'
+import { cachedMedia, keepMedia, onMediaDropped, type CachedMedia } from '../lib/mediaCache'
 
 /** A bot file on the phone: in the app's cache (`uri`) or, on the web, in memory (`url`). */
 export interface StoredBotFile {
@@ -136,23 +136,40 @@ export const botSentMediaKey = (nodeId: string, botId: string, clientRequestId: 
 export const botFileMediaKey = (nodeId: string, botId: string, messageId: string, index: number, path: string) =>
   `bot\n${nodeId}\n${botId}\n${messageId}\n${index}\n${path}`
 
-const storedOf = (name: string, kept: CachedMedia): StoredBotFile => ({
-  name: savedName(name), size: kept.size, mimeType: openTypeOf(savedName(name), kept.mimeType), ...(kept.uri ? { uri: kept.uri } : { url: kept.url }),
+/** On the web, the one object URL each cached bot file is shown through; the one before it goes when it is read again. */
+const cachedUrls = new Map<string, string>()
+
+function holdUrl(key: string, url: string | undefined): void {
+  const before = cachedUrls.get(key)
+  if (before && before !== url) URL.revokeObjectURL(before)
+  if (url) cachedUrls.set(key, url)
+  else cachedUrls.delete(key)
+}
+
+onMediaDropped((keys) => {
+  for (const key of keys === 'all' ? [...cachedUrls.keys()] : keys) holdUrl(key, undefined)
 })
+
+function storedOf(key: string, name: string, kept: CachedMedia): StoredBotFile {
+  if (!kept.uri) holdUrl(key, kept.url)
+  return { name: savedName(name), size: kept.size, mimeType: openTypeOf(savedName(name), kept.mimeType), ...(kept.uri ? { uri: kept.uri } : { url: kept.url }) }
+}
 
 /** The bot file kept on this phone under the first of `keys` that has one. */
 export async function cachedBotFile(name: string, keys: readonly string[]): Promise<StoredBotFile | undefined> {
   for (const key of keys) {
     const kept = await cachedMedia(key)
-    if (kept) return storedOf(name, kept)
+    if (kept) return storedOf(key, name, kept)
   }
   return undefined
 }
 
 /** Keeps a file read from a bot's files folder in the media cache; nothing when it can't be kept there. */
 export async function keepBotFile(key: string, name: string, file: BotFile): Promise<StoredBotFile | undefined> {
-  const kept = await keepMedia(key, savedName(name), new Blob([file.bytes as BlobPart], { type: file.mime }), file.mime)
-  return kept && storedOf(name, kept)
+  // The blob gets the type a tab is opened for, so a name that says text can't carry HTML into the app's origin.
+  const mimeType = openTypeOf(savedName(name), file.mime)
+  const kept = await keepMedia(key, savedName(name), new Blob([file.bytes as BlobPart], { type: mimeType }), mimeType)
+  return kept && storedOf(key, name, kept)
 }
 
 /** Keeps the files of a message this phone sends to a bot, so a tap on them later opens this copy. */
@@ -166,6 +183,8 @@ export function keepSentBotFiles(nodeId: string, botId: string, clientRequestId:
 /** Forgets the kept file; tests start clean. */
 export function resetBotFiles(): void {
   if (kept?.url) URL.revokeObjectURL(kept.url)
+  for (const url of cachedUrls.values()) URL.revokeObjectURL(url)
+  cachedUrls.clear()
   kept = undefined
   keptListeners.clear()
 }
