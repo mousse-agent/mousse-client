@@ -94,6 +94,20 @@ describe('outbox', () => {
     expect(outbox.items().every((item) => item.state === 'failed' && (item.meta as { text: string }).text === item.key)).toBe(true)
   })
 
+  it('forgets everything, answers too, when cleared', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    await outbox.enqueue('send', 'a', {}, async () => 'went')
+    expect(outbox.answer('send', 'a')).toBe('went')
+    link.close()
+    const waiting = outbox.enqueue('send', 'b', {}, async () => 'b').catch((error: unknown) => error)
+    outbox.clear(new LinkDownError('This computer removed this phone.'))
+    expect(await waiting).toBeInstanceOf(LinkDownError)
+    expect(outbox.items()).toEqual([])
+    expect(outbox.answer('send', 'a')).toBeUndefined()
+  })
+
   it('asks a failed link to try again only on an item’s first wait', async () => {
     const link = gate()
     link.open()

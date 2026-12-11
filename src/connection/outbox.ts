@@ -98,6 +98,7 @@ export class Outbox {
   clear(error: Error): void {
     const waiting = this.queue.splice(0)
     this.failed = []
+    this.answered.clear()
     this.changed()
     for (const entry of waiting) entry.reject(error)
   }
