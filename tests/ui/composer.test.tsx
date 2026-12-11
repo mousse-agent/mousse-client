@@ -333,7 +333,7 @@ describe('composer controls', () => {
     fireEvent.change(editor, { target: { value: 'Move the pill first.' } })
     fireEvent.click(within(queue).getByRole('button', { name: 'Save' }))
     // (A controlled textarea's text is its value too: look for the bubble.)
-    expect(await within(queue).findByText('Move the pill first.', { selector: '.m-queued__bubble' })).toBeInTheDocument()
+    expect(await within(queue).findByText('Move the pill first.', { selector: '.m-queued__bubble .m-md-p' })).toBeInTheDocument()
     // Saved in place: same message, same place, nothing sent.
     const listed = await session().listQueue(SHOWCASE)
     expect(listed.map((item) => [item.id, item.content])).toEqual([['q-show-1', 'Move the pill first.'], ['q-show-2', expect.stringMatching(/^And add a test/)]])

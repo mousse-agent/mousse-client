@@ -1,0 +1,148 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import { Timeline } from '../../src/ui/timeline/Timeline'
+import { escapeCasualMarkdown } from '../../src/ui/timeline/PersonText'
+import { LinksContext, type LinksValue } from '../../src/ui/links/MousseLinks'
+import { registerQuote, resetQuoteRegistry } from '../../src/ui/lib/composerQuotes'
+import { QueuedMessages } from '../../src/ui/components/QueuedMessages'
+import type { ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+
+afterEach(() => {
+  cleanup()
+  resetQuoteRegistry()
+})
+
+const at = Date.parse('2026-12-11T10:00:00Z')
+const idle: ThreadDisplayState = { questions: [] }
+const person = (text: string, fields: Partial<ChatItem> = {}): ChatItem => ({ id: 'u1', role: 'user', kind: 'message', text, createdAt: at, status: 'done', ...fields })
+
+function renderPerson(item: ChatItem) {
+  const opened: string[] = []
+  const links: LinksValue = {
+    target: (link, label) => ({ label: label ?? link.id, tone: 'neutral', icon: link.kind === 'bot' ? 'bot' : 'thread', open: { notice: { title: '', text: '' } } }),
+    open: (link) => { opened.push(link.href) },
+    openOn: (_computer, _threadId, href) => { opened.push(href) },
+  }
+  const utils = render(<LinksContext.Provider value={links}><Timeline items={[item]} display={idle} active={false} /></LinksContext.Provider>)
+  const text = () => utils.container.querySelector<HTMLElement>('[data-role="user"] .m-tl-user__text')!
+  return { ...utils, opened, text }
+}
+
+describe('escapeCasualMarkdown', () => {
+  it('escapes a line that is only a list marker', () => {
+    expect(escapeCasualMarkdown('Steps:\n1.\n1)\n*\n-\n+')).toBe('Steps:\n1\\.\n1\\)\n\\*\n\\-\n\\+')
+    expect(escapeCasualMarkdown('  12.  ')).toBe('  12\\.')
+  })
+
+  it('escapes a --- or === line right under text, and leaves a rule after a blank line', () => {
+    expect(escapeCasualMarkdown('Totals\n---\nmore')).toBe('Totals\n\\---\nmore')
+    expect(escapeCasualMarkdown('Totals\n===')).toBe('Totals\n\\===')
+    expect(escapeCasualMarkdown('Above\n\n---\n\nBelow')).toBe('Above\n\n---\n\nBelow')
+  })
+
+  it('leaves real lists, list items with words and code fences as written', () => {
+    const text = '1. one\n2. two\n- a\n  - nested\n\n```\n-\n1.\ntext\n---\n```\n~~~\n*\n~~~'
+    expect(escapeCasualMarkdown(text)).toBe(text)
+  })
+})
+
+describe('a person message in the timeline', () => {
+  it('renders bold, italic, nested lists, code, headings, quotes and tables like a reply', () => {
+    const { text } = renderPerson(person([
+      '# Plan',
+      '',
+      'Make it **bold** and *calm* with `npm test`.',
+      '',
+      '1. First',
+      '   - nested',
+      '2. Second',
+      '',
+      '> quoted',
+      '',
+      '| a | b |',
+      '|---|---|',
+      '| 1 | 2 |',
+      '',
+      '```ts',
+      'const x = 1',
+      '```',
+    ].join('\n')))
+    const box = text()
+    expect(box.querySelector('.m-md.m-md--person')).not.toBeNull()
+    expect(box.querySelector('h1.m-md-h1')).toHaveTextContent('Plan')
+    expect(box.querySelector('strong.m-md-strong')).toHaveTextContent('bold')
+    expect(box.querySelector('em')).toHaveTextContent('calm')
+    expect(box.querySelector('code.m-md-code')).toHaveTextContent('npm test')
+    expect(box.querySelector('ol.m-md-ol > li > ul.m-md-ul > li')).toHaveTextContent('nested')
+    expect(box.querySelector('blockquote.m-md-quote')).toHaveTextContent('quoted')
+    expect(box.querySelector('table.m-md-table td')).toHaveTextContent('1')
+    expect(box.querySelector('.m-code')).toHaveTextContent('const x = 1')
+    expect(box.textContent).not.toContain('**')
+  })
+
+  it('shows typed HTML as text, never as HTML', () => {
+    const { text } = renderPerson(person('Use <b>this</b> here\n\n<div onclick="x()">box</div>\n\n<script>alert(1)</script>'))
+    const box = text()
+    expect(box.querySelector('b, div[onclick], script')).toBeNull()
+    expect(box.textContent).toContain('<b>this</b>')
+    expect(box.textContent).toContain('<div onclick="x()">box</div>')
+    expect(box.textContent).toContain('<script>alert(1)</script>')
+  })
+
+  it('shows a bare list marker and a --- under a line as typed', () => {
+    const { text } = renderPerson(person('Shopping\n---\nmilk\n1.\n-'))
+    const box = text()
+    expect(box.querySelector('h1, h2, li, hr')).toBeNull()
+    expect(box.textContent).toBe('Shopping\n---\nmilk\n1.\n-')
+  })
+
+  it('keeps single line breaks and the bubble keeps them on screen', () => {
+    const { text } = renderPerson(person('line one\nline two\nline three'))
+    expect(text().querySelector('p.m-md-p')!.textContent).toBe('line one\nline two\nline three')
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/timeline.css'), 'utf8')
+    expect(css).toMatch(/\.m-tl-user__bubble \{[^}]*white-space: pre-wrap;/)
+  })
+
+  it('keeps thread links as chips and web links as links', () => {
+    const { text, opened } = renderPerson(person('See mousse://thread/abc-1 and [the docs](https://example.com)'))
+    fireEvent.click(within(text()).getByRole('button', { name: 'Thread: abc-1' }))
+    expect(opened).toEqual(['mousse://thread/abc-1'])
+    expect(within(text()).getByRole('link', { name: 'the docs' })).toHaveAttribute('href', 'https://example.com/')
+  })
+
+  it('keeps sent quotes as pills and copies the original Markdown', async () => {
+    registerQuote({ text: 'the old reply', sourceId: 'a1' })
+    const message = '"the old reply"\n\nPlease **retry**'
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { text } = renderPerson(person(message))
+    expect(within(text()).getByText('the old reply')).toHaveClass('m-sent-quote__text')
+    expect(text().querySelector('strong')).toHaveTextContent('retry')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(message))
+  })
+
+  it("draws an agent's message in a person's place the same way", () => {
+    const { container } = renderPerson(person('Status: **green**', { agent: { threadId: 't9', title: 'Release' } }))
+    expect(container.querySelector('.m-tl-user__bubble--agent .m-tl-user__text strong')).toHaveTextContent('green')
+  })
+})
+
+describe('a queued message', () => {
+  it('shows its words as Markdown, with the same guard', () => {
+    const noop = () => undefined
+    const queue = {
+      items: [{ id: 'q1', content: 'Then **ship** it\n---\nsoon', imageCount: 0, enqueuedAt: at, intent: 'queue', state: 'pending' }],
+      busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, steer: noop, remove: noop, move: noop,
+      startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
+    } satisfies ThreadQueue
+    const { container } = render(<QueuedMessages queue={queue} />)
+    const bubble = container.querySelector('.m-queued__bubble')!
+    expect(bubble.querySelector('strong')).toHaveTextContent('ship')
+    expect(bubble.querySelector('h1, h2, hr')).toBeNull()
+    expect(bubble.textContent).toBe('Then ship it\n---\nsoon')
+  })
+})

@@ -66,6 +66,7 @@ import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
+import { PersonMarkdown } from '../timeline/PersonText'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
@@ -474,7 +475,7 @@ const Message = memo(function Message({
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <BotImageMessage.Provider value={message.id}><WithSentQuotes text={message.text} render={(part) => <Markdown text={part} />} /></BotImageMessage.Provider>
+                <BotImageMessage.Provider value={message.id}><WithSentQuotes text={message.text} render={(part) => <PersonMarkdown text={part} />} /></BotImageMessage.Provider>
                 {marks?.reaction && (
                   <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}

@@ -43,7 +43,8 @@ import {
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
-import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText, ThreadLinkText } from './NoticeMessage'
+import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
+import { PersonMarkdown } from './PersonText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
@@ -182,7 +183,7 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
           {attached && <SentAttachments messageId={item.id} images={images} files={files} />}
           {hasText && (
             <div ref={textRef} className={`m-tl-user__text${folded ? ' m-tl-user__text--folded' : ''}`}>
-              <WithSentQuotes text={item.text} render={(part) => <ThreadLinkText text={part} />} />
+              <WithSentQuotes text={item.text} render={(part) => <PersonMarkdown text={part} />} />
             </div>
           )}
           {hasText && foldable && (
