@@ -139,7 +139,10 @@ export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: read
       ? rows.find((row) => row.role === 'user' && !row.agent && row.turnId === entry.runId && !claimed.has(row.id))
       // Sent before the thread showed any row (it was still loading), or its last row is gone from the window: history
       // arriving now could be taken for it, so only the run can tell its copy. Taken without one, it goes in a while.
-      : entry.after === undefined || start === 0
+      // Still going up, only its own run tells its copy, never another message that arrived meanwhile. Once its files
+      // are all on the computer (or it took it), its copy may show before the answer: it is found by its place then, and
+      // only hidden until the answer (`settleOutgoing`), so a refusal still shows it again with why.
+      : (entry.state !== 'sent' && entry.percent !== 100) || entry.after === undefined || start === 0
         ? undefined
         : rows.slice(start).find((row) => row.role === 'user' && !row.agent && carries(row) && !claimed.has(row.id))
     if (!copy) continue

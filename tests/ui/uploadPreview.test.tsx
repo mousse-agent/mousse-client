@@ -214,18 +214,22 @@ describe('a thread message with pictures on its way', () => {
     expect(outgoingMessages('s').map((message) => message.id)).toEqual(['two'])
   })
 
-  it('still going up, is only hidden by a message found by its place, and comes back with why if its upload then fails', () => {
+  it('still going up, is never hidden or let go for another message with pictures; once taken, its copy by place lets it go', () => {
     addOutgoing('s', entry('one', 'sending'))
-    // Words alone are never its copy.
-    expect(unshownOutgoing(outgoingMessages('s'), [user('u1'), words('w2')]).map((message) => message.id)).toEqual(['one'])
-    // A message with pictures after its last row hides it, but it is kept until the computer has taken it.
+    // Another message with pictures arrives while it goes up (a Retry, say): it stays, with its progress.
     const rows = [user('u1'), user('u2')]
-    expect(unshownOutgoing(outgoingMessages('s'), rows)).toEqual([])
+    expect(unshownOutgoing(outgoingMessages('s'), rows).map((message) => message.id)).toEqual(['one'])
     settleOutgoing('s', rows)
     expect(outgoingMessages('s').map((message) => message.id)).toEqual(['one'])
+    // It fails after all: still there, with why.
     updateOutgoing('s', 'one', { state: 'failed', error: 'Lost the link' })
     expect(unshownOutgoing(outgoingMessages('s'), rows).map((message) => message.error)).toEqual(['Lost the link'])
+    // Sent again and taken by the computer: now a message with pictures after its last row is its copy.
+    updateOutgoing('s', 'one', { state: 'sent', after: 'u2' })
+    settleOutgoing('s', [...rows, user('u3')])
+    expect(outgoingMessages('s')).toEqual([])
   })
+
 
   it('is never taken for older history loaded while it goes up, nor for another run’s message', () => {
     addOutgoing('s', entry('one', 'sending'))
