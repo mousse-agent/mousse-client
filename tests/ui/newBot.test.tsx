@@ -389,6 +389,27 @@ describe('NewBotSheet', () => {
     expect(laptop.create).not.toHaveBeenCalled()
   })
 
+  it('starts a new bot on the default computer again when the one picked before can’t take one', async () => {
+    const studio = fakeBots('ready')
+    const laptop = fakeBots('ready')
+    const props = { existing: [], onClose: vi.fn(), onCreated: vi.fn() }
+    const list = (studioOffline: boolean): NewBotComputer[] => [
+      studioOffline ? { nodeId: 'studio', name: 'Studio', offline: true } : { nodeId: 'studio', name: 'Studio', offline: false, bots: studio },
+      { nodeId: 'laptop', name: 'Laptop', offline: false, bots: laptop },
+    ]
+    const { rerender } = render(<NewBotSheet {...props} open computers={list(false)} />)
+    await next()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+    await next()
+    fireEvent.click(await screen.findByRole('radio', { name: /Studio/ }))
+    await next()
+    // Closed past the Computer step, and Studio goes offline meanwhile.
+    rerender(<NewBotSheet {...props} open={false} computers={list(true)} />)
+    rerender(<NewBotSheet {...props} open computers={list(true)} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Laptop/ })).toHaveAttribute('aria-checked', 'true'))
+  })
+
   it('says so when no computer makes bots for this phone', async () => {
     render(<NewBotSheet open computers={[{ nodeId: 'old', name: 'Old', offline: false, bots: fakeBots('off') }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
     await next()

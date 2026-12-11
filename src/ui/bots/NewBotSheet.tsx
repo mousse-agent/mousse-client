@@ -81,7 +81,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const [description, setDescription] = useState('')
   const [current, setCurrent] = useState<NewBotStep>('look')
   const [nodeId, setNodeId] = useState<string>()
-  const picked = useRef(false)
+  const [pinned, setPinned] = useState(false)
   const [hosts, setHosts] = useState<ReadonlyMap<string, NewBotHostState>>(new Map())
   const [read, setRead] = useState<ChoicesRead>()
   const [rows, setRows] = useState<BotModelRows>()
@@ -129,10 +129,10 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const preferredKey = preferred.join('\n')
   // Once picked, it stays picked even while it can't take a bot: Create bot waits, and only the owner picks another.
   useEffect(() => {
-    if (picked.current) return
+    if (pinned) return
     const next = defaultNewBotComputer(listed, preferredKey.split('\n'))
     if (next !== nodeId) setNodeId(next)
-  }, [listed, nodeId, preferredKey])
+  }, [listed, nodeId, preferredKey, pinned])
 
   const computer = computers.find((entry) => entry.nodeId === nodeId)
   const row = listed.find((entry) => entry.nodeId === nodeId)
@@ -173,12 +173,16 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     return () => { reads.current += 1 }
   }, [loadChoices])
 
-  // Opened again: what the computer offers now (its devices, its newest bot's picks); the rows picked stay.
+  // Opened again: what the computer offers now (its devices, its newest bot's picks); the rows picked stay. A computer
+  // picked before that can't take a bot now gives way to the default again.
   const wasOpen = useRef(open)
   useEffect(() => {
-    if (open && !wasOpen.current) loadChoices()
+    if (open && !wasOpen.current) {
+      if (!ready) setPinned(false)
+      loadChoices()
+    }
     wasOpen.current = open
-  }, [open, loadChoices])
+  }, [open, loadChoices, ready])
 
   const choicesNow = read && read.nodeId === nodeId ? read : undefined
   const choices = choicesNow && 'choices' in choicesNow ? choicesNow.choices : undefined
@@ -220,6 +224,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
         ...(choices?.sandbox ? { sandbox } : {}),
       })
       saveLastBotComputer(nodeId)
+      // The next New bot starts from the default computer again (this one, while it can take a bot).
+      setPinned(false)
       setName('')
       setDescription('')
       setCurrent('look')
@@ -247,7 +253,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     if (last) { void submit(); return }
     if (!canGo) return
     // Past the Computer step, the computer shown stays: a slower computer answering later doesn't take its place.
-    if (step === 'computer') picked.current = true
+    if (step === 'computer') setPinned(true)
     goTo(steps[index + 1]!)
   }
   const touched = !!(name.trim() || description.trim())
@@ -255,7 +261,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
 
   const pickComputer = (next: string) => {
     if (busy || next === nodeId) return
-    picked.current = true
+    setPinned(true)
     setNodeId(next)
   }
 
