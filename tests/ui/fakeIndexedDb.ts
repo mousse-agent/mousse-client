@@ -1,5 +1,5 @@
 /**
- * Just enough of IndexedDB for one object store: open with an upgrade, then get, put and delete by key; a
+ * Just enough of IndexedDB for one object store: open with an upgrade, then get, put and delete by key, or clear it all; a
  * transaction completes after its request. `holdWrites`
  * keeps puts and deletes waiting, in order, until `releaseWrites`: a slow store.
  */
@@ -24,6 +24,7 @@ export function fakeIndexedDb() {
     get: (key: string) => request(transaction, () => rows.get(key)),
     put: (value: unknown, key: string) => request(transaction, () => { rows.set(key, value); return key }, true),
     delete: (key: string) => request(transaction, () => { rows.delete(key); return undefined }, true),
+    clear: () => request(transaction, () => { rows.clear(); return undefined }, true),
   })
   const db = {
     createObjectStore: () => { created = true; return storeOf({}) },

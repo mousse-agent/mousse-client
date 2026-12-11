@@ -336,7 +336,9 @@ export async function clearMediaCache(): Promise<void> {
       entries.delete(key)
       await removeBytes(key, entry)
     }
+    // The whole store and folder go too, so bytes a crash left without an index entry are reclaimed.
     if (native()) await Filesystem.rmdir({ path: MEDIA_CACHE_FOLDER, directory: Directory.Cache, recursive: true }).catch(() => undefined)
+    await run('readwrite', (store) => store.clear())
     await saveIndex(entries)
   })
   tellDropped('all')

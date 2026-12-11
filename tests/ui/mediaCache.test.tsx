@@ -161,6 +161,16 @@ describe('Clear media cache', () => {
     expect(await hasCachedMedia('a')).toBe(false)
     expect(await mediaCacheBytes()).toBe(0)
   })
+
+  it('also removes stored bytes that lost their index entry', async () => {
+    const db = fakeIndexedDb()
+    vi.stubGlobal('indexedDB', db.factory)
+    resetMediaCacheMemory()
+    await keepMedia('a', 'a.mp4', new Blob([new Uint8Array(16)]))
+    db.rows.set('blob\nleft-behind', new Blob([new Uint8Array(16)]))
+    await clearMediaCache()
+    expect([...db.rows.keys()].filter((key) => key.startsWith('blob\n'))).toEqual([])
+  })
 })
 
 describe('the media cache in a bot chat', () => {
