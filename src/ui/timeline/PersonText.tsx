@@ -4,6 +4,8 @@ import { Markdown } from './Markdown'
 
 /** A line that is only a list marker: `1.`, `1)`, `*`, `-` or `+`, with nothing after it. */
 const MARKER_ONLY = /^([ \t]*)(\d{1,9}[.)]|[*+-])[ \t]*$/
+/** A line that starts a list item. */
+const LIST_ITEM = /^[ \t]*(?:\d{1,9}[.)]|[*+-])(?:[ \t]|$)/
 /** A setext heading underline: a run of `-` or `=` under a line of text. */
 const UNDERLINE = /^( {0,3})(-+|=+)[ \t]*$/
 /** A code fence's opening or closing line. */
@@ -18,8 +20,11 @@ export function escapeCasualMarkdown(text: string): string {
   if (!/^[ \t]*(?:\d{1,9}[.)]|[*+=-])/m.test(text)) return text
   let fence: { char: string; length: number } | undefined
   let previousText = false
-  // An indented code block (four spaces or a tab, after a blank line) runs until a line indented less.
+  // An indented code block (four spaces or a tab, after a blank line, outside a list) runs until a line indented less.
+  // Inside a list the same indent continues the list item, so markers there are still escaped.
   let indented = false
+  let inList = false
+  let previousBlank = true
   return text
     .split('\n')
     .map((line) => {
@@ -37,11 +42,15 @@ export function escapeCasualMarkdown(text: string): string {
       const blank = !line.trim()
       const codeIndent = /^(?: {4}|\t)/.test(line)
       if (indented && !blank && !codeIndent) indented = false
-      if (!indented && !blank && codeIndent && !previousText) indented = true
+      if (!indented && !blank && codeIndent && !previousText && !inList) indented = true
+      const wasBlank = previousBlank
+      previousBlank = blank
       if (indented) {
         previousText = false
         return line
       }
+      if (LIST_ITEM.test(line)) inList = true
+      else if (!blank && wasBlank && !/^[ \t]/.test(line)) inList = false
       const underline = previousText ? UNDERLINE.exec(line) : null
       const marker = MARKER_ONLY.exec(line)
       previousText = !blank

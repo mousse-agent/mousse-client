@@ -48,6 +48,11 @@ describe('escapeCasualMarkdown', () => {
     expect(escapeCasualMarkdown(text)).toBe(text)
   })
 
+  it('escapes a marker in a list item continued after a blank line, which is not code', () => {
+    expect(escapeCasualMarkdown('- item\n\n    continuation\n    -')).toBe('- item\n\n    continuation\n    \\-')
+    expect(escapeCasualMarkdown('- item\n\nDone.\n\n    code\n    -')).toBe('- item\n\nDone.\n\n    code\n    -')
+  })
+
   it('leaves an indented code block as written, and escapes again after it', () => {
     expect(escapeCasualMarkdown('Example:\n\n    echo hello\n    -\n\n    1.\nafter\n-')).toBe('Example:\n\n    echo hello\n    -\n\n    1.\nafter\n\\-')
   })
@@ -96,6 +101,12 @@ describe('a person message in the timeline', () => {
     expect(box.textContent).toContain('<script>alert(1)</script>')
     expect(box.querySelector('li')).toHaveTextContent('item<br>one')
     expect(box.querySelector('td')).toHaveTextContent('cell<br>two')
+  })
+
+  it('shows a dash under a list item continuation as typed, not as a heading', () => {
+    const { text } = renderPerson(person('- item\n\n    continuation\n    -'))
+    expect(text().querySelector('h1, h2')).toBeNull()
+    expect(text().querySelector('li')!.textContent).toMatch(/continuation\n\s*-$/)
   })
 
   it('shows a bare list marker and a --- under a line as typed', () => {
