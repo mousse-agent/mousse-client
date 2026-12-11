@@ -99,6 +99,36 @@ describe('a send that fails through the outbox', () => {
     expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
   })
 
+  it('a send that went while its chat was closed shows in the reopened chat, even if the read after it fails', async () => {
+    const { outbox, bots, delivered, open } = setup()
+    const first = render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    await send('Book the table')
+    first.unmount()
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    await screen.findByText('Waiting to send…')
+    bots.chat = vi.fn(async () => { throw new Error('The computer stopped answering.') })
+    await open()
+    await waitFor(() => expect(delivered.map((entry) => entry.text)).toEqual(['Book the table']))
+    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
+    expect(screen.queryByText('Waiting to send…')).not.toBeInTheDocument()
+  })
+
+  it('a failed send the computer shows as sent after all is not offered again', async () => {
+    const { outbox, bots, fail } = setup()
+    const sending = bots.send('bot-1', 'Book the table', undefined, 'k-lost').catch(() => undefined)
+    await fail()
+    await sending
+    expect(outbox.items().map((item) => item.state)).toEqual(['failed'])
+    // It reached the computer, but its answer was lost: the chat read shows it with its key.
+    const landed = { seq: 7, id: 'm-landed', at: '2026-11-12T10:06:00.000Z', author: 'owner', kind: 'text', text: 'Book the table', chips: [], clientRequestId: 'k-lost' } as BotChatMessage
+    bots.chat = vi.fn(async () => ({ messages: [landed] }))
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    await waitFor(() => expect(document.querySelector('[data-message-id="m-landed"]')).toBeInTheDocument())
+    expect(document.querySelector('[data-message-id="pending:k-lost"]')).toBeNull()
+    expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
+    await waitFor(() => expect(outbox.items()).toEqual([]))
+  })
+
   it('leaves the draft alone: a newer message being written is not replaced', async () => {
     const { outbox, bots, fail } = setup()
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)

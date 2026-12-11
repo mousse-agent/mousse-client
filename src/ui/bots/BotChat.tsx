@@ -732,6 +732,11 @@ const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
 const NO_OUTBOX: readonly OutboxItem[] = []
 
+/** The keys (`clientRequestId`) of the owner's messages the computer shows. */
+function confirmedKeysOf(messages: readonly BotChatMessage[] | undefined): Set<string> {
+  return new Set((messages ?? []).flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [message.clientRequestId] : [])))
+}
+
 /** What a bot message in the outbox carries (`ComputerStore.bots`), when `item` is one to `botId`. */
 interface QueuedBotSend { text: string; replyTo?: string; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
 function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined {
@@ -832,9 +837,11 @@ export function BotChat({
     if (!queued.length) return pending
     const local = new Map(pending.map((message) => [message.id, message]))
     const ordered: BotChatMessage[] = []
+    const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = sendMetaOf(item, bot.id)
-      if (!meta) continue
+      // The computer already shows it (an answer lost on the way, then read): it is no longer pending.
+      if (!meta || confirmed.has(item.key)) continue
       const id = `pending:${item.key}`
       const own = local.get(id)
       local.delete(id)
@@ -853,23 +860,37 @@ export function BotChat({
    */
   const failedSends = useMemo(() => {
     const failed = new Map<string, { key: string; error: string }>()
+    const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = item.state === 'failed' ? sendMetaOf(item, bot.id) : undefined
-      if (!meta) continue
+      if (!meta || confirmed.has(item.key)) continue
       const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
       failed.set(`pending:${item.key}`, { key: item.key, error: unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : item.error ?? 'Not sent.' })
     }
     return failed
-  }, [queued, bot.id])
+  }, [queued, bot.id, chat])
+  // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
+  useEffect(() => {
+    const confirmed = confirmedKeysOf(chat?.messages)
+    for (const item of queued) if (item.state === 'failed' && sendMetaOf(item, bot.id) && confirmed.has(item.key)) outbox?.forget(item.kind, item.key)
+  }, [queued, chat, bot.id, outbox])
   // One of those reached the computer (it left the outbox without failing): read the chat for the message it became.
   const waitingKeys = useRef(new Set<string>())
+  const putRef = useRef<(incoming: BotChatMessage[]) => void>(undefined)
   useEffect(() => {
     const now = new Set(queued.flatMap((item) => (sendMetaOf(item, bot.id) && item.state !== 'failed' ? [item.key] : [])))
     const failed = new Set(queued.flatMap((item) => (item.state === 'failed' ? [item.key] : [])))
-    const delivered = [...waitingKeys.current].some((key) => !now.has(key) && !failed.has(key))
+    const delivered = [...waitingKeys.current].filter((key) => !now.has(key) && !failed.has(key))
     waitingKeys.current = now
-    if (delivered) void loadLatestRef.current?.()
-  }, [queued, bot.id])
+    if (!delivered.length) return
+    // What each one became, from its own answer, so the chat has it even if the read below fails.
+    const sent = delivered.flatMap((key) => {
+      const answer = outbox?.answer('bot.send', key) as BotChatMessage | undefined
+      return answer && typeof answer.id === 'string' && typeof answer.seq === 'number' ? [answer] : []
+    })
+    if (sent.length) putRef.current?.(sent)
+    void loadLatestRef.current?.()
+  }, [queued, bot.id, outbox])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
   /**
@@ -918,6 +939,7 @@ export function BotChat({
     const owned = new Set(incoming.flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [`pending:${message.clientRequestId}`] : [])))
     if (owned.size) setPending((current) => current.filter((message) => !owned.has(message.id)))
   }, [])
+  putRef.current = put
 
   const changeKey = `${bot.last?.at ?? ''}|${bot.unread}|${bot.chat?.activationId ?? ''}|${bot.state}|${(bot.work ?? []).map((item) => `${item.id}:${item.status}`).join(',')}`
   const loadLatest = useCallback(async () => {

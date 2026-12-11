@@ -38,6 +38,8 @@ export interface OutboxOptions {
 
 export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
+/** How many answers of items that went are kept for `answer`. */
+const OUTBOX_ANSWERS_KEPT = 64
 
 interface Entry {
   item: OutboxItem
@@ -54,6 +56,8 @@ interface Failed {
 export class Outbox {
   private readonly queue: Entry[] = []
   private failed: Failed[] = []
+  /** What recent items answered, by kind and key: a screen opened after an item went can still show what it became. */
+  private readonly answered = new Map<string, unknown>()
   private readonly listeners = new Set<() => void>()
   private snapshot: readonly OutboxItem[] = []
   private draining = false
@@ -96,6 +100,11 @@ export class Outbox {
     this.failed = []
     this.changed()
     for (const entry of waiting) entry.reject(error)
+  }
+
+  /** What an item that went answered, while it is among the last few that went; undefined otherwise. */
+  answer(kind: string, key: string): unknown {
+    return this.answered.get(`${kind}\n${key}`)
   }
 
   /** Gives a failed item up. */
@@ -143,6 +152,9 @@ export class Outbox {
         if (this.queue[0] !== entry) continue
         this.queue.shift()
         if ('value' in outcome) {
+          this.answered.set(`${entry.item.kind}\n${entry.item.key}`, outcome.value)
+          // Only the last few are kept: a screen asks just after the item left.
+          if (this.answered.size > OUTBOX_ANSWERS_KEPT) this.answered.delete(this.answered.keys().next().value!)
           entry.resolve(outcome.value)
           this.changed()
           continue
