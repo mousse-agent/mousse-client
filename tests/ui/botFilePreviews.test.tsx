@@ -5,7 +5,7 @@ import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { BotFilesComputer, BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles, useBotFileInfo } from '../../src/ui/bots/botFiles'
 import { resetMadeThumbs } from '../../src/ui/bots/BotFilePreviews'
 import { isBotRead } from '../../src/connection/computerStore'
@@ -164,16 +164,16 @@ describe('reading bot files', () => {
   })
 
   it('keeps posters and first pages across runs, letting the oldest go past its budget', () => {
-    keepMediaThumb(botMediaKey('bot-1', 'a.pdf', 10), { src: 'data:image/jpeg;base64,AA==', pages: 2 })
+    keepMediaThumb(botMediaKey('node:n1', 'bot-1', 'a.pdf', 10), { src: 'data:image/jpeg;base64,AA==', pages: 2 })
     vi.useFakeTimers()
-    for (let index = 0; index < MEDIA_THUMB_LIMITS.entries + 5; index++) keepMediaThumb(botMediaKey('bot-1', `${index}.mp4`, 1), { src: 'data:image/jpeg;base64,AA==' })
+    for (let index = 0; index < MEDIA_THUMB_LIMITS.entries + 5; index++) keepMediaThumb(botMediaKey('node:n1', 'bot-1', `${index}.mp4`, 1), { src: 'data:image/jpeg;base64,AA==' })
     vi.runAllTimers()
-    expect(mediaThumb(botMediaKey('bot-1', 'a.pdf', 10))).toBeUndefined()
-    expect(mediaThumb(botMediaKey('bot-1', `${MEDIA_THUMB_LIMITS.entries + 4}.mp4`, 1))).toBeDefined()
+    expect(mediaThumb(botMediaKey('node:n1', 'bot-1', 'a.pdf', 10))).toBeUndefined()
+    expect(mediaThumb(botMediaKey('node:n1', 'bot-1', `${MEDIA_THUMB_LIMITS.entries + 4}.mp4`, 1))).toBeDefined()
     const stored = JSON.parse(localStorage.getItem('mousse.mediaThumbs.v1')!) as unknown[]
     expect(stored).toHaveLength(MEDIA_THUMB_LIMITS.entries)
     // A size change is another file: its thumbnail is made again.
-    expect(botMediaKey('bot-1', 'a.pdf', 10)).not.toBe(botMediaKey('bot-1', 'a.pdf', 11))
+    expect(botMediaKey('node:n1', 'bot-1', 'a.pdf', 10)).not.toBe(botMediaKey('node:n1', 'bot-1', 'a.pdf', 11))
   })
 
   it('waits for the link while it comes back to tell or read a file, as other reads do', () => {
@@ -190,7 +190,7 @@ describe('reading bot files', () => {
     await botFileInfo(bots, 'bot-1', 'a.pdf')
     expect(fileInfo).toHaveBeenCalledTimes(2)
     // A file written again with the same size but other bytes is another file: its poster and copy are made again.
-    expect(botMediaKey('bot-1', 'a.pdf', 10, 'aaaaaaaa')).not.toBe(botMediaKey('bot-1', 'a.pdf', 10, 'bbbbbbbb'))
+    expect(botMediaKey('node:n1', 'bot-1', 'a.pdf', 10, 'aaaaaaaa')).not.toBe(botMediaKey('node:n1', 'bot-1', 'a.pdf', 10, 'bbbbbbbb'))
   })
 
   it('keeps what the latest read says of a file when an older read answers after it', async () => {
@@ -357,6 +357,16 @@ describe('previews in the chat', () => {
     await act(async () => { tell() })
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
     expect(filePieces).not.toHaveBeenCalled()
+  })
+
+  it('never shows one computer’s PDF first page for another computer’s file of the same name', async () => {
+    const one = folderBots({ 'r.pdf': { mime: 'application/pdf', text: '%PDF' } })
+    const two = folderBots({ 'r.pdf': { mime: 'application/pdf', text: '%PDF' } })
+    render(<BotFilesComputer.Provider value="n1"><BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={one.bots} botId="bot-1" message={{ id: 'm1' }} /></BotFilesComputer.Provider>)
+    await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(1))
+    render(<BotFilesComputer.Provider value="n2"><BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={two.bots} botId="bot-1" message={{ id: 'm1' }} /></BotFilesComputer.Provider>)
+    await waitFor(() => expect(two.file).toHaveBeenCalled())
+    await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(2))
   })
 
   it('gives another file a chip with its type icon and size', async () => {

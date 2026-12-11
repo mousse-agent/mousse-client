@@ -69,9 +69,12 @@ function save(): void {
   }, 300)
 }
 
-/** The key of a bot file's thumbnail: its bot, its place in the bot's files folder, its size and its first page's hash. */
-export const botMediaKey = (botId: string, path: string, size: number | undefined, head?: string): string =>
-  `bot\n${botId}\n${path}\n${size ?? '?'}${head ? `\n${head}` : ''}`
+/**
+ * The key of a bot file's thumbnail: its computer (two computers may have a bot and a file of the same names), its
+ * bot, its place in the bot's files folder, its size and its first page's hash.
+ */
+export const botMediaKey = (computer: string, botId: string, path: string, size: number | undefined, head?: string): string =>
+  `bot\n${computer}\n${botId}\n${path}\n${size ?? '?'}${head ? `\n${head}` : ''}`
 
 export function mediaThumb(key: string): MediaThumb | undefined {
   return load().get(key)

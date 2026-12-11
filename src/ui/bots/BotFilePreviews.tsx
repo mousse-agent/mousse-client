@@ -3,7 +3,7 @@
 // Everything is read only near the screen. A video or a sound is read to the phone's disk a page at a time
 // (`replyFiles.ts`, one file kept at a time), never whole in memory; a poster or a first page is made once and kept
 // (`mediaThumbs.ts`).
-import { useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
@@ -33,7 +33,7 @@ import {
 import { readVideoPreview, readVideoPreviewAt, videoFrame, type VideoPreview } from '../lib/videoPreview'
 import { showToast } from '../toast/toastStore'
 import { VideoViewer } from '../timeline/VideoViewer'
-import { BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen, type BotFilesCache } from './BotImages'
+import { BotFilesComputer, BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen, type BotFilesCache } from './BotImages'
 import { botFileInfo, botFileKind, useBotFileInfo, versionedKey, type BotFileKind } from './botFiles'
 import { botFileMediaKey, botSentMediaKey, opensInTab, openBotFile, shareBotFile, storeBotFile } from './saveBotFile'
 import { hasCachedMedia } from '../lib/mediaCache'
@@ -113,6 +113,21 @@ const posterThumb = (preview: VideoPreview): MediaThumb => ({
   ...(preview.poster ? { src: preview.poster } : {}),
   ...(preview.durationMs ? { durationMs: preview.durationMs } : {}),
 })
+
+/**
+ * Which computer a kept thumbnail belongs to: its node id, the same across restarts; without one (no computer named
+ * here), one for this app run only, so a thumbnail is never shown for another computer's file.
+ */
+function useThumbComputer(bots: ComputerBots): string {
+  const nodeId = useContext(BotFilesComputer)
+  if (nodeId) return `node:${nodeId}`
+  let id = runComputers.get(bots)
+  if (id === undefined) runComputers.set(bots, (id = `run:${runId}:${nextRunComputer++}`))
+  return id
+}
+const runComputers = new WeakMap<ComputerBots, string>()
+const runId = Math.random().toString(36).slice(2)
+let nextRunComputer = 0
 
 // ---- Read to the phone's disk ----
 
@@ -357,7 +372,8 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor, cache, inde
 }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
-  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size, info.head) : undefined
+  const computer = useThumbComputer(bots)
+  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(computer, botId, file.path, info.size, info.head) : undefined
   const stored = useMediaThumb(thumbKey)
   const poster = sent?.poster ?? stored?.src
   const durationMs = sent?.durationMs ?? stored?.durationMs
@@ -528,7 +544,8 @@ export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: Co
 export function BotPdfCard({ bots, botId, file, anchor, cache, index }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
-  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size, info.head) : undefined
+  const computer = useThumbComputer(bots)
+  const thumbKey = file.path && info?.size !== undefined ? botMediaKey(computer, botId, file.path, info.size, info.head) : undefined
   const thumb = useMediaThumb(thumbKey)
   const reader = readerOf(bots)
   useEffect(() => {
