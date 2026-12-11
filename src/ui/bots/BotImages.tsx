@@ -582,9 +582,10 @@ function VideoThumb({ bots, botId, messageId, index, file }: { bots: ComputerBot
   const key = mediaKey(bots, botId, messageId, index)
   const [preview, setPreview] = useState(() => sentVideos.get(key))
   useEffect(() => {
-    const update = () => setPreview(sentVideos.get(key))
+    // A frame the budget let go keeps showing here while the box is on screen; only a new one replaces it.
+    const update = () => setPreview((shown) => sentVideos.get(key) ?? shown)
     listeners.add(update)
-    update()
+    setPreview(sentVideos.get(key))
     return () => { listeners.delete(update) }
   }, [key])
   const fading = useJustSent(key)

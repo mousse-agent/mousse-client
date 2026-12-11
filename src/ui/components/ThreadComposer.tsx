@@ -3,7 +3,7 @@ import type { ComputerSession, SendOptions } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { NetError } from '../../net/errors'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
-import { addOutgoing, removeOutgoing, setThreadSender, settleOutgoing, threadSender, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
+import { addOutgoing, removeOutgoing, setThreadRows, setThreadSender, settleOutgoing, threadRows, threadSender, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
 import { isVideoName } from './AttachmentTile'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
@@ -73,6 +73,11 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     setThreadSender(scope, threadSend)
     return () => { if (threadSender(scope) === threadSend) setThreadSender(scope, undefined) }
   }, [scope, threadSend])
+  useEffect(() => {
+    const read = () => items.current
+    setThreadRows(scope, read)
+    return () => { if (threadRows(scope) === read) setThreadRows(scope, undefined) }
+  }, [scope])
   const items = useRef(thread.items)
   items.current = thread.items
 
@@ -86,8 +91,9 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     const details = (sent.files ?? []).map((file, index) => ({ size: file.size, ...(file.type ? { mimeType: file.type } : {}), ...fileDetails?.[index] }))
     const accepted = (receipt: SendReceipt) => {
       keepSentAttachments(scope, receipt, details)
-      // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change.
-      bindSentAttachments(scope, items.current)
+      // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change,
+      // against the rows of the thread's screen open now (a Retry may answer after the screen opened again).
+      bindSentAttachments(scope, (threadRows(scope) ?? (() => items.current))())
     }
     const sendOptions: SendOptions = { ...sent, ...(details.length ? { accepted } : {}) }
     // A file the computer refused, or a send whose outcome is not known, is shown in the composer, not as the

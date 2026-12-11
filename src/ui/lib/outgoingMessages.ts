@@ -1,4 +1,4 @@
-import type { SendOptions } from '../../connection/types'
+import type { ChatItem, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
 
 /**
@@ -51,6 +51,18 @@ export function setThreadSender(scope: string, send: ThreadSend | undefined): vo
 
 export function threadSender(scope: string): ThreadSend | undefined {
   return senders.get(scope)
+}
+
+const rowReaders = new Map<string, () => readonly ChatItem[]>()
+
+/** The rows the thread's open screen shows now, by thread: what a Retry's answer is matched against. */
+export function setThreadRows(scope: string, read: (() => readonly ChatItem[]) | undefined): void {
+  if (read) rowReaders.set(scope, read)
+  else rowReaders.delete(scope)
+}
+
+export function threadRows(scope: string): (() => readonly ChatItem[]) | undefined {
+  return rowReaders.get(scope)
 }
 
 /** How long a message the computer took waits for the thread to show it before it goes anyway. */
