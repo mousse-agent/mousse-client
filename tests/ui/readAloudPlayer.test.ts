@@ -97,7 +97,7 @@ describe('read aloud without a computer voice', () => {
     vi.stubGlobal('speechSynthesis', { speak, cancel: vi.fn() })
     readAloud.toggle(undefined, 'a', 'Hello.')
     expect(readAloud.get().activeKey).toBeNull()
-    expect(readAloud.get().error).toEqual({ key: 'a', message: NO_COMPUTER_READ_MESSAGE })
+    expect(readAloud.get().hint).toEqual({ key: 'a', message: NO_COMPUTER_READ_MESSAGE })
     expect(speak).not.toHaveBeenCalled()
   })
 })

@@ -185,8 +185,85 @@ export function fitSpeakText(markdown: string, maxBytes = MAX_SPEAK_BYTES): stri
   if (encoder.encode(markdown).length <= maxBytes) return markdown
   let cut = markdown.slice(0, maxBytes)
   while (encoder.encode(cut).length > maxBytes) cut = cut.slice(0, -64)
+  // Never between the two halves of one character (an emoji, say).
+  const last = cut.charCodeAt(cut.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1)
   const breakAt = Math.max(cut.lastIndexOf('\n\n'), cut.lastIndexOf('. '))
   return breakAt > cut.length / 2 ? cut.slice(0, breakAt + 1) : cut
+}
+
+/** About how much text read aloud asks the computer to voice at a time, in UTF-8 bytes. */
+export const SPEAK_PART_BYTES = 1536
+
+/**
+ * Cuts a reply into parts of about `maxBytes` to read aloud one after another: whole paragraphs
+ * where they fit, a long paragraph at its sentence breaks, and a fenced code block always whole.
+ */
+export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): string[] {
+  const size = (value: string) => new TextEncoder().encode(value).length
+  const blocks: { text: string; code: boolean }[] = []
+  // Fenced code blocks stay whole, closed only by the same fence at least as long; the text around
+  // them splits at blank lines.
+  let text: string[] = []
+  let fence: { char: string; length: number; lines: string[] } | null = null
+  const flushText = () => {
+    for (const paragraph of text.join('\n').split(/\n\s*\n/)) blocks.push({ text: paragraph, code: false })
+    text = []
+  }
+  for (const line of markdown.split('\n')) {
+    if (fence) {
+      fence.lines.push(line)
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1]
+      if (close && close[0] === fence.char && close.length >= fence.length) {
+        blocks.push({ text: fence.lines.join('\n'), code: true })
+        fence = null
+      }
+      continue
+    }
+    // A backtick fence's info string has no backticks: ```inline``` is a code span, not a fence.
+    const open = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line)
+    const opener = open?.[1] ?? open?.[2]
+    if (opener) {
+      flushText()
+      fence = { char: opener[0]!, length: opener.length, lines: [line] }
+    } else text.push(line)
+  }
+  // A fence never closed runs to the end, as Markdown reads it.
+  if (fence) blocks.push({ text: fence.lines.join('\n'), code: true })
+  flushText()
+  const pieces: string[] = []
+  for (const { text: raw, code } of blocks) {
+    const block = raw.trim()
+    if (!block) continue
+    if (code || size(block) <= maxBytes) {
+      pieces.push(block)
+      continue
+    }
+    // A paragraph too long for one part: at sentence breaks, or hard where a sentence is longer still.
+    let sentence = ''
+    for (const words of block.split(/(?<=[.!?])\s+/)) {
+      const next = sentence ? `${sentence} ${words}` : words
+      if (size(next) <= maxBytes) {
+        sentence = next
+        continue
+      }
+      if (sentence) pieces.push(sentence)
+      sentence = words
+      while (size(sentence) > maxBytes) {
+        const cut = fitSpeakText(sentence, maxBytes)
+        pieces.push(cut)
+        sentence = sentence.slice(cut.length).trimStart()
+      }
+    }
+    if (sentence) pieces.push(sentence)
+  }
+  const parts: string[] = []
+  for (const piece of pieces) {
+    const last = parts[parts.length - 1]
+    if (last !== undefined && size(`${last}\n\n${piece}`) <= maxBytes) parts[parts.length - 1] = `${last}\n\n${piece}`
+    else parts.push(piece)
+  }
+  return parts
 }
 
 class RecordingUpload implements SpeechRecordingUpload {
