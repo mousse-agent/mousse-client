@@ -123,6 +123,7 @@ export function jobMeta(job: BackgroundJob, now: number): string {
 /** What a job is doing, for screen readers only: the rail shows it by its ring. */
 function stateWords(job: BackgroundJob): string {
   if (job.finished) return 'finished, not read yet'
+  if (job.stateWord) return job.stateWord
   if (job.asks) return 'needs input'
   if (job.kind === 'schedule') return job.paused ? 'paused' : 'scheduled'
   if (job.kind === 'wake') return 'waiting to wake'
@@ -131,7 +132,8 @@ function stateWords(job: BackgroundJob): string {
 }
 
 export function jobLabel(job: BackgroundJob, now: number): string {
-  return [`${job.kindWord ?? KIND_WORDS[job.kind]}: ${job.title}`, stateWords(job), jobMeta(job, now)].filter(Boolean).join(', ')
+  // A state and a wait that say the same ("queued") are said once.
+  return [`${job.kindWord ?? KIND_WORDS[job.kind]}: ${job.title}`, stateWords(job), jobMeta(job, now)].filter((part, index, all) => part && all.indexOf(part) === index).join(', ')
 }
 
 /** The share of a timed wake-up's wait already gone, 0 to 1. */

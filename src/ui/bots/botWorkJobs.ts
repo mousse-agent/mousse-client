@@ -28,6 +28,8 @@ export function botWorkJobs(work: readonly BotWorkItem[], watchers: readonly Bot
       title: item.title,
       detail: doing,
       working: running,
+      // Work that does not run says what it does instead ("held", "queued", "waiting on you"), never "running".
+      ...(running ? {} : { stateWord: doing }),
       ...(item.status === 'paused' && item.waitsFor === 'answer' ? { asks: true } : {}),
       ...(since !== undefined ? { since } : { waitsFor: doing }),
     }

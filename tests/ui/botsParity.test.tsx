@@ -42,6 +42,8 @@ import { botRetryOf } from '../../src/ui/bots/botRetry'
 import { shuffleLook } from '../../src/ui/bots/face/BotLookPicker'
 import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../../src/ui/bots/look'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
+import { botWorkJobs } from '../../src/ui/bots/botWorkJobs'
+import { jobLabel } from '../../src/ui/components/BackgroundRail'
 
 const EMPTY_LISTS: ComputerLists = { status: {}, receivedAt: 0, projects: [], threads: [], chats: [], bots: [] }
 
@@ -908,6 +910,19 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(onOpenWork).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('dialog', { name: 'Background work' })).toBeNull()
     expect(stopWork).not.toHaveBeenCalled()
+  })
+
+  it('says held or queued, never running, on the chip of work that does not run', () => {
+    const jobs = botWorkJobs([
+      { id: 'q', title: 'Digest', status: 'queued', startedAt: '2026-11-12T10:00:00.000Z' },
+      { id: 'p', title: 'Tidy', status: 'paused', startedAt: '2026-11-12T10:00:00.000Z' },
+      { id: 'r', title: 'Audit', status: 'running', startedAt: '2026-11-12T10:00:00.000Z' },
+    ], [])
+    const now = Date.parse('2026-11-12T10:05:00.000Z')
+    expect(jobs.map((job) => job.title)).toEqual(['Tidy', 'Audit', 'Digest'])
+    expect(jobLabel(jobs[0]!, now)).toBe('Work: Tidy, held, 5m 00s')
+    expect(jobLabel(jobs[1]!, now)).toBe('Work: Audit, running, 5m 00s')
+    expect(jobLabel(jobs[2]!, now)).toBe('Work: Digest, queued')
   })
 
   it('shows no rail while the bot runs nothing', async () => {
