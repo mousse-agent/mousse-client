@@ -12,6 +12,7 @@
 The Mousse phone app: React and TypeScript built with Vite and packaged with Capacitor for Android and iOS. It connects to a Mousse daemon directly or through Mousse Plus.
 
 - Check with `npm run typecheck` and `npm test`; build the web bundle with `npm run build` and sync native projects with `npm run cap:sync`.
+- Connections follow `docs/connection.md` on every screen that talks to a computer: keep what is on screen through a dropped link, retry quietly for about 45 seconds, queue sends in the outbox with an idempotency key (other actions fail at once while it is down, never replayed later), and show only real failures, calmly, with `ConnectionNotice`. Use the store's shared layer for this instead of screen-local banners, reloads or retries.
 - The desktop app lives in `../mousse` and the hosted service in `../mousse-plus`. The phone app follows the desktop app's design language and must keep the shared protocol test vectors in step with both.
 
 ## Team workflow

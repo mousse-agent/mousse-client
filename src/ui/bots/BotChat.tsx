@@ -30,7 +30,8 @@ import {
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
 import { SecretShareUncertainError, type SecretShareView } from '../../connection/botSecrets'
 import type { ComposerCommand } from '../../connection/types'
-import { isUnreachable } from '../../connection/types'
+import { isLinkDown, isUnreachable } from '../../connection/types'
+import type { Outbox, OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -681,11 +682,22 @@ const Message = memo(function Message({
   )
 }, sameMessage)
 
-function GroupTime({ message, pending }: { message: BotChatMessage; pending: boolean }) {
+function GroupTime({ message, pending, waiting }: { message: BotChatMessage; pending: boolean; waiting?: boolean }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
-      {pending ? <span>Sending…</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
+      {pending ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
     </div>
+  )
+}
+
+/** Under a message the outbox could not send: why, and Retry or Delete. Calm, like the connection notice. */
+function FailedSendLine({ error, onRetry, onDelete }: { error: string; onRetry(): void; onDelete(): void }) {
+  return (
+    <p className="bot-group-time bot-failed-send" data-author="owner" role="status">
+      <span>Not sent: {error.replace(/\.$/, '')}.</span>{' '}
+      <button type="button" onClick={onRetry}>Retry</button>{' '}
+      <button type="button" onClick={onDelete}>Delete</button>
+    </p>
   )
 }
 
@@ -718,6 +730,25 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
+const NO_OUTBOX: readonly OutboxItem[] = []
+
+/** The keys (`clientRequestId`) of the owner's messages the computer shows. */
+function confirmedKeysOf(messages: readonly BotChatMessage[] | undefined): Set<string> {
+  return new Set((messages ?? []).flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [message.clientRequestId] : [])))
+}
+
+/** What a bot message in the outbox carries (`ComputerStore.bots`), when `item` is one to `botId`. */
+interface QueuedBotSend { text: string; replyTo?: string; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
+function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined {
+  const meta = item.meta as { botId?: unknown; text?: unknown; replyTo?: unknown; attachments?: unknown; files?: unknown }
+  if (item.kind !== 'bot.send' || meta.botId !== botId || typeof meta.text !== 'string') return undefined
+  return {
+    text: meta.text,
+    ...(typeof meta.replyTo === 'string' ? { replyTo: meta.replyTo } : {}),
+    ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments as BotChatMessage['attachments'] } : {}),
+    ...(Array.isArray(meta.files) ? { files: meta.files as File[] } : {}),
+  }
+}
 
 interface ChatCache { messages: BotChatMessage[]; hasMore: boolean; loadingOlder: boolean }
 
@@ -732,6 +763,13 @@ export interface BotChatProps {
   bot: ListBot
   allBots?: readonly ListBot[]
   bots: ComputerBots
+  /**
+   * Whether the computer's link is up. While it is down the chat stays as it is and a message waits in the outbox;
+   * when it comes back, the newest page is read again and merged into what shows.
+   */
+  live?: boolean
+  /** The computer's outbox: a message sent from this chat that is still waiting shows, also after the chat reopens. */
+  outbox?: Outbox
   findSignal?: number
   prefill?: { text: string; key: number; append?: boolean }
   onOpenMemory?(focus?: string): void
@@ -766,6 +804,8 @@ export function BotChat({
   bot,
   allBots = NO_BOTS,
   bots,
+  live = true,
+  outbox,
   findSignal = 0,
   prefill,
   onOpenMemory,
@@ -789,6 +829,68 @@ export function BotChat({
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
+  // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
+  const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
+  const queued = useSyncExternalStore(subscribeOutbox, () => outbox?.items() ?? NO_OUTBOX)
+  // In the outbox's order (the order they reach the computer), with this view's own copy where it has one.
+  const allPending = useMemo(() => {
+    if (!queued.length) return pending
+    const local = new Map(pending.map((message) => [message.id, message]))
+    const ordered: BotChatMessage[] = []
+    const confirmed = confirmedKeysOf(chat?.messages)
+    for (const item of queued) {
+      const meta = sendMetaOf(item, bot.id)
+      // The computer already shows it (an answer lost on the way, then read): it is no longer pending.
+      if (!meta || confirmed.has(item.key)) continue
+      const id = `pending:${item.key}`
+      const own = local.get(id)
+      local.delete(id)
+      const quoted = meta.replyTo ? chat?.messages.find((message) => message.id === meta.replyTo) : undefined
+      ordered.push(own ?? {
+        seq: Number.MAX_SAFE_INTEGER, id, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [],
+        ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
+        ...(quoted ? { replyTo: quoteOf(quoted) } : {}),
+      })
+    }
+    return local.size ? [...ordered, ...local.values()] : ordered
+  }, [pending, queued, bot.id, chat])
+  /**
+   * Messages the outbox could not send, by row id: each stays in the chat, with why, until the person sends it again
+   * (same key, files and reply) or deletes it. The composer and its draft are left alone.
+   */
+  const failedSends = useMemo(() => {
+    const failed = new Map<string, { key: string; error: string }>()
+    const confirmed = confirmedKeysOf(chat?.messages)
+    for (const item of queued) {
+      const meta = item.state === 'failed' ? sendMetaOf(item, bot.id) : undefined
+      if (!meta || confirmed.has(item.key)) continue
+      const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
+      failed.set(`pending:${item.key}`, { key: item.key, error: unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : item.error ?? 'Not sent.' })
+    }
+    return failed
+  }, [queued, bot.id, chat])
+  // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
+  useEffect(() => {
+    const confirmed = confirmedKeysOf(chat?.messages)
+    for (const item of queued) if (item.state === 'failed' && sendMetaOf(item, bot.id) && confirmed.has(item.key)) outbox?.forget(item.kind, item.key)
+  }, [queued, chat, bot.id, outbox])
+  // One of those reached the computer (it left the outbox without failing): read the chat for the message it became.
+  const waitingKeys = useRef(new Set<string>())
+  const putRef = useRef<(incoming: BotChatMessage[]) => void>(undefined)
+  useEffect(() => {
+    const now = new Set(queued.flatMap((item) => (sendMetaOf(item, bot.id) && item.state !== 'failed' ? [item.key] : [])))
+    const failed = new Set(queued.flatMap((item) => (item.state === 'failed' ? [item.key] : [])))
+    const delivered = [...waitingKeys.current].filter((key) => !now.has(key) && !failed.has(key))
+    waitingKeys.current = now
+    if (!delivered.length) return
+    // What each one became, from its own answer, so the chat has it even if the read below fails.
+    const sent = delivered.flatMap((key) => {
+      const answer = outbox?.answer('bot.send', key) as BotChatMessage | undefined
+      return answer && typeof answer.id === 'string' && typeof answer.seq === 'number' ? [answer] : []
+    })
+    if (sent.length) putRef.current?.(sent)
+    void loadLatestRef.current?.()
+  }, [queued, bot.id, outbox])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
   /**
@@ -837,6 +939,7 @@ export function BotChat({
     const owned = new Set(incoming.flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [`pending:${message.clientRequestId}`] : [])))
     if (owned.size) setPending((current) => current.filter((message) => !owned.has(message.id)))
   }, [])
+  putRef.current = put
 
   const changeKey = `${bot.last?.at ?? ''}|${bot.unread}|${bot.chat?.activationId ?? ''}|${bot.state}|${(bot.work ?? []).map((item) => `${item.id}:${item.status}`).join(',')}`
   const loadLatest = useCallback(async () => {
@@ -890,7 +993,9 @@ export function BotChat({
       // It is read again a few times; a computer still out of reach after that shows the failure.
       if (chatRef.current) {
         const quietTry = quietReads.current
-        if (isUnreachable(failure) && quietTry < QUIET_READ_RETRIES_MS.length) {
+        // The link is down for real: the connection notice says so, and the chat reads again once it is back.
+        if (isLinkDown(failure)) quietReads.current = 0
+        else if (isUnreachable(failure) && quietTry < QUIET_READ_RETRIES_MS.length) {
           quietReads.current = quietTry + 1
           clearTimeout(quietReadTimer.current)
           quietReadTimer.current = setTimeout(() => { if (run === reads.current) void loadLatestRef.current?.() }, QUIET_READ_RETRIES_MS[quietTry])
@@ -904,6 +1009,16 @@ export function BotChat({
   }, [bot.id, bots, put])
   loadLatestRef.current = loadLatest
   useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
+  // Back after the link was down: only what changed meanwhile is read (the newest page, merged into what shows).
+  const wasLive = useRef(live)
+  useEffect(() => {
+    const back = live && !wasLive.current
+    wasLive.current = live
+    if (back) {
+      quietReads.current = 0
+      void loadLatestRef.current?.()
+    }
+  }, [live])
   // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])
 
@@ -1051,6 +1166,7 @@ export function BotChat({
     return () => { live = false }
   }, [bot.id, bots])
 
+
   // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
   useEffect(() => {
     const saved = bots.saved
@@ -1091,8 +1207,8 @@ export function BotChat({
   }, [messages, resumeOn, bot.name, notes])
 
   const shown = useMemo<BotChatRow[]>(
-    () => (pending.length ? [...rows, ...pending.map((message) => ({ kind: 'message' as const, message }))] : rows),
-    [rows, pending],
+    () => (allPending.length ? [...rows, ...allPending.map((message) => ({ kind: 'message' as const, message }))] : rows),
+    [rows, allPending],
   )
 
   // `/secform`'s chips: what was shared with the bot, read again when a chip's line arrives (shared here or elsewhere).
@@ -1149,7 +1265,7 @@ export function BotChat({
     else if (atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && fresh) setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
-  }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
+  }, [firstId, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {
     const element = scroller.current
@@ -1204,7 +1320,7 @@ export function BotChat({
     onScreenRef.current = visible
     setOnScreen(visible)
   }, [pinnedKey])
-  useLayoutEffect(() => { measure() }, [measure, messages.length, pending.length])
+  useLayoutEffect(() => { measure() }, [measure, messages.length, allPending.length])
   const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = []) => {
@@ -1227,21 +1343,56 @@ export function BotChat({
     setReplying(undefined)
     setError(undefined)
     anchor.current.atEnd = true
+    const sending = files.length
+      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
+      : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+    const unsent = (failure: unknown) => {
+      failedSend.current = admission
+      setReplying((current) => current ?? replyTarget)
+      setError(files.length && isBotsUnsupported(failure) ? 'Update Mousse on the computer to send files to bots from this phone.' : errorText(failure))
+    }
+    if (outbox) {
+      // Through the outbox the message stays in the chat while it waits, and if it fails it stays there too, with why,
+      // Retry and Delete (`failedSends`), also after the chat closes. The composer is free for the next message.
+      const botId = bot.id
+      const drop = () => setPending((current) => current.filter((message) => message.id !== local.id))
+      void sending.then(
+        (sent) => {
+          drop()
+          if (isView(bots, botId)) put([sent])
+        },
+        (failure: unknown) => {
+          drop()
+          // Refused before it reached the outbox: nothing keeps it, so it comes back here.
+          const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
+          if (kept || !isView(bots, botId)) return
+          unsent(failure)
+          // Its words go back to the end of the draft, after anything written since.
+          if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))
+        },
+      )
+      return true
+    }
     try {
-      const sent = files.length
-        ? await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
-        : await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+      const sent = await sending
       setPending((current) => current.filter((message) => message.id !== local.id))
       put([sent])
       return true
     } catch (failure) {
-      failedSend.current = admission
       setPending((current) => current.filter((message) => message.id !== local.id))
-      setReplying((current) => current ?? replyTarget)
-      setError(files.length && isBotsUnsupported(failure) ? 'Update Mousse on the computer to send files to bots from this phone.' : errorText(failure))
+      unsent(failure)
       return false
     }
-  }, [bot.id, bots, put])
+  }, [bot.id, bots, put, outbox])
+
+  /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
+  const retrySend = useCallback((key: string) => {
+    anchor.current.atEnd = true
+    const botId = bot.id
+    const again = outbox?.retry('bot.send', key)
+    // The sent message goes into the chat at once, as a first send's does; a failure marks it not sent again.
+    if (again) again.then((sent) => { if (isView(bots, botId)) put([sent as BotChatMessage]) }, () => undefined)
+  }, [outbox, bot.id, bots, put])
 
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)
@@ -1628,7 +1779,9 @@ export function BotChat({
                       reactionPhase={message.author === 'bot' ? waitingPhase(reactionJournal.get(bot.id, message.id)?.phase) : undefined}
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
-                    {place.ends && <GroupTime message={message} pending={sending} />}
+                    {failedSends.has(message.id)
+                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => outbox?.forget('bot.send', failedSends.get(message.id)!.key)} />
+                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} />}
                   </Fragment>
                 )
               })}

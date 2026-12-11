@@ -72,3 +72,26 @@
 @media (prefers-reduced-motion: reduce) {
   .m-tl-notice .m-notice__chevron { transition: none; }
 }
+
+/* ConnectionNotice: calm, never red. The quiet form is a small line while a reconnect takes a moment. */
+.m-conn-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 12px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ui-ink) 3%, transparent);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.m-conn-notice > span { flex: 1; min-width: 0; }
+.m-conn-notice--quiet {
+  justify-content: center;
+  border-color: transparent;
+  background: none;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.m-conn-notice--quiet > span { flex: 0 1 auto; }

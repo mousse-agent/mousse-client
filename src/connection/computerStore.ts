@@ -2,9 +2,11 @@
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
 import type { ComputerLists, ComputerSession, ListsState, ListThread, SessionEndReason, ThreadStatus } from './types'
-import { isUnreachable } from './types'
+import { isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
-import { parseBots } from './bots'
+import { parseBots, type ComputerBots } from './bots'
+import { Outbox } from './outbox'
+import { liveApi } from './liveApi'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
 
@@ -18,6 +20,11 @@ export interface ComputerView {
   lists?: ComputerLists
   /** Where the shown lists come from: none yet, saved on this phone, or the computer. */
   listsState: ListsState | 'none' | 'saved'
+  /**
+   * Set while a link that was open has been reconnecting for longer than `RECONNECTING_HINT_MS`: screens may show a
+   * small "Reconnecting…" line. Shorter blips never set it.
+   */
+  reconnecting?: true
 }
 
 /** Last-known lists, kept per account and computer between app starts. */
@@ -194,11 +201,30 @@ export const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000]
 /** The shortest wait after Mousse ID refused a connection for the account's hourly budget. */
 export const QUOTA_RETRY_MS = 60_000
 /**
- * How long after an open link dropped the phone keeps reconnecting without saying so: a relay
- * restart (Mousse ID deploys restart it) or a network change heals within this time. A failure
- * that is not about reaching the computer, or one still there after this time, is shown.
+ * How long the phone keeps reconnecting without saying so after it could not reach the computer: a return from
+ * the background, a relay restart (Mousse ID deploys restart it) or a network change heals within this time. A
+ * failure that is not about reaching the computer, or one still there after this time, is shown.
  */
-export const QUIET_RECONNECT_MS = 30_000
+export const QUIET_RECONNECT_MS = 45_000
+/** How long a link that was open must stay down before screens hear `reconnecting`, so short blips never show. */
+export const RECONNECTING_HINT_MS = 3_000
+/**
+ * The bot calls that only read, which wait for the link while it reconnects. Sends go through the outbox; every other
+ * bot action needs the link open at the moment it is asked for (see `liveApi`).
+ */
+const BOT_READS: ReadonlySet<string> = new Set([
+  'chat', 'get', 'memory', 'attachment', 'file', 'appletSource', 'canReact', 'models', 'talkUsage', 'folders',
+  'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'newBotChoices', 'newBotHost',
+])
+/**
+ * Whether a bot call only reads. `sandbox(botId, true)` restarts the sandbox first, and `markRead` writes a read
+ * receipt: those are actions (a chat marks its messages read again once the link is back and lists arrive).
+ */
+export function isBotRead(name: string, args: readonly unknown[]): boolean {
+  return BOT_READS.has(name) && !(name === 'sandbox' && args[1] === true)
+}
+/** The longest a call waits for the link before it gives up, past the quiet window. */
+const WAIT_FOR_LINK_EXTRA_MS = 15_000
 /**
  * How long a link must stay open before the reconnect waits start again from the shortest one. A
  * link that opens and drops again at once keeps backing off instead of redialling every second.
@@ -219,6 +245,7 @@ export interface ComputerStoreOptions {
   reconnectDelaysMs?: number[]
   quietReconnectMs?: number
   stableOpenMs?: number
+  reconnectingHintMs?: number
   /** Network changes and app resumes, which reconnect a dropped link at once. */
   network?: NetworkSignals
 }
@@ -248,6 +275,14 @@ export class ComputerStore {
   /** Whether a return to the app already renewed the current quiet window. */
   private quietRenewed = false
   private readonly offNetwork?: () => void
+  /** The last session that opened: screens keep using its parts (through `liveApi`) while the link reconnects. */
+  private lastSession?: ComputerSession
+  private hintTimer?: ReturnType<typeof setTimeout>
+  /** Calls waiting for the link: settled when it opens, or when its failure is real. */
+  private waiters: Array<{ resolve(session: ComputerSession): void; reject(error: Error): void }> = []
+  private botsApi?: ComputerBots
+  /** Messages and actions sent while the link is down, sent in order once it is back. */
+  readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
 
   constructor(private readonly options: ComputerStoreOptions) {
     this.offNetwork = options.network?.onChange(() => this.resume())
@@ -309,7 +344,12 @@ export class ComputerStore {
       (error: unknown) => {
         if (this.disposed || attempt !== this.opening) return
         this.inFlight = false
-        if (isUnreachable(error) && this.quietRetry()) return
+        // A computer out of reach is tried again quietly first, also on the first attempt (a return from the
+        // background often finds the path still waking up). The window starts once, and is not renewed here.
+        if (isUnreachable(error)) {
+          this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
+          if (this.quietRetry()) return
+        }
         // An expired quiet window stays until a link proves stable or the user retries, so it is not renewed.
         // Each attempt uses one of the account's relay connections for the hour: after a refusal
         // for that, quick retries would only keep the account over its budget.
@@ -397,10 +437,103 @@ export class ComputerStore {
     this.offNetwork?.()
     clearTimeout(this.retryTimer)
     clearTimeout(this.stableTimer)
+    clearTimeout(this.hintTimer)
     this.flushSave()
     this.detach()
     this.listeners.clear()
     this.watchers.clear()
+    this.settleWaiters()
+  }
+
+  /**
+   * Resolves with the open session. While the link reconnects quietly it waits; it rejects with a `LinkDownError`
+   * once the failure is real (shown as `closed`, `error` or `removed`), or after the quiet window and a little more.
+   * With `retry`, a link already shown as failed gets one fresh attempt first: a send or an action is the person asking
+   * for it. Work that was already waiting (the outbox's own retries) passes false and sees the failure as it is.
+   */
+  whenOpen(retry = true): Promise<ComputerSession> {
+    // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
+    if (this.disposed) return Promise.reject(this.downError())
+    if (this.current.link === 'idle') this.connect()
+    else if (retry && (this.current.link === 'error' || this.current.link === 'closed')) this.resume()
+    const now = this.current
+    if (now.link === 'open' && now.session) return Promise.resolve(now.session)
+    if (now.link !== 'connecting') return Promise.reject(this.downError())
+    return new Promise<ComputerSession>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const waiter = {
+        resolve: (session: ComputerSession) => { clearTimeout(timer); resolve(session) },
+        reject: (error: Error) => { clearTimeout(timer); reject(error) },
+      }
+      timer = setTimeout(() => {
+        this.waiters = this.waiters.filter((entry) => entry !== waiter)
+        reject(this.downError())
+      }, (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS) + WAIT_FOR_LINK_EXTRA_MS)
+      this.waiters.push(waiter)
+    })
+  }
+
+  /** The open session, or the last one while the link is down. */
+  latestSession(): ComputerSession | undefined {
+    return this.current.session ?? this.lastSession
+  }
+
+  /**
+   * The computer's bots, the same object across reconnects: calls wait for the link, and sends go through the outbox
+   * with their `clientRequestId` as the idempotency key. Undefined until a session that offers bots has opened.
+   */
+  bots(): ComputerBots | undefined {
+    if (!this.latestSession()?.bots) return undefined
+    this.botsApi ??= liveApi<ComputerBots>(
+      {
+        latest: () => this.latestSession(),
+        whenOpen: () => this.whenOpen(),
+        openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
+      },
+      (session) => session.bots,
+      this.outbox,
+      {
+        send: (args) => {
+          const [botId, text, replyTo, clientRequestId, files] = args as [string, string, string | undefined, string | undefined, unknown]
+          const key = clientRequestId ?? crypto.randomUUID()
+          const attached = Array.isArray(files) ? (files as Array<{ name?: string; type?: string }>) : []
+          return {
+            kind: 'bot.send',
+            key,
+            // Enough to show the message while it waits, and to offer it again after a failure.
+            meta: {
+              botId,
+              text,
+              ...(replyTo ? { replyTo } : {}),
+              ...(attached.length ? { files: attached, attachments: attached.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
+            },
+            args: (id) => (files === undefined ? [botId, text, replyTo, id] : [botId, text, replyTo, id, files]),
+          }
+        },
+      },
+      isBotRead,
+    )
+    return this.botsApi
+  }
+
+  private downError(): LinkDownError {
+    const view = this.current
+    if (view.link === 'removed') return new LinkDownError('This computer removed this phone.')
+    return new LinkDownError(view.error ?? 'The computer is not connected.')
+  }
+
+  /** Settles calls waiting for the link with how it is now. */
+  private settleWaiters(): void {
+    if (!this.waiters.length) return
+    const view = this.current
+    const open = view.link === 'open' && view.session && !this.disposed
+    if (!open && !this.disposed && !['closed', 'error', 'removed'].includes(view.link)) return
+    const waiting = this.waiters
+    this.waiters = []
+    for (const waiter of waiting) {
+      if (open) waiter.resolve(view.session!)
+      else waiter.reject(this.downError())
+    }
   }
 
   private attach(session: ComputerSession): void {
@@ -427,6 +560,7 @@ export class ComputerStore {
       if (state === 'closed' && this.attached?.session === session) this.closed(session.endReason() ?? 'ended', session.endMessage?.(), session.endCode?.())
     })
     this.attached = { session, stop: () => { stopLists(); stopState() } }
+    this.lastSession = session
     // The waits and the quiet window start over only once the link has proven it stays up: one that
     // drops right after opening (a relay or computer closing it again) would otherwise loop every second.
     this.stableTimer = setTimeout(() => {
@@ -458,6 +592,9 @@ export class ComputerStore {
       dirtyStores.delete(this)
       this.confirmed = undefined
       this.options.cache.remove(this.options.accountId, this.options.nodeId)
+      this.lastSession = undefined
+      // Nothing queued for this computer can reach it any more, nor be shown: its messages leave the phone's memory.
+      this.outbox.clear(new LinkDownError('This computer removed this phone.'))
       this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
       return
     }
@@ -466,8 +603,9 @@ export class ComputerStore {
     // screen and the computer reads "Connectingâ€¦" until it is back.
     // A link that keeps dropping right after it opens stays inside the window its first drop started,
     // so a flapping link is reported once that window is over instead of reconnecting quietly forever.
-    if (reason === 'lost' && wasOpen) {
-      this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
+    // A link lost while it was still opening stays inside the window already running, if any.
+    if (reason === 'lost') {
+      if (wasOpen) this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
       if (this.quietRetry({ session: undefined, listsState })) return
     }
     // The window, now over, is kept until a link stays up or the user retries: a link that keeps
@@ -493,9 +631,11 @@ export class ComputerStore {
    */
   private quietRetry(change: Partial<ComputerView> = {}): boolean {
     const delay = this.nextDelay()
-    if (this.quietUntil === undefined || delay === undefined || Date.now() + delay > this.quietUntil) return false
+    const left = this.quietUntil === undefined ? 0 : this.quietUntil - Date.now()
+    if (delay === undefined || left <= 0) return false
     this.set({ ...change, link: 'connecting', error: undefined })
-    this.scheduleRetry()
+    // The last quiet attempt goes when the window ends, so the failure shows only after the whole window.
+    this.scheduleRetry(0, left)
     return true
   }
 
@@ -505,10 +645,10 @@ export class ComputerStore {
     return delays[Math.min(this.attempts, delays.length - 1)]
   }
 
-  private scheduleRetry(atLeastMs = 0): void {
+  private scheduleRetry(atLeastMs = 0, atMostMs = Infinity): void {
     const next = this.nextDelay()
     if (next === undefined) return
-    const delay = Math.max(next, atLeastMs)
+    const delay = Math.max(Math.min(next, atMostMs), atLeastMs)
     this.attempts++
     clearTimeout(this.retryTimer)
     this.retryTimer = setTimeout(() => {
@@ -546,10 +686,24 @@ export class ComputerStore {
 
   private set(patch: Partial<ComputerView>): void {
     const next = { ...this.current, ...patch }
+    // Debounced: `reconnecting` shows only once a link that was open stays down past the hint's wait.
+    if (next.link === 'connecting' && this.lastSession) {
+      if (this.hintTimer === undefined && !next.reconnecting) {
+        this.hintTimer = setTimeout(() => {
+          this.hintTimer = undefined
+          if (this.current.link === 'connecting') this.set({ reconnecting: true })
+        }, this.options.reconnectingHintMs ?? RECONNECTING_HINT_MS)
+      }
+    } else {
+      clearTimeout(this.hintTimer)
+      this.hintTimer = undefined
+      next.reconnecting = undefined
+    }
     for (const key of Object.keys(next) as Array<keyof ComputerView>) if (next[key] === undefined) delete next[key]
     const changed = (Object.keys({ ...this.current, ...next }) as Array<keyof ComputerView>).some((key) => this.current[key] !== next[key])
     if (!changed) return
     this.current = next
     for (const listener of [...this.listeners, ...this.watchers]) listener()
+    this.settleWaiters()
   }
 }

@@ -722,3 +722,20 @@ export interface ProjectBranches {
   current: string | null
   branches: string[]
 }
+
+/**
+ * A call that waited for a computer's link and gave up: the link is still down after the quiet window, or the computer
+ * removed this phone. The connection notice already says so, so a screen shows no second error for it.
+ */
+export class LinkDownError extends Error {
+  readonly linkDown = true
+  constructor(message = 'The computer is not connected.') {
+    super(message)
+    this.name = 'LinkDownError'
+  }
+}
+
+/** Whether a failure is a `LinkDownError`: the screen's connection notice covers it. */
+export function isLinkDown(error: unknown): boolean {
+  return error instanceof Error && (error as { linkDown?: unknown }).linkDown === true
+}
