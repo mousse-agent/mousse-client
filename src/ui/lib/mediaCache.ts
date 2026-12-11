@@ -159,32 +159,36 @@ function tellChanged(): void {
   for (const listener of [...changeListeners]) listener()
 }
 
-/** Lets go of the files used least recently until all fit the limit; `keep` stays. */
-async function evict(entries: Map<string, Entry>, keep: string): Promise<void> {
+/** Picks the files used least recently to let go of until all fit the limit; `keep` stays. Takes them out of `entries`. */
+function evict(entries: Map<string, Entry>, keep: string): Array<[string, Entry]> {
   let total = 0
   for (const entry of entries.values()) total += entry.size
-  if (total <= MEDIA_CACHE_LIMIT) return
-  const dropped: string[] = []
+  const dropped: Array<[string, Entry]> = []
+  if (total <= MEDIA_CACHE_LIMIT) return dropped
   for (const [key, entry] of [...entries].sort((a, b) => a[1].usedAt - b[1].usedAt)) {
     if (total <= MEDIA_CACHE_LIMIT) break
     if (key === keep) continue
     entries.delete(key)
     total -= entry.size
-    dropped.push(key)
-    await removeBytes(key, entry)
+    dropped.push([key, entry])
   }
-  tellDropped(dropped)
+  return dropped
 }
 
+/** Records `key` in the index. The files it pushes out go only once the index is saved; a failed save changes nothing. */
 async function record(key: string, entry: Omit<Entry, 'usedAt'>): Promise<void> {
   const entries = await index()
+  const before = entries.get(key)
   entries.set(key, { ...entry, usedAt: ++clock })
-  await evict(entries, key)
+  const dropped = evict(entries, key)
   if (!(await saveIndex(entries))) {
-    entries.delete(key)
-    tellChanged()
+    for (const [droppedKey, droppedEntry] of dropped) entries.set(droppedKey, droppedEntry)
+    if (before) entries.set(key, before)
+    else entries.delete(key)
     throw new Error('The media cache index was not saved.')
   }
+  for (const [droppedKey, droppedEntry] of dropped) await removeBytes(droppedKey, droppedEntry)
+  tellDropped(dropped.map(([droppedKey]) => droppedKey))
   tellChanged()
 }
 
@@ -276,7 +280,13 @@ export async function keepMedia(key: string, name: string, data: Blob, mimeType?
         return { name, size: data.size, mimeType: type, uri }
       }
       if (!(await put(data, blobKey(key)))) return undefined
-      await record(key, { name, size: data.size, mimeType: type })
+      try {
+        await record(key, { name, size: data.size, mimeType: type })
+      } catch (error) {
+        // Not in the index: the stored bytes would be out of reach of Clear.
+        await run('readwrite', (store) => store.delete(blobKey(key)))
+        throw error
+      }
       return { name, size: data.size, mimeType: type, url: URL.createObjectURL(data) }
     } catch {
       return undefined
