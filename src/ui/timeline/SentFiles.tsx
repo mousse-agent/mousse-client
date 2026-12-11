@@ -6,13 +6,11 @@
 // a full-screen viewer, the file opening the way a file a reply hands over does (`replyFiles.ts`). A file this phone
 // sent, or read once, is kept on the phone (`mediaCache.ts`) and opens from there without reading it again.
 import { useContext, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { AttachedFileEntry } from '../../connection/attachedFilesMarker'
 import { isThreadAttachmentPath } from '../../connection/attachedFiles'
 import type { ChatImage } from '../../connection/types'
 import {
   fetchReplyFile,
-  mayFetchAgain,
   openReplyFile,
   replyFileFailureLine,
   shownAddress,
@@ -28,7 +26,7 @@ import { AttachmentTile, isVideoName } from '../components/AttachmentTile'
 import { ImageLightbox } from './ImageLightbox'
 import { MessageAttachmentImage } from './ReplyImages'
 import { ThreadPicturesContext, isImageFile, type ThreadPictureSource } from './replyImageSources'
-import { X } from './icons'
+import { VideoViewer } from './VideoViewer'
 import './sentFiles.css'
 
 /** What this phone kept of a file it sent to the thread, if it sent this one this run: found by the path it was kept at. */
@@ -153,84 +151,21 @@ function SentFileTile({ source, file, onView, onProblem }: { source: ThreadPictu
 
 /**
  * A sent video full screen: read whole from the computer first (a sent video is at most 18 MB), with how far it came,
- * then played with the system's controls. Back or Close stops reading it.
+ * then played with the system's controls (`VideoViewer`). Back or Close stops reading it.
  */
 function SentVideoViewer({ source, file, path, onClose }: { source: ThreadPictureSource; file: AttachedFileEntry; path: string; onClose: () => void }) {
   const key = keyOf(source, path)
   const load = useReplyFile(key)
   const kept = useKept(source, file)
-  const [unplayable, setUnplayable] = useState(false)
-  const close = useRef<HTMLButtonElement>(null)
-  const latest = useRef({ key, load })
-  latest.current = { key, load }
-  const shut = () => {
-    if (latest.current.load.step === 'reading') stopReplyFile(latest.current.key)
-    onClose()
-  }
-  useBackLayer(true, shut)
-  const start = () => {
-    setUnplayable(false)
-    void fetchSent(source, key, path, file.name, kept?.size ?? 0)
-  }
-  // A file already read plays at once, and one that failed waits for Try again. Opened again while the read it stopped
-  // is still ending, it starts a new read once that one is cancelled.
-  const cancelled = load.step === 'failed' && load.reason === 'cancelled'
-  useEffect(() => {
-    if (load.step === 'idle' || cancelled) start()
-  }, [load.step, cancelled])
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    close.current?.focus()
-    return () => opener?.focus()
-  }, [])
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') shut()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
-
-  const src = load.step === 'ready' ? shownAddress(load) : undefined
-  let body
-  if (src && !unplayable) {
-    body = <video className="m-tl-video__player" src={src} controls autoPlay playsInline aria-label={file.name} onError={() => setUnplayable(true)} />
-  } else if (load.step === 'failed' && load.reason !== 'cancelled') {
-    body = (
-      <div className="m-tl-video__state">
-        <p role="alert">{sentFileFailureLine(load.reason, source.computer)}</p>
-        {mayFetchAgain(load.reason) && (
-          <button type="button" className="m-tl-video__retry" onClick={start}>
-            Try again
-          </button>
-        )}
-      </div>
-    )
-  } else if (unplayable || (load.step === 'ready' && !src)) {
-    body = (
-      <div className="m-tl-video__state">
-        <p role="alert">This video can’t be played on this phone.</p>
-      </div>
-    )
-  } else {
-    const percent = load.step === 'reading' && load.size > 0 ? Math.min(100, Math.floor((load.received / load.size) * 100)) : 0
-    body = (
-      <div className="m-tl-video__state">
-        <Spinner size={28} />
-        <p role="status">Getting the video from {source.computer}… {percent}%</p>
-        <span className="m-tl-video__bar" role="progressbar" aria-label={`Getting ${file.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-          <span style={{ width: `${percent}%` }} />
-        </span>
-      </div>
-    )
-  }
-  return createPortal(
-    <div className="m-tl-lightbox m-tl-video" role="dialog" aria-modal="true" aria-label={file.name}>
-      {body}
-      <button ref={close} type="button" className="m-tl-lightbox__close" aria-label="Close video" onClick={shut}>
-        <X size={20} />
-      </button>
-    </div>,
-    document.body,
+  return (
+    <VideoViewer
+      name={file.name}
+      load={load}
+      from={source.computer}
+      start={() => void fetchSent(source, key, path, file.name, kept?.size ?? 0)}
+      stop={() => stopReplyFile(key)}
+      failureLine={(reason) => sentFileFailureLine(reason, source.computer)}
+      onClose={onClose}
+    />
   )
 }

@@ -6,15 +6,19 @@
 // files folder is read from there the same way (`bots.chat.file`); a path anywhere else shows its name.
 // A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
 // tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { botFileRef, isBotsUnsupported, type BotChatFile, type ComputerBots } from '../../connection/bots'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { botFileRef, isBotsUnsupported, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
-import { Download, Image as ImageIcon, Paperclip, Share } from '../components/icons'
+import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBotFile, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { attachmentIconOf } from '../components/AttachmentTile'
+import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
+import { botFileInfo, botFileKind, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
 import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
 import { durationText } from '../components/AttachmentTile'
 import { isVideoFile } from '../lib/pendingFiles'
@@ -61,7 +65,13 @@ export function botImageSource(src: string | undefined | null, botId?: string): 
 
 /** What a thumbnail shows: a downscaled copy, or the original when it is small or can't be scaled (`original`). */
 /** `release`: the picture is the phone's own file's shared URL (`fileUrls.ts`), given back instead of revoked. */
-type FileImage = { url?: string; original?: true; bytes?: number; failed?: true; release?: () => void }
+type FileImage = { url?: string; original?: true; bytes?: number; failed?: true; release?: () => void; animated?: true; still?: true }
+
+/**
+ * A GIF at most this large shows as it is, so it animates in the chat (only while on screen); a larger one shows a still
+ * frame with a play mark, and animates in the viewer.
+ */
+export const GIF_ANIMATED_BYTES = 8 * 1024 * 1024
 
 /** Images read once per app run: a chat's copies never change. Kept small: a phone has little memory. */
 const fileImages = new Map<string, FileImage>()
@@ -130,24 +140,38 @@ function touch(key: string): FileImage | undefined {
 /**
  * A downscaled copy for the thumbnail, so a 12-megapixel photo is not decoded at full size in a
  * small box. Undefined when the picture is already small or the webview can't scale it; the original is shown then.
+ * `still`: always a drawn copy (a large GIF's first frame, never the animated original), at most `edge` on its long side.
  */
-export async function scaledThumbnail(blob: Blob, edge = THUMB_EDGE): Promise<Blob | undefined> {
-  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') return undefined
+export async function scaledThumbnail(blob: Blob, edge = THUMB_EDGE, still = false): Promise<Blob | undefined> {
+  if (typeof createImageBitmap !== 'function') return undefined
+  const offscreen = typeof OffscreenCanvas === 'function'
+  if (!offscreen && !still) return undefined
   let bitmap: ImageBitmap | undefined
   try {
     bitmap = await createImageBitmap(blob)
-    const scale = edge / Math.max(bitmap.width, bitmap.height)
-    if (!(scale < 1)) return undefined
+    const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height))
+    if (!(scale < 1) && !still) return undefined
     const width = Math.max(1, Math.round(bitmap.width * scale))
     const height = Math.max(1, Math.round(bitmap.height * scale))
-    const canvas = new OffscreenCanvas(width, height)
-    const context = canvas.getContext('2d')
-    if (!context) return undefined
-    context.drawImage(bitmap, 0, 0, width, height)
+    let thumb: Blob | null
+    if (offscreen) {
+      const canvas = new OffscreenCanvas(width, height)
+      const context = canvas.getContext('2d')
+      if (!context) return undefined
+      context.drawImage(bitmap, 0, 0, width, height)
+      thumb = await canvas.convertToBlob({ type: 'image/webp', quality: 0.85 })
+    } else {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) return undefined
+      context.drawImage(bitmap, 0, 0, width, height)
+      thumb = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85))
+    }
     bitmap.close()
     bitmap = undefined
-    const thumb = await canvas.convertToBlob({ type: 'image/webp', quality: 0.85 })
-    return thumb.size < blob.size ? thumb : undefined
+    return thumb && (still || thumb.size < blob.size) ? thumb : undefined
   } catch {
     return undefined
   } finally {
@@ -182,20 +206,34 @@ type PictureRead = () => Promise<{ mimeType: string; bytes: Uint8Array }>
 function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void): Promise<void> {
   const known = loading.get(key)
   if (known) return known
+  let notRead = true
   const read = (async () => {
     try {
       const shown = await oneAtATime(async () => {
         const image = await readPicture()
+        notRead = false
         const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
-        // Only the thumbnail is kept; the original goes once it is scaled.
-        const thumb = await scaledThumbnail(blob)
-        return { blob: thumb ?? blob, original: !thumb }
+        // Only the thumbnail is kept; the original goes once it is scaled. A small GIF is kept as it is, to animate.
+        const gif = image.mimeType.toLowerCase() === 'image/gif'
+        const small = image.bytes.length <= GIF_ANIMATED_BYTES
+        const thumb = gif && small ? undefined : await scaledThumbnail(blob, THUMB_EDGE, gif)
+        // A large GIF is only ever its first frame: never the animated original held whole.
+        if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
+        return { blob: thumb ?? blob, original: !thumb, animated: gif && !thumb, still: gif && !!thumb }
       }, () => mounted.has(key))
-      remember(key, { url: URL.createObjectURL(shown.blob), ...(shown.original ? { original: true as const } : {}), bytes: shown.blob.size })
+      remember(key, {
+        url: URL.createObjectURL(shown.blob),
+        ...(shown.original ? { original: true as const } : {}),
+        ...(shown.animated ? { animated: true as const } : {}),
+        ...(shown.still ? { still: true as const } : {}),
+        bytes: shown.blob.size,
+      })
     } catch (error) {
       // Read again when a thumbnail of it comes near the screen.
       if (error === CANCELLED) { loading.delete(key); return }
       if (isBotsUnsupported(error)) unsupported?.()
+      // Not read (a dropped link, the computer): read again when it next comes near. Read but not drawn: left so.
+      else if (notRead) loading.delete(key)
       remember(key, { failed: true })
     }
   })()
@@ -241,7 +279,7 @@ export const UNOBSERVED_NEAR = 12
 let unobservedLeft = UNOBSERVED_NEAR
 
 /** Whether an element is on or near the screen. */
-function useNearScreen(): [(element: Element | null) => void, boolean] {
+export function useNearScreen(): [(element: Element | null) => void, boolean] {
   const [element, setElement] = useState<Element | null>(null)
   const [near, setNear] = useState(false)
   useEffect(() => {
@@ -257,6 +295,18 @@ function useNearScreen(): [(element: Element | null) => void, boolean] {
     return () => observer.disconnect()
   }, [element])
   return [setElement, near]
+}
+
+/** Whether `element` is on the screen now (an animated GIF away from it is not drawn). True where that can't be told. */
+function useOnScreen(element: Element | null): boolean {
+  const [shown, setShown] = useState(true)
+  useEffect(() => {
+    if (!element || typeof IntersectionObserver === 'undefined') return undefined
+    const observer = new IntersectionObserver((entries) => setShown(entries.some((entry) => entry.isIntersecting)))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [element])
+  return shown
 }
 
 /** Forgets the pictures read so far. Tests start clean. */
@@ -298,9 +348,23 @@ function FullImage({ read, name, onClose }: { read: () => Promise<Blob>; name: s
 }
 
 /** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
-function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: string; readFull?: () => Promise<Blob>; name?: string; failed?: boolean; className?: string; rootRef?: (element: Element | null) => void }) {
+function Thumb({ url, readFull, name, failed, className, rootRef, animated, still }: {
+  url?: string
+  readFull?: () => Promise<Blob>
+  name?: string
+  failed?: boolean
+  className?: string
+  rootRef?: (element: Element | null) => void
+  /** An animated GIF: drawn only while it is on screen, so one scrolled away stops. */
+  animated?: boolean
+  /** A GIF too large to animate here: its still frame, with a play mark. */
+  still?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const [broken, setBroken] = useState(false)
+  const [box, setBox] = useState<Element | null>(null)
+  const onScreen = useOnScreen(animated ? box : null)
+  const setRoot = useCallback((element: Element | null) => { setBox(element); rootRef?.(element) }, [rootRef])
   const close = useCallback(() => setOpen(false), [])
   const label = name?.trim() || undefined
   const classes = `bot-image${className ? ` ${className}` : ''}`
@@ -314,8 +378,9 @@ function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: stri
   }
   return (
     <>
-      <button ref={rootRef} type="button" className={classes} aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
-        <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />
+      <button ref={setRoot} type="button" className={`${classes}${animated ? ' is-animated' : ''}`} aria-label={label ? `${still ? 'Play' : 'Open'} image: ${label}` : 'Open image'} onClick={() => setOpen(true)}>
+        {(!animated || onScreen) && <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />}
+        {still && <span className="bot-media__play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.52.85l11.2-7.2a1 1 0 0 0 0-1.7L8.52 3.95A1 1 0 0 0 7 4.8z" fill="currentColor" /></svg></span>}
       </button>
       {open && (readFull
         ? <FullImage read={readFull} name={label ?? 'Image'} onClose={close} />
@@ -328,8 +393,10 @@ function Thumb({ url, readFull, name, failed, className, rootRef }: { url?: stri
  * A thumbnail of a picture read from the computer (`read`, kept under `cacheKey`) once it is near the screen. `pill`:
  * the computer can't send this kind of picture, so its name shows instead.
  */
-function ReadThumb({ cacheKey, read, name, className, pill, unsupported }: {
+function ReadThumb({ cacheKey, read, name, className, pill, unsupported, hold }: {
   cacheKey: string
+  /** Not read yet, though near: what the picture is (its key) is still being learned. */
+  hold?: boolean
   read: PictureRead
   name: string
   className?: string
@@ -339,7 +406,8 @@ function ReadThumb({ cacheKey, read, name, className, pill, unsupported }: {
   const [rootRef, onScreen] = useNearScreen()
   const [tapped, setTapped] = useState(false)
   const near = onScreen || tapped
-  const image = useFileImage(cacheKey, read, near, unsupported)
+  // A tap reads it at once, even before what it is is known.
+  const image = useFileImage(cacheKey, read, onScreen ? near && !hold : near, unsupported)
   const readFull = useCallback(async () => {
     const full = await read()
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
@@ -352,10 +420,10 @@ function ReadThumb({ cacheKey, read, name, className, pill, unsupported }: {
       </button>
     )
   }
-  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} className={className} />
+  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} className={className} animated={image?.animated} still={image?.still} />
 }
 
-function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string }) {
+function FileThumb({ bots, botId, messageId, index, name, anchor }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string; anchor?: string }) {
   const read = useCallback(() => bots.attachment(botId, messageId, index), [bots, botId, messageId, index])
   const key = mediaKey(bots, botId, messageId, index)
   // Just sent from this phone: the upload's ring, now full, fades out over the picture, which stays as it was.
@@ -369,15 +437,48 @@ function FileThumb({ bots, botId, messageId, index, name }: { bots: ComputerBots
       unsupported={() => noAttachments.add(bots)}
     />
   )
-  return fading ? <span className="bot-media-slot">{thumb}<UploadMark phase={{ kind: 'done' }} /></span> : thumb
+  const actions = useMemo(() => pictureActions(name, async () => {
+    const picture = await read()
+    return { mime: picture.mimeType, bytes: picture.bytes }
+  }), [name, read])
+  return (
+    <FileHold name={name} actions={actions} className="bot-media-slot" anchor={anchor}>
+      {thumb}
+      {fading && <UploadMark phase={{ kind: 'done' }} />}
+    </FileHold>
+  )
+}
+
+/** A picture's long-press menu: Open and Share it (it is read whole, then kept on the phone), and Copy image. */
+function pictureActions(name: string, read: () => Promise<BotFile>): FileAction[] {
+  return [
+    ...openShareActions(name, storedActions(name, read)),
+    copyImageAction(async () => {
+      const picture = await read()
+      return new Blob([picture.bytes as BlobPart], { type: picture.mime })
+    }),
+  ]
 }
 
 /**
  * A picture a reply names by its place in the bot's files folder (`fileRef`), read from there (`bots.chat.file`). Only
  * bytes the computer says are a PNG, JPEG, GIF or WebP show; anything else shows its name in the box.
  */
-function FolderThumb({ bots, botId, fileRef, name }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; fileRef: string; name: string }) {
-  const messageId = useContext(BotImageMessage) ?? ''
+function FolderThumb({ bots, botId, fileRef, name, className, message, version, hold }: {
+  bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }
+  botId: string
+  fileRef: string
+  name: string
+  className?: string
+  /** The message it belongs to, where its words don't say (a file attached to it). */
+  message?: string
+  /** What tells this file from one written again at its place (its size and first page), when known. */
+  version?: string
+  /** Its version is still being learned: it is read once that is known, under the key it keeps. */
+  hold?: boolean
+}) {
+  const shownIn = useContext(BotImageMessage)
+  const messageId = message ?? shownIn ?? ''
   const read = useCallback(async () => {
     // A file of another type is refused after its first page, not read whole.
     const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES)
@@ -388,7 +489,39 @@ function FolderThumb({ bots, botId, fileRef, name }: { bots: ComputerBots & { fi
   // older reply shows the file as the phone read it; read again (after a restart, or once its copy was let go), it
   // shows the file as it is now, since the computer keeps no older copy. The first part is never a number, so these
   // keys never meet an attached image's.
-  return <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}`} read={read} name={name} className="is-inline" />
+  const actions = useMemo(() => pictureActions(name, async () => {
+    const picture = await read()
+    return { mime: picture.mimeType, bytes: picture.bytes }
+  }), [name, read])
+  return (
+    <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
+      <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}${version ? `\n${version}` : ''}`} read={read} name={name} hold={hold} {...(className ? {} : { className: 'is-inline' })} />
+    </FileHold>
+  )
+}
+
+/** A message's picture its computer sends only from the files folder: one large box, as an attached picture shows. */
+function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; path: string; name: string; anchor?: string; messageId?: string }) {
+  const [rootRef, near] = useNearScreen()
+  // A file written again at its place since (read again when the chat opens) is a new picture, not the one kept.
+  const info = useBotFileInfo(bots, botId, path, near)
+  const version = info?.head ? `${info.size ?? '?'}\n${info.head}` : undefined
+  // The picture is read once what it is now is known (or can't be told), so it is read once, under its final key.
+  const [learned, setLearned] = useState(!bots.fileInfo)
+  useEffect(() => {
+    if (learned || !near) return undefined
+    let live = true
+    const done = () => { if (live) setLearned(true) }
+    const asked = botFileInfo(bots, botId, path)
+    if (asked) asked.then(done, done)
+    else done()
+    return () => { live = false }
+  }, [learned, near, bots, botId, path])
+  return (
+    <span ref={rootRef} className="bot-images" data-count={1} data-file-anchor={anchor}>
+      <FolderThumb bots={bots} botId={botId} fileRef={path} name={name} className="bot-media-slot" hold={!learned} {...(messageId ? { message: messageId } : {})} {...(version ? { version } : {})} />
+    </span>
+  )
 }
 
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */
@@ -407,7 +540,7 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
   const pills = noAttachments.has(bots)
   const media = indexedFiles
     ? indexedFiles.map((entry) => ({ file: { name: entry.name, image: true as const } as BotChatFile, index: entry.index }))
-    : (files ?? []).flatMap((file, index) => ((isImageAttachment(file) && !skipIndices?.has(index)) || isVideoAttachment(file) ? [{ file, index }] : []))
+    : (files ?? []).flatMap((file, index) => (isMediaAttachment(file) && !skipIndices?.has(index) ? [{ file, index }] : []))
   // A computer that can't send pictures shows them by name; videos keep their box, as nothing is read for them.
   const boxed = pills ? media.filter((entry) => isVideoAttachment(entry.file)) : media
   const named = pills ? media.filter((entry) => !isVideoAttachment(entry.file)) : []
@@ -416,9 +549,12 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
     <>
       {!!boxed.length && (
         <div className="bot-images" data-count={Math.min(boxed.length, 4)}>
-          {boxed.map(({ file, index }) => isVideoAttachment(file)
-            ? <VideoThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} {...(clientRequestId ? { clientRequestId } : {})} index={index} file={file} />
-            : <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} />)}
+          {boxed.map(({ file, index }) => {
+            const anchor = file.path ? fileAnchor(messageId, file.path) : undefined
+            return isVideoAttachment(file)
+              ? <VideoThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} {...(clientRequestId ? { clientRequestId } : {})} index={index} file={file} anchor={anchor} />
+              : <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} anchor={anchor} />
+          })}
         </div>
       )}
       {!!named.length && <BotOtherFiles files={named.map((entry) => entry.file)} images={false} bots={bots} botId={botId} />}
@@ -580,8 +716,8 @@ export function keepSentBotImages(bots: ComputerBots, botId: string, message: Bo
 }
 
 /** A video of a sent message: its first frame and length when this phone sent it, a video box otherwise; a tap plays it. */
-function VideoThumb({ bots, botId, messageId, clientRequestId, index, file }: { bots: ComputerBots; botId: string; messageId: string; clientRequestId?: string; index: number; file: BotChatFile }) {
-  // Kept on this phone by its computer: one sent from here, or read once, opens from the copy kept here.
+function VideoThumb({ bots, botId, messageId, clientRequestId, index, file, anchor }: { bots: ComputerBots; botId: string; messageId: string; clientRequestId?: string; index: number; file: BotChatFile; anchor?: string }) {
+  // Kept on this phone by its computer: one sent from here, or read once, plays from the copy kept here.
   const nodeId = useContext(BotFilesComputer)
   const cache: BotFilesCache | undefined = nodeId ? { nodeId, messageId, ...(clientRequestId ? { clientRequestId } : {}) } : undefined
   const key = mediaKey(bots, botId, messageId, index)
@@ -594,26 +730,16 @@ function VideoThumb({ bots, botId, messageId, clientRequestId, index, file }: { 
     return () => { listeners.delete(update) }
   }, [key])
   const fading = useJustSent(key)
-  const reader = bots.file && file.path ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
-  const open = useBotFileOpen(file, file.path, reader, botId, index, cache)
   return (
-    <span className="bot-media-slot">
-      <BotMediaTile
-        kind="video"
-        name={file.name}
-        {...(preview?.poster ? { src: preview.poster } : {})}
-        {...(preview?.durationMs !== undefined ? { durationMs: preview.durationMs } : {})}
-        {...(open ? { onOpen: () => void open.run('open') } : {})}
-        {...(open?.state.kind === 'reading' ? { busy: { percent: downloadPercent(open.state.received, open.state.size) } } : {})}
-      />
-      {fading && <UploadMark phase={{ kind: 'done' }} />}
-      {open && open.state.kind !== 'reading' && (
-        <button type="button" className="bot-media__share" aria-label={`Share ${file.name}`} onClick={() => void open.run('share')}>
-          <Share size={15} aria-hidden />
-        </button>
-      )}
-      {open?.state.kind === 'failed' && <span className="bot-file-error" role="alert">{open.state.reason}</span>}
-    </span>
+    <BotVideo
+      bots={bots}
+      botId={botId}
+      file={file}
+      anchor={anchor}
+      {...(cache ? { cache, index } : {})}
+      {...(preview ? { sent: preview } : {})}
+      overlay={fading ? <UploadMark phase={{ kind: 'done' }} /> : undefined}
+    />
   )
 }
 
@@ -651,7 +777,7 @@ export interface BotFilesCache { nodeId: string; messageId: string; clientReques
  * with how far the read has come. A copy kept on this phone opens with no read. Undefined when the file can't be read
  * from here (no place there, or an older Mousse).
  */
-function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
+export function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache, info?: BotFileInfo): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
   // Another file stored since lets this one go: the chip stops saying it is downloaded.
   useEffect(() => onBotFileKeptChange(() => setState((now) => {
@@ -659,13 +785,20 @@ function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (Comp
     if (now.kind === 'failed' && now.stored && !isBotFileKept(now.stored)) return { kind: 'failed', reason: now.reason }
     return now
   })), [])
+  // The file was written again at its place since it was read: the copy read before is not opened for it.
+  const version = info?.head
+  const seen = useRef(version)
+  useEffect(() => {
+    if (seen.current && version && version !== seen.current) setState((now) => (now.kind === 'reading' ? now : { kind: 'idle' }))
+    if (version) seen.current = version
+  }, [version])
   async function fetchThen(action: 'open' | 'share') {
     if (state.kind === 'reading' || !bots || !path) return
     // A file still kept is opened or shared again without reading it from the computer, even after that action failed.
     let stored = (state.kind === 'done' || state.kind === 'failed') && isBotFileKept(state.stored) ? state.stored : undefined
     try {
       // Sent from this phone, or read before: opened from the copy kept here, without reading it again.
-      const kept = cache && botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path)
+      const kept = cache && versionedKey(botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path), info)
       if (!stored && cache) {
         const sent = cache.clientRequestId ? [botSentMediaKey(cache.nodeId, botId, cache.clientRequestId, index)] : []
         stored = await cachedBotFile(file.name, [...sent, kept!])
@@ -686,24 +819,27 @@ function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (Comp
   return bots && path ? { state, run: fetchThen } : undefined
 }
 
-function BotFileChip({ file, path, bots, botId, index, cache }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; index: number; cache?: BotFilesCache }) {
-  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId, index, cache)!
+function BotFileChip({ file, path, bots, botId, index, cache, anchor }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; index: number; cache?: BotFilesCache; anchor?: string }) {
+  const [rootRef, near] = useNearScreen()
+  const info = useBotFileInfo(bots, botId, path, near)
+  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId, index, cache, info)!
   const percent = state.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
   const note = state.kind === 'reading'
     ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`)
-    : state.kind === 'done' ? `Downloaded · ${formatFileSize(state.stored.size)}` : undefined
+    : state.kind === 'done' ? `Downloaded · ${formatFileSize(state.stored.size)}`
+    : info?.size !== undefined ? formatFileSize(info.size) : undefined
   const reading = state.kind === 'reading'
   return (
-    <span className="bot-file-save">
+    <FileHold name={file.name} actions={openShareActions(file.name, fetchThen)} className="bot-file-save" rootRef={rootRef} anchor={anchor}>
       <span className="bot-file-save__row">
         <button
           type="button"
           className={`bot-file-pill is-button${state.kind === 'failed' ? ' is-failed' : ''}${reading ? ' is-reading' : ''}`}
-          aria-label={`Open ${file.name}`}
+          aria-label={`Open ${file.name}${note ? `, ${note}` : ''}`}
           aria-busy={reading || undefined}
           onClick={() => void fetchThen('open')}
         >
-          <Download size={12} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
+          <HugeiconsIcon icon={attachmentIconOf(file.name)} size={14} strokeWidth={1.6} aria-hidden />{file.name}{note && <span className="bot-file-pill__note">{note}</span>}
         </button>
         <button type="button" className="bot-file-share" aria-label={`Share ${file.name}`} disabled={reading} onClick={() => void fetchThen('share')}>
           <Share size={14} aria-hidden />
@@ -715,7 +851,7 @@ function BotFileChip({ file, path, bots, botId, index, cache }: { file: BotChatF
         </span>
       )}
       {state.kind === 'failed' && <span className="bot-file-error" role="alert">{state.reason}</span>}
-    </span>
+    </FileHold>
   )
 }
 
@@ -723,17 +859,29 @@ function BotFileChip({ file, path, bots, botId, index, cache }: { file: BotChatF
  * A message's other files (and its images when they can't be shown), as name pills. A file in the bot's files folder
  * downloads to the phone and opens on a tap when the computer can send it; any other shows its name only.
  */
-export function BotOtherFiles({ files, images, bots, botId, message }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string; message?: { id: string; clientRequestId?: string } }) {
+export function BotOtherFiles({ files, images, bots, botId, message }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string; message?: { id: string; clientRequestId?: string; attachments?: readonly BotChatFile[] } }) {
   const nodeId = useContext(BotFilesComputer)
   const cache: BotFilesCache | undefined = nodeId && message ? { nodeId, messageId: message.id, ...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {}) } : undefined
+  const messageId = message?.id
   const others = images ? files.filter((file) => !isMediaAttachment(file)) : files
   if (!others.length) return null
   const reader = bots?.file && botId ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
   return (
     <div className="bot-you-files">
-      {others.map((file, index) => reader && file.path
-        ? <BotFileChip key={`${index}:${file.name}`} file={file} path={file.path} bots={reader} botId={botId!} index={files.indexOf(file)} cache={cache} />
-        : <span key={`${index}:${file.name}`} className="bot-file-pill"><Paperclip size={12} aria-hidden />{file.name}</span>)}
+      {others.map((file, index) => {
+        const key = `${index}:${file.name}`
+        if (!reader || !file.path) return <span key={key} className="bot-file-pill"><HugeiconsIcon icon={attachmentIconOf(file.name)} size={14} strokeWidth={1.6} aria-hidden />{file.name}</span>
+        const anchor = messageId ? fileAnchor(messageId, file.path) : undefined
+        const kind = botFileKind(file)
+        // Its place among the message's files (not only those shown here): what the copy kept on this phone is known by.
+        const at = (message?.attachments ?? files).indexOf(file)
+        const kept = cache ? { cache, index: at } : {}
+        if (kind === 'pdf') return <BotPdfCard key={key} bots={reader} botId={botId!} file={file} anchor={anchor} {...kept} />
+        if (kind === 'audio') return <BotAudio key={key} bots={reader} botId={botId!} file={file} anchor={anchor} {...kept} />
+        // A picture or GIF the computer doesn't send as an image (too large for that): read from the files folder.
+        if (kind === 'image' || kind === 'gif') return <FolderPicture key={key} bots={reader} botId={botId!} path={file.path} name={file.name} anchor={anchor} {...(messageId ? { messageId } : {})} />
+        return <BotFileChip key={key} file={file} path={file.path} bots={reader} botId={botId!} index={at} cache={cache} anchor={anchor} />
+      })}
     </div>
   )
 }

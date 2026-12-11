@@ -38,6 +38,11 @@ afterEach(() => {
 })
 
 describe('handedFilesOf', () => {
+  it('skips a file whose size is not a number without failing the reply', () => {
+    expect(() => handedFilesOf([{ id: 'a', name: 'a.pdf', path: '/a.pdf', size: { toString: null } }])).not.toThrow()
+    expect(handedFilesOf([{ id: 'a', name: 'a.pdf', path: '/a.pdf', size: { toString: null } }, { id: 'b', name: 'b.pdf', path: '/b.pdf', size: 5 }]).map((file) => file.id)).toEqual(['b'])
+  })
+
   it('keeps well-formed records without their paths, at most ten', () => {
     const files = handedFilesOf([
       { id: 'hf_1', name: 'app-debug.apk', path: '/tmp/app-debug.apk', size: 150_000_000, modifiedAt: 'x', type: 'other', caption: 'The build' },
@@ -53,6 +58,16 @@ describe('handedFilesOf', () => {
       { id: 'hf_5', name: 'what.bin', size: 1, type: 'other' },
     ])
     expect(handedFilesOf(Array.from({ length: 12 }, (_, index) => ({ id: `hf_${index}`, name: 'a', size: 1, type: 'other' })))).toHaveLength(10)
+  })
+
+  it('shows a file handed twice in one reply once: the same place, size and change time', () => {
+    const files = handedFilesOf([
+      { id: 'hf_1', name: 'a.pdf', path: '/out/a.pdf', size: 5, modifiedAt: 't1', type: 'pdf' },
+      { id: 'hf_2', name: 'a.pdf', path: '/out/a.pdf', size: 5, modifiedAt: 't1', type: 'pdf' },
+      { id: 'hf_3', name: 'a.pdf', path: '/out/a.pdf', size: 6, modifiedAt: 't2', type: 'pdf' },
+      { id: 'hf_3', name: 'b.pdf', size: 1, type: 'pdf' },
+    ])
+    expect(files.map((file) => file.id)).toEqual(['hf_1', 'hf_3'])
   })
 
   it('reaches the timeline on a reply, even one with no words', () => {

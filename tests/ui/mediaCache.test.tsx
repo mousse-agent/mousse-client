@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import type { ComputerBots } from '../../src/connection/bots'
@@ -9,9 +9,11 @@ import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/ti
 import { keepSentAttachments, resetSentAttachments } from '../../src/ui/lib/sentAttachments'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { MEDIA_CACHE_LIMIT, cachedMedia, clearMediaCache, hasCachedMedia, keepMedia, mediaCacheBytes, resetMediaCacheMemory } from '../../src/ui/lib/mediaCache'
-import { BotFilesComputer, BotOtherFiles } from '../../src/ui/bots/BotImages'
+import { BotFilesComputer, BotImageFiles, BotOtherFiles } from '../../src/ui/bots/BotImages'
 import { keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
 import { fakeIndexedDb } from './fakeIndexedDb'
+import { keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
+import { refreshBotFileInfo, resetBotFileInfo } from '../../src/ui/bots/botFiles'
 import { installMatchMedia, renderApp } from './helpers'
 
 const FOLDER = '/tmp/mousse-attachments/t1'
@@ -31,6 +33,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetReplyFiles()
+  resetBotFileInfo()
+  resetMediaThumbs()
   resetBotFiles()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -162,6 +166,17 @@ describe('Clear media cache', () => {
     expect(await mediaCacheBytes()).toBe(0)
   })
 
+  it('also forgets video posters and PDF first pages, and counts them in what it uses', async () => {
+    resetMediaThumbs()
+    keepMediaThumb('bot\nbot-1\nclip.mp4\n4', { src: `data:image/jpeg;base64,${'A'.repeat(2048)}` })
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+    const row = await screen.findByTestId('media-cache')
+    await waitFor(() => expect(row).toHaveTextContent(/Using 2 KB/))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear media cache' }))
+    await waitFor(() => expect(row).toHaveTextContent('Using 0 B'))
+    expect(mediaThumb('bot\nbot-1\nclip.mp4\n4')).toBeUndefined()
+  })
+
   it('also removes stored bytes that lost their index entry', async () => {
     const db = fakeIndexedDb()
     vi.stubGlobal('indexedDB', db.factory)
@@ -188,22 +203,88 @@ describe('the media cache in a bot chat', () => {
     keepSentBotFiles('node-1', 'bot-1', 'req-1', [new File([new Uint8Array(4)], 'clip.mp4', { type: 'video/mp4' })])
     await waitFor(async () => expect(await hasCachedMedia('bot-sent\nnode-1\nbot-1\nreq-1\n0')).toBe(true))
     renderChip({ file } as unknown as ComputerBots, 'req-1')
-    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open clip.mp4' })).toHaveTextContent('Downloaded · 4 B'))
+    fireEvent.click(screen.getByRole('button', { name: /^Open clip\.mp4/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Open clip\.mp4/ })).toHaveTextContent('Downloaded · 4 B'))
     expect(file).not.toHaveBeenCalled()
+  })
+
+  it('plays a video this phone sent from its own copy, without reading it from the computer', async () => {
+    const filePieces = vi.fn(async () => ({ size: 4, mimeType: 'video/mp4' }))
+    keepSentBotFiles('node-1', 'bot-1', 'req-1', [new File([new Uint8Array(4)], 'clip.mp4', { type: 'video/mp4' })])
+    await waitFor(async () => expect(await hasCachedMedia('bot-sent\nnode-1\nbot-1\nreq-1\n0')).toBe(true))
+    render(
+      <BotFilesComputer.Provider value="node-1">
+        <BotImageFiles files={files} bots={{ file: vi.fn(), filePieces } as unknown as ComputerBots} botId="bot-1" messageId="m1" clientRequestId="req-1" />
+      </BotFilesComputer.Provider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Video: clip.mp4' }))
+    await waitFor(() => expect(document.querySelector('video')?.getAttribute('src')).toMatch(/^blob:/))
+    expect(filePieces).not.toHaveBeenCalled()
+  })
+
+  it('plays a sound read once from the copy kept on the phone after leaving the chat', async () => {
+    const song = [{ name: 'song.mp3', path: 'out/song.mp3' }]
+    const filePieces = vi.fn(async (_botId: string, _path: string, sink: (piece: HandedFilePiece) => Promise<void> | void) => {
+      await sink({ offset: 0, size: 3, data: b64(new Uint8Array([73, 68, 51])), bytes: 3, mimeType: 'audio/mpeg' })
+      return { size: 3, mimeType: 'audio/mpeg' }
+    })
+    const bots = { file: vi.fn(), filePieces } as unknown as ComputerBots
+    const show = () => render(
+      <BotFilesComputer.Provider value="node-1">
+        <BotOtherFiles files={song} images={false} bots={bots} botId="bot-1" message={{ id: 'm1', attachments: song }} />
+      </BotFilesComputer.Provider>,
+    )
+    show()
+    fireEvent.click(screen.getByRole('button', { name: 'Play song.mp3' }))
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
+    await waitFor(async () => expect(await hasCachedMedia('bot\nnode-1\nbot-1\nm1\n0\nout/song.mp3')).toBe(true))
+    cleanup()
+    resetReplyFiles()
+    resetMediaCacheMemory()
+    show()
+    fireEvent.click(screen.getByRole('button', { name: 'Play song.mp3' }))
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
+    expect(filePieces).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a file written again at its place, never opening the copy kept of the old one', async () => {
+    const report = [{ name: 'data.zip', path: 'out/data.zip' }]
+    let head = 'aaaaaaaa'
+    const file = vi.fn(async () => ({ mime: 'application/zip', bytes: new Uint8Array(4) }))
+    const fileInfo = vi.fn(async () => ({ size: 4, mime: 'application/zip', head }))
+    const bots = { file, fileInfo } as unknown as ComputerBots
+    const show = () => render(
+      <BotFilesComputer.Provider value="node-1">
+        <BotOtherFiles files={report} images={false} bots={bots} botId="bot-1" message={{ id: 'm1', attachments: report }} />
+      </BotFilesComputer.Provider>,
+    )
+    show()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Open data\.zip, 4 B/ })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /^Open data\.zip/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Open data\.zip/ })).toHaveTextContent('Downloaded'))
+    cleanup()
+    // Written again with the same size; the chat opens again and reads what the file is now.
+    head = 'bbbbbbbb'
+    refreshBotFileInfo('bot-1')
+    show()
+    await waitFor(() => expect(fileInfo).toHaveBeenCalledTimes(2))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    fireEvent.click(screen.getByRole('button', { name: /^Open data\.zip/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Open data\.zip/ })).toHaveTextContent('Downloaded'))
+    expect(file).toHaveBeenCalledTimes(2)
   })
 
   it('opens a file read once again after leaving the chat, without reading it again', async () => {
     const file = vi.fn(async () => ({ mime: 'video/mp4', bytes: new Uint8Array(4) }))
     const bots = { file } as unknown as ComputerBots
     renderChip(bots)
-    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open clip.mp4' })).toHaveTextContent('Downloaded'))
+    fireEvent.click(screen.getByRole('button', { name: /^Open clip\.mp4/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Open clip\.mp4/ })).toHaveTextContent('Downloaded'))
     cleanup()
     resetMediaCacheMemory()
     renderChip(bots)
-    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open clip.mp4' })).toHaveTextContent('Downloaded'))
+    fireEvent.click(screen.getByRole('button', { name: /^Open clip\.mp4/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Open clip\.mp4/ })).toHaveTextContent('Downloaded'))
     expect(file).toHaveBeenCalledTimes(1)
   })
 })

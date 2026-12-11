@@ -4,7 +4,9 @@
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import type { AppletSubmission } from '../../connection/types'
+import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
+  BotFileInfo,
   BotActionRefusal,
   BotAppletRef,
   BotAskAnswer,
@@ -583,6 +585,23 @@ export class FakeBots implements ComputerBots {
     if (!file) throw new Error('This file is gone.')
     onProgress?.(file.bytes.length, file.bytes.length)
     return file
+  }
+
+  async fileInfo(botId: string, path: string): Promise<BotFileInfo> {
+    this.find(botId)
+    const file = DEMO_FILES[path]
+    if (!file) throw new Error('This file is gone.')
+    return { size: file.bytes.length, mime: file.mime }
+  }
+
+  async filePieces(botId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void): Promise<{ size: number; mimeType: string }> {
+    this.find(botId)
+    const file = DEMO_FILES[path]
+    if (!file) throw new Error('This file is gone.')
+    let binary = ''
+    for (const byte of file.bytes) binary += String.fromCharCode(byte)
+    await sink({ offset: 0, size: file.bytes.length, data: btoa(binary), bytes: file.bytes.length, mimeType: file.mime })
+    return { size: file.bytes.length, mimeType: file.mime }
   }
 
   async appletSource(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission> {

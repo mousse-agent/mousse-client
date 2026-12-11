@@ -31,14 +31,22 @@ export const HANDED_FILE_PIECE_BYTES = 2 * 1024 * 1024
 const TYPES: readonly HandedFileType[] = ['image', 'pdf', 'text', 'document', 'other']
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** The handed files of a reply as stored on the computer: each well-formed one, at most `MAX_HANDED_FILES`. */
+/** The handed files of a reply as stored on the computer: each well-formed one once, at most `MAX_HANDED_FILES`. */
 export function handedFilesOf(value: unknown): HandedFileRef[] {
   if (!Array.isArray(value)) return []
+  // Each file once: a reply that hands the same file twice shows one card.
+  const seen = new Set<string>()
   return value.slice(0, MAX_HANDED_FILES).flatMap((item): HandedFileRef[] => {
     if (!isObject(item)) return []
-    const { id, name, size, type, caption } = item
+    const { id, name, size, type, caption, path, modifiedAt } = item
     if (typeof id !== 'string' || !id || id.length > 256 || typeof name !== 'string' || !name.trim()) return []
     if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return []
+    // The same file is the same place, size and change time (the desktop's rule); its path is used for nothing else.
+    const changed = typeof modifiedAt === 'string' || typeof modifiedAt === 'number' ? String(modifiedAt) : ''
+    const same = typeof path === 'string' && path ? `${path}\n${size}\n${changed}` : `id\n${id}`
+    if (seen.has(same) || seen.has(`id\n${id}`)) return []
+    seen.add(same)
+    seen.add(`id\n${id}`)
     return [{
       id,
       name: name.slice(0, 120),
