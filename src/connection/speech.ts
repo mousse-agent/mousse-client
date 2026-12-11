@@ -189,6 +189,54 @@ export function fitSpeakText(markdown: string, maxBytes = MAX_SPEAK_BYTES): stri
   return breakAt > cut.length / 2 ? cut.slice(0, breakAt + 1) : cut
 }
 
+/** About how much text read aloud asks the computer to voice at a time, in UTF-8 bytes. */
+export const SPEAK_PART_BYTES = 1536
+
+/**
+ * Cuts a reply into parts of about `maxBytes` to read aloud one after another: whole paragraphs
+ * where they fit, a long paragraph at its sentence breaks, and a fenced code block always whole.
+ */
+export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): string[] {
+  const size = (value: string) => new TextEncoder().encode(value).length
+  const blocks: string[] = []
+  // Fenced code blocks stay whole; the text around them splits at blank lines.
+  for (const [index, piece] of markdown.split(/(^```[^\n]*\n[\s\S]*?^```[^\n]*$)/m).entries()) {
+    if (index % 2 === 1) blocks.push(piece)
+    else blocks.push(...piece.split(/\n\s*\n/))
+  }
+  const pieces: string[] = []
+  for (const block of blocks.map((value) => value.trim()).filter(Boolean)) {
+    if (size(block) <= maxBytes || block.startsWith('```')) {
+      pieces.push(block)
+      continue
+    }
+    // A paragraph too long for one part: at sentence breaks, or hard where a sentence is longer still.
+    let sentence = ''
+    for (const words of block.split(/(?<=[.!?])\s+/)) {
+      const next = sentence ? `${sentence} ${words}` : words
+      if (size(next) <= maxBytes) {
+        sentence = next
+        continue
+      }
+      if (sentence) pieces.push(sentence)
+      sentence = words
+      while (size(sentence) > maxBytes) {
+        const cut = fitSpeakText(sentence, maxBytes)
+        pieces.push(cut)
+        sentence = sentence.slice(cut.length).trimStart()
+      }
+    }
+    if (sentence) pieces.push(sentence)
+  }
+  const parts: string[] = []
+  for (const piece of pieces) {
+    const last = parts[parts.length - 1]
+    if (last !== undefined && size(`${last}\n\n${piece}`) <= maxBytes) parts[parts.length - 1] = `${last}\n\n${piece}`
+    else parts.push(piece)
+  }
+  return parts
+}
+
 class RecordingUpload implements SpeechRecordingUpload {
   private readonly id = newId('rpc')
   private pending: Uint8Array[] = []

@@ -21,7 +21,7 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { VoiceChatBar } from '../../src/ui/speech/VoiceChat'
 import type { VoiceModeController, VoiceState } from '../../src/ui/speech/voiceMode'
 import { readAloud } from '../../src/ui/speech/readAloud'
-import type { ComputerSpeech } from '../../src/connection/speech'
+import { SpeechError, type ComputerSpeech } from '../../src/connection/speech'
 
 /** jsdom has no PointerEvent: a MouseEvent that carries what the gestures read. */
 class TestPointerEvent extends MouseEvent {
@@ -417,12 +417,15 @@ describe('statuses that are toasts now', () => {
     expect(document.querySelector('.m-voice')).not.toHaveTextContent('No reply came back.')
   })
 
-  it('a read aloud that fails says why in a toast', async () => {
+  it('a read aloud that cannot start shows no toast: its button just goes back to idle', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     render(<ToastHost />)
-    const speech = { speak: () => Promise.reject(new Error('The voice is busy.')) } as unknown as ComputerSpeech
+    const speech = { speak: () => Promise.reject(new SpeechError('invalid', 'The voice is busy.')) } as unknown as ComputerSpeech
     act(() => readAloud.toggle(speech, 'message-1', 'Hello there.'))
-    expect(await within(await screen.findByRole('region', { name: 'Notifications' })).findByRole('alert')).toHaveTextContent('The voice is busy.')
-    act(() => readAloud.stop())
+    await waitFor(() => expect(readAloud.get().status).toBe('idle'))
+    expect(screen.queryByRole('region', { name: 'Notifications' })).toBeNull()
+    expect(screen.queryByText('The voice is busy.')).toBeNull()
+    vi.restoreAllMocks()
   })
 
   it('a Stop that reached a reply that had ended while another started says to tap Stop again, as a toast', async () => {

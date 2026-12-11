@@ -1,9 +1,8 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react'
-import { SpeechError, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
+import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
-import { showToast } from '../toast/toastStore'
 import './speech.css'
 
 /**
@@ -12,6 +11,11 @@ import './speech.css'
  * which plays here clip by clip while the rest is still being made. The phone never makes speech
  * itself: without a computer that offers speech, it says so. As in the mobile app, a bar shows
  * the message being read with pause, resume and stop, and leaving the app pauses it.
+ *
+ * Reading is quiet when something goes wrong: a long reply is voiced in parts, each fetched while
+ * the one before plays and retried a few times when it fails; a part or clip that still fails is
+ * skipped. Only a read that cannot start at all ends, and then the button just goes back to idle
+ * with a short hint in its tooltip. Failures go to the console, never to a toast.
  */
 
 export type ReadAloudStatus = 'idle' | 'loading' | 'playing' | 'paused'
@@ -29,18 +33,33 @@ interface ReadAloudState {
   status: ReadAloudStatus
   /** The start of the message being read, for the bar. */
   excerpt: string
-  error: { key: string; message: string } | null
+  /** Why the last read of this message could not start: a quiet hint on its button, for a few seconds. */
+  hint: { key: string; message: string } | null
   /** The message to read once a model is chosen in the chooser. */
   chooser: PendingRead | null
 }
 
-const ERROR_VISIBLE_MS = 6000
+const HINT_VISIBLE_MS = 4000
 const EXCERPT_LENGTH = 80
+/** Waits before each new try of a part that failed. */
+export const SPEAK_RETRY_DELAYS_MS = [300, 1000, 2500]
+
+/** Refusals that another try would only repeat. */
+const FINAL_CODES = new Set(['no_model', 'invalid', 'unsupported'])
+
+const warn = (message: string, error?: unknown): void => console.warn(`[read aloud] ${message}`, ...(error === undefined ? [] : [errorMessage(error)]))
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve() }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done)
+  })
+}
 
 interface PlayerEvents {
   playing(): void
   done(): void
-  failed(error: Error): void
 }
 
 interface Playback {
@@ -49,12 +68,13 @@ interface Playback {
   stop(): void
 }
 
-const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
-
 /** play() interrupted by pause() rejects with AbortError: that is the pause, not a failure. */
 const isAbort = (error: unknown): boolean => !!error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
 
-/** Plays clips in order through audio elements, which keep the pitch when the rate changes. */
+/**
+ * Plays clips in order through audio elements, which keep the pitch when the rate changes. A clip
+ * that cannot be played is skipped.
+ */
 export class ClipPlayer implements Playback {
   private readonly queue: SpeechClip[] = []
   private current: { audio: HTMLAudioElement; url: string } | null = null
@@ -91,7 +111,7 @@ export class ClipPlayer implements Playback {
     const audio = current.audio
     audio.play().then(() => { if (this.current?.audio === audio && !this.paused) this.events.playing() }).catch((error: unknown) => {
       if (this.current?.audio !== audio || (this.paused && isAbort(error))) return
-      this.fail(asError(error))
+      this.skip(error)
     })
   }
 
@@ -127,7 +147,7 @@ export class ClipPlayer implements Playback {
     audio.playbackRate = clip.rate
     this.current = { audio, url }
     audio.onended = () => this.next()
-    audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
+    audio.onerror = () => this.skip(new Error('The audio from the computer could not be played.'))
     Promise.resolve()
       // Paused before this clip's play ran: it starts on resume instead.
       .then(() => (this.current?.audio === audio && !this.paused ? audio.play() : undefined))
@@ -140,14 +160,14 @@ export class ClipPlayer implements Playback {
         },
         (error: unknown) => {
           if (this.current?.audio !== audio || (this.paused && isAbort(error))) return
-          this.fail(asError(error))
+          this.skip(error)
         },
       )
   }
 
-  private fail(error: Error): void {
-    this.stop()
-    this.events.failed(error)
+  private skip(error: unknown): void {
+    warn('skipped a clip that could not be played:', error)
+    this.next()
   }
 }
 
@@ -167,11 +187,11 @@ export function plainText(markdown: string): string {
 export const NO_COMPUTER_READ_MESSAGE = 'No computer is available to read aloud.'
 
 class ReadAloudStore {
-  private state: ReadAloudState = { blocked: false, activeKey: null, status: 'idle', excerpt: '', error: null, chooser: null }
+  private state: ReadAloudState = { blocked: false, activeKey: null, status: 'idle', excerpt: '', hint: null, chooser: null }
   private readonly listeners = new Set<() => void>()
   private session: { id: number; controller: AbortController; player: Playback } | null = null
   private lastId = 0
-  private errorTimer: ReturnType<typeof setTimeout> | null = null
+  private hintTimer: ReturnType<typeof setTimeout> | null = null
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -185,15 +205,14 @@ class ReadAloudStore {
     for (const listener of this.listeners) listener()
   }
 
-  /** Says why reading failed in a toast, and marks the message's button meanwhile. */
-  private showError(key: string, message: string): void {
-    if (this.errorTimer) clearTimeout(this.errorTimer)
-    showToast({ key: 'read-aloud', tone: 'error', message })
-    this.set({ error: { key, message } })
-    this.errorTimer = setTimeout(() => {
-      this.errorTimer = null
-      if (this.state.error?.key === key) this.set({ error: null })
-    }, ERROR_VISIBLE_MS)
+  /** A read that could not start: its button's tooltip says why for a few seconds, nothing more. */
+  private showHint(key: string, message: string): void {
+    if (this.hintTimer) clearTimeout(this.hintTimer)
+    this.set({ hint: { key, message } })
+    this.hintTimer = setTimeout(() => {
+      this.hintTimer = null
+      if (this.state.hint?.key === key) this.set({ hint: null })
+    }, HINT_VISIBLE_MS)
   }
 
   /**
@@ -207,7 +226,10 @@ class ReadAloudStore {
       return
     }
     if (speech) this.start({ speech, key, text })
-    else this.showError(key, NO_COMPUTER_READ_MESSAGE)
+    else {
+      warn(NO_COMPUTER_READ_MESSAGE)
+      this.showHint(key, NO_COMPUTER_READ_MESSAGE)
+    }
   }
 
   pause = (): void => {
@@ -264,38 +286,68 @@ class ReadAloudStore {
       this.set({ activeKey: null, status: 'idle', excerpt: '' })
     }
     const excerpt = plainText(text)
-    this.set({ activeKey: key, status: 'loading', excerpt: excerpt.length > EXCERPT_LENGTH ? `${excerpt.slice(0, EXCERPT_LENGTH).trimEnd()}…` : excerpt, error: null })
+    this.set({ activeKey: key, status: 'loading', excerpt: excerpt.length > EXCERPT_LENGTH ? `${excerpt.slice(0, EXCERPT_LENGTH).trimEnd()}…` : excerpt, hint: null })
     const events: PlayerEvents = {
       playing: () => { if (mine() && this.state.status === 'loading') this.set({ status: 'playing' }) },
       done: finish,
-      failed: (error) => {
-        if (!mine()) return
-        controller.abort()
-        finish()
-        this.showError(key, errorMessage(error))
-      },
     }
     return { id, controller, mine, finish, events }
   }
 
+  /**
+   * Reads the message part by part. Each part is fetched once the one before has all its clips, so
+   * it is ready while that one still plays, and its clips queue behind it in order.
+   */
   private start(read: PendingRead): void {
     const { id, controller, mine, finish, events } = this.begin(read.key, read.text)
     const player = new ClipPlayer(events)
     this.session = { id, controller, player }
-    read.speech.speak(read.text, { onClip: (clip) => { if (mine()) player.push(clip) }, signal: controller.signal }).then(
-      () => { if (mine()) player.end() },
-      (error: unknown) => {
-        if (!mine()) return
-        player.stop()
-        finish()
-        if (error instanceof SpeechError && error.code === 'no_model') {
-          this.set({ chooser: read })
-          return
+    const { signal } = controller
+    const parts = splitSpeakParts(read.text)
+    void (async () => {
+      let queued = 0
+      for (const [index, part] of parts.entries()) {
+        // Clips this part already gave: a new try skips that many, so none plays twice.
+        let received = 0
+        for (let attempt = 0; ; attempt++) {
+          let clips = 0
+          try {
+            await read.speech.speak(part, {
+              signal,
+              onClip: (clip) => {
+                if (!mine() || ++clips <= received) return
+                received = clips
+                queued++
+                player.push(clip)
+              },
+            })
+            break
+          } catch (error) {
+            if (!mine() || signal.aborted) return
+            if (error instanceof SpeechError && error.code === 'no_model') {
+              player.stop()
+              finish()
+              this.set({ chooser: read })
+              return
+            }
+            const final = error instanceof SpeechError && FINAL_CODES.has(error.code)
+            if (final || attempt >= SPEAK_RETRY_DELAYS_MS.length) {
+              warn(`part ${index + 1} of ${parts.length} failed${final ? '' : ` after ${attempt + 1} tries`}:`, error)
+              if (queued === 0 && index === 0) {
+                player.stop()
+                finish()
+                this.showHint(read.key, "Couldn't read this aloud. Try again.")
+                return
+              }
+              break
+            }
+            await wait(SPEAK_RETRY_DELAYS_MS[attempt]!, signal)
+            if (!mine() || signal.aborted) return
+          }
         }
-        if (controller.signal.aborted) return
-        this.showError(read.key, errorMessage(error))
-      },
-    )
+      }
+      if (mine()) player.end()
+    })()
   }
 }
 
@@ -367,7 +419,7 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, className, i
   const state = useReadAloud()
   if (state.blocked || !text.trim()) return null
   const status = state.activeKey === speechKey ? state.status : 'idle'
-  const error = state.error?.key === speechKey ? state.error.message : null
+  const hint = state.hint?.key === speechKey ? state.hint.message : null
   const active = status !== 'idle'
   const label = active ? 'Stop reading' : 'Read aloud'
   const size = iconSize ?? (toolbar ? 14 : 15)
@@ -377,10 +429,10 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, className, i
       type="button"
       className={className ?? (toolbar ? 'm-tl-action' : 'm-read-aloud__button')}
       aria-label={label}
-      title={status === 'loading' ? 'Loading voice, tap to stop' : label}
+      title={status === 'loading' ? 'Loading voice, tap to stop' : (!active && hint) || label}
       aria-busy={status === 'loading' || undefined}
       data-read-aloud={status}
-      {...(toolbar ? { 'data-pinned': active || undefined } : { 'data-active': active || error ? '' : undefined })}
+      {...(toolbar ? { 'data-pinned': active || undefined } : { 'data-active': active ? '' : undefined })}
       onClick={(event) => {
         // Not the row's own tap, which would select the message.
         event.stopPropagation()
@@ -389,6 +441,7 @@ export function ReadAloudButton({ speechKey, text, toolbar = false, className, i
       }}
     >
       {icon}
+      {hint && !active && <span className="m-sr-only" role="status">{hint}</span>}
     </button>
   )
   if (toolbar || className) return button
