@@ -1474,7 +1474,7 @@ describe('BotChat shows a new reply from its top', () => {
    * A chat whose view is 500 tall over 3000 of messages, scrolled by the test; a new reply `tall` px tall comes at the
    * end once the bot's last message changes. jsdom draws nothing, so the reply's box is set here.
    */
-  async function chatWithReply(tall: number) {
+  async function chatWithReply(tall: number, options: { backgroundFirst?: boolean } = {}) {
     const view = { top: 0, reply: false }
     const height = () => 3000 + (view.reply ? tall : 0)
     const original = Element.prototype.getBoundingClientRect
@@ -1496,7 +1496,9 @@ describe('BotChat shows a new reply from its top', () => {
       set: (value: number) => { view.top = Math.max(0, Math.min(value, height() - 500)) },
     })
     const reply = async () => {
-      latest = [...latest, stubMessage({ seq: 2, id: 'm2', text: 'A long answer' })]
+      // A reply that only started background work has no row; the one after it is the reply shown.
+      const background = stubMessage({ seq: 2, id: 'bg', text: '', cards: [{ type: 'watcher', watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }] })
+      latest = [...latest, ...(options.backgroundFirst ? [background] : []), stubMessage({ seq: 3, id: 'm2', text: 'A long answer' })]
       view.reply = true
       rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={bots} />)
       expect(await screen.findByText('A long answer')).toBeInTheDocument()
@@ -1512,6 +1514,23 @@ describe('BotChat shows a new reply from its top', () => {
     await reply()
     expect(scroller.scrollTop).toBe(3000 - 8)
     expect(screen.getByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
+  })
+
+  it('stops on the reply shown, past a reply that only started background work', async () => {
+    const { scroller, reply } = await chatWithReply(1200, { backgroundFirst: true })
+    scroller.scrollTop = 2500
+    fireEvent.scroll(scroller)
+    await reply()
+    expect(scroller.scrollTop).toBe(3000 - 8)
+  })
+
+  it('goes to the end when the reply overruns it by no more than the chat counts as at the end', async () => {
+    const { scroller, reply, end } = await chatWithReply(540)
+    scroller.scrollTop = 2500
+    fireEvent.scroll(scroller)
+    await reply()
+    expect(scroller.scrollTop).toBe(end())
+    expect(screen.queryByRole('button', { name: /Go to latest|New message/ })).not.toBeInTheDocument()
   })
 
   it('shows a reply that fits at the end, as before', async () => {

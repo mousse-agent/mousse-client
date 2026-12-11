@@ -148,7 +148,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     const row = newestRef.current?.()
     if (row && passed.current === undefined) passed.current = row.id
     if (row?.reply && row.id !== passed.current) {
-      const top = replyTop(element, row.reply)
+      const top = replyTop(element, row.reply, END_SLACK)
       if (top !== undefined) {
         passed.current = row.id
         element.scrollTop = top

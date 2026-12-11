@@ -26,6 +26,12 @@ describe('where a view goes to show a new reply', () => {
     expect(replyTop(scroller, reply)).toBeUndefined()
   })
 
+  it('leaves to the end a reply that overruns it by no more than the slack, which would read as the end', () => {
+    const { scroller, reply } = view({ top: 2500, height: 3460, at: 3000, tall: 460 })
+    expect(replyTop(scroller, reply)).toBe(3000 - 60 - REPLY_GAP)
+    expect(replyTop(scroller, reply, 60)).toBeUndefined()
+  })
+
   it('leaves a reply that is not drawn yet to the end', () => {
     const { scroller, reply } = view({ top: 2500, height: 4000, at: 3000, tall: 0 })
     expect(replyTop(scroller, reply)).toBeUndefined()
