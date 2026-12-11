@@ -21,6 +21,7 @@ class Session {
     saved: undefined,
     chat: vi.fn(async () => ({ messages: [], hasMore: false })),
     pause: vi.fn(async () => ({})),
+    markRead: vi.fn(async () => undefined),
     sandbox: vi.fn(async () => ({})),
     send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
       const failure = this.sendFails.shift()
@@ -148,11 +149,15 @@ describe('what screens hold across a reconnect', () => {
     const bots = store.bots()!
     sessions[0]!.close('lost')
     const paused = bots.pause('bot-1').catch((error: unknown) => error)
+    // A read receipt is a write too: it fails now and is never sent later through the new session.
+    const receipt = bots.markRead('bot-1', 3).catch((error: unknown) => error)
+    expect(isLinkDown(await receipt)).toBe(true)
     expect(isLinkDown(await paused)).toBe(true)
     expect((await paused as Error).message).toBe(NOT_CONNECTED)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(store.view().link).toBe('open')
     expect(sessions[1]!.bots.pause).not.toHaveBeenCalled()
+    expect(sessions[1]!.bots.markRead).not.toHaveBeenCalled()
     // On an open link it goes at once.
     await bots.pause('bot-1')
     expect(sessions[1]!.bots.pause).toHaveBeenCalledWith('bot-1')

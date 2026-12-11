@@ -214,9 +214,12 @@ export const RECONNECTING_HINT_MS = 3_000
  */
 const BOT_READS: ReadonlySet<string> = new Set([
   'chat', 'get', 'memory', 'attachment', 'file', 'appletSource', 'canReact', 'models', 'talkUsage', 'folders',
-  'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'markRead', 'newBotChoices', 'newBotHost',
+  'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'newBotChoices', 'newBotHost',
 ])
-/** Whether a bot call only reads. `sandbox(botId, true)` restarts the sandbox first: that is an action. */
+/**
+ * Whether a bot call only reads. `sandbox(botId, true)` restarts the sandbox first, and `markRead` writes a read
+ * receipt: those are actions (a chat marks its messages read again once the link is back and lists arrive).
+ */
 export function isBotRead(name: string, args: readonly unknown[]): boolean {
   return BOT_READS.has(name) && !(name === 'sandbox' && args[1] === true)
 }
