@@ -111,8 +111,17 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   useToastFloor(composerArea)
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
-  // Follow the stream while the reader is at the end; leave them alone once they move up, even a little.
-  const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript)
+  // Follow the stream while the reader is at the end; leave them alone once they move up, even a little. A long reply
+  // is read from its top: the newest row, when it is the agent's message.
+  const items = useRef(thread.items)
+  items.current = thread.items
+  const newest = useCallback(() => {
+    const item = items.current.at(-1)
+    if (!item) return undefined
+    const reply = item.role === 'assistant' && (item.kind ?? 'message') === 'message'
+    return { id: item.id, reply: reply && scroller.current ? rowOf(scroller.current, item.id) : null }
+  }, [])
+  const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript, newest)
   // A long thread draws its newest turns, and older ones as the reader scrolls up to them.
   const turnWindow = useRef<TurnWindow>(null)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for

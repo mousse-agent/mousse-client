@@ -1,0 +1,20 @@
+// Where a view goes to show a new reply from its start. A reply taller than what shows between the header and the end
+// is read from its top: the view puts that top just under the header and leaves it there as the reply grows. A reply
+// that fits shows whole at the end, so the end is where the view goes.
+
+/** Room (px) left between the header and the top of the reply. */
+export const REPLY_GAP = 8
+
+/**
+ * The scroll position that puts the top of `reply` just under the header of `scroller` (its scroll-padding-top), or
+ * undefined when the end shows the reply whole or it is not drawn yet.
+ */
+export function replyTop(scroller: HTMLElement, reply: Element): number | undefined {
+  const box = reply.getBoundingClientRect()
+  // A row not drawn yet has no top to show.
+  if (!box.height) return undefined
+  const header = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0
+  const top = box.top - scroller.getBoundingClientRect().top + scroller.scrollTop - header - REPLY_GAP
+  const end = scroller.scrollHeight - scroller.clientHeight
+  return top < end ? Math.max(0, top) : undefined
+}

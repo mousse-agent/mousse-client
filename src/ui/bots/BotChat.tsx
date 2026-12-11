@@ -79,6 +79,7 @@ import { botWorkJobs } from './botWorkJobs'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
+import { replyTop } from '../lib/replyTop'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -1126,10 +1127,21 @@ export function BotChat({
     const element = scroller.current
     if (!element) return
     const held = anchor.current
-    if (held.firstId && firstId !== held.firstId && !held.atEnd) element.scrollTop += element.scrollHeight - held.height
-    else if (held.atEnd) element.scrollTop = element.scrollHeight
-    if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
-    anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd: held.atEnd }
+    let atEnd = held.atEnd
+    const fresh = held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot'
+    // A new reply taller than the view is read from its top, just under the header (replyTop); one that fits shows
+    // whole at the end.
+    const reply = fresh && atEnd ? messages.find((message) => message.seq > held.lastSeq! && message.author === 'bot') : undefined
+    const row = reply ? element.querySelector(`[data-message-id="${CSS.escape(reply.id)}"]`) : null
+    const top = row ? replyTop(element, row) : undefined
+    if (top !== undefined) {
+      element.scrollTop = top
+      atEnd = false
+      setAway(true)
+    } else if (held.firstId && firstId !== held.firstId && !atEnd) element.scrollTop += element.scrollHeight - held.height
+    else if (atEnd) element.scrollTop = element.scrollHeight
+    if (!held.atEnd && fresh) setUnseen(true)
+    anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
   }, [firstId, lastSeq, messages, pending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   const toEnd = () => {

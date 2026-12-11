@@ -1466,3 +1466,69 @@ describe('BotChat keyboard selection', () => {
     expect(within(screen.getByRole('toolbar', { name: 'Selected messages' })).getByText('1 selected')).toBeInTheDocument()
   })
 })
+
+describe('BotChat shows a new reply from its top', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  /**
+   * A chat whose view is 500 tall over 3000 of messages, scrolled by the test; a new reply `tall` px tall comes at the
+   * end once the bot's last message changes. jsdom draws nothing, so the reply's box is set here.
+   */
+  async function chatWithReply(tall: number) {
+    const view = { top: 0, reply: false }
+    const height = () => 3000 + (view.reply ? tall : 0)
+    const original = Element.prototype.getBoundingClientRect
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.matches('[data-message-id="m2"]')) return { top: 3000 - view.top, bottom: 3000 + tall - view.top, height: tall } as DOMRect
+      return original.call(this)
+    })
+    let latest = [stubMessage({ seq: 1, id: 'm1', text: 'Earlier' })]
+    const chat = vi.fn(async () => ({ messages: latest }))
+    const bots = stubBots({ chat })
+    const { container, rerender } = render(<BotChat bot={stubBot({ last: { text: 'a', at: '2026-11-12T10:00:00.000Z', author: 'bot' } })} bots={bots} />)
+    expect(await screen.findByText('Earlier')).toBeInTheDocument()
+    const scroller = container.querySelector<HTMLElement>('.m-thread__scroll')!
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => view.top,
+      set: (value: number) => { view.top = Math.max(0, Math.min(value, height() - 500)) },
+    })
+    const reply = async () => {
+      latest = [...latest, stubMessage({ seq: 2, id: 'm2', text: 'A long answer' })]
+      view.reply = true
+      rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={bots} />)
+      expect(await screen.findByText('A long answer')).toBeInTheDocument()
+      fireEvent.scroll(scroller)
+    }
+    return { scroller, reply, end: () => height() - 500 }
+  }
+
+  it('puts the top of a reply taller than the view at the top, and offers Go to latest', async () => {
+    const { scroller, reply } = await chatWithReply(1200)
+    scroller.scrollTop = 2500
+    fireEvent.scroll(scroller)
+    await reply()
+    expect(scroller.scrollTop).toBe(3000 - 8)
+    expect(screen.getByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
+  })
+
+  it('shows a reply that fits at the end, as before', async () => {
+    const { scroller, reply, end } = await chatWithReply(200)
+    scroller.scrollTop = 2500
+    fireEvent.scroll(scroller)
+    await reply()
+    expect(scroller.scrollTop).toBe(end())
+    expect(screen.queryByRole('button', { name: /Go to latest|New message/ })).not.toBeInTheDocument()
+  })
+
+  it('leaves a reader who scrolled up where they are, with New message', async () => {
+    const { scroller, reply } = await chatWithReply(1200)
+    scroller.scrollTop = 1000
+    fireEvent.scroll(scroller)
+    await reply()
+    expect(scroller.scrollTop).toBe(1000)
+    expect(screen.getByRole('button', { name: 'New message' })).toBeInTheDocument()
+  })
+})
