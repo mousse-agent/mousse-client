@@ -690,6 +690,17 @@ function GroupTime({ message, pending, waiting }: { message: BotChatMessage; pen
   )
 }
 
+/** Under a message the outbox could not send: why, and Retry or Delete. Calm, like the connection notice. */
+function FailedSendLine({ error, onRetry, onDelete }: { error: string; onRetry(): void; onDelete(): void }) {
+  return (
+    <p className="bot-group-time bot-failed-send" data-author="owner" role="status">
+      <span>Not sent: {error.replace(/\.$/, '')}.</span>{' '}
+      <button type="button" onClick={onRetry}>Retry</button>{' '}
+      <button type="button" onClick={onDelete}>Delete</button>
+    </p>
+  )
+}
+
 function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
   const className = `bot-system-line${row.note ? ' is-note' : ''}${row.note === 'error' ? ' is-error' : ''}`
   return (
@@ -722,12 +733,13 @@ const NO_BOTS: ListBot[] = []
 const NO_OUTBOX: readonly OutboxItem[] = []
 
 /** What a bot message in the outbox carries (`ComputerStore.bots`), when `item` is one to `botId`. */
-interface QueuedBotSend { text: string; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
+interface QueuedBotSend { text: string; replyTo?: string; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
 function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined {
-  const meta = item.meta as { botId?: unknown; text?: unknown; attachments?: unknown; files?: unknown }
+  const meta = item.meta as { botId?: unknown; text?: unknown; replyTo?: unknown; attachments?: unknown; files?: unknown }
   if (item.kind !== 'bot.send' || meta.botId !== botId || typeof meta.text !== 'string') return undefined
   return {
     text: meta.text,
+    ...(typeof meta.replyTo === 'string' ? { replyTo: meta.replyTo } : {}),
     ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments as BotChatMessage['attachments'] } : {}),
     ...(Array.isArray(meta.files) ? { files: meta.files as File[] } : {}),
   }
@@ -805,9 +817,7 @@ export function BotChat({
     () => ({ busy: false, approvedPlans: NO_PLANS, addToDraft: (text) => setAddition((last) => ({ text, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true })) }),
     [],
   )
-  /** A message that failed in the outbox while this chat was closed, back in the composer. */
-  const [restored, setRestored] = useState<{ text: string; key: number }>()
-  const composerPrefill = [prefill, addition, restored].reduce<typeof prefill>((newest, next) => (next && (!newest || next.key > newest.key) ? next : newest), undefined)
+  const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
   const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
   /** The bot whose chat the computer answered in this view: only such a chat is saved. */
   const [liveFor, setLiveFor] = useState<string>()
@@ -824,17 +834,33 @@ export function BotChat({
     const ordered: BotChatMessage[] = []
     for (const item of queued) {
       const meta = sendMetaOf(item, bot.id)
-      if (!meta || item.state === 'failed') continue
+      if (!meta) continue
       const id = `pending:${item.key}`
       const own = local.get(id)
       local.delete(id)
+      const quoted = meta.replyTo ? chat?.messages.find((message) => message.id === meta.replyTo) : undefined
       ordered.push(own ?? {
         seq: Number.MAX_SAFE_INTEGER, id, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [],
         ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
+        ...(quoted ? { replyTo: quoteOf(quoted) } : {}),
       })
     }
     return local.size ? [...ordered, ...local.values()] : ordered
-  }, [pending, queued, bot.id])
+  }, [pending, queued, bot.id, chat])
+  /**
+   * Messages the outbox could not send, by row id: each stays in the chat, with why, until the person sends it again
+   * (same key, files and reply) or deletes it. The composer and its draft are left alone.
+   */
+  const failedSends = useMemo(() => {
+    const failed = new Map<string, { key: string; error: string }>()
+    for (const item of queued) {
+      const meta = item.state === 'failed' ? sendMetaOf(item, bot.id) : undefined
+      if (!meta) continue
+      const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
+      failed.set(`pending:${item.key}`, { key: item.key, error: unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : item.error ?? 'Not sent.' })
+    }
+    return failed
+  }, [queued, bot.id])
   // One of those reached the computer (it left the outbox without failing): read the chat for the message it became.
   const waitingKeys = useRef(new Set<string>())
   useEffect(() => {
@@ -879,12 +905,6 @@ export function BotChat({
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
   const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
-  /** Whether this view is on screen: a send that fails after it closed leaves its message to the next one. */
-  const viewOpen = useRef(true)
-  useEffect(() => {
-    viewOpen.current = true
-    return () => { viewOpen.current = false }
-  }, [])
 
   const addNote = useCallback((text: string, isError?: true, copy?: string) => {
     setNotes((current) => [...current, { id: `note:${crypto.randomUUID()}`, at: new Date().toISOString(), text, ...(isError ? { error: true as const } : {}), ...(copy ? { copy } : {}) }])
@@ -1124,22 +1144,6 @@ export function BotChat({
     return () => { live = false }
   }, [bot.id, bots])
 
-  // After the reset above, so a chat opening for this bot keeps what comes back.
-  // A message that failed while this chat was closed (or that an earlier view of it sent) comes back to the composer
-  // with the error, as a failed send of this view does, so it is never lost. This view's own failures go through its send.
-  useEffect(() => {
-    if (!outbox) return
-    const failed = queued.filter((item) => item.state === 'failed' && sendMetaOf(item, bot.id) && !pending.some((message) => message.id === `pending:${item.key}`))
-    if (!failed.length) return
-    for (const item of failed) outbox.forget(item.kind, item.key)
-    const metas = failed.map((item) => sendMetaOf(item, bot.id)!)
-    const text = metas.map((meta) => meta.text).filter(Boolean).join('\n\n')
-    const files = metas.some((meta) => meta.files?.length)
-    // One message keeps its key, so sending it again can't make a second copy of one that landed after all.
-    if (failed.length === 1 && !files) failedSend.current = { text, files: [], clientRequestId: failed[0]!.key }
-    if (text) setRestored({ text, key: Date.now() })
-    setError(`${failed.length > 1 ? 'These messages were not sent' : 'This message was not sent'}: ${failed.at(-1)!.error ?? 'the computer could not be reached.'}${files ? ' Attach the files again to send them.' : ''}`)
-  }, [outbox, queued, pending, bot.id])
 
   // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
   useEffect(() => {
@@ -1317,26 +1321,55 @@ export function BotChat({
     setReplying(undefined)
     setError(undefined)
     anchor.current.atEnd = true
+    const sending = files.length
+      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
+      : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+    const unsent = (failure: unknown) => {
+      failedSend.current = admission
+      setReplying((current) => current ?? replyTarget)
+      setError(files.length && isBotsUnsupported(failure) ? 'Update Mousse on the computer to send files to bots from this phone.' : errorText(failure))
+    }
+    if (outbox) {
+      // Through the outbox the message stays in the chat while it waits, and if it fails it stays there too, with why,
+      // Retry and Delete (`failedSends`), also after the chat closes. The composer is free for the next message.
+      const botId = bot.id
+      const drop = () => setPending((current) => current.filter((message) => message.id !== local.id))
+      void sending.then(
+        (sent) => {
+          drop()
+          if (isView(bots, botId)) put([sent])
+        },
+        (failure: unknown) => {
+          drop()
+          // Refused before it reached the outbox: nothing keeps it, so it comes back here.
+          const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
+          if (kept || !isView(bots, botId)) return
+          unsent(failure)
+          // Its words go back to the end of the draft, after anything written since.
+          if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))
+        },
+      )
+      return true
+    }
     try {
-      const sent = files.length
-        ? await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
-        : await bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+      const sent = await sending
       setPending((current) => current.filter((message) => message.id !== local.id))
       put([sent])
       return true
     } catch (failure) {
-      // Closed (or showing another bot) since: the outbox keeps the failed message, and the chat that opens next
-      // puts it back in its composer.
-      if (!viewOpen.current || !isView(bots, bot.id)) return false
-      failedSend.current = admission
-      // This view shows the failure itself: the outbox's copy is not offered again.
-      outbox?.forget('bot.send', admission.clientRequestId)
       setPending((current) => current.filter((message) => message.id !== local.id))
-      setReplying((current) => current ?? replyTarget)
-      setError(files.length && isBotsUnsupported(failure) ? 'Update Mousse on the computer to send files to bots from this phone.' : errorText(failure))
+      unsent(failure)
       return false
     }
   }, [bot.id, bots, put, outbox])
+
+  /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
+  const retrySend = useCallback((key: string) => {
+    anchor.current.atEnd = true
+    const again = outbox?.retry('bot.send', key)
+    // Its outcome shows in the chat: the message arrives, or it is marked not sent again.
+    if (again) again.catch(() => undefined)
+  }, [outbox])
 
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)
@@ -1723,7 +1756,9 @@ export function BotChat({
                       reactionPhase={message.author === 'bot' ? waitingPhase(reactionJournal.get(bot.id, message.id)?.phase) : undefined}
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
-                    {place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} />}
+                    {failedSends.has(message.id)
+                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => outbox?.forget('bot.send', failedSends.get(message.id)!.key)} />
+                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} />}
                   </Fragment>
                 )
               })}

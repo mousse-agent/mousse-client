@@ -1,6 +1,6 @@
 // A bot chat and the computer's outbox (docs/connection.md): messages still waiting show in the outbox's order with
 // their files' names, and one that failed while the chat was closed comes back to the composer with why.
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
@@ -36,26 +36,41 @@ describe('bot chat and the outbox', () => {
     expect(screen.getByText('Waiting to send…')).toBeInTheDocument()
   })
 
-  it('puts a message that failed while the chat was closed back in the composer, with why', async () => {
+  it('keeps a message that failed while the chat was closed in the chat, with why', async () => {
     const outbox = new Outbox({ whenOpen: () => Promise.reject(new LinkDownError('Couldn’t reach Studio.')) })
     await outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'Book the table' }, async () => undefined).catch(() => undefined)
     expect(outbox.items()[0]!.state).toBe('failed')
     render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} />)
-    await waitFor(() => expect(screen.getByPlaceholderText('Message Pip')).toHaveValue('Book the table'))
-    expect(screen.getByText(/This message was not sent: Couldn’t reach Studio\./)).toBeInTheDocument()
-    // The chat owns it now: it is not offered twice.
-    expect(outbox.items()).toEqual([])
+    expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
+    expect(document.querySelector('[data-message-id="pending:k1"]')).toHaveTextContent('Book the table')
   })
 })
 
 describe('a send that fails through the outbox', () => {
-  /** An outbox whose link the test fails by hand, and bots whose send goes through it as `ComputerStore.bots` does. */
+  /**
+   * An outbox whose link the test opens and fails by hand, and bots whose send goes through it as `ComputerStore.bots`
+   * does. `delivered` lists each send that reached the computer, with its key, reply and files.
+   */
   function setup() {
     let fail: (error: Error) => void = () => undefined
-    const outbox = new Outbox({ whenOpen: () => new Promise((_resolve, reject) => { fail = reject }) })
+    let open = false
+    const opened: Array<() => void> = []
+    const outbox = new Outbox({
+      whenOpen: () => (open ? Promise.resolve() : new Promise<void>((resolve, reject) => { fail = reject; opened.push(resolve) })),
+    })
+    const delivered: Array<{ text: string; key: string; replyTo?: string; files?: string[] }> = []
     const bots = stubBots()
-    bots.send = (botId, text, _replyTo, key) => outbox.enqueue('bot.send', key!, { botId, text }, async () => { throw new Error('unused') })
-    return { outbox, bots, fail: () => act(async () => { fail(new LinkDownError('Couldn’t reach Studio.')) }) }
+    bots.send = (botId, text, replyTo, key, files) => outbox.enqueue('bot.send', key!, {
+      botId, text, ...(replyTo ? { replyTo } : {}), ...(files?.length ? { files, attachments: files.map((file) => ({ name: file.name })) } : {}),
+    }, async (id) => {
+      delivered.push({ text, key: id, ...(replyTo ? { replyTo } : {}), ...(files?.length ? { files: files.map((file) => file.name) } : {}) })
+      return { seq: 50 + delivered.length, id: `sent-${delivered.length}`, at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text, chips: [], clientRequestId: id } as BotChatMessage
+    })
+    return {
+      outbox, bots, delivered,
+      fail: () => act(async () => { fail(new LinkDownError('Couldn’t reach Studio.')) }),
+      open: () => act(async () => { open = true; for (const resolve of opened.splice(0)) resolve() }),
+    }
   }
   const send = async (text: string) => {
     const input = await screen.findByPlaceholderText('Message Pip')
@@ -64,32 +79,53 @@ describe('a send that fails through the outbox', () => {
     await screen.findByText('Waiting to send…')
   }
 
-  it('after the chat closed: the outbox keeps it, and the chat opened next puts it back', async () => {
-    const { outbox, bots, fail } = setup()
+  it('stays in the chat after it fails, also after the chat closes, and Retry sends it once with the same key', async () => {
+    const { outbox, bots, delivered, fail, open } = setup()
     const first = render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
     await send('Book the table')
+    const key = outbox.items()[0]!.key
     first.unmount()
     await fail()
-    expect(outbox.items().map((item) => [item.key.length > 0, item.state])).toEqual([[true, 'failed']])
+    expect(outbox.items().map((item) => item.state)).toEqual(['failed'])
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
-    await waitFor(() => expect(screen.getByPlaceholderText('Message Pip')).toHaveValue('Book the table'))
-    expect(screen.getByText(/This message was not sent: Couldn’t reach Studio\./)).toBeInTheDocument()
+    expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(delivered).toEqual([{ text: 'Book the table', key }]))
     expect(outbox.items()).toEqual([])
   })
 
-  it('while the chat is open: it shows the failure itself, and a chat opened later does not bring it back again', async () => {
+  it('leaves the draft alone: a newer message being written is not replaced', async () => {
     const { outbox, bots, fail } = setup()
-    const first = render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
-    await send('Book the table')
-    await fail()
-    await waitFor(() => expect(screen.getByPlaceholderText('Message Pip')).toHaveValue('Book the table'))
-    expect(screen.getByText('Couldn’t reach Studio.')).toBeInTheDocument()
-    expect(outbox.items()).toEqual([])
-    first.unmount()
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
-    await screen.findByText('Hello there')
-    // The words may still be in the composer's own saved draft; the outbox offers nothing a second time.
-    expect(screen.queryByText(/was not sent/)).not.toBeInTheDocument()
+    await send('Book the table')
+    const input = screen.getByPlaceholderText('Message Pip')
+    fireEvent.change(input, { target: { value: 'And a taxi' } })
+    await fail()
+    expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
+    expect(input).toHaveValue('And a taxi')
+  })
+
+  it('keeps its reply and files for Retry, and Delete gives it up', async () => {
+    const { outbox, bots, delivered, fail, open } = setup()
+    const file = new File(['x'], 'plan.pdf', { type: 'application/pdf' })
+    const failedSend = (key: string, text: string, replyTo?: string) =>
+      bots.send('bot-1', text, replyTo, key, [file]).catch(() => undefined)
+    const first = failedSend('k1', 'With the plan', 'm1')
+    const second = failedSend('k2', 'Never mind')
+    await fail()
+    await Promise.all([first, second])
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    // The bot's message, and its quote on the failed reply.
+    await waitFor(() => expect(screen.getAllByText('Hello there')).toHaveLength(2))
+    const rows = document.querySelectorAll('.bot-failed-send')
+    expect(rows).toHaveLength(2)
+    // The reply's quote and the file's name show on the failed message.
+    expect(document.querySelector('[data-message-id="pending:k1"]')).toHaveTextContent('plan.pdf')
+    fireEvent.click(within(rows[1] as HTMLElement).getByRole('button', { name: 'Delete' }))
+    await open()
+    fireEvent.click(within(document.querySelector('.bot-failed-send') as HTMLElement).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(delivered).toEqual([{ text: 'With the plan', key: 'k1', replyTo: 'm1', files: ['plan.pdf'] }]))
     expect(outbox.items()).toEqual([])
   })
 })

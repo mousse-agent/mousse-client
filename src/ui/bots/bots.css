@@ -1436,3 +1436,6 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .bot-jump, .bot-tasks-pill { transition: none; }
 }
+
+/* A message the outbox could not send (BotChat FailedSendLine): calm text, with Retry and Delete as plain links. */
+.bot-failed-send button { color: var(--accent-text); font-weight: 500; padding: 6px 2px; }

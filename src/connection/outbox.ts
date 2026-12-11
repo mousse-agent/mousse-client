@@ -2,7 +2,8 @@
 // queued, once it is back. Each item carries an idempotency key that every attempt reuses, so a send tried again after
 // a dropped answer is the same send to the computer, never a second one. An item fails only on a real failure: the
 // computer refused it, or the link is still down after the quiet window (see docs/connection.md). A failed item stays
-// here, with what it carried, until a screen takes it back (`forget`), so closing a screen never loses it.
+// here, with what it carried, until the person sends it again (`retry`, with the same key) or gives it up (`forget`),
+// so closing a screen never loses it.
 import { isLinkDown, isUnreachable } from './types'
 
 export interface OutboxItem<Meta = unknown> {
@@ -15,6 +16,8 @@ export interface OutboxItem<Meta = unknown> {
   /** Waiting for the link, on its way to the computer now, or failed for real (`error` says why). */
   readonly state: 'waiting' | 'sending' | 'failed'
   readonly error?: string
+  /** The failure itself, for a screen that words some failures its own way. */
+  readonly cause?: unknown
   readonly queuedAt: number
 }
 
@@ -45,9 +48,14 @@ interface Entry {
   reject(error: unknown): void
 }
 
+interface Failed {
+  item: OutboxItem
+  run: (key: string) => Promise<unknown>
+}
+
 export class Outbox {
   private readonly queue: Entry[] = []
-  private failed: OutboxItem[] = []
+  private failed: Failed[] = []
   private readonly listeners = new Set<() => void>()
   private snapshot: readonly OutboxItem[] = []
   private draining = false
@@ -81,9 +89,19 @@ export class Outbox {
     return this.snapshot
   }
 
-  /** Takes a failed item back: the screen that shows it again (or gives it up) owns it now. */
+  /** Gives a failed item up. */
   forget(kind: string, key: string): void {
     if (this.dropFailed(kind, key)) this.changed()
+  }
+
+  /**
+   * Sends a failed item again, at the end of the queue, with its key and everything it carried. The promise settles
+   * like `enqueue`'s; the item shows as failed again if this attempt fails too. False when no such item failed.
+   */
+  retry(kind: string, key: string): Promise<unknown> | false {
+    const failed = this.failed.find((entry) => entry.item.kind === kind && entry.item.key === key)
+    if (!failed) return false
+    return this.enqueue(kind, key, failed.item.meta, failed.run)
   }
 
   subscribe(listener: () => void): () => void {
@@ -95,7 +113,7 @@ export class Outbox {
 
   private dropFailed(kind: string, key: string): boolean {
     const before = this.failed.length
-    this.failed = this.failed.filter((item) => !(item.kind === kind && item.key === key))
+    this.failed = this.failed.filter((entry) => !(entry.item.kind === kind && entry.item.key === key))
     return this.failed.length !== before
   }
 
@@ -121,7 +139,7 @@ export class Outbox {
         // Everything still waiting waited on the same link: a link that is down for real fails them all together,
         // instead of each starting the wait (and a fresh quiet window) again.
         const together = isLinkDown(outcome.error) ? [entry, ...this.queue.splice(0)] : [entry]
-        for (const failed of together) this.keepFailed(failed.item, outcome.error)
+        for (const failed of together) this.keepFailed(failed, outcome.error)
         this.changed()
         for (const failed of together) failed.reject(outcome.error)
       }
@@ -130,9 +148,10 @@ export class Outbox {
     }
   }
 
-  private keepFailed(item: OutboxItem, error: unknown): void {
+  private keepFailed(entry: Entry, error: unknown): void {
     const message = error instanceof Error && error.message ? error.message : 'Not sent.'
-    this.failed = [...this.failed, { ...item, state: 'failed' as const, error: message }].slice(-OUTBOX_FAILED_KEPT)
+    const item: OutboxItem = { ...entry.item, state: 'failed', error: message, cause: error }
+    this.failed = [...this.failed, { item, run: entry.run }].slice(-OUTBOX_FAILED_KEPT)
   }
 
   private async attempt(entry: Entry): Promise<unknown> {
@@ -161,7 +180,7 @@ export class Outbox {
   }
 
   private changed(): void {
-    this.snapshot = [...this.queue.map((entry) => entry.item), ...this.failed]
+    this.snapshot = [...this.queue.map((entry) => entry.item), ...this.failed.map((entry) => entry.item)]
     for (const listener of [...this.listeners]) listener()
   }
 }

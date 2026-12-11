@@ -32,7 +32,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   fails with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice.
 - **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
   their order, retries a send that could not reach the computer with the same key, and fails it only on a refusal or
-  a real link failure. Screens read `outbox.items()` to show what is waiting, also after they are opened again.
+  a real link failure. A failed item stays in the outbox, with its key and everything it carried, until the person
+  sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
+  failed, also after they are opened again; a failed message shows where it was sent, with Retry and Delete, and never
+  replaces what the person is writing.
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down.
 
@@ -42,7 +45,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   while the link reconnects, so a screen keyed on it unmounts.
 - Do not show a spinner, an error or a toast for a call that failed with `isLinkDown` or `isUnreachable` while
   `ConnectionNotice` covers it.
-- Send through the outbox with an idempotency key; show a pending mark from its items.
+- Send through the outbox with an idempotency key; show a pending mark from its items, and a failed item with Retry
+  and Delete.
 - On the link coming back (`link` returns to `open`), read what may have changed and merge it.
 
 ## Where the app is now
