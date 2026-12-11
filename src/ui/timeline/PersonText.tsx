@@ -28,31 +28,34 @@ export function escapeCasualMarkdown(text: string): string {
   return text
     .split('\n')
     .map((line) => {
+      const blank = !line.trim()
+      const wasBlank = previousBlank
+      previousBlank = blank
       const fenceMatch = FENCE.exec(line)
       if (fence) {
         if (fenceMatch && fenceMatch[1]![0] === fence.char && fenceMatch[1]!.length >= fence.length && !fenceMatch[2]!.trim()) fence = undefined
         previousText = false
         return line
       }
+      const marker = MARKER_ONLY.exec(line)
+      // A list item with words starts or continues a list (a bare marker is escaped into text, so it does not). An
+      // unindented line after a blank line, or an unindented fence, ends it.
+      const listItem = !marker && LIST_ITEM.test(line)
+      if (!blank && !listItem && !/^[ \t]/.test(line) && (wasBlank || fenceMatch)) inList = false
       if (fenceMatch && !(fenceMatch[1]![0] === '`' && fenceMatch[2]!.includes('`'))) {
         fence = { char: fenceMatch[1]![0]!, length: fenceMatch[1]!.length }
         previousText = false
         return line
       }
-      const blank = !line.trim()
       const codeIndent = /^(?: {4}|\t)/.test(line)
       if (indented && !blank && !codeIndent) indented = false
       if (!indented && !blank && codeIndent && !previousText && !inList) indented = true
-      const wasBlank = previousBlank
-      previousBlank = blank
       if (indented) {
         previousText = false
         return line
       }
-      if (LIST_ITEM.test(line)) inList = true
-      else if (!blank && wasBlank && !/^[ \t]/.test(line)) inList = false
+      if (listItem) inList = true
       const underline = previousText ? UNDERLINE.exec(line) : null
-      const marker = MARKER_ONLY.exec(line)
       previousText = !blank
       if (underline) return `${underline[1]}\\${underline[2]}`
       if (marker) {

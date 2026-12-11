@@ -51,6 +51,9 @@ describe('escapeCasualMarkdown', () => {
   it('escapes a marker in a list item continued after a blank line, which is not code', () => {
     expect(escapeCasualMarkdown('- item\n\n    continuation\n    -')).toBe('- item\n\n    continuation\n    \\-')
     expect(escapeCasualMarkdown('- item\n\nDone.\n\n    code\n    -')).toBe('- item\n\nDone.\n\n    code\n    -')
+    // A bare marker does not start a list, and a fence after a list ends it: the indented code after either stays code.
+    expect(escapeCasualMarkdown('-\n\n    echo hello\n    -')).toBe('\\-\n\n    echo hello\n    -')
+    expect(escapeCasualMarkdown('- item\n\n```\nx\n```\n\n    code\n    -')).toBe('- item\n\n```\nx\n```\n\n    code\n    -')
   })
 
   it('leaves an indented code block as written, and escapes again after it', () => {
