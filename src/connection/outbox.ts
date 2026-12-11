@@ -87,6 +87,17 @@ export class Outbox {
     return this.snapshot
   }
 
+  /**
+   * Drops everything, waiting or failed: the computer removed this phone, so nothing here can reach it or be shown.
+   * Waiting items fail with `error`.
+   */
+  clear(error: Error): void {
+    const waiting = this.queue.splice(0)
+    this.failed = []
+    this.changed()
+    for (const entry of waiting) entry.reject(error)
+  }
+
   /** Gives a failed item up. */
   forget(kind: string, key: string): void {
     if (this.dropFailed(kind, key)) this.changed()
@@ -128,6 +139,8 @@ export class Outbox {
         } catch (error) {
           outcome = { error }
         }
+        // Cleared meanwhile (the computer removed this phone): the item was settled there.
+        if (this.queue[0] !== entry) continue
         this.queue.shift()
         if ('value' in outcome) {
           entry.resolve(outcome.value)

@@ -208,6 +208,14 @@ export const QUOTA_RETRY_MS = 60_000
 export const QUIET_RECONNECT_MS = 45_000
 /** How long a link that was open must stay down before screens hear `reconnecting`, so short blips never show. */
 export const RECONNECTING_HINT_MS = 3_000
+/**
+ * The bot calls that only read, which wait for the link while it reconnects. Sends go through the outbox; every other
+ * bot action needs the link open at the moment it is asked for (see `liveApi`).
+ */
+const BOT_READS: ReadonlySet<string> = new Set([
+  'chat', 'get', 'memory', 'attachment', 'file', 'appletSource', 'canReact', 'models', 'talkUsage', 'folders',
+  'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'markRead', 'newBotChoices', 'newBotHost',
+])
 /** The longest a call waits for the link before it gives up, past the quiet window. */
 const WAIT_FOR_LINK_EXTRA_MS = 15_000
 /**
@@ -470,7 +478,11 @@ export class ComputerStore {
   bots(): ComputerBots | undefined {
     if (!this.latestSession()?.bots) return undefined
     this.botsApi ??= liveApi<ComputerBots>(
-      { latest: () => this.latestSession(), whenOpen: () => this.whenOpen() },
+      {
+        latest: () => this.latestSession(),
+        whenOpen: () => this.whenOpen(),
+        openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
+      },
       (session) => session.bots,
       this.outbox,
       {
@@ -492,6 +504,7 @@ export class ComputerStore {
           }
         },
       },
+      BOT_READS,
     )
     return this.botsApi
   }
@@ -573,6 +586,8 @@ export class ComputerStore {
       this.confirmed = undefined
       this.options.cache.remove(this.options.accountId, this.options.nodeId)
       this.lastSession = undefined
+      // Nothing queued for this computer can reach it any more, nor be shown: its messages leave the phone's memory.
+      this.outbox.clear(new LinkDownError('This computer removed this phone.'))
       this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
       return
     }

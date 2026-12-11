@@ -3,6 +3,7 @@
 // reconnect, including a return from the background.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComputerStore, memoryListsCache, QUIET_RECONNECT_MS, RECONNECTING_HINT_MS } from '../../src/connection/computerStore'
+import { NOT_CONNECTED } from '../../src/connection/liveApi'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isLinkDown, unreachable } from '../../src/connection/types'
@@ -19,6 +20,7 @@ class Session {
   readonly bots = {
     saved: undefined,
     chat: vi.fn(async () => ({ messages: [], hasMore: false })),
+    pause: vi.fn(async () => ({})),
     send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
       const failure = this.sendFails.shift()
       if (failure) throw failure
@@ -35,7 +37,7 @@ class Session {
 
 const offline = () => unreachable(new NetError('peer_offline', 'The other computer stopped answering.'))
 
-function setup(reachable: () => boolean = () => true) {
+function setup(reachable: () => boolean = () => true, opened: (session: Session) => void = () => undefined) {
   const sessions: Session[] = []
   const network = manualNetworkSignals()
   const store = new ComputerStore({
@@ -47,6 +49,7 @@ function setup(reachable: () => boolean = () => true) {
     open: async () => {
       if (!reachable()) throw offline()
       sessions.push(new Session())
+      opened(sessions.at(-1)!)
       return sessions.at(-1)! as unknown as ComputerSession
     },
   })
@@ -138,6 +141,23 @@ describe('what screens hold across a reconnect', () => {
     store.dispose()
   })
 
+  it('does an action only on a link open now: while it reconnects, the action fails at once and is never replayed', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()!
+    sessions[0]!.close('lost')
+    const paused = bots.pause('bot-1').catch((error: unknown) => error)
+    expect(isLinkDown(await paused)).toBe(true)
+    expect((await paused as Error).message).toBe(NOT_CONNECTED)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    expect(sessions[1]!.bots.pause).not.toHaveBeenCalled()
+    // On an open link it goes at once.
+    await bots.pause('bot-1')
+    expect(sessions[1]!.bots.pause).toHaveBeenCalledWith('bot-1')
+    store.dispose()
+  })
+
   it('gives up a waiting call with a link-down error once the failure is real', async () => {
     let reachable = true
     const { store, sessions } = setup(() => reachable)
@@ -209,6 +229,26 @@ describe('offline sends', () => {
     void (store.bots() as ComputerBots).send('bot-1', '', undefined, 'key-f', [file])
     expect(store.outbox.items()[0]!.meta).toMatchObject({ botId: 'bot-1', text: '', attachments: [{ name: 'plan.pdf', mime: 'application/pdf' }] })
     await vi.advanceTimersByTimeAsync(1_000)
+    store.dispose()
+  })
+
+  it('drops what waits or failed for a computer that removed this phone', async () => {
+    let removed = false
+    const { store, sessions } = setup(() => true, (session) => {
+      // The computer removed this phone meanwhile: the next session ends at once, saying so.
+      if (removed) { session.current = 'closed'; session.reason = 'removed' }
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots() as ComputerBots
+    removed = true
+    sessions[0]!.close('lost')
+    const waiting = bots.send('bot-1', 'one', undefined, 'key-1').catch((error: unknown) => error)
+    expect(store.outbox.items()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('removed')
+    expect(isLinkDown(await waiting)).toBe(true)
+    expect(store.outbox.items()).toEqual([])
+    expect(sessions[1]!.sent).toEqual([])
     store.dispose()
   })
 

@@ -12,9 +12,11 @@ that. This is the rule for every screen that talks to a computer.
    it says anything. A return to the app or a network change tries again at once.
 3. **Debounce every state change.** A blip shorter than `RECONNECTING_HINT_MS` (3 seconds) never shows. A longer one
    shows at most a small "Reconnecting…" line or header status, never a banner.
-4. **Queue what the person does.** A message or action sent while the link is down waits in the computer's outbox
-   with a small pending mark and goes, in order, once the link is back. Each one keeps one idempotency key on every
-   attempt, so a retry never sends it twice.
+4. **Queue what the person sends.** A message sent while the link is down waits in the computer's outbox with a small
+   pending mark and goes, in order, once the link is back. Each one keeps one idempotency key on every attempt, so a
+   retry never sends it twice. Reads wait for the link too. Other actions (pause, resume, stop, settings) carry no key
+   or precondition, so they are never replayed later: while the link is down they fail at once with a calm "not
+   connected", and the person does them again once it is back.
 5. **Resync only what changed.** When the link is back, a screen reads the newest part again and merges it into what
    it shows; it does not throw away what it has and read everything again.
 6. **Show only real failures.** An error shows only when the link is still down after the quiet window, or when the
@@ -28,14 +30,15 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
 - **Link state.** `ComputerView.link` stays `connecting` through the quiet window: `closed` and `error` mean a real
   failure. `ComputerView.reconnecting` is the debounced hint.
 - **Parts that outlive a session.** `store.bots()` is the same object across reconnects (`liveApi`,
-  `src/connection/liveApi.ts`). A call made while the link is down waits for it; once the failure is real the call
-  fails with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice.
+  `src/connection/liveApi.ts`). A read made while the link is down waits for it; once the failure is real it fails
+  with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice. An action fails at once
+  while the link is down; a send goes through the outbox.
 - **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
   their order, retries a send that could not reach the computer with the same key, and fails it only on a refusal or
   a real link failure. A failed item stays in the outbox, with its key and everything it carried, until the person
   sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
   failed, also after they are opened again; a failed message shows where it was sent, with Retry and Delete, and never
-  replaces what the person is writing.
+  replaces what the person is writing. When a computer removes this phone, its outbox is emptied.
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down.
 

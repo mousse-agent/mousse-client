@@ -2,7 +2,10 @@
 // stays the same while the link drops and comes back, so a screen keeps its state and what it shows; each call goes to
 // the session open at the time, waiting for the link when it is down. Calls named in `queued` go through the computer's
 // outbox instead: they keep their order and idempotency key while the link is down (see docs/connection.md).
+// Only reads (`waits`) wait for the link: an action without a key or a precondition, done later, could undo what
+// changed on the computer meanwhile, so while the link is down it fails at once and the person can do it again.
 import type { ComputerSession } from './types'
+import { LinkDownError } from './types'
 import type { Outbox } from './outbox'
 
 export interface SessionSource {
@@ -10,7 +13,12 @@ export interface SessionSource {
   latest(): ComputerSession | undefined
   /** Resolves with the open session; rejects with a `LinkDownError` once the failure is real. */
   whenOpen(): Promise<ComputerSession>
+  /** The session when the link is open now, else undefined. */
+  openNow(): ComputerSession | undefined
 }
+
+/** Said when an action is asked for while the link is down. */
+export const NOT_CONNECTED = 'Not connected to the computer right now. Try again once it is back.'
 
 /** How one queued method goes through the outbox: its idempotency key, what to show, and its arguments with that key. */
 export interface QueuedCall {
@@ -29,10 +37,13 @@ export function liveApi<T extends object>(
   pick: (session: ComputerSession) => T | undefined,
   outbox: Outbox,
   queued: QueuedMethods = {},
+  /** Reads that wait for the link while it reconnects. Every other method acts only on a link open now. */
+  waits: ReadonlySet<string> = new Set(),
 ): T {
   const wrappers = new Map<PropertyKey, Method>()
   const call = async (prop: PropertyKey, args: unknown[]): Promise<unknown> => {
-    const session = await source.whenOpen()
+    const session = typeof prop === 'string' && waits.has(prop) ? await source.whenOpen() : source.openNow()
+    if (!session) throw new LinkDownError(NOT_CONNECTED)
     const api = pick(session) as Record<PropertyKey, unknown> | undefined
     const method = api?.[prop]
     if (typeof method !== 'function') throw new Error('The computer no longer offers this.')
