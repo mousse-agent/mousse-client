@@ -879,6 +879,12 @@ export function BotChat({
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
   const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
+  /** Whether this view is on screen: a send that fails after it closed leaves its message to the next one. */
+  const viewOpen = useRef(true)
+  useEffect(() => {
+    viewOpen.current = true
+    return () => { viewOpen.current = false }
+  }, [])
 
   const addNote = useCallback((text: string, isError?: true, copy?: string) => {
     setNotes((current) => [...current, { id: `note:${crypto.randomUUID()}`, at: new Date().toISOString(), text, ...(isError ? { error: true as const } : {}), ...(copy ? { copy } : {}) }])
@@ -1319,6 +1325,9 @@ export function BotChat({
       put([sent])
       return true
     } catch (failure) {
+      // Closed (or showing another bot) since: the outbox keeps the failed message, and the chat that opens next
+      // puts it back in its composer.
+      if (!viewOpen.current || !isView(bots, bot.id)) return false
       failedSend.current = admission
       // This view shows the failure itself: the outbox's copy is not offered again.
       outbox?.forget('bot.send', admission.clientRequestId)
