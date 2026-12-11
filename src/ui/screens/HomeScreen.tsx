@@ -407,7 +407,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const key = splitKey(botOptionsKey)
     return key ? <SidebarBotMenuHost key={botOptionsKey} nodeId={key.nodeId} botId={key.id} onClose={() => setBotOptionsKey(undefined)} onOpenBot={() => { setBotOptionsKey(undefined); router.push({ name: 'bot', nodeId: key.nodeId, botId: key.id }) }} /> : null
   })() : null
-  const newBot = createComputer && (
+  // Mounted whether or not a computer is online now, so an open New bot keeps its draft while its computer drops.
+  const newBot = (
     <NewBotHost
       open={newBotOpen}
       computers={botComputers}
