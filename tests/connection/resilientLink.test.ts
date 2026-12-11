@@ -21,6 +21,7 @@ class Session {
     saved: undefined,
     chat: vi.fn(async () => ({ messages: [], hasMore: false })),
     pause: vi.fn(async () => ({})),
+    sandbox: vi.fn(async () => ({})),
     send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
       const failure = this.sendFails.shift()
       if (failure) throw failure
@@ -155,6 +156,20 @@ describe('what screens hold across a reconnect', () => {
     // On an open link it goes at once.
     await bots.pause('bot-1')
     expect(sessions[1]!.bots.pause).toHaveBeenCalledWith('bot-1')
+    store.dispose()
+  })
+
+  it('waits for the link to read the sandbox, but restarts it only on a link open now', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()!
+    sessions[0]!.close('lost')
+    const restart = bots.sandbox!('bot-1', true).catch((error: unknown) => error)
+    const read = bots.sandbox!('bot-1')
+    expect(isLinkDown(await restart)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(read).resolves.toEqual({})
+    expect(sessions[1]!.bots.sandbox.mock.calls).toEqual([['bot-1']])
     store.dispose()
   })
 

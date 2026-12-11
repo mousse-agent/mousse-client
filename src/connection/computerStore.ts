@@ -216,6 +216,10 @@ const BOT_READS: ReadonlySet<string> = new Set([
   'chat', 'get', 'memory', 'attachment', 'file', 'appletSource', 'canReact', 'models', 'talkUsage', 'folders',
   'systemInstructions', 'sandbox', 'fileAccess', 'secretShares', 'secretShareResult', 'markRead', 'newBotChoices', 'newBotHost',
 ])
+/** Whether a bot call only reads. `sandbox(botId, true)` restarts the sandbox first: that is an action. */
+export function isBotRead(name: string, args: readonly unknown[]): boolean {
+  return BOT_READS.has(name) && !(name === 'sandbox' && args[1] === true)
+}
 /** The longest a call waits for the link before it gives up, past the quiet window. */
 const WAIT_FOR_LINK_EXTRA_MS = 15_000
 /**
@@ -504,7 +508,7 @@ export class ComputerStore {
           }
         },
       },
-      BOT_READS,
+      isBotRead,
     )
     return this.botsApi
   }

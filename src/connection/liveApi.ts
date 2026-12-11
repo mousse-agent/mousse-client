@@ -37,12 +37,12 @@ export function liveApi<T extends object>(
   pick: (session: ComputerSession) => T | undefined,
   outbox: Outbox,
   queued: QueuedMethods = {},
-  /** Reads that wait for the link while it reconnects. Every other method acts only on a link open now. */
-  waits: ReadonlySet<string> = new Set(),
+  /** Whether a call only reads, so it waits for the link while it reconnects. Every other call acts only on a link open now. */
+  waits: (name: string, args: unknown[]) => boolean = () => false,
 ): T {
   const wrappers = new Map<PropertyKey, Method>()
   const call = async (prop: PropertyKey, args: unknown[]): Promise<unknown> => {
-    const session = typeof prop === 'string' && waits.has(prop) ? await source.whenOpen() : source.openNow()
+    const session = typeof prop === 'string' && waits(prop, args) ? await source.whenOpen() : source.openNow()
     if (!session) throw new LinkDownError(NOT_CONNECTED)
     const api = pick(session) as Record<PropertyKey, unknown> | undefined
     const method = api?.[prop]
