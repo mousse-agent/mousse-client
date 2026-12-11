@@ -267,7 +267,7 @@ export class ComputerStore {
   private waiters: Array<{ resolve(session: ComputerSession): void; reject(error: Error): void }> = []
   private botsApi?: ComputerBots
   /** Messages and actions sent while the link is down, sent in order once it is back. */
-  readonly outbox: Outbox = new Outbox({ whenOpen: () => this.whenOpen() })
+  readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
 
   constructor(private readonly options: ComputerStoreOptions) {
     this.offNetwork = options.network?.onChange(() => this.resume())
@@ -433,16 +433,17 @@ export class ComputerStore {
   /**
    * Resolves with the open session. While the link reconnects quietly it waits; it rejects with a `LinkDownError`
    * once the failure is real (shown as `closed`, `error` or `removed`), or after the quiet window and a little more.
-   * A link already shown as failed gets one fresh attempt first: a send or an action is the person asking for it.
+   * With `retry`, a link already shown as failed gets one fresh attempt first: a send or an action is the person asking
+   * for it. Work that was already waiting (the outbox's own retries) passes false and sees the failure as it is.
    */
-  whenOpen(): Promise<ComputerSession> {
-    if (!this.disposed && ['error', 'closed', 'idle'].includes(this.current.link)) {
-      if (this.current.link === 'idle') this.connect()
-      else this.resume()
-    }
+  whenOpen(retry = true): Promise<ComputerSession> {
+    // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
+    if (this.disposed) return Promise.reject(this.downError())
+    if (this.current.link === 'idle') this.connect()
+    else if (retry && (this.current.link === 'error' || this.current.link === 'closed')) this.resume()
     const now = this.current
     if (now.link === 'open' && now.session) return Promise.resolve(now.session)
-    if (this.disposed || now.link !== 'connecting') return Promise.reject(this.downError())
+    if (now.link !== 'connecting') return Promise.reject(this.downError())
     return new Promise<ComputerSession>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
       const waiter = {
@@ -476,10 +477,17 @@ export class ComputerStore {
         send: (args) => {
           const [botId, text, replyTo, clientRequestId, files] = args as [string, string, string | undefined, string | undefined, unknown]
           const key = clientRequestId ?? crypto.randomUUID()
+          const attached = Array.isArray(files) ? (files as Array<{ name?: string; type?: string }>) : []
           return {
             kind: 'bot.send',
             key,
-            meta: { botId, text, ...(replyTo ? { replyTo } : {}) },
+            // Enough to show the message while it waits, and to offer it again after a failure.
+            meta: {
+              botId,
+              text,
+              ...(replyTo ? { replyTo } : {}),
+              ...(attached.length ? { files: attached, attachments: attached.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
+            },
             args: (id) => (files === undefined ? [botId, text, replyTo, id] : [botId, text, replyTo, id, files]),
           }
         },

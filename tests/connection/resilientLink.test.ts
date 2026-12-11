@@ -151,6 +151,14 @@ describe('what screens hold across a reconnect', () => {
     store.dispose()
   })
 
+  it('rejects a waiting call on a disposed store, even while its view still says open', async () => {
+    const { store } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.view().link).toBe('open')
+    store.dispose()
+    await expect(store.whenOpen()).rejects.toSatisfy(isLinkDown)
+  })
+
   it('comes back from the background without a banner, keeping the bots object', async () => {
     let reachable = true
     const { store, sessions, links, network } = setup(() => reachable)
@@ -190,6 +198,17 @@ describe('offline sends', () => {
     await expect(second).resolves.toMatchObject({ text: 'two' })
     expect(sessions[1]!.sent).toEqual([{ botId: 'bot-1', text: 'one', key: 'key-1' }, { botId: 'bot-1', text: 'two', key: 'key-2' }])
     expect(store.outbox.items()).toEqual([])
+    store.dispose()
+  })
+
+  it('keeps a file send’s names for its pending row', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    sessions[0]!.close('lost')
+    const file = new File(['x'], 'plan.pdf', { type: 'application/pdf' })
+    void (store.bots() as ComputerBots).send('bot-1', '', undefined, 'key-f', [file])
+    expect(store.outbox.items()[0]!.meta).toMatchObject({ botId: 'bot-1', text: '', attachments: [{ name: 'plan.pdf', mime: 'application/pdf' }] })
+    await vi.advanceTimersByTimeAsync(1_000)
     store.dispose()
   })
 

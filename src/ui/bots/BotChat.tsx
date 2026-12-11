@@ -721,6 +721,18 @@ const NO_MESSAGES: BotChatMessage[] = []
 const NO_BOTS: ListBot[] = []
 const NO_OUTBOX: readonly OutboxItem[] = []
 
+/** What a bot message in the outbox carries (`ComputerStore.bots`), when `item` is one to `botId`. */
+interface QueuedBotSend { text: string; attachments?: BotChatMessage['attachments']; files?: readonly File[] }
+function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined {
+  const meta = item.meta as { botId?: unknown; text?: unknown; attachments?: unknown; files?: unknown }
+  if (item.kind !== 'bot.send' || meta.botId !== botId || typeof meta.text !== 'string') return undefined
+  return {
+    text: meta.text,
+    ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments as BotChatMessage['attachments'] } : {}),
+    ...(Array.isArray(meta.files) ? { files: meta.files as File[] } : {}),
+  }
+}
+
 interface ChatCache { messages: BotChatMessage[]; hasMore: boolean; loadingOlder: boolean }
 
 /** The chat shown from the copy saved on this phone, until the computer answers. */
@@ -793,7 +805,9 @@ export function BotChat({
     () => ({ busy: false, approvedPlans: NO_PLANS, addToDraft: (text) => setAddition((last) => ({ text, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true })) }),
     [],
   )
-  const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
+  /** A message that failed in the outbox while this chat was closed, back in the composer. */
+  const [restored, setRestored] = useState<{ text: string; key: number }>()
+  const composerPrefill = [prefill, addition, restored].reduce<typeof prefill>((newest, next) => (next && (!newest || next.key > newest.key) ? next : newest), undefined)
   const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
   /** The bot whose chat the computer answered in this view: only such a chat is saved. */
   const [liveFor, setLiveFor] = useState<string>()
@@ -803,22 +817,33 @@ export function BotChat({
   // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
   const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
   const queued = useSyncExternalStore(subscribeOutbox, () => outbox?.items() ?? NO_OUTBOX)
+  // In the outbox's order (the order they reach the computer), with this view's own copy where it has one.
   const allPending = useMemo(() => {
-    const own = new Set(pending.map((message) => message.id))
-    const waiting = queued.flatMap((item): BotChatMessage[] => {
-      const meta = item.meta as { botId?: unknown; text?: unknown }
-      if (item.kind !== 'bot.send' || meta.botId !== bot.id || typeof meta.text !== 'string' || own.has(`pending:${item.key}`)) return []
-      return [{ seq: Number.MAX_SAFE_INTEGER, id: `pending:${item.key}`, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [] }]
-    })
-    return waiting.length ? [...pending, ...waiting] : pending
+    if (!queued.length) return pending
+    const local = new Map(pending.map((message) => [message.id, message]))
+    const ordered: BotChatMessage[] = []
+    for (const item of queued) {
+      const meta = sendMetaOf(item, bot.id)
+      if (!meta || item.state === 'failed') continue
+      const id = `pending:${item.key}`
+      const own = local.get(id)
+      local.delete(id)
+      ordered.push(own ?? {
+        seq: Number.MAX_SAFE_INTEGER, id, at: new Date(item.queuedAt).toISOString(), author: 'owner', kind: 'text', text: meta.text, chips: [],
+        ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
+      })
+    }
+    return local.size ? [...ordered, ...local.values()] : ordered
   }, [pending, queued, bot.id])
-  // One of those went: read the chat for the message it became.
-  const queuedHere = allPending.length - pending.length
-  const queuedBefore = useRef(queuedHere)
+  // One of those reached the computer (it left the outbox without failing): read the chat for the message it became.
+  const waitingKeys = useRef(new Set<string>())
   useEffect(() => {
-    if (queuedHere < queuedBefore.current) void loadLatestRef.current?.()
-    queuedBefore.current = queuedHere
-  }, [queuedHere])
+    const now = new Set(queued.flatMap((item) => (sendMetaOf(item, bot.id) && item.state !== 'failed' ? [item.key] : [])))
+    const failed = new Set(queued.flatMap((item) => (item.state === 'failed' ? [item.key] : [])))
+    const delivered = [...waitingKeys.current].some((key) => !now.has(key) && !failed.has(key))
+    waitingKeys.current = now
+    if (delivered) void loadLatestRef.current?.()
+  }, [queued, bot.id])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
   /**
@@ -1093,6 +1118,23 @@ export function BotChat({
     return () => { live = false }
   }, [bot.id, bots])
 
+  // After the reset above, so a chat opening for this bot keeps what comes back.
+  // A message that failed while this chat was closed (or that an earlier view of it sent) comes back to the composer
+  // with the error, as a failed send of this view does, so it is never lost. This view's own failures go through its send.
+  useEffect(() => {
+    if (!outbox) return
+    const failed = queued.filter((item) => item.state === 'failed' && sendMetaOf(item, bot.id) && !pending.some((message) => message.id === `pending:${item.key}`))
+    if (!failed.length) return
+    for (const item of failed) outbox.forget(item.kind, item.key)
+    const metas = failed.map((item) => sendMetaOf(item, bot.id)!)
+    const text = metas.map((meta) => meta.text).filter(Boolean).join('\n\n')
+    const files = metas.some((meta) => meta.files?.length)
+    // One message keeps its key, so sending it again can't make a second copy of one that landed after all.
+    if (failed.length === 1 && !files) failedSend.current = { text, files: [], clientRequestId: failed[0]!.key }
+    if (text) setRestored({ text, key: Date.now() })
+    setError(`${failed.length > 1 ? 'These messages were not sent' : 'This message was not sent'}: ${failed.at(-1)!.error ?? 'the computer could not be reached.'}${files ? ' Attach the files again to send them.' : ''}`)
+  }, [outbox, queued, pending, bot.id])
+
   // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
   useEffect(() => {
     const saved = bots.saved
@@ -1278,12 +1320,14 @@ export function BotChat({
       return true
     } catch (failure) {
       failedSend.current = admission
+      // This view shows the failure itself: the outbox's copy is not offered again.
+      outbox?.forget('bot.send', admission.clientRequestId)
       setPending((current) => current.filter((message) => message.id !== local.id))
       setReplying((current) => current ?? replyTarget)
       setError(files.length && isBotsUnsupported(failure) ? 'Update Mousse on the computer to send files to bots from this phone.' : errorText(failure))
       return false
     }
-  }, [bot.id, bots, put])
+  }, [bot.id, bots, put, outbox])
 
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)

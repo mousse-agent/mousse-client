@@ -1,24 +1,29 @@
 // One computer's outbox: messages and actions sent while its link is down wait here and go, in the order they were
 // queued, once it is back. Each item carries an idempotency key that every attempt reuses, so a send tried again after
 // a dropped answer is the same send to the computer, never a second one. An item fails only on a real failure: the
-// computer refused it, or the link is still down after the quiet window (see docs/connection.md).
-import { isUnreachable } from './types'
+// computer refused it, or the link is still down after the quiet window (see docs/connection.md). A failed item stays
+// here, with what it carried, until a screen takes it back (`forget`), so closing a screen never loses it.
+import { isLinkDown, isUnreachable } from './types'
 
 export interface OutboxItem<Meta = unknown> {
   /** The idempotency key: the same on every attempt of this item. */
   readonly key: string
   /** What kind of action this is, such as `bot.send`. */
   readonly kind: string
-  /** What a screen needs to show the item, such as the bot and the text. */
+  /** What a screen needs to show the item, or to offer it again after a failure, such as the bot and the text. */
   readonly meta: Meta
-  /** Waiting for the link, or on its way to the computer now. */
-  readonly state: 'waiting' | 'sending'
+  /** Waiting for the link, on its way to the computer now, or failed for real (`error` says why). */
+  readonly state: 'waiting' | 'sending' | 'failed'
+  readonly error?: string
   readonly queuedAt: number
 }
 
 export interface OutboxGate {
-  /** Resolves when the link is open; rejects once the failure is real (the quiet window is over, or a refusal). */
-  whenOpen(): Promise<unknown>
+  /**
+   * Resolves when the link is open; rejects once the failure is real (the quiet window is over, or a refusal).
+   * `retry`: a link already shown as failed may be tried once more, because a person just asked for this item.
+   */
+  whenOpen(retry: boolean): Promise<unknown>
 }
 
 export interface OutboxOptions {
@@ -30,6 +35,8 @@ export interface OutboxOptions {
 
 export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
+/** Failed items kept for a screen to take back; the oldest go first past this. */
+export const OUTBOX_FAILED_KEPT = 50
 
 interface Entry {
   item: OutboxItem
@@ -40,6 +47,7 @@ interface Entry {
 
 export class Outbox {
   private readonly queue: Entry[] = []
+  private failed: OutboxItem[] = []
   private readonly listeners = new Set<() => void>()
   private snapshot: readonly OutboxItem[] = []
   private draining = false
@@ -48,9 +56,11 @@ export class Outbox {
 
   /**
    * Queues `run`, called with the item's key on each attempt, behind everything queued before. Settles with the first
-   * attempt that the computer answered, or with the real failure. A key already queued joins that item instead.
+   * attempt that the computer answered, or with the real failure. A key already queued joins that item instead; a key
+   * that failed before is queued again.
    */
   enqueue<T>(kind: string, key: string, meta: unknown, run: (key: string) => Promise<T>): Promise<T> {
+    this.dropFailed(kind, key)
     const same = this.queue.find((entry) => entry.item.key === key && entry.item.kind === kind)
     if (same) {
       return new Promise<T>((resolve, reject) => {
@@ -66,9 +76,14 @@ export class Outbox {
     })
   }
 
-  /** What is queued, oldest first; the same array until something changes. */
+  /** What is queued, oldest first, then what failed; the same array until something changes. */
   items(): readonly OutboxItem[] {
     return this.snapshot
+  }
+
+  /** Takes a failed item back: the screen that shows it again (or gives it up) owns it now. */
+  forget(kind: string, key: string): void {
+    if (this.dropFailed(kind, key)) this.changed()
   }
 
   subscribe(listener: () => void): () => void {
@@ -76,6 +91,12 @@ export class Outbox {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  private dropFailed(kind: string, key: string): boolean {
+    const before = this.failed.length
+    this.failed = this.failed.filter((item) => !(item.kind === kind && item.key === key))
+    return this.failed.length !== before
   }
 
   private async drain(): Promise<void> {
@@ -91,14 +112,27 @@ export class Outbox {
         } catch (error) {
           outcome = { error }
         }
-        if ('value' in outcome) entry.resolve(outcome.value)
-        else entry.reject(outcome.error)
         this.queue.shift()
+        if ('value' in outcome) {
+          entry.resolve(outcome.value)
+          this.changed()
+          continue
+        }
+        // Everything still waiting waited on the same link: a link that is down for real fails them all together,
+        // instead of each starting the wait (and a fresh quiet window) again.
+        const together = isLinkDown(outcome.error) ? [entry, ...this.queue.splice(0)] : [entry]
+        for (const failed of together) this.keepFailed(failed.item, outcome.error)
         this.changed()
+        for (const failed of together) failed.reject(outcome.error)
       }
     } finally {
       this.draining = false
     }
+  }
+
+  private keepFailed(item: OutboxItem, error: unknown): void {
+    const message = error instanceof Error && error.message ? error.message : 'Not sent.'
+    this.failed = [...this.failed, { ...item, state: 'failed' as const, error: message }].slice(-OUTBOX_FAILED_KEPT)
   }
 
   private async attempt(entry: Entry): Promise<unknown> {
@@ -106,7 +140,8 @@ export class Outbox {
     const until = entry.item.queuedAt + (this.options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS)
     for (let tries = 0; ; tries++) {
       this.mark(entry, 'waiting')
-      await this.gate.whenOpen()
+      // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is.
+      await this.gate.whenOpen(tries === 0)
       this.mark(entry, 'sending')
       try {
         return await entry.run(entry.item.key)
@@ -126,7 +161,7 @@ export class Outbox {
   }
 
   private changed(): void {
-    this.snapshot = this.queue.map((entry) => entry.item)
+    this.snapshot = [...this.queue.map((entry) => entry.item), ...this.failed]
     for (const listener of [...this.listeners]) listener()
   }
 }
