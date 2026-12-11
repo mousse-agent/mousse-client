@@ -66,6 +66,7 @@ import { AppletCard } from '../timeline/AppletCard'
 import { TimelineActionsContext, type TimelineActions } from '../timeline/context'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
+import { PersonMarkdown } from '../timeline/PersonText'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
@@ -75,7 +76,8 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
+import { keepSentBotFiles } from './saveBotFile'
+import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
@@ -487,16 +489,16 @@ const Message = memo(function Message({
           )}
           <div className="bot-you-content">
             {local && <BotLocalImages files={local} state={upload ?? 'sending'} uploadKey={uploadKey} onRetry={onRetrySend} />}
-            {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} />}
+            {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} {...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {})} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <BotImageMessage.Provider value={message.id}><WithSentQuotes text={message.text} render={(part) => <Markdown text={part} />} /></BotImageMessage.Provider>
+                <BotImageMessage.Provider value={message.id}><WithSentQuotes text={message.text} render={(part) => <PersonMarkdown text={part} />} /></BotImageMessage.Provider>
                 {marks?.reaction && (
                   <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}
               </div>
             )}
-            {!!named.length && <BotOtherFiles files={named} images={images} bots={bots} botId={bot.id} />}
+            {!!named.length && <BotOtherFiles files={named} images={images} bots={bots} botId={bot.id} message={message} />}
           </div>
         </div>
         {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
@@ -609,7 +611,7 @@ const Message = memo(function Message({
             <span>{openAsk.files ? <strong>{fileAskTitle(openAsk, computerName)}</strong> : <><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></>}</span>
           </p>
         )}
-        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
+        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} message={message} />}
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
         {steps.length > 0 && (
@@ -800,6 +802,8 @@ export interface BotChatProps {
   speech?: ComputerSpeech
   /** The bot's computer, by name: where a folder ask's folder is, where a memory export is saved, and where `/secform` stores the secrets. */
   computerName?: string
+  /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
+  nodeId?: string
 }
 
 const NO_WORK: BotWorkItem[] = []
@@ -832,6 +836,7 @@ export function BotChat({
   onOpenTasks,
   speech,
   computerName,
+  nodeId,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
@@ -1399,6 +1404,8 @@ export function BotChat({
     const previous = failedSend.current
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
+    // The files are kept on this phone too, so a tap on them in the sent message opens this copy.
+    if (nodeId && files.length && admission !== previous) keepSentBotFiles(nodeId, bot.id, admission.clientRequestId, files)
     const local: BotChatMessage = {
       seq: Number.MAX_SAFE_INTEGER,
       id: `pending:${admission.clientRequestId}`,
@@ -1458,7 +1465,7 @@ export function BotChat({
       unsent(failure)
       return false
     }
-  }, [bot.id, bots, put, outbox, forgetFiles])
+  }, [bot.id, bots, put, outbox, nodeId, forgetFiles])
 
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
@@ -1703,6 +1710,7 @@ export function BotChat({
 
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
+    <BotFilesComputer.Provider value={nodeId}>
     <MarkdownImageRenderer.Provider value={renderImage}>
       <ShowQuotedContext.Provider value={show}>
       <TimelineActionsContext.Provider value={appletActions}>
@@ -1948,6 +1956,7 @@ export function BotChat({
       </TimelineActionsContext.Provider>
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
+    </BotFilesComputer.Provider>
     </SpeechProvider>
   )
 }

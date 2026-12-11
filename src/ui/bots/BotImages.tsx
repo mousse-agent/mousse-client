@@ -12,7 +12,7 @@ import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Download, Image as ImageIcon, Paperclip, Share } from '../components/icons'
 import { openLink } from '../timeline/actions'
-import { isBotFileKept, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
+import { botFileMediaKey, botSentMediaKey, cachedBotFile, isBotFileKept, keepBotFile, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
 import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
@@ -392,13 +392,15 @@ function FolderThumb({ bots, botId, fileRef, name }: { bots: ComputerBots & { fi
 }
 
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */
-export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, messageId }: {
+export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, messageId, clientRequestId }: {
   files?: BotChatFile[]
   indexedFiles?: ReadonlyArray<{ name: string; index: number }>
   skipIndices?: ReadonlySet<number>
   bots: ComputerBots
   botId: string
   messageId: string
+  /** A message this phone sent: its request id, by which the files it sent are kept here. */
+  clientRequestId?: string
 }) {
   // The index is the file's place among all of the message's files, as the computer counts them. Pictures and videos
   // share the boxes, in the message's order, as they showed while they went up (`BotLocalImages`).
@@ -415,7 +417,7 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
       {!!boxed.length && (
         <div className="bot-images" data-count={Math.min(boxed.length, 4)}>
           {boxed.map(({ file, index }) => isVideoAttachment(file)
-            ? <VideoThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} file={file} />
+            ? <VideoThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} {...(clientRequestId ? { clientRequestId } : {})} index={index} file={file} />
             : <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} />)}
         </div>
       )}
@@ -578,7 +580,10 @@ export function keepSentBotImages(bots: ComputerBots, botId: string, message: Bo
 }
 
 /** A video of a sent message: its first frame and length when this phone sent it, a video box otherwise; a tap plays it. */
-function VideoThumb({ bots, botId, messageId, index, file }: { bots: ComputerBots; botId: string; messageId: string; index: number; file: BotChatFile }) {
+function VideoThumb({ bots, botId, messageId, clientRequestId, index, file }: { bots: ComputerBots; botId: string; messageId: string; clientRequestId?: string; index: number; file: BotChatFile }) {
+  // Kept on this phone by its computer: one sent from here, or read once, opens from the copy kept here.
+  const nodeId = useContext(BotFilesComputer)
+  const cache: BotFilesCache | undefined = nodeId ? { nodeId, messageId, ...(clientRequestId ? { clientRequestId } : {}) } : undefined
   const key = mediaKey(bots, botId, messageId, index)
   const [preview, setPreview] = useState(() => sentVideos.get(key))
   useEffect(() => {
@@ -590,7 +595,7 @@ function VideoThumb({ bots, botId, messageId, index, file }: { bots: ComputerBot
   }, [key])
   const fading = useJustSent(key)
   const reader = bots.file && file.path ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
-  const open = useBotFileOpen(file, file.path, reader, botId)
+  const open = useBotFileOpen(file, file.path, reader, botId, index, cache)
   return (
     <span className="bot-media-slot">
       <BotMediaTile
@@ -635,11 +640,18 @@ export function downloadPercent(received: number, size?: number): number | undef
  * A file in the bot's files folder: a tap reads it from the computer, showing how far it has come, then opens it with
  * the phone's app for its type. The small button beside it shares it instead.
  */
+/** The computer (its node id) of the bot chat drawn inside it: its files are kept on this phone by it. */
+export const BotFilesComputer = createContext<string | undefined>(undefined)
+
+/** Where a message's files are kept on this phone (`mediaCache.ts`): its computer, its id, and for a message this phone sent, its request id. */
+export interface BotFilesCache { nodeId: string; messageId: string; clientRequestId?: string }
+
 /**
  * Reads a file of the bot's files folder from its computer and opens or shares it with the phone's app for its type,
- * with how far the read has come. Undefined when the file can't be read from here (no place there, or an older Mousse).
+ * with how far the read has come. A copy kept on this phone opens with no read. Undefined when the file can't be read
+ * from here (no place there, or an older Mousse).
  */
-function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
+function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (ComputerBots & { file: NonNullable<ComputerBots['file']> }) | undefined, botId: string, index: number, cache?: BotFilesCache): { state: SaveState; run(action: 'open' | 'share'): Promise<void> } | undefined {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
   // Another file stored since lets this one go: the chip stops saying it is downloaded.
   useEffect(() => onBotFileKeptChange(() => setState((now) => {
@@ -652,10 +664,16 @@ function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (Comp
     // A file still kept is opened or shared again without reading it from the computer, even after that action failed.
     let stored = (state.kind === 'done' || state.kind === 'failed') && isBotFileKept(state.stored) ? state.stored : undefined
     try {
+      // Sent from this phone, or read before: opened from the copy kept here, without reading it again.
+      const kept = cache && botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path)
+      if (!stored && cache) {
+        const sent = cache.clientRequestId ? [botSentMediaKey(cache.nodeId, botId, cache.clientRequestId, index)] : []
+        stored = await cachedBotFile(file.name, [...sent, kept!])
+      }
       if (!stored) {
         setState({ kind: 'reading', received: 0 })
         const read = await bots.file(botId, path, undefined, (received, size) => setState({ kind: 'reading', received, size }))
-        stored = await storeBotFile(file.name, read)
+        stored = (kept && (await keepBotFile(kept, file.name, read))) || (await storeBotFile(file.name, read))
         announce(`Downloaded ${file.name}`)
       }
       setState({ kind: 'done', stored, action })
@@ -668,8 +686,8 @@ function useBotFileOpen(file: BotChatFile, path: string | undefined, bots: (Comp
   return bots && path ? { state, run: fetchThen } : undefined
 }
 
-function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string }) {
-  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId)!
+function BotFileChip({ file, path, bots, botId, index, cache }: { file: BotChatFile; path: string; bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; index: number; cache?: BotFilesCache }) {
+  const { state, run: fetchThen } = useBotFileOpen(file, path, bots, botId, index, cache)!
   const percent = state.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
   const note = state.kind === 'reading'
     ? (percent === undefined ? 'Downloading…' : `Downloading ${percent}%`)
@@ -705,14 +723,16 @@ function BotFileChip({ file, path, bots, botId }: { file: BotChatFile; path: str
  * A message's other files (and its images when they can't be shown), as name pills. A file in the bot's files folder
  * downloads to the phone and opens on a tap when the computer can send it; any other shows its name only.
  */
-export function BotOtherFiles({ files, images, bots, botId }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string }) {
+export function BotOtherFiles({ files, images, bots, botId, message }: { files: BotChatFile[]; images: boolean; bots?: ComputerBots; botId?: string; message?: { id: string; clientRequestId?: string } }) {
+  const nodeId = useContext(BotFilesComputer)
+  const cache: BotFilesCache | undefined = nodeId && message ? { nodeId, messageId: message.id, ...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {}) } : undefined
   const others = images ? files.filter((file) => !isMediaAttachment(file)) : files
   if (!others.length) return null
   const reader = bots?.file && botId ? (bots as ComputerBots & { file: NonNullable<ComputerBots['file']> }) : undefined
   return (
     <div className="bot-you-files">
       {others.map((file, index) => reader && file.path
-        ? <BotFileChip key={`${index}:${file.name}`} file={file} path={file.path} bots={reader} botId={botId!} />
+        ? <BotFileChip key={`${index}:${file.name}`} file={file} path={file.path} bots={reader} botId={botId!} index={files.indexOf(file)} cache={cache} />
         : <span key={`${index}:${file.name}`} className="bot-file-pill"><Paperclip size={12} aria-hidden />{file.name}</span>)}
     </div>
   )

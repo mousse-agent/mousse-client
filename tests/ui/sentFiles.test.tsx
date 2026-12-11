@@ -181,7 +181,7 @@ describe('a sent message with files', () => {
     renderThread([sent()], source({ attachedFile }))
     fireEvent.click(screen.getByRole('button', { name: 'Open site-walkthrough.mp4, video' }))
     const viewer = screen.getByRole('dialog', { name: 'site-walkthrough.mp4' })
-    expect(attachedFile).toHaveBeenCalledWith(`${FOLDER}/1a-site-walkthrough.mp4`, expect.any(Function), expect.any(AbortSignal))
+    await waitFor(() => expect(attachedFile).toHaveBeenCalledWith(`${FOLDER}/1a-site-walkthrough.mp4`, expect.any(Function), expect.any(AbortSignal)))
     await waitFor(() => expect(within(viewer).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50'))
     expect(within(viewer).getByRole('status')).toHaveTextContent('Getting the video from Studio Mac… 50%')
     expect(within(viewer).getByRole('button', { name: 'Close video' })).toHaveFocus()

@@ -672,6 +672,7 @@ html[data-theme='light'] .m-sheet { background: rgba(0, 0, 0, 0.4); }
 html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
 /* The grab handle: 36x4 at 30% of the text colour, in a 24 tall zone with 8 above it. */
 .m-sheet__grabber { flex: none; width: 36px; height: 4px; margin: 8px auto 12px; border-radius: 2px; background: color-mix(in srgb, var(--ui-ink) 30%, transparent); }
+.m-sheet__swipe { flex: none; touch-action: none; cursor: grab; }
 .m-sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 16px; min-height: 48px; }
 .m-sheet__header h2 { font-size: 20px; font-weight: 600; line-height: 26px; letter-spacing: -0.01em; }
 .m-sheet__body { overflow-y: auto; padding: 4px 16px 8px; display: flex; flex-direction: column; gap: 16px; }

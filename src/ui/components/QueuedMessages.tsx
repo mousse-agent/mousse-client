@@ -4,6 +4,7 @@ import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../
 import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
+import { PersonMarkdown } from '../timeline/PersonText'
 
 /** Send now on the first message a compaction holds: it stops the compaction and sends with the full history. */
 export function skipCompactionLabel(historyTokens?: number): string {
@@ -126,7 +127,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   onPointerCancel={() => clearTimeout(press.current)}
                   onPointerMove={() => clearTimeout(press.current)}
                 >
-                  {shown.text}
+                  {shown.text && <PersonMarkdown text={shown.text} />}
                   {item.imageCount > 0 && (
                     <span className="m-queued__images" aria-label={`${item.imageCount} ${item.imageCount === 1 ? 'image' : 'images'}`}>
                       <ImageIcon size={13} />{item.imageCount}
