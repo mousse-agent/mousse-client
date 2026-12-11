@@ -36,18 +36,38 @@ export function knownVideoPreview(file: Blob): VideoPreview | undefined {
 export function readVideoPreview(file: Blob, timeoutMs = READ_TIMEOUT_MS): Promise<VideoPreview> {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return Promise.resolve({})
   const url = URL.createObjectURL(file)
+  return readVideoPreviewAt(url, timeoutMs).finally(() => URL.revokeObjectURL(url))
+}
+
+/** A poster and length read from a video at an address the WebView plays (a file on the phone, a blob URL). */
+export function readVideoPreviewAt(url: string, timeoutMs = READ_TIMEOUT_MS): Promise<VideoPreview> {
+  return grabFrame(url, POSTER_SIDE, timeoutMs).then(({ canvas, durationMs }) => {
+    const poster = canvas?.toDataURL('image/jpeg', 0.72)
+    return { ...(poster?.startsWith('data:image/jpeg') ? { poster } : {}), ...(durationMs ? { durationMs } : {}) }
+  })
+}
+
+/** The video's frame the poster shows, at its full size, as a PNG (Save frame); undefined when it can't be drawn. */
+export async function videoFrame(url: string, timeoutMs = READ_TIMEOUT_MS * 2): Promise<Blob | undefined> {
+  const { canvas } = await grabFrame(url, Infinity, timeoutMs)
+  if (!canvas) return undefined
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob ?? undefined), 'image/png'))
+}
+
+/** Opens the video, seeks a moment in and draws that frame with its shorter side at most `side` pixels. */
+function grabFrame(url: string, side: number, timeoutMs: number): Promise<{ canvas?: HTMLCanvasElement; durationMs?: number }> {
+  if (typeof document === 'undefined') return Promise.resolve({})
   const video = document.createElement('video')
   video.muted = true
   video.playsInline = true
   video.preload = 'auto'
-  const found: VideoPreview = {}
-  return new Promise<VideoPreview>((resolve) => {
+  const found: { canvas?: HTMLCanvasElement; durationMs?: number } = {}
+  return new Promise((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const finish = () => {
       clearTimeout(timer)
       video.removeAttribute('src')
       video.load?.()
-      URL.revokeObjectURL(url)
       resolve(found)
     }
     timer = setTimeout(finish, timeoutMs)
@@ -67,15 +87,14 @@ export function readVideoPreview(file: Blob, timeoutMs = READ_TIMEOUT_MS): Promi
         const width = video.videoWidth
         const height = video.videoHeight
         if (width && height) {
-          const scale = POSTER_SIDE / Math.min(width, height)
+          const scale = Math.min(1, side / Math.min(width, height))
           const canvas = document.createElement('canvas')
-          canvas.width = Math.max(1, Math.round(width * Math.min(1, scale)))
-          canvas.height = Math.max(1, Math.round(height * Math.min(1, scale)))
+          canvas.width = Math.max(1, Math.round(width * scale))
+          canvas.height = Math.max(1, Math.round(height * scale))
           const context = canvas.getContext('2d')
           if (context) {
             context.drawImage(video, 0, 0, canvas.width, canvas.height)
-            const poster = canvas.toDataURL('image/jpeg', 0.72)
-            if (poster.startsWith('data:image/jpeg')) found.poster = poster
+            found.canvas = canvas
           }
         }
       } catch {

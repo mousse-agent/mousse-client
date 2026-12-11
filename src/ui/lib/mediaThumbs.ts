@@ -1,0 +1,117 @@
+// Small pictures the chat makes once from a file and keeps across app runs: a video's poster frame and length, a PDF's
+// first page and page count. Kept in the WebView's storage, by a key that names the file (its bot, its place and its
+// size, so a file written again at the same place with another size gets a new one), within a small budget: the least
+// recently shown go first. The files themselves are never kept here.
+import { useSyncExternalStore } from 'react'
+
+export interface MediaThumb {
+  /** A small JPEG or WebP, as a data: URL. */
+  src?: string
+  /** A video's length. */
+  durationMs?: number
+  /** A PDF's page count. */
+  pages?: number
+}
+
+const STORAGE_KEY = 'mousse.mediaThumbs.v1'
+/** At most this many thumbnails and this many characters of them (about 1.5 MB of storage). */
+export const MEDIA_THUMB_LIMITS = { entries: 120, chars: 1_500_000 } as const
+
+let entries: Map<string, MediaThumb> | undefined
+let chars = 0
+const listeners = new Set<() => void>()
+
+const sizeOf = (key: string, thumb: MediaThumb) => key.length + (thumb.src?.length ?? 0) + 24
+
+function storage(): Storage | undefined {
+  try {
+    return typeof localStorage === 'undefined' ? undefined : localStorage
+  } catch {
+    return undefined
+  }
+}
+
+function load(): Map<string, MediaThumb> {
+  if (entries) return entries
+  entries = new Map()
+  chars = 0
+  try {
+    const raw = storage()?.getItem(STORAGE_KEY)
+    const list = raw ? (JSON.parse(raw) as unknown) : undefined
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (!Array.isArray(item) || typeof item[0] !== 'string' || typeof item[1] !== 'object' || !item[1]) continue
+        const value = item[1] as Record<string, unknown>
+        const thumb: MediaThumb = {
+          ...(typeof value.src === 'string' && /^data:image\/(?:jpeg|webp|png);base64,/.test(value.src) ? { src: value.src } : {}),
+          ...(typeof value.durationMs === 'number' && value.durationMs > 0 ? { durationMs: value.durationMs } : {}),
+          ...(typeof value.pages === 'number' && value.pages > 0 ? { pages: Math.floor(value.pages) } : {}),
+        }
+        entries.set(item[0], thumb)
+        chars += sizeOf(item[0], thumb)
+      }
+    }
+  } catch {
+    // A broken store starts empty.
+  }
+  return entries
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+function save(): void {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    try {
+      storage()?.setItem(STORAGE_KEY, JSON.stringify([...load()]))
+    } catch {
+      // Storage full: what is in memory still shows this run.
+    }
+  }, 300)
+}
+
+/** The key of a bot file's thumbnail: its bot, its place in the bot's files folder and its size. */
+export const botMediaKey = (botId: string, path: string, size: number | undefined): string => `bot\n${botId}\n${path}\n${size ?? '?'}`
+
+export function mediaThumb(key: string): MediaThumb | undefined {
+  return load().get(key)
+}
+
+/** Keeps a thumbnail, letting go of the least recently made ones over the budget. */
+export function keepMediaThumb(key: string, thumb: MediaThumb): void {
+  const map = load()
+  const before = map.get(key)
+  if (before) {
+    chars -= sizeOf(key, before)
+    map.delete(key)
+  }
+  map.set(key, thumb)
+  chars += sizeOf(key, thumb)
+  for (const oldest of [...map.keys()]) {
+    if (map.size <= MEDIA_THUMB_LIMITS.entries && chars <= MEDIA_THUMB_LIMITS.chars) break
+    if (oldest === key) continue
+    chars -= sizeOf(oldest, map.get(oldest)!)
+    map.delete(oldest)
+  }
+  save()
+  for (const listener of [...listeners]) listener()
+}
+
+/** The thumbnail of `key` as it changes; undefined until one is made. */
+export function useMediaThumb(key: string | undefined): MediaThumb | undefined {
+  return useSyncExternalStore(
+    (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    () => (key ? load().get(key) : undefined),
+  )
+}
+
+/** Forgets every thumbnail, in memory and stored; tests start clean, and Settings may clear the media kept. */
+export function resetMediaThumbs(): void {
+  clearTimeout(saveTimer)
+  entries = undefined
+  chars = 0
+  try {
+    storage()?.removeItem(STORAGE_KEY)
+  } catch {
+    // Nothing kept.
+  }
+}

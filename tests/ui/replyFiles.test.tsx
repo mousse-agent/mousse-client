@@ -55,6 +55,16 @@ describe('handedFilesOf', () => {
     expect(handedFilesOf(Array.from({ length: 12 }, (_, index) => ({ id: `hf_${index}`, name: 'a', size: 1, type: 'other' })))).toHaveLength(10)
   })
 
+  it('shows a file handed twice in one reply once: the same place, size and change time', () => {
+    const files = handedFilesOf([
+      { id: 'hf_1', name: 'a.pdf', path: '/out/a.pdf', size: 5, modifiedAt: 't1', type: 'pdf' },
+      { id: 'hf_2', name: 'a.pdf', path: '/out/a.pdf', size: 5, modifiedAt: 't1', type: 'pdf' },
+      { id: 'hf_3', name: 'a.pdf', path: '/out/a.pdf', size: 6, modifiedAt: 't2', type: 'pdf' },
+      { id: 'hf_3', name: 'b.pdf', size: 1, type: 'pdf' },
+    ])
+    expect(files.map((file) => file.id)).toEqual(['hf_1', 'hf_3'])
+  })
+
   it('reaches the timeline on a reply, even one with no words', () => {
     const item = toChatItem({ id: 'm1', role: 'assistant', content: '', timestamp: '2026-12-08T00:00:00Z', handedFiles: [{ id: 'hf_1', name: 'a.apk', path: '/a.apk', size: 3, modifiedAt: 'x', type: 'other' }] })
     expect(item?.handedFiles).toEqual([{ id: 'hf_1', name: 'a.apk', size: 3, type: 'other' }])

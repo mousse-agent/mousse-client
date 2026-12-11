@@ -79,6 +79,8 @@ import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase 
 import { keepSentBotFiles } from './saveBotFile'
 import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
+import { SameFileLinks } from './BotFilePreviews'
+import { earlierFiles, shownFiles } from './botFiles'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
@@ -341,6 +343,8 @@ interface MessageProps {
   /** The first of its group: the face and name, and the group's space above it. */
   starts: boolean
   pending?: boolean
+  /** Its files an earlier loaded message already shows, by place: each a "Same file as above" link to that message. */
+  repeats?: ReadonlyMap<string, string>
   /** A message still on its way: the files on this phone it carries, in order, shown until the computer's copy is back. */
   localFiles?: readonly File[]
   /** Where that message stands, for the mark on its pictures. */
@@ -390,7 +394,7 @@ const waitingPhase = (phase: PendingPhase | undefined) => (phase === 'confirmed'
 
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
-  a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
+  a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
   a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
@@ -415,6 +419,7 @@ const Message = memo(function Message({
   quote,
   starts,
   pending,
+  repeats,
   localFiles,
   upload,
   uploadKey,
@@ -461,11 +466,23 @@ const Message = memo(function Message({
   const selectable = useMessageRow(row.id)
   const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
-  const skipImages = useMemo(() => galleryIndices(cards), [cards])
+  // One preview per file: each place once, none the words already show, none an earlier message already shows.
+  const kept = useMemo(() => shownFiles(files, message.text, bot.id), [files, message.text, bot.id])
+  const hidden = useMemo(() => {
+    const keep = new Set(kept.flatMap((entry) => (entry.file.path && repeats?.has(entry.file.path) ? [] : [entry.index])))
+    return new Set(files.flatMap((_file, index) => (keep.has(index) ? [] : [index])))
+  }, [kept, files, repeats])
+  const sameAbove = useMemo(() => kept.flatMap((entry) => {
+    const earlier = entry.file.path ? repeats?.get(entry.file.path) : undefined
+    return earlier ? [{ name: entry.file.name, messageId: earlier }] : []
+  }), [kept, repeats])
+  const gallery = useMemo(() => galleryIndices(cards), [cards])
+  const skipImages = useMemo(() => (hidden.size ? new Set([...gallery, ...hidden]) : gallery), [gallery, hidden])
+  const unique = useMemo(() => (hidden.size ? files.filter((_file, index) => !hidden.has(index)) : files), [files, hidden])
   const images = !pending && files.some((file, index) => isMediaAttachment(file) && !skipImages.has(index))
   // On its way: its pictures from the files on this phone, in the boxes the sent message's take; other files by name.
   const local = pending && localFiles?.some(isLocalMediaFile) ? localFiles : undefined
-  const named = local ? files.filter((_file, index) => !(local[index] && isLocalMediaFile(local[index]!))) : files
+  const named = local ? files.filter((_file, index) => !(local[index] && isLocalMediaFile(local[index]!))) : unique
 
   if (message.author === 'owner') {
     return (
@@ -499,6 +516,7 @@ const Message = memo(function Message({
               </div>
             )}
             {!!named.length && <BotOtherFiles files={named} images={images} bots={bots} botId={bot.id} message={message} />}
+            <SameFileLinks files={sameAbove} onShow={onShow} />
           </div>
         </div>
         {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
@@ -611,7 +629,8 @@ const Message = memo(function Message({
             <span>{openAsk.files ? <strong>{fileAskTitle(openAsk, computerName)}</strong> : <><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></>}</span>
           </p>
         )}
-        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} message={message} />}
+        {!!unique.length && <BotOtherFiles files={unique} images={images} bots={bots} botId={bot.id} message={message} />}
+        <SameFileLinks files={sameAbove} onShow={onShow} />
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
         {steps.length > 0 && (
@@ -1298,6 +1317,8 @@ export function BotChat({
       botFailure(errorText(failure))
     }
   }, [secretShares])
+  // The files each loaded message shares with an earlier one: shown there, linked here.
+  const repeatsOf = useMemo(() => earlierFiles(rows.flatMap((row) => (row.kind === 'message' ? [row.message] : []))), [rows])
   const places = useMemo(
     () => placeMessages(shown.map((row) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at } : { author: 'system', at: row.at }))),
     [shown],
@@ -1832,6 +1853,7 @@ export function BotChat({
                     {day}
                     <Message
                       bot={bot}
+                      repeats={sending ? undefined : repeatsOf.get(message.id)}
                       allBots={allBots}
                       bots={bots}
                       message={message}

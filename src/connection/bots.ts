@@ -17,6 +17,7 @@ import { NetError } from '../net/errors'
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
 import { endUpload, reportUpload } from './uploadProgress'
+import type { HandedFilePiece } from './handedFiles'
 
 export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
@@ -456,6 +457,14 @@ export interface BotAppletRef { appletId: string; revisionId: string; sourceHash
 /** A file read from a bot's files folder. */
 export interface BotFile { mime: string; bytes: Uint8Array }
 
+/** A file of a bot's files folder as its first page tells it: how large it is and the type the computer names. */
+export interface BotFileInfo {
+  /** Bytes; absent when the computer refused the file as larger than it gives other devices (`tooLarge`). */
+  size?: number
+  mime: string
+  tooLarge?: true
+}
+
 export interface BotChatQuote {
   id: string
   author: 'owner' | 'bot'
@@ -844,7 +853,17 @@ export interface ComputerBots {
    * of these types is read; any other is refused after its first page.
    */
   /** `onProgress` hears the bytes read so far and the file's size after each page. */
-  file?(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void): Promise<BotFile>
+  file?(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit?: number): Promise<BotFile>
+  /**
+   * What the file at `path` in the bot's files folder is, from its first page alone: its size and the type the computer
+   * names. A chip shows the size, and a preview decides whether to read the file, without reading it whole.
+   */
+  fileInfo?(botId: string, path: string): Promise<BotFileInfo>
+  /**
+   * The file at `path`, page by page into `sink`, never held whole (a video played from the phone's disk). Up to
+   * `MAX_BOT_LARGE_READ_BYTES` from a computer whose `bots.chat.file` takes larger files, else `MAX_BOT_READ_BYTES`.
+   */
+  filePieces?(botId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }>
   /** The source of an applet message `messageId` published (`bots.applets.get`), checked against its hash. */
   appletSource?(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission>
   /** About → Automations → Remove. */
@@ -1842,6 +1861,42 @@ async function readPages(
   return { mime: first.mime, bytes }
 }
 
+/**
+ * The largest file the phone reads from a computer whose `bots.chat.file` is version 3 or later (the desktop's
+ * `REMOTE_BOT_LARGE_FILE_BYTES`), page by page to the phone's disk (`filePieces`), never whole in memory.
+ */
+export const MAX_BOT_LARGE_READ_BYTES = 50 * 1024 * 1024
+/** `bots.chat.file` version that gives files up to `MAX_BOT_LARGE_READ_BYTES` (the desktop's `BOT_LARGE_FILE_VERSION`). */
+const BOT_LARGE_FILE_VERSION = 3
+
+/** Like `readPages`, but each page goes to `sink` as it comes, as base64, and nothing is kept. */
+async function streamPages(
+  read: (offset: number) => Promise<unknown>,
+  limit: number,
+  tooLarge: string,
+  broken: string,
+  sink: (piece: HandedFilePiece) => Promise<void> | void,
+  signal?: AbortSignal,
+): Promise<{ size: number; mimeType: string }> {
+  let offset = 0
+  let first: { size: number; mime?: string } | undefined
+  const maxRequests = Math.ceil(limit / PAGE_BYTES) + 1
+  for (let requests = 0; ; requests += 1) {
+    if (signal?.aborted) throw new NetError('cancelled', 'Stopped.')
+    if (requests >= maxRequests) throw new Error(broken)
+    const raw = await read(offset)
+    if (isObject(raw) && typeof raw.size === 'number' && raw.size > limit) throw new NetError('file_too_large', tooLarge)
+    const page = parsePage(raw, limit)
+    if (!page || page.offset !== offset || (first && (page.size !== first.size || page.mime !== first.mime))) throw new Error(broken)
+    first ??= { size: page.size, mime: page.mime }
+    const mimeType = first.mime ?? 'application/octet-stream'
+    await sink({ offset, size: first.size, data: isObject(raw) && typeof raw.dataB64 === 'string' ? raw.dataB64 : '', bytes: page.bytes.length, mimeType })
+    offset += page.bytes.length
+    if (offset >= first.size) return { size: first.size, mimeType }
+    if (page.bytes.length !== PAGE_BYTES) throw new Error(broken)
+  }
+}
+
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: string; id?: string; replay?: boolean }) => Promise<unknown>
@@ -2577,17 +2632,47 @@ export class SessionBots implements ComputerBots {
     throw new Error('This file can’t be shown here.')
   }
 
-  async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void): Promise<BotFile> {
+  async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit = MAX_BOT_READ_BYTES): Promise<BotFile> {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     const read = await readPages(
       (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false),
-      MAX_BOT_READ_BYTES,
-      `This file is larger than ${MAX_BOT_READ_BYTES / 1024 / 1024} MB. Open it on the computer.`,
+      Math.min(limit, MAX_BOT_READ_BYTES),
+      `This file is larger than ${Math.round(Math.min(limit, MAX_BOT_READ_BYTES) / 1024 / 1024)} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
       types ? (mime) => (mime && types.has(mime) ? undefined : 'This file can’t be shown here.') : undefined,
       onProgress,
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
+  }
+
+  async fileInfo(botId: string, path: string): Promise<BotFileInfo> {
+    if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
+    let raw: unknown
+    try {
+      raw = await this.call('bots.chat.file', { botId, path }, false)
+    } catch (error) {
+      if ((error as { code?: unknown } | undefined)?.code === 'too_large') return { mime: 'application/octet-stream', tooLarge: true }
+      throw error
+    }
+    // Only the size and type are wanted: a file over any limit still names them on its first page.
+    const page = isObject(raw) && typeof raw.size === 'number' && Number.isSafeInteger(raw.size) && raw.size >= 0 ? raw : undefined
+    if (!page) throw new Error('This file couldn’t be read. Try again.')
+    return { size: page.size as number, mime: str(page.mime)?.slice(0, 128) ?? 'application/octet-stream' }
+  }
+
+  async filePieces(botId: string, path: string, sink: (piece: HandedFilePiece) => Promise<void> | void, signal?: AbortSignal): Promise<{ size: number; mimeType: string }> {
+    if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
+    const limit = (await this.botVersion('bots.chat.file')) >= BOT_LARGE_FILE_VERSION ? MAX_BOT_LARGE_READ_BYTES : MAX_BOT_READ_BYTES
+    return streamPages(
+      (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false).catch((error: unknown) => {
+        throw (error as { code?: unknown } | undefined)?.code === 'too_large' ? new NetError('file_too_large', 'This file is too large to open here.') : error
+      }),
+      limit,
+      `This file is larger than ${limit / 1024 / 1024} MB. Open it on the computer.`,
+      'This file couldn’t be read. Try again.',
+      sink,
+      signal,
+    )
   }
 
   async appletSource(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission> {
