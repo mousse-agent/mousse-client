@@ -396,6 +396,10 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
           {computer?.name ?? 'The computer picked'} can’t take a new bot now. Create bot waits until it can, or{' '}
           <button type="button" className="bot-new__retry" onClick={() => goTo('computer')}>pick another computer</button>.
         </Notice>}
+        {/* Models says it itself; past it, a failed read of the computer's choices shows here too, with Try again. */}
+        {step !== 'models' && step !== 'computer' && choicesNow && 'error' in choicesNow && <Notice>
+          {choicesNow.error} <button type="button" className="bot-new__retry" onClick={loadChoices}>Try again</button>
+        </Notice>}
         {modelError && <Notice>{modelError}</Notice>}
         {error && <Notice>{error}</Notice>}
       </form>

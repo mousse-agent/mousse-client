@@ -369,6 +369,16 @@ describe('NewBotSheet', () => {
     expect(screen.getByRole('button', { name: 'Create bot' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Computer: Studio. Change' })).toBeInTheDocument()
 
+    // It comes back but can't say its models: Review says so, with Try again.
+    const failing = fakeBots('ready')
+    failing.newBotChoices.mockRejectedValueOnce(new Error('Studio didn’t answer.'))
+    rerender(<NewBotSheet {...props} preferred={['studio']} computers={both({ nodeId: 'studio', name: 'Studio', offline: false, bots: failing })} />)
+    expect(await screen.findByText(/Studio didn’t answer/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create bot' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create bot' })).toBeEnabled())
+    expect(screen.queryByText(/Studio didn’t answer/)).toBeNull()
+
     // It comes back on a new session: the draft is as it was.
     const again = fakeBots('ready')
     rerender(<NewBotSheet {...props} preferred={['studio']} computers={both({ nodeId: 'studio', name: 'Studio', offline: false, bots: again })} />)
