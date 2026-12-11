@@ -1,0 +1,43 @@
+/* The Bots tab's happy wiggle as it is picked: the ears flick out and back from their bases, the eyes squint shut
+   and open, and the head gives a small bounce. About half a second, once, then it rests as the filled icon. */
+.mascot--cheer .mascot__ear,
+.mascot--cheer .mascot__eye,
+.mascot--cheer .mascot__body {
+  transform-box: view-box;
+  animation-duration: 520ms;
+  animation-timing-function: cubic-bezier(0.3, 0.7, 0.4, 1);
+  animation-fill-mode: both;
+}
+.mascot--cheer .mascot__body { transform-origin: 12px 21px; animation-name: mascot-bounce; }
+.mascot--cheer .mascot__ear--left { transform-origin: 9px 10.5px; animation-name: mascot-ear-left; }
+.mascot--cheer .mascot__ear--right { transform-origin: 15px 10.5px; animation-name: mascot-ear-right; }
+.mascot--cheer .mascot__eye { transform-box: fill-box; transform-origin: center; animation-name: mascot-squint; }
+
+@keyframes mascot-bounce {
+  0% { transform: scale(0.9); }
+  40% { transform: scale(1.06, 1.03); }
+  100% { transform: none; }
+}
+@keyframes mascot-ear-left {
+  0% { transform: rotate(0deg); }
+  30% { transform: rotate(-16deg); }
+  60% { transform: rotate(6deg); }
+  100% { transform: none; }
+}
+@keyframes mascot-ear-right {
+  0% { transform: rotate(0deg); }
+  30% { transform: rotate(16deg); }
+  60% { transform: rotate(-6deg); }
+  100% { transform: none; }
+}
+@keyframes mascot-squint {
+  0%, 15% { transform: none; }
+  35%, 65% { transform: scaleY(0.2); }
+  100% { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot--cheer .mascot__ear,
+  .mascot--cheer .mascot__eye,
+  .mascot--cheer .mascot__body { animation: none; }
+}
