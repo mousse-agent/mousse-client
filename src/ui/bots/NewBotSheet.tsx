@@ -90,6 +90,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const [devices, setDevices] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  // A model refused on create: said until another is picked.
+  const [modelError, setModelError] = useState<string>()
 
   useEffect(() => {
     if (open) setError(undefined)
@@ -98,20 +100,19 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   // Each connected computer is asked once each time New bot opens whether it makes bots for this phone.
   const askable = computers.filter((computer) => !computer.offline && computer.bots?.newBotHost)
   const asked = useRef(new WeakSet<ComputerBots>())
+  const probe = useCallback((nodeId: string, bots: ComputerBots, again = false) => {
+    asked.current.add(bots)
+    setHosts((before) => new Map(before).set(nodeId, again ? 'checking' : before.get(nodeId) ?? 'checking'))
+    bots.newBotHost!().then((host) => {
+      if (host === 'ready' || host === 'needsFull') rememberBotHost(nodeId)
+      setHosts((before) => new Map(before).set(nodeId, host))
+    }, () => {
+      setHosts((before) => new Map(before).set(nodeId, 'unknown'))
+    })
+  }, [])
   useEffect(() => {
     if (!open) { asked.current = new WeakSet(); return }
-    for (const computer of askable) {
-      const bots = computer.bots!
-      if (asked.current.has(bots)) continue
-      asked.current.add(bots)
-      setHosts((before) => new Map(before).set(computer.nodeId, before.get(computer.nodeId) ?? 'checking'))
-      bots.newBotHost!().then((host) => {
-        if (host === 'ready' || host === 'needsFull') rememberBotHost(computer.nodeId)
-        setHosts((before) => new Map(before).set(computer.nodeId, host))
-      }, () => {
-        setHosts((before) => new Map(before).set(computer.nodeId, 'unknown'))
-      })
-    }
+    for (const computer of askable) if (!asked.current.has(computer.bots!)) probe(computer.nodeId, computer.bots!)
   })
 
   const known = useMemo(() => (open ? loadKnownBotHosts() : new Set<string>()), [open, hosts])
@@ -126,8 +127,9 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   // The computer follows the default (the last one a bot was made on, else the last used, else the first that can be
   // picked) until one is picked here or the owner moves on from the Computer step with the one shown.
   const preferredKey = preferred.join('\n')
+  // Once picked, it stays picked even while it can't take a bot: Create bot waits, and only the owner picks another.
   useEffect(() => {
-    if (picked.current && listed.some((entry) => entry.nodeId === nodeId)) return
+    if (picked.current) return
     const next = defaultNewBotComputer(listed, preferredKey.split('\n'))
     if (next !== nodeId) setNodeId(next)
   }, [listed, nodeId, preferredKey])
@@ -154,12 +156,19 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
       setRead({ nodeId, error: failure instanceof Error ? failure.message : 'Its models couldn’t be read.' })
     })
   }, [bots, nodeId])
+  // Another computer starts the rows, devices and sandbox again; the same one reconnecting keeps them.
+  const draftOf = useRef(nodeId)
   useEffect(() => {
+    if (draftOf.current === nodeId) return
+    draftOf.current = nodeId
     setRows(undefined)
     setDevices([])
     setSandbox(SANDBOX_DEFAULT)
     setPicking(undefined)
+    setModelError(undefined)
     setRead(undefined)
+  }, [nodeId])
+  useEffect(() => {
     loadChoices()
     return () => { reads.current += 1 }
   }, [loadChoices])
@@ -227,8 +236,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
         setRows(undefined)
         loadChoices()
         setCurrent('models')
-      }
-      setError(failure instanceof Error ? failure.message : 'Could not make the bot.')
+        setModelError(failure.message)
+      } else setError(failure instanceof Error ? failure.message : 'Could not make the bot.')
     } finally {
       setBusy(false)
     }
@@ -253,6 +262,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const pickRow = (slots: BotModelSlotKey[], pick: BotModelPick) => {
     setRows((before) => before && { ...before, ...Object.fromEntries(slots.map((slot) => [slot, pick])) })
     setPicking(undefined)
+    setModelError(undefined)
   }
 
   return (
@@ -303,8 +313,13 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
                   title={entry.name}
                   detail={hostDetail(entry)}
                   trailing={entry.nodeId === nodeId ? <Check size={18} /> : entry.host === 'checking' && !entry.offline ? <Spinner size={14} /> : undefined}
-                  disabled={busy || !canPickHost(entry)}
-                  onClick={() => pickComputer(entry.nodeId)}
+                  // One that didn't answer is asked again with a tap.
+                  disabled={busy || !(canPickHost(entry) || (entry.host === 'unknown' && !entry.offline))}
+                  onClick={() => {
+                    const bots = computers.find((item) => item.nodeId === entry.nodeId)?.bots
+                    if (entry.host === 'unknown' && bots?.newBotHost) probe(entry.nodeId, bots, true)
+                    else pickComputer(entry.nodeId)
+                  }}
                 />
               ))}
             </div>
@@ -377,6 +392,11 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
           onStep={goTo}
         />}
 
+        {last && !ready && nodeId && <Notice tone="info">
+          {computer?.name ?? 'The computer picked'} can’t take a new bot now. Create bot waits until it can, or{' '}
+          <button type="button" className="bot-new__retry" onClick={() => goTo('computer')}>pick another computer</button>.
+        </Notice>}
+        {modelError && <Notice>{modelError}</Notice>}
         {error && <Notice>{error}</Notice>}
       </form>
     </Sheet>

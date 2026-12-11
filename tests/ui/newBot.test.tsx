@@ -85,6 +85,16 @@ describe('New bot on a computer (SessionBots)', () => {
     expect(parseNewBotChoices('nope', 4)).toBeUndefined()
   })
 
+  it('starts from a last pick as offered now: on one entry, at a level it still has', () => {
+    const last = { talk: { instanceId: 'cc', model: 'opus', effort: 'max' }, medium: { model: 'gpt' }, light: null, hard: null }
+    expect(parseNewBotChoices({ ...CHOICES_ANSWER, last }, 4)?.last).toEqual({
+      // Max is no longer offered: its default level instead.
+      talk: { instanceId: 'cc', model: 'opus', effort: 'high' },
+      // A pick naming no entry is put on the one that has its model.
+      medium: { instanceId: 'cx', model: 'gpt' },
+    })
+  })
+
   const input: NewBotInput = {
     look: { colour: 'teal', accessory: 'none' },
     description: ' Watch the builds ',
@@ -268,6 +278,10 @@ describe('NewBotSheet', () => {
     expect(await screen.findByText(/no longer offered/)).toBeInTheDocument()
     expect(screen.getByRole('list', { name: /: Models$/ })).toBeInTheDocument()
     await waitFor(() => expect(studio.newBotChoices).toHaveBeenCalledTimes(2))
+    // Picking another model clears it.
+    fireEvent.click(await screen.findByRole('button', { name: /^Talk, / }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /GPT 6/ }))
+    expect(screen.queryByText(/no longer offered/)).toBeNull()
   })
 
   it('says when the models can’t be read, with Try again', async () => {
@@ -317,6 +331,52 @@ describe('NewBotSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(studio.create).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(studio.newBotChoices).toHaveBeenCalledTimes(2))
+  })
+
+  it('asks a computer that didn’t answer again with a tap', async () => {
+    const studio = fakeBots('ready')
+    ;(studio as unknown as { newBotHost: ReturnType<typeof vi.fn> }).newBotHost.mockRejectedValueOnce(new Error('timeout'))
+    render(<NewBotSheet open computers={[{ nodeId: 'studio', name: 'Studio', offline: false, bots: studio }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
+    await next()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+    await next()
+    const row = await screen.findByRole('radio', { name: /Didn’t answer/ })
+    expect(row).toBeEnabled()
+    fireEvent.click(row)
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Studio/ })).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('keeps the computer picked when it can’t take a bot any more, and keeps the draft when it reconnects', async () => {
+    const studio = fakeBots('ready')
+    const laptop = fakeBots('ready')
+    const props = { open: true, existing: [], onClose: vi.fn(), onCreated: vi.fn() }
+    const both = (studioNow: NewBotComputer) => [studioNow, { nodeId: 'laptop', name: 'Laptop', offline: false, bots: laptop }]
+    const { rerender } = render(<NewBotSheet {...props} preferred={['studio']} computers={both({ nodeId: 'studio', name: 'Studio', offline: false, bots: studio })} />)
+    await next()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
+    await next()
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Studio/ })).toHaveAttribute('aria-checked', 'true'))
+    await next()
+    await next()
+    fireEvent.click(screen.getByRole('switch', { name: 'Limit commands' }))
+    await next()
+    await next()
+    expect(screen.getByRole('button', { name: 'Sandbox: On · Public web. Change' })).toBeInTheDocument()
+
+    // Studio drops: Create bot waits for it; Laptop isn't picked in its place.
+    rerender(<NewBotSheet {...props} preferred={['studio']} computers={both({ nodeId: 'studio', name: 'Studio', offline: true })} />)
+    expect(await screen.findByText(/Studio can’t take a new bot now/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create bot' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Computer: Studio. Change' })).toBeInTheDocument()
+
+    // It comes back on a new session: the draft is as it was.
+    const again = fakeBots('ready')
+    rerender(<NewBotSheet {...props} preferred={['studio']} computers={both({ nodeId: 'studio', name: 'Studio', offline: false, bots: again })} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create bot' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Sandbox: On · Public web. Change' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    await waitFor(() => expect(again.create).toHaveBeenCalledWith(expect.objectContaining({ sandbox: { sandbox: 'on', network: { kind: 'public' } } })))
+    expect(laptop.create).not.toHaveBeenCalled()
   })
 
   it('says so when no computer makes bots for this phone', async () => {

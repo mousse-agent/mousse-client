@@ -85,7 +85,7 @@ export function hostDetail(row: NewBotComputerRow): string {
   switch (row.host) {
     case 'needsFull': return 'Online · Give this phone Full access to bots there to make one'
     case 'checking': return 'Online · Checking…'
-    case 'unknown': return 'Online · Didn’t answer'
+    case 'unknown': return 'Online · Didn’t answer. Tap to ask again'
     default: return 'Online'
   }
 }

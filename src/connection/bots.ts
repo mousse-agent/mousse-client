@@ -1002,13 +1002,21 @@ export function parseNewBotChoices(value: unknown, createVersion: number): NewBo
   if (!isObject(value)) return undefined
   const providers = Array.isArray(value.providers) ? value.providers.filter(isObject) : []
   const entries = createVersion >= 3 ? modelEntriesOf(providers) : []
-  const offered = (pick: BotModelPick | null): pick is BotModelPick =>
-    !!pick && entries.some((entry) => (!pick.instanceId || entry.instanceId === pick.instanceId) && entry.models.some((model) => model.id === pick.model))
+  // A pick as offered now: on the one entry that has its model (named, else the first), at a level it still offers
+  // (else its default level). Undefined when no entry offers its model.
+  const offered = (pick: BotModelPick | null): BotModelPick | undefined => {
+    if (!pick) return undefined
+    const entry = entries.find((item) => (!pick.instanceId || item.instanceId === pick.instanceId) && item.models.some((model) => model.id === pick.model))
+    const model = entry?.models.find((item) => item.id === pick.model)
+    if (!entry || !model) return undefined
+    const effort = pick.effort && model.efforts.includes(pick.effort) ? pick.effort : model.defaultEffort
+    return { instanceId: entry.instanceId, model: model.id, ...(effort ? { effort } : {}) }
+  }
   const lastRows = isObject(value.last) ? value.last : {}
   const last: Partial<BotModelRows> = {}
   for (const key of BOT_MODEL_SLOT_KEYS) {
-    const pick = pickOf(lastRows[key])
-    if (offered(pick)) last[key] = pick
+    const pick = offered(pickOf(lastRows[key]))
+    if (pick) last[key] = pick
   }
   const devices: NewBotDevice[] = []
   if (createVersion >= 3 && value.reachOnCreate === true && Array.isArray(value.devices)) {
