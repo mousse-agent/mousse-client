@@ -5,7 +5,7 @@ import { accountEmail, deviceUsage, speechComputerIn, useAccount, useAutoJoin, u
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, UserCircle, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
@@ -14,6 +14,8 @@ import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechCompute
 import { SendModeChoice } from '../components/SendModeChoice'
 import { Collapse } from '../components/Collapse'
 import { showToast } from '../toast/toastStore'
+import { MEDIA_CACHE_LIMIT, clearMediaCache, mediaCacheBytes, onMediaCacheChange } from '../lib/mediaCache'
+import { fileSizeText } from '../lib/replyFiles'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -34,6 +36,45 @@ function BotFacesSection() {
           options={[{ value: 'live', label: '3D' }, { value: 'still', label: 'Off' }]}
         />
       </SettingsRow>
+    </SettingsGroup>
+  )
+}
+
+/**
+ * The pictures, videos and files kept on this phone so they open without downloading again (`mediaCache.ts`): how much
+ * room they take, and Clear to let them all go.
+ */
+function StorageSection() {
+  const [bytes, setBytes] = useState<number>()
+  const [clearing, setClearing] = useState(false)
+  useEffect(() => {
+    let live = true
+    const read = () => { void mediaCacheBytes().then((total) => { if (live) setBytes(total) }, () => undefined) }
+    read()
+    const off = onMediaCacheChange(read)
+    return () => {
+      live = false
+      off()
+    }
+  }, [])
+  async function clear() {
+    setClearing(true)
+    try {
+      await clearMediaCache()
+      showToast({ key: 'media-cache', message: 'Media cache cleared' })
+    } finally {
+      setClearing(false)
+    }
+  }
+  const used = bytes === undefined ? '' : ` Using ${fileSizeText(bytes)} of ${Math.round(MEDIA_CACHE_LIMIT / 1024 / 1024)} MB.`
+  return (
+    <SettingsGroup title="Storage" icon={Folder}>
+      <SettingsRow
+        title="Media cache"
+        description={`Pictures, videos and files you sent or opened, kept so they open without downloading again.${used}`}
+        testId="media-cache"
+        control={<Button variant="secondary" icon={<Trash2 size={16} />} busy={clearing} disabled={bytes === 0} onClick={() => void clear()}>Clear media cache</Button>}
+      />
     </SettingsGroup>
   )
 }
@@ -353,6 +394,8 @@ export function SettingsScreen() {
         <VoiceSection computers={devices.data} />
 
         {LIVE_FACES && <BotFacesSection />}
+
+        <StorageSection />
 
         <SettingsGroup title="About" icon={Info}>
           <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />

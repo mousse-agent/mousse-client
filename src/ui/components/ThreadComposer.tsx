@@ -73,7 +73,8 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     // has ended, never a reply that started while they were uploading.
     const steerRun = steer && active ? thread.display.runId : undefined
     // Each file's size, length and poster, kept by the path the computer names for it once it takes the message.
-    const details = (sent.files ?? []).map((file, index) => ({ size: file.size, ...(file.type ? { mimeType: file.type } : {}), ...fileDetails?.[index] }))
+    // The file itself is kept on this phone too, so a tap on it opens this copy (`mediaCache.ts`).
+    const details = (sent.files ?? []).map((file, index) => ({ size: file.size, ...(file.type ? { mimeType: file.type } : {}), ...fileDetails?.[index], original: file }))
     const accepted = (receipt: SendReceipt) => {
       keepSentAttachments(scope, receipt, details)
       // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change.

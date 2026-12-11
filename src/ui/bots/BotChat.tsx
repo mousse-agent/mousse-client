@@ -76,7 +76,8 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { BotImageFiles, BotImageMessage, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
+import { keepSentBotFiles } from './saveBotFile'
+import { BotFilesComputer, BotImageFiles, BotImageMessage, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
@@ -481,7 +482,7 @@ const Message = memo(function Message({
                 )}
               </div>
             )}
-            {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
+            {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} message={message} />}
           </div>
         </div>
         {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
@@ -594,7 +595,7 @@ const Message = memo(function Message({
             <span>{openAsk.files ? <strong>{fileAskTitle(openAsk, computerName)}</strong> : <><strong>{bot.name}</strong> wants to <strong>{openAsk.title}</strong></>}</span>
           </p>
         )}
-        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
+        {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} message={message} />}
         {message.error && <ErrorLine error={message.error} settled={settled} onResume={onResume} onRetry={onRetry} />}
         <Collapse open={stepsOpen}><BotSteps chips={steps} onOpenThread={onOpenThread} /></Collapse>
         {steps.length > 0 && (
@@ -784,6 +785,8 @@ export interface BotChatProps {
   speech?: ComputerSpeech
   /** The bot's computer, by name: where a folder ask's folder is, where a memory export is saved, and where `/secform` stores the secrets. */
   computerName?: string
+  /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
+  nodeId?: string
 }
 
 const NO_WORK: BotWorkItem[] = []
@@ -816,6 +819,7 @@ export function BotChat({
   onOpenTasks,
   speech,
   computerName,
+  nodeId,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
@@ -1328,6 +1332,8 @@ export function BotChat({
     const previous = failedSend.current
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
+    // The files are kept on this phone too, so a tap on them in the sent message opens this copy.
+    if (nodeId && files.length && admission !== previous) keepSentBotFiles(nodeId, bot.id, admission.clientRequestId, files)
     const local: BotChatMessage = {
       seq: Number.MAX_SAFE_INTEGER,
       id: `pending:${admission.clientRequestId}`,
@@ -1384,7 +1390,7 @@ export function BotChat({
       unsent(failure)
       return false
     }
-  }, [bot.id, bots, put, outbox])
+  }, [bot.id, bots, put, outbox, nodeId])
 
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
@@ -1629,6 +1635,7 @@ export function BotChat({
 
   return (
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
+    <BotFilesComputer.Provider value={nodeId}>
     <MarkdownImageRenderer.Provider value={renderImage}>
       <ShowQuotedContext.Provider value={show}>
       <TimelineActionsContext.Provider value={appletActions}>
@@ -1870,6 +1877,7 @@ export function BotChat({
       </TimelineActionsContext.Provider>
       </ShowQuotedContext.Provider>
     </MarkdownImageRenderer.Provider>
+    </BotFilesComputer.Provider>
     </SpeechProvider>
   )
 }

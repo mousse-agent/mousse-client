@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import type { HandedFilePiece } from '../../src/connection/handedFiles'
+import type { ComputerBots } from '../../src/connection/bots'
+import { formatAttachedFilesMarker } from '../../src/connection/attachedFilesMarker'
+import { Timeline } from '../../src/ui/timeline/Timeline'
+import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
+import { keepSentAttachments, resetSentAttachments } from '../../src/ui/lib/sentAttachments'
+import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
+import { MEDIA_CACHE_LIMIT, cachedMedia, clearMediaCache, hasCachedMedia, keepMedia, mediaCacheBytes, resetMediaCacheMemory } from '../../src/ui/lib/mediaCache'
+import { BotFilesComputer, BotOtherFiles } from '../../src/ui/bots/BotImages'
+import { keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
+import { fakeIndexedDb } from './fakeIndexedDb'
+import { installMatchMedia, renderApp } from './helpers'
+
+const FOLDER = '/tmp/mousse-attachments/t1'
+const VIDEO = `${FOLDER}/1a-site-walkthrough.mp4`
+const idle: ThreadDisplayState = { questions: [] }
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+
+let urls = 0
+beforeEach(() => {
+  urls = 0
+  vi.stubGlobal('indexedDB', fakeIndexedDb().factory)
+  resetMediaCacheMemory()
+  resetSentAttachments()
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:file-${urls++}`, revokeObjectURL: () => undefined }))
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+})
+afterEach(() => {
+  cleanup()
+  resetReplyFiles()
+  resetBotFiles()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+/** As if the app restarted: nothing in memory, what is stored on the phone stays. */
+function restart() {
+  cleanup()
+  resetReplyFiles()
+  resetSentAttachments()
+  resetMediaCacheMemory()
+}
+
+const message = (): ChatItem => ({
+  id: 'u1',
+  role: 'user',
+  kind: 'message',
+  text: 'The walkthrough.',
+  createdAt: Date.parse('2026-12-08T10:42:00Z'),
+  status: 'done',
+  files: [{ name: 'site-walkthrough.mp4', path: VIDEO }],
+})
+
+function source(attachedFile: ThreadPictureSource['attachedFile']): ThreadPictureSource {
+  return { prefix: 'node-1\nt1\n', computer: 'Studio Mac', threadId: 't1', sentScope: 'node-1.t1', attachedFile }
+}
+
+const reader = () => vi.fn(async (_path: string, sink: (piece: HandedFilePiece) => Promise<void> | void) => {
+  await sink({ offset: 0, size: 4, data: b64(new Uint8Array([1, 2, 3, 4])), bytes: 4, mimeType: 'video/mp4' })
+  return { size: 4, mimeType: 'video/mp4' }
+})
+
+function renderThread(value: ThreadPictureSource) {
+  return render(
+    <ThreadPicturesContext.Provider value={value}>
+      <Timeline items={[message()]} display={idle} active={false} />
+    </ThreadPicturesContext.Provider>,
+  )
+}
+
+async function playVideo() {
+  fireEvent.click(screen.getByRole('button', { name: /^Open site-walkthrough\.mp4, video/ }))
+  const viewer = screen.getByRole('dialog', { name: 'site-walkthrough.mp4' })
+  await within(viewer).findByLabelText('site-walkthrough.mp4', { selector: 'video' })
+  fireEvent.click(within(viewer).getByRole('button', { name: 'Close video' }))
+}
+
+/** A Blob that says it is `size` bytes, without holding them. */
+function sized(size: number): Blob {
+  const blob = new Blob(['x'])
+  Object.defineProperty(blob, 'size', { value: size })
+  return blob
+}
+
+describe('the media cache in a thread', () => {
+  it('plays a video read once from the phone after leaving the thread and after a restart, without reading it again', async () => {
+    const attachedFile = reader()
+    renderThread(source(attachedFile))
+    await playVideo()
+    expect(attachedFile).toHaveBeenCalledTimes(1)
+    await waitFor(async () => expect(await hasCachedMedia(`thread\nnode-1.t1\n${VIDEO}`)).toBe(true))
+
+    restart()
+    renderThread(source(attachedFile))
+    await playVideo()
+    expect(attachedFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens a video this phone sent from its own copy, with no read at all, also after a restart', async () => {
+    const attachedFile = reader()
+    const original = new File([new Uint8Array(6)], 'site-walkthrough.mp4', { type: 'video/mp4' })
+    keepSentAttachments('node-1.t1', { content: formatAttachedFilesMarker([{ name: 'site-walkthrough.mp4', path: VIDEO }]) }, [
+      { size: 6, mimeType: 'video/mp4', durationMs: 42_000, poster: 'data:image/png;base64,AAAA', original },
+    ])
+    await waitFor(async () => expect(await hasCachedMedia(`thread\nnode-1.t1\n${VIDEO}`)).toBe(true))
+    renderThread(source(attachedFile))
+    await playVideo()
+
+    restart()
+    renderThread(source(attachedFile))
+    // Its length comes back from the details kept with the file.
+    await screen.findByRole('button', { name: 'Open site-walkthrough.mp4, video, 0:42' })
+    await playVideo()
+    expect(attachedFile).not.toHaveBeenCalled()
+  })
+
+  it('reads a file again when its size on the computer changed', async () => {
+    await keepMedia('k', 'a.bin', new Blob([new Uint8Array(4)]))
+    expect(await cachedMedia('k', 4)).toBeDefined()
+    expect(await cachedMedia('k', 5)).toBeUndefined()
+    expect(await hasCachedMedia('k')).toBe(false)
+  })
+})
+
+describe('the media cache limit', () => {
+  it('lets go of the files used least recently once over about 500 MB', async () => {
+    const third = Math.floor(MEDIA_CACHE_LIMIT / 3)
+    await keepMedia('a', 'a.mp4', sized(third))
+    await keepMedia('b', 'b.mp4', sized(third))
+    await keepMedia('c', 'c.mp4', sized(third))
+    // Opening `a` makes `b` the least recently used.
+    expect(await cachedMedia('a')).toBeDefined()
+    await keepMedia('d', 'd.mp4', sized(third))
+    expect(await hasCachedMedia('b')).toBe(false)
+    for (const key of ['a', 'c', 'd']) expect(await hasCachedMedia(key)).toBe(true)
+    expect(await mediaCacheBytes()).toBeLessThanOrEqual(MEDIA_CACHE_LIMIT)
+    // Kept across a restart.
+    resetMediaCacheMemory()
+    expect(await hasCachedMedia('d')).toBe(true)
+  })
+
+  it('never keeps a file larger than the whole cache', async () => {
+    expect(await keepMedia('huge', 'huge.mp4', sized(MEDIA_CACHE_LIMIT + 1))).toBeUndefined()
+    expect(await mediaCacheBytes()).toBe(0)
+  })
+})
+
+describe('Clear media cache', () => {
+  beforeEach(() => installMatchMedia())
+
+  it('empties the cache from Settings', async () => {
+    await keepMedia('a', 'a.mp4', new Blob([new Uint8Array(2048)]))
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+    const row = await screen.findByTestId('media-cache')
+    await waitFor(() => expect(row).toHaveTextContent('Using 2 KB of 500 MB'))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear media cache' }))
+    await waitFor(() => expect(row).toHaveTextContent('Using 0 B'))
+    expect(await hasCachedMedia('a')).toBe(false)
+    expect(await mediaCacheBytes()).toBe(0)
+  })
+})
+
+describe('the media cache in a bot chat', () => {
+  const files = [{ name: 'clip.mp4', mime: 'video/mp4', path: 'uploads/clip.mp4' }]
+  function renderChip(bots: ComputerBots, clientRequestId?: string) {
+    return render(
+      <BotFilesComputer.Provider value="node-1">
+        <BotOtherFiles files={files} images={false} bots={bots} botId="bot-1" message={{ id: 'm1', ...(clientRequestId ? { clientRequestId } : {}) }} />
+      </BotFilesComputer.Provider>,
+    )
+  }
+
+  it('opens a file this phone sent from its own copy, without reading it', async () => {
+    const file = vi.fn(async () => ({ mime: 'video/mp4', bytes: new Uint8Array(4) }))
+    keepSentBotFiles('node-1', 'bot-1', 'req-1', [new File([new Uint8Array(4)], 'clip.mp4', { type: 'video/mp4' })])
+    await waitFor(async () => expect(await hasCachedMedia('bot-sent\nnode-1\nbot-1\nreq-1\n0')).toBe(true))
+    renderChip({ file } as unknown as ComputerBots, 'req-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open clip.mp4' })).toHaveTextContent('Downloaded · 4 B'))
+    expect(file).not.toHaveBeenCalled()
+  })
+
+  it('opens a file read once again after leaving the chat, without reading it again', async () => {
+    const file = vi.fn(async () => ({ mime: 'video/mp4', bytes: new Uint8Array(4) }))
+    const bots = { file } as unknown as ComputerBots
+    renderChip(bots)
+    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open clip.mp4' })).toHaveTextContent('Downloaded'))
+    cleanup()
+    resetMediaCacheMemory()
+    renderChip(bots)
+    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open clip.mp4' })).toHaveTextContent('Downloaded'))
+    expect(file).toHaveBeenCalledTimes(1)
+  })
+})

@@ -2,11 +2,14 @@
 // cache with @capacitor/filesystem. A tap opens it with the app the phone picks for its type (a PDF in a reader, an
 // .apk in the package installer, through MousseFilesPlugin); where no app opens it, or on iOS, the share sheet offers
 // it instead. Sharing stays available on its own (`shareBotFile`). On the web the file is held behind an object URL and
-// opened in a new tab, so the chat stays put; shared, it goes to the browser's share sheet or downloads.
+// opened in a new tab, so the chat stays put; shared, it goes to the browser's share sheet or downloads. A file read
+// once, or sent from this phone, is kept in the media cache (`mediaCache.ts`) by its computer, bot and message, so it
+// opens again without reading it from the computer, also after leaving the chat or a restart.
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import type { BotFile } from '../../connection/bots'
 import { openReplyFile, openTypeOf, savedName as safeName, shareReplyFile } from '../lib/replyFiles'
+import { cachedMedia, keepMedia, type CachedMedia } from '../lib/mediaCache'
 
 /** A bot file on the phone: in the app's cache (`uri`) or, on the web, in memory (`url`). */
 export interface StoredBotFile {
@@ -123,6 +126,41 @@ function base64Of(bytes: Uint8Array): string {
   let binary = ''
   for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
   return btoa(binary)
+}
+
+/** Where the media cache keeps file `index` of the message this phone sent to `botId` on computer `nodeId` with `clientRequestId`. */
+export const botSentMediaKey = (nodeId: string, botId: string, clientRequestId: string, index: number) =>
+  `bot-sent\n${nodeId}\n${botId}\n${clientRequestId}\n${index}`
+
+/** Where the media cache keeps file `index` (at `path` in the files folder) of message `messageId` of `botId` on `nodeId`. */
+export const botFileMediaKey = (nodeId: string, botId: string, messageId: string, index: number, path: string) =>
+  `bot\n${nodeId}\n${botId}\n${messageId}\n${index}\n${path}`
+
+const storedOf = (name: string, kept: CachedMedia): StoredBotFile => ({
+  name: savedName(name), size: kept.size, mimeType: openTypeOf(savedName(name), kept.mimeType), ...(kept.uri ? { uri: kept.uri } : { url: kept.url }),
+})
+
+/** The bot file kept on this phone under the first of `keys` that has one. */
+export async function cachedBotFile(name: string, keys: readonly string[]): Promise<StoredBotFile | undefined> {
+  for (const key of keys) {
+    const kept = await cachedMedia(key)
+    if (kept) return storedOf(name, kept)
+  }
+  return undefined
+}
+
+/** Keeps a file read from a bot's files folder in the media cache; nothing when it can't be kept there. */
+export async function keepBotFile(key: string, name: string, file: BotFile): Promise<StoredBotFile | undefined> {
+  const kept = await keepMedia(key, savedName(name), new Blob([file.bytes as BlobPart], { type: file.mime }), file.mime)
+  return kept && storedOf(name, kept)
+}
+
+/** Keeps the files of a message this phone sends to a bot, so a tap on them later opens this copy. */
+export function keepSentBotFiles(nodeId: string, botId: string, clientRequestId: string, files: readonly File[]): void {
+  files.forEach((file, index) => {
+    void keepMedia(botSentMediaKey(nodeId, botId, clientRequestId, index), savedName(file.name || 'file'), file, file.type || undefined)
+      .then((kept) => { if (kept?.url) URL.revokeObjectURL(kept.url) })
+  })
 }
 
 /** Forgets the kept file; tests start clean. */
