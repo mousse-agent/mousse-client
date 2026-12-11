@@ -116,7 +116,12 @@ export interface ThreadRow {
   turnId?: string
   /** Another thread's agent wrote it, not the person. */
   agent?: unknown
+  /** What it carries: only a message with pictures or files can be a copy of one sent with them. */
+  images?: readonly unknown[]
+  files?: readonly unknown[]
 }
+
+const carries = (row: ThreadRow) => !!(row.images?.length || row.files?.length)
 
 /**
  * The messages the thread does not show yet. A message is shown once the thread has its copy: the person's message of
@@ -136,7 +141,7 @@ export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: read
       // arriving now could be taken for it, so only the run can tell its copy. Taken without one, it goes in a while.
       : entry.after === undefined || start === 0
         ? undefined
-        : rows.slice(start).find((row) => row.role === 'user' && !row.agent && !claimed.has(row.id))
+        : rows.slice(start).find((row) => row.role === 'user' && !row.agent && carries(row) && !claimed.has(row.id))
     if (!copy) continue
     claimed.add(copy.id)
     shown.add(entry.id)
@@ -144,17 +149,22 @@ export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: read
   return shown.size ? messages.filter((entry) => !shown.has(entry.id)) : messages
 }
 
-/** Lets go of the messages the thread now shows (`unshownOutgoing`). */
+/**
+ * Lets go of the messages the thread now shows. One still going up goes only when its own run's copy shows; one found
+ * by its place alone is only hidden (`unshownOutgoing`) until the computer has taken it, so a failure after that still
+ * shows it again with why and Retry.
+ */
 export function settleOutgoing(scope: string, rows: readonly ThreadRow[]): void {
   const now = outgoingMessages(scope)
   const left = unshownOutgoing(now, rows)
   if (left === now) return
-  for (const entry of now) {
-    if (left.includes(entry)) continue
+  const gone = now.filter((entry) => !left.includes(entry) && (entry.state === 'sent' || entry.runId !== undefined))
+  if (!gone.length) return
+  for (const entry of gone) {
     clearTimeout(timers.get(entry.id))
     timers.delete(entry.id)
   }
-  set(scope, [...left])
+  set(scope, now.filter((entry) => !gone.includes(entry)))
 }
 
 export function useOutgoingMessages(scope: string): readonly OutgoingMessage[] {

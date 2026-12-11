@@ -13,7 +13,7 @@ import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeCon
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
 import { knownVideoPreview } from '../../src/ui/lib/videoPreview'
-import { addOutgoing, outgoingMessages, resetOutgoing, settleOutgoing, unshownOutgoing, type OutgoingMessage } from '../../src/ui/lib/outgoingMessages'
+import { addOutgoing, outgoingMessages, resetOutgoing, settleOutgoing, unshownOutgoing, updateOutgoing, type OutgoingMessage } from '../../src/ui/lib/outgoingMessages'
 
 vi.mock('../../src/ui/lib/videoPreview', async (load) => ({
   ...(await load<typeof import('../../src/ui/lib/videoPreview')>()),
@@ -203,14 +203,28 @@ describe('upload progress', () => {
 describe('a thread message with pictures on its way', () => {
   const entry = (id: string, state: OutgoingMessage['state'], after = 'u1'): OutgoingMessage =>
     ({ id, text: '', tiles: [{ kind: 'picture', name: 'a.png', src: 'data:image/png;base64,AA==' }], createdAt: 1, state, after })
-  const user = (id: string, turnId?: string) => ({ id, role: 'user', ...(turnId ? { turnId } : {}) })
+  const user = (id: string, turnId?: string) => ({ id, role: 'user', images: [{}], ...(turnId ? { turnId } : {}) })
+  const words = (id: string) => ({ id, role: 'user' })
 
   it('goes once the thread shows a message of the person’s after the one that was last; one not sent stays', () => {
-    addOutgoing('s', entry('one', 'sending'))
+    addOutgoing('s', entry('one', 'sent'))
     addOutgoing('s', entry('two', 'failed'))
     expect(unshownOutgoing(outgoingMessages('s'), [user('u1')]).map((message) => message.id)).toEqual(['one', 'two'])
     settleOutgoing('s', [user('u1'), user('u2')])
     expect(outgoingMessages('s').map((message) => message.id)).toEqual(['two'])
+  })
+
+  it('still going up, is only hidden by a message found by its place, and comes back with why if its upload then fails', () => {
+    addOutgoing('s', entry('one', 'sending'))
+    // Words alone are never its copy.
+    expect(unshownOutgoing(outgoingMessages('s'), [user('u1'), words('w2')]).map((message) => message.id)).toEqual(['one'])
+    // A message with pictures after its last row hides it, but it is kept until the computer has taken it.
+    const rows = [user('u1'), user('u2')]
+    expect(unshownOutgoing(outgoingMessages('s'), rows)).toEqual([])
+    settleOutgoing('s', rows)
+    expect(outgoingMessages('s').map((message) => message.id)).toEqual(['one'])
+    updateOutgoing('s', 'one', { state: 'failed', error: 'Lost the link' })
+    expect(unshownOutgoing(outgoingMessages('s'), rows).map((message) => message.error)).toEqual(['Lost the link'])
   })
 
   it('is never taken for older history loaded while it goes up, nor for another run’s message', () => {
