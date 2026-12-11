@@ -43,6 +43,12 @@ function containTab(panel: HTMLElement, event: KeyboardEvent): void {
   else if (!event.shiftKey && (!inside || active === last)) { event.preventDefault(); first.focus() }
 }
 
+/**
+ * Open sheets, newest last. Only the newest keeps Tab inside it: a sheet opened over another (such as a confirm) owns
+ * the focus. Kept apart from the Back layers, as an expanded notification list takes Back but does not hold the focus.
+ */
+const openSheets: symbol[] = []
+
 /** How long a sheet takes to slide away; it slides in (app.css) a little slower, as it eases out. */
 const CLOSE_MS = 200
 const WIDE = '(min-width: 768px)'
@@ -103,12 +109,15 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
     if (!open) return
     const previous = document.activeElement as HTMLElement | null
     panel.current?.focus()
+    const me = Symbol('sheet')
+    openSheets.push(me)
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && dismissibleRef.current && onTop()) { event.stopPropagation(); closeRef.current() }
-      if (event.key === 'Tab' && panel.current && onTop()) containTab(panel.current, event)
+      if (event.key === 'Tab' && panel.current && openSheets[openSheets.length - 1] === me) containTab(panel.current, event)
     }
     document.addEventListener('keydown', onKey)
     return () => {
+      openSheets.splice(openSheets.indexOf(me), 1)
       document.removeEventListener('keydown', onKey)
       previous?.focus?.()
     }
