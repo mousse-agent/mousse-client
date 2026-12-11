@@ -7,7 +7,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEve
 import { Capacitor } from '@capacitor/core'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MAX_BOT_READ_BYTES, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
-import { NetError } from '../../net/errors'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { Copy, Download, ExternalLink, Image as ImageIcon, Pause, Play, Share } from '../components/icons'
 import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
@@ -34,7 +33,7 @@ import { readVideoPreview, readVideoPreviewAt, videoFrame, type VideoPreview } f
 import { showToast } from '../toast/toastStore'
 import { VideoViewer } from '../timeline/VideoViewer'
 import { BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen } from './BotImages'
-import { botFileKind, useBotFileInfo, type BotFileKind } from './botFiles'
+import { botFileInfo, botFileKind, useBotFileInfo, type BotFileKind } from './botFiles'
 import { opensInTab, openBotFile, shareBotFile, storeBotFile } from './saveBotFile'
 
 /** A video at most this large gets its poster frame read on its own, near the screen; a larger one when it is played. */
@@ -54,31 +53,49 @@ export function botFileFailureLine(reason: ReplyFileFailure): string {
 // ---- One at a time ----
 
 let queue: Promise<unknown> = Promise.resolve()
-const making = new Set<string>()
-/** Files this phone can't draw (a video it can't decode, a PDF pdf.js can't): never read again this app run. */
+/** Thumbnails waiting or being made, with whether each preview asking for it still wants it. */
+const making = new Map<string, Set<() => boolean>>()
+/** Files this phone read but can't draw (a video it can't decode, a PDF pdf.js can't): never read again this app run. */
 const unmakeable = new Set<string>()
 
 /**
  * Makes the thumbnail of `key` once, after any other being made: a chat with many files never reads them together.
- * `wanted` is asked when its turn comes: one whose preview left the screen (or the chat) meanwhile is not read.
+ * `wanted` is asked when its turn comes: one no preview still wants (each left the screen, or the chat) is not read.
+ * `make` throws only when the file couldn't be read (tried again next time it comes near), and gives undefined when it
+ * was read but couldn't be drawn. Returns what lets go of this preview's wish.
  */
-function makeThumb(key: string, make: () => Promise<MediaThumb | undefined>, wanted: () => boolean = () => true): void {
-  if (making.has(key) || unmakeable.has(key) || mediaThumb(key)) return
-  making.add(key)
+function makeThumb(key: string, make: () => Promise<MediaThumb | undefined>, wanted: () => boolean = () => true): () => void {
+  const wishes = making.get(key)
+  if (wishes) {
+    wishes.add(wanted)
+    return () => wishes.delete(wanted)
+  }
+  if (unmakeable.has(key) || mediaThumb(key)) return () => undefined
+  const asked = new Set([wanted])
+  making.set(key, asked)
   const run = queue.then(async () => {
     try {
-      if (!wanted()) return
+      if (![...asked].some((wish) => wish())) return
       const thumb = await make()
       if (thumb && (thumb.src || thumb.pages)) keepMediaThumb(key, thumb)
       else unmakeable.add(key)
-    } catch (error) {
-      // Not read (the link, the computer): tried again next time it comes near. Read but not drawn: never again.
-      if (!(error as { code?: unknown } | undefined)?.code && !(error instanceof NetError)) unmakeable.add(key)
+    } catch {
+      // Not read (the link, the computer, a file still being written): tried again next time it comes near.
     } finally {
       making.delete(key)
     }
   })
   queue = run
+  return () => asked.delete(wanted)
+}
+
+/** Draws what was read: undefined when this phone can't, so the file is not read again. */
+async function drawn<T>(draw: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await draw()
+  } catch {
+    return undefined
+  }
 }
 
 /** Forgets which files couldn't be drawn; tests start clean. */
@@ -115,11 +132,15 @@ export interface BotDiskFile {
 
 /** A file of the bot's files folder read page by page to the phone (its disk in the app, memory on the web). */
 export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, file: BotChatFile, info?: BotFileInfo): BotDiskFile {
-  const size = info?.size
   const key = bots && file.path ? diskKey(bots, botId, file.path, info) : `none\n${file.name}`
   const load = useReplyFile(key)
+  // Read under the key the file will keep: its size and first page are learned first, so the key never changes under a
+  // read in progress (which would hide its progress and let Stop miss it).
   const fetch = bots?.filePieces && file.path
-    ? () => fetchReplyFile(key, { name: file.name, size: size ?? 0 }, (sink, signal) => bots.filePieces!(botId, file.path!, sink, signal))
+    ? async () => {
+      const known = info ?? await botFileInfo(bots, botId, file.path!)?.catch(() => undefined)
+      return fetchReplyFile(diskKey(bots, botId, file.path!, known), { name: file.name, size: known?.size ?? 0 }, (sink, signal) => bots.filePieces!(botId, file.path!, sink, signal))
+    }
     : undefined
   return { load, ...(fetch ? { fetch } : {}), stop: () => stopReplyFile(key) }
 }
@@ -309,11 +330,12 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
   useEffect(() => {
     if (!near || poster || !thumbKey || !reader || !file.path || large || (info?.size ?? Infinity) > VIDEO_POSTER_BYTES) return undefined
     let live = true
-    makeThumb(thumbKey, async () => {
+    const letGo = makeThumb(thumbKey, async () => {
       const read = await reader.file(botId, file.path!, undefined, undefined, VIDEO_POSTER_BYTES)
-      return posterThumb(await readVideoPreview(new Blob([read.bytes as BlobPart], { type: openTypeOf(file.name, read.mime) })))
+      const preview = await drawn(() => readVideoPreview(new Blob([read.bytes as BlobPart], { type: openTypeOf(file.name, read.mime) })))
+      return preview && posterThumb(preview)
     }, () => live)
-    return () => { live = false }
+    return () => { live = false; letGo() }
   }, [near, poster, thumbKey, large])
   const ready = disk.load.step === 'ready' ? disk.load : undefined
   const address = ready ? shownAddress(ready) : undefined
@@ -471,11 +493,11 @@ export function BotPdfCard({ bots, botId, file, anchor }: { bots: ComputerBots; 
   useEffect(() => {
     if (!near || thumb || !thumbKey || !reader || !file.path || info?.size === undefined || info.size > PDF_THUMB_BYTES) return undefined
     let live = true
-    makeThumb(thumbKey, async () => {
+    const letGo = makeThumb(thumbKey, async () => {
       const read = await reader.file(botId, file.path!, undefined, undefined, PDF_THUMB_BYTES)
-      return pdfFirstPage(read.bytes)
+      return drawn(() => pdfFirstPage(read.bytes))
     }, () => live)
-    return () => { live = false }
+    return () => { live = false; letGo() }
   }, [near, thumb, thumbKey])
   const open = useBotFileOpen(file, file.path, reader, botId)
   const state = open?.state

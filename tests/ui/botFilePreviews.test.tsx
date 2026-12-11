@@ -259,6 +259,57 @@ describe('previews in the chat', () => {
     expect(file).toHaveBeenCalledTimes(1)
   })
 
+  it('reads a PDF again once the link is back when a read failed, and draws it then', async () => {
+    const { bots, file } = folderBots({ 'r.pdf': { mime: 'application/pdf', text: '%PDF' } })
+    file.mockRejectedValueOnce(new Error('The computer isn’t reachable.'))
+    const view = render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    view.unmount()
+    render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(1))
+    expect(file).toHaveBeenCalledTimes(2)
+  })
+
+  it('still draws a PDF whose preview left and came back while others were being drawn', async () => {
+    let release!: () => void
+    const { bots, file } = folderBots({ 'a.pdf': { mime: 'application/pdf', text: '%PDF a' }, 'b.pdf': { mime: 'application/pdf', text: '%PDF b' } })
+    const read = file.getMockImplementation()!
+    file.mockImplementation(async (botId: string, path: string) => {
+      if (path === 'a.pdf') await new Promise<void>((resolve) => { release = resolve })
+      return read(botId, path)
+    })
+    render(<BotOtherFiles files={[{ name: 'a.pdf', path: 'a.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
+    const b = render(<BotOtherFiles files={[{ name: 'b.pdf', path: 'b.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    b.unmount()
+    render(<BotOtherFiles files={[{ name: 'b.pdf', path: 'b.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    await act(async () => { release() })
+    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'b.pdf', undefined, undefined, expect.any(Number)))
+    await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(2))
+  })
+
+  it('reads a sound tapped before its size is known once, under the place it keeps', async () => {
+    let tell!: () => void
+    const { bots, fileInfo, filePieces } = folderBots({ 'song.mp3': { mime: 'audio/mpeg', text: 'ID3' } })
+    const info = fileInfo.getMockImplementation()!
+    fileInfo.mockImplementation(async (botId: string, path: string) => {
+      await new Promise<void>((resolve) => { tell = resolve })
+      return info(botId, path)
+    })
+    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    const play = await screen.findByRole('button', { name: 'Play song.mp3' })
+    await waitFor(() => expect(fileInfo).toHaveBeenCalled())
+    fireEvent.click(play)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    expect(filePieces).not.toHaveBeenCalled()
+    await act(async () => { tell() })
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
+    expect(filePieces).toHaveBeenCalledTimes(1)
+  })
+
   it('gives another file a chip with its type icon and size', async () => {
     const { bots } = folderBots({ 'data.zip': { mime: 'application/zip', text: 'PK', size: 2048 } })
     render(<BotOtherFiles files={[{ name: 'data.zip', path: 'data.zip' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
