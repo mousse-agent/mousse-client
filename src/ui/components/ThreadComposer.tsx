@@ -5,7 +5,6 @@ import { NetError } from '../../net/errors'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
 import { addOutgoing, removeOutgoing, settleOutgoing, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
 import { isVideoName } from './AttachmentTile'
-import { personIds } from '../timeline/OutgoingMessages'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
@@ -67,7 +66,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
   // A message with attachments on its way goes once the thread shows the computer's copy.
-  useEffect(() => settleOutgoing(scope, personIds(thread.items)), [scope, thread.items])
+  useEffect(() => settleOutgoing(scope, thread.items), [scope, thread.items])
   const items = useRef(thread.items)
   items.current = thread.items
 
@@ -112,31 +111,47 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     // have gone up. Not sent, it stays there with Retry (the composer is free for the next one); a refused file or a
     // send that may have arrived comes back to the composer as before.
     const id = crypto.randomUUID()
-    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', before: new Set(personIds(items.current)) })
-    const go = async (): Promise<boolean> => {
+    const last = items.current.at(-1)?.id
+    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', ...(last ? { after: last } : {}) })
+    // The run the computer started for it tells the thread's copy apart from anything else that arrives meanwhile.
+    const takenAs = (receipt: SendReceipt) => {
+      sendOptions.accepted?.(receipt)
+      if (receipt.runId) updateOutgoing(scope, id, { runId: receipt.runId })
+    }
+    /** `again`: Retry, after the composer let the message go: whatever happens, it stays here with why. */
+    const go = async (again: boolean): Promise<boolean> => {
       updateOutgoing(scope, id, { state: 'sending', percent: undefined })
       refused = undefined
       uncertain = false
       let failure: unknown
       const onProgress = (done: number, total: number) => { if (total > 0) updateOutgoing(scope, id, { percent: Math.min(100, Math.floor((done / total) * 100)) }) }
-      const done = await thread.send(text, { ...sendOptions, onProgress }, (cause) => {
+      const done = await thread.send(text, { ...sendOptions, accepted: takenAs, onProgress }, (cause) => {
         failure = cause
         return true
       })
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
-        settleOutgoing(scope, personIds(items.current))
+        settleOutgoing(scope, items.current)
         return true
       }
       if (handled(failure)) {
-        removeOutgoing(scope, id)
-        return false
+        // The first time the composer takes it back and says why. On Retry the composer may hold another message by
+        // now: it stays here, with why, and no Retry (a refused file is refused again; one that may have arrived must
+        // not go twice).
+        if (!again) {
+          removeOutgoing(scope, id)
+          return false
+        }
+        const refusal = refused as FileRefusal | undefined
+        const why = refusal ? `${refusal.file}: ${refusal.message}` : 'It may have been sent. Check the thread before you send it again'
+        updateOutgoing(scope, id, { state: 'failed', error: why, retry: undefined })
+        return true
       }
-      updateOutgoing(scope, id, { state: 'failed', error: errorMessage(failure), retry: () => { onSend?.(); void go() } })
+      updateOutgoing(scope, id, { state: 'failed', error: errorMessage(failure), retry: () => { onSend?.(); void go(true) } })
       return true
     }
     // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
-    const kept = await go()
+    const kept = await go(false)
     return refused ? { refused } : uncertain ? { uncertain: true } : kept
   }
 

@@ -19,6 +19,7 @@ import { UploadMark, useUploadPercent, type UploadPhase } from '../components/Up
 import { durationText } from '../components/AttachmentTile'
 import { isVideoFile } from '../lib/pendingFiles'
 import { heldFileUrl, holdFileUrl, releaseFileUrl } from '../lib/fileUrls'
+import { BoundedCache } from '../lib/boundedCache'
 import { knownVideoPreview, videoPreviewOf, type VideoPreview } from '../lib/videoPreview'
 
 /** Where a message still on its way stands. */
@@ -267,6 +268,8 @@ export function resetBotFileImages(): void {
   reading = 0
   waiting.length = 0
   keptBytes = 0
+  sentVideos.clear()
+  justSent.clear()
 }
 
 /**
@@ -529,7 +532,7 @@ export function BotLocalImages({ files, state, uploadKey, onRetry }: {
 }
 
 /** What this phone knows of a video it sent, by its place in the sent message: its first frame and length. */
-const sentVideos = new Map<string, VideoPreview>()
+const sentVideos = new BoundedCache<string, VideoPreview>(24, 2_000_000, (_key, value) => 64 + (value.poster?.length ?? 0))
 /** Media of messages that just arrived from this phone: their ring fades out once, then the box stays as it is. */
 const justSent = new Set<string>()
 
@@ -598,6 +601,11 @@ function VideoThumb({ bots, botId, messageId, index, file }: { bots: ComputerBot
         {...(open?.state.kind === 'reading' ? { busy: { percent: downloadPercent(open.state.received, open.state.size) } } : {})}
       />
       {fading && <UploadMark phase={{ kind: 'done' }} />}
+      {open && open.state.kind !== 'reading' && (
+        <button type="button" className="bot-media__share" aria-label={`Share ${file.name}`} onClick={() => void open.run('share')}>
+          <Share size={15} aria-hidden />
+        </button>
+      )}
       {open?.state.kind === 'failed' && <span className="bot-file-error" role="alert">{open.state.reason}</span>}
     </span>
   )

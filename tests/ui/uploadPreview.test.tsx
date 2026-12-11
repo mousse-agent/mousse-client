@@ -11,6 +11,7 @@ import { BotChat } from '../../src/ui/bots/BotChat'
 import { resetBotFileImages } from '../../src/ui/bots/BotImages'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
+import { NetError } from '../../src/net/errors'
 import { addOutgoing, outgoingMessages, resetOutgoing, settleOutgoing, unshownOutgoing, type OutgoingMessage } from '../../src/ui/lib/outgoingMessages'
 
 vi.mock('../../src/ui/lib/videoPreview', async (load) => ({
@@ -157,6 +158,16 @@ describe('a bot message with a video on its way', () => {
     expect(document.querySelector('[data-message-id="sent-1"] .bot-file-pill')).toBeNull()
   })
 
+  it('shares a sent video from its box, as its file chip did', async () => {
+    const bots = stubBots()
+    bots.file = vi.fn(() => new Promise<never>(() => undefined))
+    bots.chat = vi.fn(async () => ({ messages: [{ seq: 1, id: 'm9', at: '2026-11-12T10:00:00.000Z', author: 'owner', kind: 'text', text: 'Clip', chips: [], attachments: [{ name: 'walk.mov', path: 'walk.mov' }] } as BotChatMessage] }))
+    render(<BotChat bot={bot} bots={bots} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Share walk.mov' }))
+    await waitFor(() => expect(bots.file).toHaveBeenCalledWith('bot-1', 'walk.mov', undefined, expect.any(Function)))
+    expect(screen.getByRole('button', { name: 'Open Video: walk.mov' })).toBeInTheDocument()
+  })
+
   it('shows a video of a message from elsewhere as a video box, not its file name', async () => {
     const bots = stubBots()
     bots.chat = vi.fn(async () => ({ messages: [{ seq: 1, id: 'm9', at: '2026-11-12T10:00:00.000Z', author: 'owner', kind: 'text', text: 'From the laptop', chips: [], attachments: [{ name: 'walk.mov' }] } as BotChatMessage] }))
@@ -179,15 +190,29 @@ describe('upload progress', () => {
 })
 
 describe('a thread message with pictures on its way', () => {
-  const entry = (id: string, state: OutgoingMessage['state'], before: string[] = []): OutgoingMessage =>
-    ({ id, text: '', tiles: [{ kind: 'picture', name: 'a.png', src: 'data:image/png;base64,AA==' }], createdAt: 1, state, before: new Set(before) })
+  const entry = (id: string, state: OutgoingMessage['state'], after = 'u1'): OutgoingMessage =>
+    ({ id, text: '', tiles: [{ kind: 'picture', name: 'a.png', src: 'data:image/png;base64,AA==' }], createdAt: 1, state, after })
+  const user = (id: string, turnId?: string) => ({ id, role: 'user', ...(turnId ? { turnId } : {}) })
 
-  it('goes once the thread shows a message of the person’s it did not show when it was sent; one not sent stays', () => {
-    addOutgoing('s', entry('one', 'sending', ['u1']))
-    addOutgoing('s', entry('two', 'failed', ['u1']))
-    expect(unshownOutgoing(outgoingMessages('s'), ['u1']).map((message) => message.id)).toEqual(['one', 'two'])
-    settleOutgoing('s', ['u1', 'u2'])
+  it('goes once the thread shows a message of the person’s after the one that was last; one not sent stays', () => {
+    addOutgoing('s', entry('one', 'sending'))
+    addOutgoing('s', entry('two', 'failed'))
+    expect(unshownOutgoing(outgoingMessages('s'), [user('u1')]).map((message) => message.id)).toEqual(['one', 'two'])
+    settleOutgoing('s', [user('u1'), user('u2')])
     expect(outgoingMessages('s').map((message) => message.id)).toEqual(['two'])
+  })
+
+  it('is never taken for older history loaded while it goes up, nor for another run’s message', () => {
+    addOutgoing('s', entry('one', 'sending'))
+    // A page of older messages arrives before the last row.
+    settleOutgoing('s', [user('old-1'), user('old-2'), user('u1')])
+    expect(outgoingMessages('s').map((message) => message.id)).toEqual(['one'])
+    // Once the computer names the run, only that run's message is its copy.
+    addOutgoing('s', { ...entry('one', 'sent'), runId: 'run-7' })
+    settleOutgoing('s', [user('u1'), user('u2', 'run-6')])
+    expect(outgoingMessages('s').map((message) => message.id)).toEqual(['one'])
+    settleOutgoing('s', [user('u1'), user('u2', 'run-6'), user('u3', 'run-7')])
+    expect(outgoingMessages('s')).toEqual([])
   })
 
   async function open() {
@@ -240,5 +265,21 @@ describe('a thread message with pictures on its way', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
     await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
+  })
+
+  it('keeps a message whose Retry is refused in the thread, with why and no Retry, since the composer let it go', async () => {
+    vi.spyOn(FakeSession.prototype, 'send')
+      .mockRejectedValueOnce(new Error('A reply is already running in this thread.'))
+      .mockRejectedValueOnce(new NetError('file_unsupported', 'This type of file is not taken.', { details: { file: 'photo.png' } }))
+    await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Retry sending photo.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    const outgoing = await screen.findByTestId('outgoing-message')
+    await waitFor(() => expect(outgoing).toHaveTextContent('Not sent: photo.png: This type of file is not taken.'))
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
   })
 })

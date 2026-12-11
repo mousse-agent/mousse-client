@@ -908,6 +908,16 @@ export function BotChat({
     }
     return byRow
   }, [ownFiles, queued, bot.id])
+  /** Lets go of the files of a message that will not be sent (deleted, or refused before it was queued). */
+  const forgetFiles = useCallback((key: string) => {
+    sentFiles.current.delete(key)
+    setOwnFiles((current) => {
+      if (!current.has(key)) return current
+      const next = new Map(current)
+      next.delete(key)
+      return next
+    })
+  }, [])
   /** Where each message on its way stands, by row id: going up now, waiting for the link or its turn, or not sent. */
   const uploadStates = useMemo(() => {
     const states = new Map<string, UploadState>()
@@ -1428,6 +1438,7 @@ export function BotChat({
           drop()
           // Refused before it reached the outbox: nothing keeps it, so it comes back here.
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
+          if (!kept) forgetFiles(admission.clientRequestId)
           if (kept || !isView(bots, botId)) return
           unsent(failure)
           // Its words go back to the end of the draft, after anything written since.
@@ -1443,10 +1454,11 @@ export function BotChat({
       return true
     } catch (failure) {
       setPending((current) => current.filter((message) => message.id !== local.id))
+      forgetFiles(admission.clientRequestId)
       unsent(failure)
       return false
     }
-  }, [bot.id, bots, put, outbox])
+  }, [bot.id, bots, put, outbox, forgetFiles])
 
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
@@ -1847,7 +1859,7 @@ export function BotChat({
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
                     {failedSends.has(message.id)
-                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => outbox?.forget('bot.send', failedSends.get(message.id)!.key)} />
+                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => { const key = failedSends.get(message.id)!.key; outbox?.forget('bot.send', key); forgetFiles(key) }} />
                       : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
                   </Fragment>
                 )

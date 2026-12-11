@@ -52,19 +52,13 @@ function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage 
   )
 }
 
-/** The person's messages a thread shows. */
-export function personIds(items: readonly ChatItem[]): string[] {
-  return items.flatMap((item) => (item.role === 'user' && !item.agent ? [item.id] : []))
-}
-
 /**
  * `items` are the thread's: a message whose copy is already among them is not drawn, on the same frame the copy first
  * is, so the two never show together.
  */
 export function OutgoingMessages({ scope, items }: { scope: string; items: readonly ChatItem[] }) {
   const all = useOutgoingMessages(scope)
-  const ids = useMemo(() => personIds(items), [items])
-  const messages = unshownOutgoing(all, ids)
+  const messages = useMemo(() => unshownOutgoing(all, items), [all, items])
   if (!messages.length) return null
   return <>{messages.map((message) => <Outgoing key={message.id} scope={scope} message={message} />)}</>
 }

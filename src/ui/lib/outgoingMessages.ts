@@ -24,8 +24,13 @@ export interface OutgoingMessage {
   state: 'sending' | 'sent' | 'failed'
   percent?: number
   error?: string
-  /** The person's messages the thread showed when it was sent: the first other one is its copy. */
-  before: ReadonlySet<string>
+  /**
+   * The thread's last row when it was sent: its copy is a message of the person's after it. Older history loaded
+   * meanwhile goes before it, so it is never taken for the copy.
+   */
+  after?: string
+  /** The run the computer started for it, once it says: the person's message of that run is its copy. */
+  runId?: string
   /** Sends it again, the same way. */
   retry?: () => void
 }
@@ -74,28 +79,44 @@ export function removeOutgoing(scope: string, id: string): void {
   if (now.some((entry) => entry.id === id)) set(scope, now.filter((entry) => entry.id !== id))
 }
 
+/** A row of the thread, as far as finding a message's copy goes. */
+export interface ThreadRow {
+  id: string
+  role: string
+  turnId?: string
+  /** Another thread's agent wrote it, not the person. */
+  agent?: unknown
+}
+
 /**
- * The messages the thread does not show yet: each one on its way or taken is matched with the first message of the
- * person's that was not there when it was sent, in order. A message not sent stays until Retry or Delete.
+ * The messages the thread does not show yet. A message is shown once the thread has its copy: the person's message of
+ * the run the computer started for it, or, before the computer says which, the first message of the person's after the
+ * row that was last when it was sent. Each copy is taken once, in order. A message not sent stays until Retry or Delete.
  */
-export function unshownOutgoing(messages: readonly OutgoingMessage[], userIds: readonly string[]): readonly OutgoingMessage[] {
+export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: readonly ThreadRow[]): readonly OutgoingMessage[] {
   if (!messages.length) return messages
   const claimed = new Set<string>()
   const shown = new Set<string>()
   for (const entry of messages) {
     if (entry.state === 'failed') continue
-    const copy = userIds.find((id) => !entry.before.has(id) && !claimed.has(id))
+    const start = entry.after === undefined ? 0 : rows.findIndex((row) => row.id === entry.after) + 1
+    const copy = entry.runId
+      ? rows.find((row) => row.role === 'user' && !row.agent && row.turnId === entry.runId && !claimed.has(row.id))
+      // Its last row is gone from the window: only the run can tell its copy now.
+      : start === 0 && entry.after !== undefined
+        ? undefined
+        : rows.slice(start).find((row) => row.role === 'user' && !row.agent && !claimed.has(row.id))
     if (!copy) continue
-    claimed.add(copy)
+    claimed.add(copy.id)
     shown.add(entry.id)
   }
   return shown.size ? messages.filter((entry) => !shown.has(entry.id)) : messages
 }
 
 /** Lets go of the messages the thread now shows (`unshownOutgoing`). */
-export function settleOutgoing(scope: string, userIds: readonly string[]): void {
+export function settleOutgoing(scope: string, rows: readonly ThreadRow[]): void {
   const now = outgoingMessages(scope)
-  const left = unshownOutgoing(now, userIds)
+  const left = unshownOutgoing(now, rows)
   if (left === now) return
   for (const entry of now) {
     if (left.includes(entry)) continue
