@@ -406,7 +406,8 @@ function ReadThumb({ cacheKey, read, name, className, pill, unsupported, hold }:
   const [rootRef, onScreen] = useNearScreen()
   const [tapped, setTapped] = useState(false)
   const near = onScreen || tapped
-  const image = useFileImage(cacheKey, read, near && !hold, unsupported)
+  // A tap reads it at once, even before what it is is known.
+  const image = useFileImage(cacheKey, read, onScreen ? near && !hold : near, unsupported)
   const readFull = useCallback(async () => {
     const full = await read()
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })

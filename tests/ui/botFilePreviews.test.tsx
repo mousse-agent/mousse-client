@@ -403,6 +403,18 @@ describe('previews in the chat', () => {
     await waitFor(() => expect(document.querySelector('.bot-pdf__page img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm'))
   })
 
+  it('reads a large folder picture at once when Load image is tapped, before what it is is known', async () => {
+    // Where the webview can't tell what is near the screen, the pictures past the first few wait for a tap.
+    const names = Array.from({ length: 8 }, (_, index) => `big${index}.png`)
+    const { bots, file, fileInfo } = folderBots(Object.fromEntries(names.map((name) => [name, { mime: 'image/png', text: 'png' }])))
+    fileInfo.mockImplementation(() => new Promise(() => undefined))
+    render(<BotOtherFiles files={names.map((name) => ({ name, path: name }))} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    const load = (await screen.findAllByRole('button', { name: /^Load image: / }))[0]!
+    const name = load.getAttribute('aria-label')!.replace('Load image: ', '')
+    fireEvent.click(load)
+    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', name, expect.anything()))
+  })
+
   it('gives another file a chip with its type icon and size', async () => {
     const { bots } = folderBots({ 'data.zip': { mime: 'application/zip', text: 'PK', size: 2048 } })
     render(<BotOtherFiles files={[{ name: 'data.zip', path: 'data.zip' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
