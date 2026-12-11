@@ -226,6 +226,26 @@ describe('a thread message with pictures on its way', () => {
     expect(outgoingMessages('s')).toEqual([])
   })
 
+  it('on Retry, is never taken for a message the person sent after it failed', async () => {
+    vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('The computer is not connected.'))
+    const session = await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Retry sending photo.png' })
+    // Another message goes after the failure, then the picture is sent again; its upload hangs.
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Meanwhile' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent.map((entry) => entry.text)).toEqual(['Meanwhile']))
+    await screen.findByText('Meanwhile')
+    vi.mocked(FakeSession.prototype.send).mockImplementationOnce(() => new Promise(() => undefined))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.getByTestId('outgoing-message')).toHaveAttribute('data-state', 'sending'))
+    // The thread goes on changing (the reply to "Meanwhile" streams in): the message on its way stays.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
+    expect(screen.getByTestId('outgoing-message')).toHaveAttribute('data-state', 'sending')
+  })
+
   it('sent while the thread was still loading, is never taken for the history that arrives, only for its run', () => {
     addOutgoing('s', { ...entry('one', 'sending'), after: undefined })
     settleOutgoing('s', [user('old-1'), user('old-2')])

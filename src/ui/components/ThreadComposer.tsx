@@ -133,7 +133,10 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     }
     /** `again`: Retry, after the composer let the message go: whatever happens, it stays here with why. */
     const go = async (again: boolean): Promise<boolean> => {
-      updateOutgoing(scope, id, { state: 'sending', percent: undefined })
+      // A Retry looks for its copy only after the rows shown when it was pressed: a message sent since the failure is
+      // never taken for it, and a run named for the first try no longer counts.
+      const anchor = again ? ((threadRows(scope) ?? (() => items.current))().at(-1)?.id ?? undefined) : undefined
+      updateOutgoing(scope, id, { state: 'sending', percent: undefined, ...(again ? { after: anchor, runId: undefined } : {}) })
       refused = undefined
       uncertain = false
       let failure: unknown
