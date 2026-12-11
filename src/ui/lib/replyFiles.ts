@@ -9,6 +9,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import { NetError } from '../../net/errors'
 import type { HandedFilePiece, HandedFileRef } from '../../connection/handedFiles'
+import { adoptMediaFile, cachedMedia, keepMedia, mediaCachePath, onMediaDropped } from './mediaCache'
 
 /** Why a file could not be fetched. */
 export type ReplyFileFailure = 'offline' | 'busy' | 'no_answer' | 'gone' | 'refused' | 'denied' | 'changed' | 'update' | 'too_large' | 'unreadable' | 'cancelled'
@@ -154,6 +155,20 @@ const listeners = new Set<() => void>()
 const controllers = new Map<string, AbortController>()
 /** Where each fetched file lives in the cache, by key, for letting it go. */
 const cachedPaths = new Map<string, string>()
+/** The key each file shown from the media cache (`mediaCache.ts`) is kept under there, by this store's key. */
+const mediaKeys = new Map<string, string>()
+
+// A file the media cache let go (over its limit, or cleared in Settings) is read again on its next tap.
+onMediaDropped((dropped) => {
+  for (const [key, media] of [...mediaKeys]) {
+    if (dropped !== 'all' && !dropped.includes(media)) continue
+    mediaKeys.delete(key)
+    const state = states.get(key)
+    if (state?.step !== 'ready') continue
+    if (state.url) URL.revokeObjectURL(state.url)
+    set(key, REPLY_FILE_IDLE)
+  }
+})
 
 export function replyFileState(key: string): ReplyFileLoad {
   return states.get(key) ?? REPLY_FILE_IDLE
@@ -218,11 +233,18 @@ function folderOf(key: string): string {
   return hash.toString(36)
 }
 
+/** Where a file is kept on this phone across visits and restarts (`mediaCache.ts`): its key there, and its size when known. */
+export interface ReplyFileCache {
+  key: string
+  size?: number
+}
+
 /**
  * Fetches the file of `key` with `read`, keeping its progress; a file already fetched or being fetched is left as it
- * is. Answers the state it ends in.
+ * is. With `cache`, a file kept on this phone opens from there without reading it, and a file read whole is kept there.
+ * Answers the state it ends in.
  */
-export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'name' | 'size'>, read: ReplyFileReader): Promise<ReplyFileLoad> {
+export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'name' | 'size'>, read: ReplyFileReader, cache?: ReplyFileCache): Promise<ReplyFileLoad> {
   const now = replyFileState(key)
   if (now.step === 'reading' || now.step === 'ready') return now
   const controller = new AbortController()
@@ -230,11 +252,18 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
   const turn = ++fetchesStarted
   set(key, { step: 'reading', received: 0, size: file.size })
   const native = Capacitor.isNativePlatform()
-  const path = `${REPLY_FILES_CACHE}/${folderOf(key)}/${savedName(file.name)}`
+  const path = cache ? mediaCachePath(cache.key, file.name) : `${REPLY_FILES_CACHE}/${folderOf(key)}/${savedName(file.name)}`
   const chunks: Uint8Array[] = []
   try {
     if (native) await letGoOfOthers(key)
     else letGoOfOtherUrls(key)
+    const kept = cache ? await cachedMedia(cache.key, cache.size) : undefined
+    if (kept && cache) {
+      mediaKeys.set(key, cache.key)
+      const ready: ReplyFileLoad = { step: 'ready', size: kept.size, mimeType: openTypeOf(file.name, kept.mimeType), ...(kept.uri ? { uri: kept.uri } : { url: kept.url }) }
+      set(key, ready)
+      return ready
+    }
     let written = 0
     const done = await read(async (piece) => {
       if (native) {
@@ -249,7 +278,9 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
     const mimeType = openTypeOf(file.name, done.mimeType)
     let ready: ReplyFileLoad
     if (native) {
-      cachedPaths.set(key, path)
+      // Kept in the media cache, the file stays for the next visit; otherwise it goes when another is fetched.
+      if (cache && (await adoptMediaFile(cache.key, file.name, done.size, mimeType))) mediaKeys.set(key, cache.key)
+      else cachedPaths.set(key, path)
       const { uri } = await Filesystem.getUri({ path, directory: Directory.Cache })
       ready = { step: 'ready', size: done.size, mimeType, uri }
     } else {
@@ -260,7 +291,11 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
         return REPLY_FILE_IDLE
       }
       letGoOfOtherUrls(key)
-      ready = { step: 'ready', size: done.size, mimeType, url: URL.createObjectURL(new Blob(chunks as BlobPart[], { type: mimeType })) }
+      const blob = new Blob(chunks as BlobPart[], { type: mimeType })
+      const stored = cache ? await keepMedia(cache.key, file.name, blob, mimeType) : undefined
+      if (stored?.url) URL.revokeObjectURL(stored.url)
+      if (stored && cache) mediaKeys.set(key, cache.key)
+      ready = { step: 'ready', size: done.size, mimeType, url: URL.createObjectURL(blob) }
     }
     set(key, ready)
     return ready
@@ -338,5 +373,6 @@ export function resetReplyFiles(): void {
   states.clear()
   controllers.clear()
   cachedPaths.clear()
+  mediaKeys.clear()
   cleared = false
 }

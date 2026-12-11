@@ -3,7 +3,8 @@
 // its type icon, a short name and its size. A file this phone sent shows its poster, length and size from what the
 // composer kept (`sentAttachments.ts`); any other shows by its name. A tap opens it: a picture in the viewer; a video or
 // a file is read from the thread's attachment folder on its computer (`thread.attachedFile`), the video then playing in
-// a full-screen viewer, the file opening the way a file a reply hands over does (`replyFiles.ts`).
+// a full-screen viewer, the file opening the way a file a reply hands over does (`replyFiles.ts`). A file this phone
+// sent, or read once, is kept on the phone (`mediaCache.ts`) and opens from there without reading it again.
 import { useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AttachedFileEntry } from '../../connection/attachedFilesMarker'
@@ -20,7 +21,7 @@ import {
   type ReplyFileFailure,
   type ReplyFileLoad,
 } from '../lib/replyFiles'
-import { useSentAttachment, type SentAttachment } from '../lib/sentAttachments'
+import { sentFileMediaKey, useSentAttachment, type SentAttachment } from '../lib/sentAttachments'
 import { useBackLayer } from '../state/backLayers'
 import { Spinner } from '../components/primitives'
 import { AttachmentTile, isVideoName } from '../components/AttachmentTile'
@@ -47,10 +48,14 @@ export function sentFileFailureLine(reason: ReplyFileFailure, computer: string):
   return reason === 'update' ? 'Update Mousse on this computer to open this file from the phone.' : replyFileFailureLine(reason, computer)
 }
 
-/** Reads the file at `path` into the phone, keeping its progress (`fetchReplyFile`). */
+/**
+ * Reads the file at `path` into the phone, keeping its progress (`fetchReplyFile`). A copy kept on this phone (sent from
+ * it, or read once before) opens from there instead, unless its size changed (`mediaCache.ts`).
+ */
 function fetchSent(source: ThreadPictureSource, key: string, path: string, name: string, size: number): Promise<ReplyFileLoad> {
   const read = source.attachedFile!
-  return fetchReplyFile(key, { name, size }, (sink, signal) => read(path, sink, signal))
+  const cache = source.sentScope ? { key: sentFileMediaKey(source.sentScope, path), ...(size > 0 ? { size } : {}) } : undefined
+  return fetchReplyFile(key, { name, size }, (sink, signal) => read(path, sink, signal), cache)
 }
 
 /** Why a file that was tapped did not open, shown under the row. */

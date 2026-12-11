@@ -880,6 +880,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             outbox={store.outbox}
             speech={speech}
             computerName={name}
+            nodeId={nodeId}
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}
