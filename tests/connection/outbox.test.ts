@@ -82,6 +82,18 @@ describe('outbox', () => {
     expect(outbox.items().map((item) => item.key)).toEqual(['a', 'c'])
   })
 
+  it('keeps every failed item until it is sent again or deleted, however many fail', async () => {
+    const link = gate()
+    const outbox = new Outbox(link)
+    const keys = Array.from({ length: 120 }, (_, n) => `k${n}`)
+    const sent = keys.map((key) => outbox.enqueue('send', key, { text: key }, async () => key).catch(() => undefined))
+    await vi.advanceTimersByTimeAsync(0)
+    link.fail()
+    await Promise.all(sent)
+    expect(outbox.items().map((item) => item.key)).toEqual(keys)
+    expect(outbox.items().every((item) => item.state === 'failed' && (item.meta as { text: string }).text === item.key)).toBe(true)
+  })
+
   it('asks a failed link to try again only on an item’s first wait', async () => {
     const link = gate()
     link.open()

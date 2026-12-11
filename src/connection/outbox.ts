@@ -38,8 +38,6 @@ export interface OutboxOptions {
 
 export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
-/** Failed items kept for a screen to take back; the oldest go first past this. */
-export const OUTBOX_FAILED_KEPT = 50
 
 interface Entry {
   item: OutboxItem
@@ -151,7 +149,8 @@ export class Outbox {
   private keepFailed(entry: Entry, error: unknown): void {
     const message = error instanceof Error && error.message ? error.message : 'Not sent.'
     const item: OutboxItem = { ...entry.item, state: 'failed', error: message, cause: error }
-    this.failed = [...this.failed, { item, run: entry.run }].slice(-OUTBOX_FAILED_KEPT)
+    // Never trimmed: each is something the person sent, kept until they send it again or delete it.
+    this.failed = [...this.failed, { item, run: entry.run }]
   }
 
   private async attempt(entry: Entry): Promise<unknown> {
