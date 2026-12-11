@@ -207,12 +207,12 @@ describe('reading bot files', () => {
 describe('previews in the chat', () => {
   it('shows a PDF as a card with its first page and page count, drawn once and kept', async () => {
     const { bots, file } = folderBots({ 'out/report.pdf': { mime: 'application/pdf', text: '%PDF-1.7 report' } })
-    const view = render(<BotOtherFiles files={[{ name: 'report.pdf', path: 'out/report.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    const view = render(<BotOtherFiles files={[{ name: 'report.pdf', path: 'out/report.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     const card = await screen.findByRole('button', { name: /^Open report\.pdf, PDF · 3 pages · 15 B/ })
     expect(card.querySelector('img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm')
     expect(pdfFirstPage).toHaveBeenCalledTimes(1)
     view.unmount()
-    render(<BotOtherFiles files={[{ name: 'report.pdf', path: 'out/report.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    render(<BotOtherFiles files={[{ name: 'report.pdf', path: 'out/report.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm2' }} />)
     await screen.findByRole('button', { name: /3 pages/ })
     expect(pdfFirstPage).toHaveBeenCalledTimes(1)
     expect(file).toHaveBeenCalledTimes(1)
@@ -220,7 +220,7 @@ describe('previews in the chat', () => {
 
   it('plays a sound in a compact player once it is read to the phone', async () => {
     const { bots, filePieces } = folderBots({ 'song.mp3': { mime: 'audio/mpeg', text: 'ID3 song' } })
-    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     expect(document.querySelector('audio')).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Play song.mp3' }))
     await waitFor(() => expect(document.querySelector('audio')).toHaveAttribute('controls'))
@@ -229,7 +229,7 @@ describe('previews in the chat', () => {
 
   it('plays a sound on its own only after its play button, never after a menu action read it', async () => {
     const { bots } = folderBots({ 'song.mp3': { mime: 'audio/mpeg', text: 'ID3 song' } })
-    const view = render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    const view = render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Play song.mp3' }))
     const player = await waitFor(() => {
       const found = document.querySelector('audio')
@@ -241,7 +241,7 @@ describe('previews in the chat', () => {
     expect(player.closest('[data-own-taps]')).not.toBeNull()
     view.unmount()
     // Shown again (the chat opened again) on the sound already read: it waits for a tap.
-    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
     expect(document.querySelector('audio')!.autoplay).toBe(false)
   })
@@ -262,11 +262,11 @@ describe('previews in the chat', () => {
   it('reads a PDF again once the link is back when a read failed, and draws it then', async () => {
     const { bots, file } = folderBots({ 'r.pdf': { mime: 'application/pdf', text: '%PDF' } })
     file.mockRejectedValueOnce(new Error('The computer isn’t reachable.'))
-    const view = render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    const view = render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
     view.unmount()
-    render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    render(<BotOtherFiles files={[{ name: 'r.pdf', path: 'r.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm2' }} />)
     await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(1))
     expect(file).toHaveBeenCalledTimes(2)
   })
@@ -279,12 +279,12 @@ describe('previews in the chat', () => {
       if (path === 'a.pdf') await new Promise<void>((resolve) => { release = resolve })
       return read(botId, path)
     })
-    render(<BotOtherFiles files={[{ name: 'a.pdf', path: 'a.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    render(<BotOtherFiles files={[{ name: 'a.pdf', path: 'a.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
-    const b = render(<BotOtherFiles files={[{ name: 'b.pdf', path: 'b.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    const b = render(<BotOtherFiles files={[{ name: 'b.pdf', path: 'b.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm2' }} />)
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
     b.unmount()
-    render(<BotOtherFiles files={[{ name: 'b.pdf', path: 'b.pdf' }]} images={false} bots={bots} botId="bot-1" messageId="m2" />)
+    render(<BotOtherFiles files={[{ name: 'b.pdf', path: 'b.pdf' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm2' }} />)
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
     await act(async () => { release() })
     await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'b.pdf', undefined, undefined, expect.any(Number)))
@@ -299,7 +299,7 @@ describe('previews in the chat', () => {
       await new Promise<void>((resolve) => { tell = resolve })
       return info(botId, path)
     })
-    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     const play = await screen.findByRole('button', { name: 'Play song.mp3' })
     await waitFor(() => expect(fileInfo).toHaveBeenCalled())
     fireEvent.click(play)
@@ -312,7 +312,7 @@ describe('previews in the chat', () => {
 
   it('gives another file a chip with its type icon and size', async () => {
     const { bots } = folderBots({ 'data.zip': { mime: 'application/zip', text: 'PK', size: 2048 } })
-    render(<BotOtherFiles files={[{ name: 'data.zip', path: 'data.zip' }]} images={false} bots={bots} botId="bot-1" messageId="m1" />)
+    render(<BotOtherFiles files={[{ name: 'data.zip', path: 'data.zip' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
     const chip = await screen.findByRole('button', { name: 'Open data.zip, 2 KB' })
     expect(chip.querySelector('svg')).not.toBeNull()
   })

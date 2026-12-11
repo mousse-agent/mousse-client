@@ -32,9 +32,10 @@ import {
 import { readVideoPreview, readVideoPreviewAt, videoFrame, type VideoPreview } from '../lib/videoPreview'
 import { showToast } from '../toast/toastStore'
 import { VideoViewer } from '../timeline/VideoViewer'
-import { BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen } from './BotImages'
+import { BotMediaTile, downloadPercent, useBotFileOpen, useNearScreen, type BotFilesCache } from './BotImages'
 import { botFileInfo, botFileKind, useBotFileInfo, type BotFileKind } from './botFiles'
-import { opensInTab, openBotFile, shareBotFile, storeBotFile } from './saveBotFile'
+import { botFileMediaKey, botSentMediaKey, opensInTab, openBotFile, shareBotFile, storeBotFile } from './saveBotFile'
+import { hasCachedMedia } from '../lib/mediaCache'
 
 /** A video at most this large gets its poster frame read on its own, near the screen; a larger one when it is played. */
 export const VIDEO_POSTER_BYTES = 8 * 1024 * 1024
@@ -130,8 +131,27 @@ export interface BotDiskFile {
   stop(): void
 }
 
-/** A file of the bot's files folder read page by page to the phone (its disk in the app, memory on the web). */
-export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, file: BotChatFile, info?: BotFileInfo): BotDiskFile {
+/** Where a message's file is kept on this phone across visits (`mediaCache.ts`): its message and its place among its files. */
+export interface BotFileKept {
+  cache: BotFilesCache
+  index: number
+}
+
+/** The media cache key of a file: the copy this phone sent, when it is still kept, else the one read from the computer. */
+async function keptKeyOf(kept: BotFileKept, botId: string, path: string): Promise<string> {
+  const { cache, index } = kept
+  if (cache.clientRequestId) {
+    const sent = botSentMediaKey(cache.nodeId, botId, cache.clientRequestId, index)
+    if (await hasCachedMedia(sent)) return sent
+  }
+  return botFileMediaKey(cache.nodeId, botId, cache.messageId, index, path)
+}
+
+/**
+ * A file of the bot's files folder read page by page to the phone (its disk in the app, memory on the web). With
+ * `kept`, a copy this phone sent or read before opens from there, and a file read whole is kept for the next visit.
+ */
+export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, file: BotChatFile, info?: BotFileInfo, kept?: BotFileKept): BotDiskFile {
   const key = bots && file.path ? diskKey(bots, botId, file.path, info) : `none\n${file.name}`
   const load = useReplyFile(key)
   // Read under the key the file will keep: its size and first page are learned first, so the key never changes under a
@@ -139,7 +159,13 @@ export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, fi
   const fetch = bots?.filePieces && file.path
     ? async () => {
       const known = info ?? await botFileInfo(bots, botId, file.path!)?.catch(() => undefined)
-      return fetchReplyFile(diskKey(bots, botId, file.path!, known), { name: file.name, size: known?.size ?? 0 }, (sink, signal) => bots.filePieces!(botId, file.path!, sink, signal))
+      const cacheKey = kept ? await keptKeyOf(kept, botId, file.path!).catch(() => undefined) : undefined
+      return fetchReplyFile(
+        diskKey(bots, botId, file.path!, known),
+        { name: file.name, size: known?.size ?? 0 },
+        (sink, signal) => bots.filePieces!(botId, file.path!, sink, signal),
+        cacheKey ? { key: cacheKey, ...(known?.size !== undefined ? { size: known.size } : {}) } : undefined,
+      )
     }
     : undefined
   return { load, ...(fetch ? { fetch } : {}), stop: () => stopReplyFile(key) }
@@ -307,7 +333,7 @@ export function FileHold({ name, actions, className = 'bot-file-hold', rootRef, 
  * to the phone. A video too large to read into memory (`MAX_BOT_READ_BYTES`) says so on its box: a tap reads it to the
  * phone's disk first, with its progress, then it plays from there.
  */
-export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
+export function BotVideo({ bots, botId, file, sent, overlay, anchor, cache, index }: {
   bots: ComputerBots
   botId: string
   file: BotChatFile
@@ -316,6 +342,9 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
   /** Drawn over the box (the upload's done ring as it fades). */
   overlay?: ReactNode
   anchor?: string
+  /** Where its copy is kept on this phone (with `index`): one sent from here plays from there. */
+  cache?: BotFilesCache
+  index?: number
 }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
@@ -323,7 +352,7 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
   const stored = useMediaThumb(thumbKey)
   const poster = sent?.poster ?? stored?.src
   const durationMs = sent?.durationMs ?? stored?.durationMs
-  const disk = useBotDiskFile(bots, botId, file, info)
+  const disk = useBotDiskFile(bots, botId, file, info, cache ? { cache, index: index ?? 0 } : undefined)
   const large = !!info && (info.tooLarge || (info.size ?? 0) > MAX_BOT_READ_BYTES)
   const reader = readerOf(bots)
   // A small video's poster is read on its own, once, one video at a time, and its bytes let go at once.
@@ -411,10 +440,10 @@ export function BotVideo({ bots, botId, file, sent, overlay, anchor }: {
 // ---- Sound ----
 
 /** A sound as a compact player: its name and size, and a play button that reads it to the phone, then the system's player. */
-export function BotAudio({ bots, botId, file, anchor }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string }) {
+export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
-  const disk = useBotDiskFile(bots, botId, file, info)
+  const disk = useBotDiskFile(bots, botId, file, info, cache ? { cache, index: index ?? 0 } : undefined)
   const ready = disk.load.step === 'ready' ? disk.load : undefined
   const src = ready ? shownAddress(ready) : undefined
   const reading = disk.load.step === 'reading'
@@ -484,7 +513,7 @@ export function BotAudio({ bots, botId, file, anchor }: { bots: ComputerBots; bo
  * A PDF as a card: its first page (drawn once on the phone with pdf.js and kept) and its name, page count and size. A
  * tap opens it as the chip does (the phone's app on Android, the share sheet on iOS, a new tab on the web).
  */
-export function BotPdfCard({ bots, botId, file, anchor }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string }) {
+export function BotPdfCard({ bots, botId, file, anchor, cache, index }: { bots: ComputerBots; botId: string; file: BotChatFile; anchor?: string; cache?: BotFilesCache; index?: number }) {
   const [rootRef, near] = useNearScreen()
   const info = useBotFileInfo(bots, botId, file.path, near)
   const thumbKey = file.path && info?.size !== undefined ? botMediaKey(botId, file.path, info.size, info.head) : undefined
@@ -499,7 +528,7 @@ export function BotPdfCard({ bots, botId, file, anchor }: { bots: ComputerBots; 
     }, () => live)
     return () => { live = false; letGo() }
   }, [near, thumb, thumbKey])
-  const open = useBotFileOpen(file, file.path, reader, botId)
+  const open = useBotFileOpen(file, file.path, reader, botId, index ?? 0, cache)
   const state = open?.state
   const reading = state?.kind === 'reading'
   const percent = state?.kind === 'reading' ? downloadPercent(state.received, state.size) : undefined
