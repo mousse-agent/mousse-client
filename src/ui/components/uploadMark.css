@@ -1,0 +1,50 @@
+/* The mark over a thumbnail still going up (UploadMark.tsx): a light dim over the picture, a small disc in the middle. */
+.m-upload {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: rgb(0 0 0 / 28%);
+  color: #ffffff;
+  pointer-events: none;
+}
+.m-upload[data-phase='failed'] { background: rgb(0 0 0 / 40%); pointer-events: auto; }
+.m-upload__disc,
+.m-upload__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 52%);
+  color: #ffffff;
+}
+.m-upload__retry { cursor: pointer; }
+.m-upload__retry:active { transform: scale(0.94); }
+.m-upload__ring { width: 30px; height: 30px; transform: rotate(-90deg); }
+.m-upload__track,
+.m-upload__arc { fill: none; stroke-width: 3; }
+.m-upload__track { stroke: rgb(255 255 255 / 28%); }
+.m-upload__arc { stroke: #ffffff; stroke-linecap: round; transition: stroke-dashoffset 0.2s linear; }
+/* Before the first part is known: a quarter arc that turns. */
+.m-upload__ring.is-unknown { animation: m-upload-turn 1s linear infinite; }
+.m-upload__percent {
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 52%);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes m-upload-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .m-upload__ring.is-unknown { animation-duration: 2.4s; }
+  .m-upload__arc { transition: none; }
+}

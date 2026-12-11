@@ -3,6 +3,9 @@ import type { ComputerSession, SendOptions } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { NetError } from '../../net/errors'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
+import { addOutgoing, removeOutgoing, settleOutgoing, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
+import { isVideoName } from './AttachmentTile'
+import { personIds } from '../timeline/OutgoingMessages'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
@@ -63,6 +66,8 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
 
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
+  // A message with attachments on its way goes once the thread shows the computer's copy.
+  useEffect(() => settleOutgoing(scope, personIds(thread.items)), [scope, thread.items])
   const items = useRef(thread.items)
   items.current = thread.items
 
@@ -102,7 +107,37 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       }, handled)
       return result(queued)
     }
-    return result(await thread.send(text, sendOptions, handled))
+    if (!sent.images?.length && !sent.files?.length) return result(await thread.send(text, sendOptions, handled))
+    // With pictures or files the message shows at the end of the thread at once, with their thumbnails and how far they
+    // have gone up. Not sent, it stays there with Retry (the composer is free for the next one); a refused file or a
+    // send that may have arrived comes back to the composer as before.
+    const id = crypto.randomUUID()
+    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', before: new Set(personIds(items.current)) })
+    const go = async (): Promise<boolean> => {
+      updateOutgoing(scope, id, { state: 'sending', percent: undefined })
+      refused = undefined
+      uncertain = false
+      let failure: unknown
+      const onProgress = (done: number, total: number) => { if (total > 0) updateOutgoing(scope, id, { percent: Math.min(100, Math.floor((done / total) * 100)) }) }
+      const done = await thread.send(text, { ...sendOptions, onProgress }, (cause) => {
+        failure = cause
+        return true
+      })
+      if (done) {
+        updateOutgoing(scope, id, { state: 'sent', percent: 100 })
+        settleOutgoing(scope, personIds(items.current))
+        return true
+      }
+      if (handled(failure)) {
+        removeOutgoing(scope, id)
+        return false
+      }
+      updateOutgoing(scope, id, { state: 'failed', error: errorMessage(failure), retry: () => { onSend?.(); void go() } })
+      return true
+    }
+    // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
+    const kept = await go()
+    return refused ? { refused } : uncertain ? { uncertain: true } : kept
   }
 
   // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
@@ -174,6 +209,19 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
 }
 
 /** The reply a Steer was pinned to has ended (or the message already left the queue): it simply stays queued. */
+/** What a message's tiles show while it goes up: its pictures, then its videos' frames and its files, as sent. */
+function tilesOf(sent: Pick<SendExtras, 'images' | 'files'>, details: SendExtras['fileDetails']): OutgoingTile[] {
+  const pictures = (sent.images ?? []).map((image): OutgoingTile => ({ kind: 'picture', name: image.name, src: `data:${image.mimeType};base64,${image.data}` }))
+  const files = (sent.files ?? []).map((file, index): OutgoingTile => {
+    const detail = details?.[index]
+    return isVideoName(file.name || '')
+      ? { kind: 'video', name: file.name || 'video', ...(detail?.poster ? { src: detail.poster } : {}), ...(detail?.durationMs !== undefined ? { durationMs: detail.durationMs } : {}) }
+      : { kind: 'file', name: file.name || 'file', size: file.size }
+  })
+  // The sent message shows its videos before its other files (SentFiles.tsx): the same order here.
+  return [...pictures, ...files.filter((tile) => tile.kind === 'video'), ...files.filter((tile) => tile.kind !== 'video')]
+}
+
 function runEnded(cause: unknown): boolean {
   return cause instanceof NetError && ['run_not_active', 'run_paused', 'queue_item_not_found'].includes(cause.code)
 }

@@ -13,7 +13,7 @@ async function loadConnection(): Promise<{ connection: MousseConnection; routes?
   if (import.meta.env.VITE_FAKE_CONNECTION === '1') {
     const [{ createFakeConnection }, { demoRoutesFromQuery }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes')])
     return {
-      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn') }),
+      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0 }),
       routes: demoRoutesFromQuery(location.search)
     }
   }

@@ -133,7 +133,7 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
-  stageValues?(method: string, values: Record<string, unknown>, idem: string): Promise<Record<string, string>>
+  stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>>
   /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
   netInfo?(): Promise<Record<string, unknown>>
   /**

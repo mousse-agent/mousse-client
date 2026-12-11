@@ -481,6 +481,8 @@ export interface SendOptions {
   files?: File[]
   /** Called with what the computer answered once it took the message. */
   accepted?(receipt: SendReceipt): void
+  /** Hears how far the message's pictures and files have gone up, in bytes, as they go. */
+  onProgress?(sent: number, total: number): void
 }
 
 /** How a steer is sent: `spoken` as in {@link SendOptions}. */

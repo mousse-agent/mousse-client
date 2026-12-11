@@ -1,0 +1,192 @@
+// A message with pictures shows them at once while it goes up, in bot chats and threads: the real thumbnails in the
+// boxes the sent message has, with how far the upload has come, a clock while it waits, and Retry when it was not sent.
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installMatchMedia, renderApp } from './helpers'
+import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
+import { Outbox } from '../../src/connection/outbox'
+import { LinkDownError } from '../../src/connection/types'
+import { endUpload, reportUpload, resetUploads, uploadProgress } from '../../src/connection/uploadProgress'
+import { BotChat } from '../../src/ui/bots/BotChat'
+import { resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { resetSendingDrafts } from '../../src/ui/components/Composer'
+import { addOutgoing, outgoingMessages, resetOutgoing, settleOutgoing, unshownOutgoing, type OutgoingMessage } from '../../src/ui/lib/outgoingMessages'
+
+let urls = 0
+beforeEach(() => {
+  installMatchMedia()
+  urls = 0
+  URL.createObjectURL = vi.fn(() => `blob:local-${++urls}`)
+  URL.revokeObjectURL = vi.fn()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  resetUploads()
+  resetOutgoing()
+  resetBotFileImages()
+  resetSendingDrafts()
+})
+
+const bot: ListBot = { id: 'bot-1', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
+const photo = () => new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], 'photo.png', { type: 'image/png' })
+
+function stubBots(): ComputerBots {
+  const none = vi.fn(async () => { throw new Error('unused') })
+  const messages: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
+  return {
+    chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+    get: none, pause: none, resume: none, create: none, cancelReminder: none, memory: none, forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
+  } as ComputerBots
+}
+
+/** What a bot message on its way carries in the outbox (`ComputerStore.bots`). */
+const meta = (files: File[], text = '') => ({ botId: 'bot-1', text, files, attachments: files.map((file) => ({ name: file.name, mime: file.type })) })
+
+describe('a bot message with pictures on its way', () => {
+  it('shows its pictures from the phone while it waits for the link, with a waiting mark and no file chip', async () => {
+    const outbox = new Outbox({ whenOpen: () => new Promise(() => undefined) })
+    void outbox.enqueue('bot.send', 'k1', meta([photo()], 'Look'), async () => undefined)
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} live={false} />)
+    await screen.findByText('Hello there')
+    const row = document.querySelector('[data-message-id="pending:k1"]')!
+    const picture = row.querySelector('.bot-images .bot-image.is-local img')
+    expect(picture).toHaveAttribute('src', 'blob:local-1')
+    expect(screen.getByRole('img', { name: 'Waiting to send photo.png' })).toBeInTheDocument()
+    expect(row.querySelector('.bot-file-pill')).toBeNull()
+  })
+
+  it('shows how far its files have gone up while it sends', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    void outbox.enqueue('bot.send', 'k1', meta([photo(), photo()]), () => new Promise(() => undefined))
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} />)
+    await screen.findByText('Hello there')
+    await waitFor(() => expect(outbox.items()[0]!.state).toBe('sending'))
+    act(() => reportUpload('k1', 42, 100))
+    const rings = await screen.findAllByRole('progressbar', { name: 'Sending photo.png' })
+    expect(rings).toHaveLength(2)
+    expect(rings[0]).toHaveAttribute('aria-valuenow', '42')
+    expect(document.querySelector('.bot-images')).toHaveAttribute('data-count', '2')
+    expect(screen.getAllByText('42%')).toHaveLength(2)
+  })
+
+  it('keeps a picture that was not sent, with Retry on it that sends it again with the same key', async () => {
+    let open = false
+    const outbox = new Outbox({ whenOpen: () => (open ? Promise.resolve() : Promise.reject(new LinkDownError('Couldn’t reach Studio.'))) })
+    const keys: string[] = []
+    const run = async (key: string) => {
+      keys.push(key)
+      return { seq: 5, id: 'sent-1', at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text: '', chips: [], clientRequestId: key, attachments: [{ name: 'photo.png', image: true }] } as BotChatMessage
+    }
+    await outbox.enqueue('bot.send', 'k1', meta([photo()]), run).catch(() => undefined)
+    const bots = stubBots()
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} />)
+    const retry = await screen.findByRole('button', { name: 'Retry sending photo.png' })
+    expect(document.querySelector('[data-message-id="pending:k1"] .bot-image.is-local img')).toHaveAttribute('src', 'blob:local-1')
+    open = true
+    fireEvent.click(retry)
+    await waitFor(() => expect(keys).toEqual(['k1']))
+    // The sent message shows its picture from the file sent at once: the computer's copy is not read for it.
+    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"] .bot-image img')).toHaveAttribute('src', expect.stringMatching(/^blob:local-/)))
+    expect(bots.attachment).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-message-id="pending:k1"]')).toBeNull()
+  })
+
+  it('sends from the composer: the picture shows at once, and the sent message takes the same box', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    const bots = stubBots()
+    let finish: () => void = () => undefined
+    bots.send = (botId, text, replyTo, key, files) => outbox.enqueue('bot.send', key!, { botId, text, files, attachments: files!.map((file) => ({ name: file.name })) }, async (id) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      return { seq: 5, id: 'sent-1', at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text, chips: [], clientRequestId: id, attachments: [{ name: 'photo.png', image: true }] } as BotChatMessage
+    })
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} />)
+    await screen.findByPlaceholderText('Message Pip')
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [photo()] } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByRole('progressbar', { name: 'Sending photo.png' })).toBeInTheDocument()
+    const box = document.querySelector('[data-message-id^="pending:"] .bot-images')!
+    expect(box).toHaveAttribute('data-count', '1')
+    await act(async () => finish())
+    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"] .bot-images[data-count="1"] .bot-image img')).not.toBeNull())
+    expect(bots.attachment).not.toHaveBeenCalled()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+})
+
+describe('upload progress', () => {
+  it('is kept by the message’s key until its send ends', () => {
+    reportUpload('k', 30, 120)
+    expect(uploadProgress('k')).toEqual({ sent: 30, total: 120 })
+    reportUpload('k', 500, 120)
+    expect(uploadProgress('k')).toEqual({ sent: 120, total: 120 })
+    endUpload('k')
+    expect(uploadProgress('k')).toBeUndefined()
+  })
+})
+
+describe('a thread message with pictures on its way', () => {
+  const entry = (id: string, state: OutgoingMessage['state'], before: string[] = []): OutgoingMessage =>
+    ({ id, text: '', tiles: [{ kind: 'picture', name: 'a.png', src: 'data:image/png;base64,AA==' }], createdAt: 1, state, before: new Set(before) })
+
+  it('goes once the thread shows a message of the person’s it did not show when it was sent; one not sent stays', () => {
+    addOutgoing('s', entry('one', 'sending', ['u1']))
+    addOutgoing('s', entry('two', 'failed', ['u1']))
+    expect(unshownOutgoing(outgoingMessages('s'), ['u1']).map((message) => message.id)).toEqual(['one', 'two'])
+    settleOutgoing('s', ['u1', 'u2'])
+    expect(outgoingMessages('s').map((message) => message.id)).toEqual(['two'])
+  })
+
+  async function open() {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByRole('button', { name: /^Thread settings: / })
+    await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+    return () => (connection as FakeMousseConnection).lastSession!
+  }
+  const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files } })
+
+  it('shows the picture at once in a sent message’s tile, with its progress, then the thread’s copy in its place', async () => {
+    let progress: ((sent: number, total: number) => void) | undefined
+    let finish: () => void = () => undefined
+    const real = FakeSession.prototype.send
+    vi.spyOn(FakeSession.prototype, 'send').mockImplementation(function (this: FakeSession, threadId, text, options) {
+      progress = options?.onProgress
+      return new Promise<void>((resolve) => { finish = () => resolve(real.call(this, threadId, text, options)) })
+    })
+    await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'The view' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const outgoing = await screen.findByTestId('outgoing-message')
+    expect(outgoing).toHaveTextContent('The view')
+    expect(outgoing.querySelector('.m-tile--picture img')).toHaveAttribute('src', expect.stringMatching(/^data:image\//))
+    act(() => progress?.(60, 100))
+    expect(await screen.findByRole('progressbar', { name: 'Sending photo.png' })).toHaveAttribute('aria-valuenow', '60')
+    await act(async () => finish())
+    await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
+    const sent = [...document.querySelectorAll('[data-role="user"]')].at(-1)!
+    expect(sent).toHaveTextContent('The view')
+    expect(sent.querySelector('.m-tile--picture img')).toHaveAttribute('src', expect.stringMatching(/^data:image\//))
+  })
+
+  it('keeps a message that was not sent in the thread with why, and Retry sends it again', async () => {
+    const real = FakeSession.prototype.send
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('A reply is already running in this thread.'))
+    const session = await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const outgoing = await screen.findByTestId('outgoing-message')
+    await waitFor(() => expect(outgoing).toHaveAttribute('data-state', 'failed'))
+    expect(outgoing).toHaveTextContent('Not sent: A reply is already running in this thread.')
+    expect(screen.getByRole('button', { name: 'Retry sending photo.png' })).toBeInTheDocument()
+    // The composer is free for the next message: the picture is not put back there.
+    expect(document.querySelector('.m-composer__attachments')).toBeNull()
+    send.mockImplementation(function (this: FakeSession, ...args) { return real.apply(this, args) })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
+  })
+})

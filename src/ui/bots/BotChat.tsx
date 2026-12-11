@@ -75,7 +75,7 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { BotImageFiles, BotImageMessage, BotOtherFiles, isImageAttachment, useBotImageRenderer } from './BotImages'
+import { BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalImageFile, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
@@ -339,6 +339,13 @@ interface MessageProps {
   /** The first of its group: the face and name, and the group's space above it. */
   starts: boolean
   pending?: boolean
+  /** A message still on its way: the files on this phone it carries, in order, shown until the computer's copy is back. */
+  localFiles?: readonly File[]
+  /** Where that message stands, for the mark on its pictures. */
+  upload?: UploadState
+  /** Its key: how far its files have gone up, and what Retry sends again. */
+  uploadKey?: string
+  onRetrySend?(key: string): void
   settled?: boolean
   found?: boolean
   onReply?(message: BotChatMessage): void
@@ -382,6 +389,7 @@ const waitingPhase = (phase: PendingPhase | undefined) => (phase === 'confirmed'
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.settled === b.settled && a.found === b.found &&
+  a.localFiles === b.localFiles && a.upload === b.upload && a.uploadKey === b.uploadKey && a.onRetrySend === b.onRetrySend &&
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
   a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
@@ -405,6 +413,10 @@ const Message = memo(function Message({
   quote,
   starts,
   pending,
+  localFiles,
+  upload,
+  uploadKey,
+  onRetrySend,
   settled,
   found,
   onReply,
@@ -449,6 +461,9 @@ const Message = memo(function Message({
   const files = message.attachments ?? []
   const skipImages = useMemo(() => galleryIndices(cards), [cards])
   const images = !pending && files.some((file, index) => isImageAttachment(file) && !skipImages.has(index))
+  // On its way: its pictures from the files on this phone, in the boxes the sent message's take; other files by name.
+  const local = pending && localFiles?.some(isLocalImageFile) ? localFiles : undefined
+  const named = local ? files.filter((_file, index) => !(local[index] && isLocalImageFile(local[index]!))) : files
 
   if (message.author === 'owner') {
     return (
@@ -471,6 +486,7 @@ const Message = memo(function Message({
             </span>
           )}
           <div className="bot-you-content">
+            {local && <BotLocalImages files={local} state={upload ?? 'sending'} uploadKey={uploadKey} onRetry={onRetrySend} />}
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} />}
             {message.text && (
               <div className="bot-you-bubble">
@@ -480,7 +496,7 @@ const Message = memo(function Message({
                 )}
               </div>
             )}
-            {!!files.length && <BotOtherFiles files={files} images={images} bots={bots} botId={bot.id} />}
+            {!!named.length && <BotOtherFiles files={named} images={images} bots={bots} botId={bot.id} />}
           </div>
         </div>
         {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
@@ -869,6 +885,38 @@ export function BotChat({
     }
     return failed
   }, [queued, bot.id, chat])
+  /**
+   * The files on this phone of each message still on its way, by its key: its pictures show from them until the
+   * computer's copy is back, and that copy's thumbnails start from them too (`keepSentBotImages` in `put`).
+   */
+  const sentFiles = useRef(new Map<string, readonly File[]>())
+  const [ownFiles, setOwnFiles] = useState<ReadonlyMap<string, readonly File[]>>(new Map())
+  const pendingFiles = useMemo(() => {
+    const byRow = new Map<string, readonly File[]>()
+    const keep = (key: string, files: readonly File[]) => {
+      byRow.set(`pending:${key}`, files)
+      if (sentFiles.current.has(key)) return
+      sentFiles.current.set(key, files)
+      // A few dozen at most: one whose answer never came back is let go in time.
+      if (sentFiles.current.size > 32) sentFiles.current.delete(sentFiles.current.keys().next().value!)
+    }
+    for (const [key, files] of ownFiles) keep(key, files)
+    for (const item of queued) {
+      const files = sendMetaOf(item, bot.id)?.files
+      if (files?.length) keep(item.key, files)
+    }
+    return byRow
+  }, [ownFiles, queued, bot.id])
+  /** Where each message on its way stands, by row id: going up now, waiting for the link or its turn, or not sent. */
+  const uploadStates = useMemo(() => {
+    const states = new Map<string, UploadState>()
+    for (const item of queued) {
+      if (!sendMetaOf(item, bot.id)) continue
+      states.set(`pending:${item.key}`, item.state === 'failed' ? 'failed' : item.state === 'sending' && live ? 'sending' : 'waiting')
+    }
+    return states
+  }, [queued, bot.id, live])
+
   // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
   useEffect(() => {
     const confirmed = confirmedKeysOf(chat?.messages)
@@ -938,6 +986,19 @@ export function BotChat({
     })
     const owned = new Set(incoming.flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [`pending:${message.clientRequestId}`] : [])))
     if (owned.size) setPending((current) => current.filter((message) => !owned.has(message.id)))
+    // A message this phone sent: its pictures show from the files sent, with no empty box while the computer's are read.
+    for (const message of incoming) {
+      const files = message.author === 'owner' && message.clientRequestId ? sentFiles.current.get(message.clientRequestId) : undefined
+      if (!files) continue
+      keepSentBotImages(viewRef.current.bots, viewRef.current.botId, message.attachments, message.id, files)
+      sentFiles.current.delete(message.clientRequestId!)
+      setOwnFiles((current) => {
+        if (!current.has(message.clientRequestId!)) return current
+        const next = new Map(current)
+        next.delete(message.clientRequestId!)
+        return next
+      })
+    }
   }, [])
   putRef.current = put
 
@@ -1335,11 +1396,12 @@ export function BotChat({
       kind: 'text',
       text: content,
       chips: [],
-      // Shown by name while they go up; the sent message's copy shows its pictures.
+      // Its pictures show from the files on this phone while they go up (`pendingFiles`); other files by name.
       ...(files.length ? { attachments: files.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
       ...(replyTarget ? { replyTo: replyTarget } : {}),
     }
     setPending((current) => [...current, local])
+    if (files.length) setOwnFiles((current) => new Map(current).set(admission.clientRequestId, files))
     setReplying(undefined)
     setError(undefined)
     anchor.current.atEnd = true
@@ -1756,6 +1818,10 @@ export function BotChat({
                       marks={marks.get(message.id)}
                       runs={detail?.runs}
                       pending={sending}
+                      localFiles={sending ? pendingFiles.get(message.id) : undefined}
+                      upload={sending ? (failedSends.has(message.id) ? 'failed' : uploadStates.get(message.id) ?? (live ? 'sending' : 'waiting')) : undefined}
+                      uploadKey={sending ? message.id.slice('pending:'.length) : undefined}
+                      onRetrySend={sending && outbox ? retrySend : undefined}
                       settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn}
                       found={find.open && find.currentMessageId === message.id}
                       quote={quote}

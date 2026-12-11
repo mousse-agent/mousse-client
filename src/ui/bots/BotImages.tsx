@@ -15,6 +15,10 @@ import { openLink } from '../timeline/actions'
 import { isBotFileKept, onBotFileKeptChange, openBotFile, shareBotFile, storeBotFile, type StoredBotFile } from './saveBotFile'
 import { announce } from '../lib/messageShare'
 import { ImageLightbox } from '../timeline/ImageLightbox'
+import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
+
+/** Where a message still on its way stands. */
+export type UploadState = 'sending' | 'waiting' | 'failed'
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i
@@ -394,6 +398,89 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
       {images.map(({ file, index }) => <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} />)}
     </div>
   )
+}
+
+/** Types of a file on this phone that the computer keeps as a picture the chat shows (`image`). */
+const LOCAL_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+
+/** Whether a file this phone sends shows as a picture in the sent message: by its name, as the computer decides. */
+export function isLocalImageFile(file: Pick<File, 'name' | 'type'>): boolean {
+  return isImageFile(file.name || '') && (!file.type || LOCAL_IMAGE_TYPES.has(file.type))
+}
+
+/** One object URL per local file while some message shows it; let go when the last one leaves. */
+const localUrls = new Map<Blob, { url: string; users: number }>()
+
+function useLocalUrl(file: Blob): string | undefined {
+  const [url, setUrl] = useState<string | undefined>(() => localUrls.get(file)?.url)
+  useEffect(() => {
+    if (typeof URL.createObjectURL !== 'function') return undefined
+    let entry = localUrls.get(file)
+    if (!entry) localUrls.set(file, (entry = { url: URL.createObjectURL(file), users: 0 }))
+    entry.users++
+    setUrl(entry.url)
+    return () => {
+      const held = localUrls.get(file)
+      if (!held || --held.users > 0) return
+      localUrls.delete(file)
+      // The sent message's thumbnail may hold the same address (`keepSentBotImages`): that one is its own.
+      URL.revokeObjectURL(held.url)
+    }
+  }, [file])
+  return url
+}
+
+function LocalThumb({ file, phase }: { file: File; phase: UploadPhase }) {
+  const url = useLocalUrl(file)
+  const name = file.name || 'Image'
+  return (
+    <span className="bot-image is-local" role="img" aria-label={name}>
+      {url && <img src={url} alt="" decoding="async" draggable={false} />}
+      <UploadMark phase={phase} name={name} />
+    </span>
+  )
+}
+
+/**
+ * The pictures of a message still on its way, from the files on this phone: in the same boxes the sent message's
+ * pictures take (`BotImageFiles`), so nothing moves when they swap, with the upload's mark on each.
+ */
+export function BotLocalImages({ files, state, uploadKey, onRetry }: {
+  files: readonly File[]
+  /** Going up now, waiting for the computer, or not sent. */
+  state: UploadState
+  /** The message's key: how far its files have gone up is kept by it. */
+  uploadKey?: string
+  onRetry?: (key: string) => void
+}) {
+  const percent = useUploadPercent(state === 'sending' ? uploadKey : undefined)
+  const images = files.filter(isLocalImageFile)
+  if (!images.length) return null
+  const phase: UploadPhase = state === 'failed'
+    ? { kind: 'failed', ...(onRetry && uploadKey ? { onRetry: () => onRetry(uploadKey) } : {}) }
+    : state === 'waiting' ? { kind: 'waiting' } : { kind: 'sending', ...(percent !== undefined ? { percent } : {}) }
+  return (
+    <div className="bot-images" data-count={Math.min(images.length, 4)}>
+      {images.map((file, index) => <LocalThumb key={index} file={file} phase={phase} />)}
+    </div>
+  )
+}
+
+/**
+ * Gives a message this phone just sent its pictures from the files it sent, so its thumbnails show at once instead of
+ * an empty box while the computer's copy is read: the same bytes the computer keeps. `files` are in the order the
+ * message carries them.
+ */
+export function keepSentBotImages(bots: ComputerBots, botId: string, message: BotChatFile[] | undefined, messageId: string, files: readonly File[]): void {
+  if (!message?.length || typeof URL.createObjectURL !== 'function') return
+  message.forEach((attachment, index) => {
+    const file = files[index]
+    if (!file || !isImageAttachment(attachment) || !isLocalImageFile(file)) return
+    const key = `${computerId(bots)}\n${botId}\n${messageId}\n${index}`
+    if (fileImages.has(key) || loading.has(key)) return
+    loading.set(key, Promise.resolve())
+    remember(key, { url: URL.createObjectURL(file), original: true, bytes: file.size })
+  })
 }
 
 /** A size in plain words: 820 B, 12 KB, 3.4 MB. */

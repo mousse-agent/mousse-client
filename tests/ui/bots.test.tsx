@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { fireEvent, screen, waitFor, within, act, render, renderHook } from '@testing-library/react'
 import { isBotsUnsupported, parseAttachmentPart, plainBotError, parseBot, parseBotMessage, parseDetail, parseLook, parseMemory, SessionBots } from '../../src/connection/bots'
 import { parseLists } from '../../src/connection/lists'
+import { uploadProgress, type UploadProgress } from '../../src/connection/uploadProgress'
 import { fromWireError } from '../../src/net/errors'
 import { mergeLists } from '../../src/ui/sidebar/model'
 import { botMessageTime, pinnedOf, quoteOf, upsertMessages, workElapsed, BotChat } from '../../src/ui/bots/BotChat'
@@ -106,6 +107,22 @@ describe('bots', () => {
       expect(calls[0].params.clientRequestId).not.toBe(calls[1].params.clientRequestId)
       // Files alone are a message: the text goes empty.
       expect(calls[2].params).toMatchObject({ botId: 'b1', text: '', clientRequestId: 'req-9', staged: ['bst_' + 'a'.repeat(32)] })
+    })
+
+    it('says how far a message’s files have gone up, by its key, until the send ends', async () => {
+      const seen: Array<UploadProgress | undefined> = []
+      const bots = new SessionBots(async (method, params) => {
+        seen.push(uploadProgress('req-7'))
+        if (method === 'bots.stage') return { stage: 'bst_' + 'b'.repeat(32), received: (params.offset as number) + atob(params.dataB64 as string).length }
+        return { message: { seq: 6, id: 'm6', at: 'now', author: 'owner', kind: 'text', text: '', chips: [] } }
+      })
+      const big = new File([new Uint8Array(32 * 1024 + 8)], 'a.png', { type: 'image/png' })
+      const small = new File([new Uint8Array(8)], 'b.png', { type: 'image/png' })
+      await bots.send('b1', '', undefined, 'req-7', [big, small])
+      const total = 32 * 1024 + 16
+      // Before each call: nothing yet, the first part of the first file, the whole first file, then both.
+      expect(seen).toEqual([{ sent: 0, total }, { sent: 32 * 1024, total }, { sent: 32 * 1024 + 8, total }, { sent: total, total }])
+      expect(uploadProgress('req-7')).toBeUndefined()
     })
 
     it('refuses files the computer would refuse before sending anything, and says a refused part plainly', async () => {

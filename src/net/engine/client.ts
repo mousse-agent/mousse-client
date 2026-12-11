@@ -310,7 +310,7 @@ export class EngineClient {
     stage: string,
     offset: number,
     bytes: Uint8Array | StagedBytes,
-    options: { signal?: AbortSignal; onHeld?: (received: number) => void } = {},
+    options: { signal?: AbortSignal; onHeld?: (received: number) => void; onSent?: (sent: number) => void } = {},
   ): Promise<number> {
     const reply = await this.exchange('mousse.put', { t: 'stage.put', stage, offset, bytes: bytes.byteLength }, [], {
       deadlineMs: ENGINE_LIMITS.uploadIdleMs,
@@ -333,6 +333,7 @@ export class EngineClient {
             channel.send({ t: 'bytes' }, [part])
             await channel.drained()
             if (!channel.isOpen()) return
+            options.onSent?.(sent)
           }
         }
         if (!channel.isOpen()) return

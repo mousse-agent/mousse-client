@@ -37,3 +37,8 @@ button.m-tl-tile-slot { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .m-tl-video__bar > span { transition: none; } }
 /* A video with no frame to show (not sent from this phone): a plain tile with the play mark, no film glyph under it. */
 .m-tl-user__tiles .m-tile--video .m-tile__glyph { display: none; }
+/* A message still going up (OutgoingMessages.tsx): the upload's mark keeps the tile's corners. */
+.m-tl-tile-slot > .m-upload { border-radius: 14px; overflow: hidden; }
+.m-tl-outgoing { margin-block: 6px; }
+.m-tl-outgoing__status { gap: 10px; color: var(--text-secondary); font-size: 13px; }
+.m-tl-outgoing__status button { min-height: 28px; padding: 0 2px; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; }
