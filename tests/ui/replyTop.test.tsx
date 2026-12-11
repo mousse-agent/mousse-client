@@ -80,6 +80,22 @@ describe('following the end stops on a new reply', () => {
     expect(result.current.away).toBe(false)
   })
 
+  it('opens another conversation at the end, though the last one set where its new replies start', () => {
+    const { state, reply, result } = follow()
+    state.height = 1000
+    state.newest = { id: 'a-last' }
+    act(() => result.current.land())
+    // Another thread: its rows are not here yet, then its history comes with a tall reply at the end.
+    act(() => result.current.restart())
+    state.newest = undefined
+    act(() => result.current.land())
+    state.height = 4000
+    state.newest = { id: 'b-last', reply }
+    act(() => result.current.land())
+    expect(state.top).toBe(3500)
+    expect(result.current.away).toBe(false)
+  })
+
   it('does not stop on a reply that was there when the view opened', () => {
     const { state, reply, result } = follow()
     state.height = 4000

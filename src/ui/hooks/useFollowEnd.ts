@@ -116,6 +116,8 @@ export interface FollowEnd {
   toEnd(): void
   /** Puts a view that follows the end back on it, after something in it changed. */
   land(): void
+  /** Follows the end of another conversation: its first rows set where new replies start, as on opening. */
+  restart(): void
 }
 
 /** The newest row of a conversation: its id, and its element when it is a reply to read from its top. */
@@ -165,6 +167,11 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     if (passed.current === undefined) passed.current = null
     land()
   }, [setFollowing, land])
+  const restart = useCallback(() => {
+    following.current = true
+    passed.current = undefined
+    setAway(false)
+  }, [])
 
   useEffect(() => {
     const element = scroller.current
@@ -191,5 +198,5 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     }
   }, [scroller, content, land, setFollowing])
 
-  return { following, away, setFollowing, toEnd, land }
+  return { following, away, setFollowing, toEnd, land, restart }
 }
