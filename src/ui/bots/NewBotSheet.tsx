@@ -76,7 +76,11 @@ type ChoicesRead = { nodeId: string; choices: NewBotChoices | null } | { nodeId:
 type Picking = { label: string; slots: BotModelSlotKey[]; entry?: BotModelEntry; model?: BotModelOption }
 
 export function NewBotSheet({ open, computers, existing, preferred = [], onClose, onCreated }: NewBotSheetProps) {
-  const [look, setLook] = useState<KnownBotLook>(() => pickDistinctLook(existing.map((bot) => bot.look)))
+  const [look, setLookState] = useState<KnownBotLook>(() => pickDistinctLook(existing.map((bot) => bot.look)))
+  // Anything the owner changed beyond typing (a look, a computer, a model, the sandbox, a device): Close asks first then.
+  const [edited, setEdited] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
+  const setLook = (next: KnownBotLook) => { setLookState(next); setEdited(true) }
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [current, setCurrent] = useState<NewBotStep>('look')
@@ -229,7 +233,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
       setName('')
       setDescription('')
       setCurrent('look')
-      setLook(pickDistinctLook([...existing.map((entry) => entry.look), bot.look]))
+      setLookState(pickDistinctLook([...existing.map((entry) => entry.look), bot.look]))
+      setEdited(false)
       setDevices([])
       setSandbox(SANDBOX_DEFAULT)
       // The next bot starts from this one's picks, as the computer has them now.
@@ -256,12 +261,43 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     if (step === 'computer') setPinned(true)
     goTo(steps[index + 1]!)
   }
-  const touched = !!(name.trim() || description.trim())
+  const touched = edited || !!(name.trim() || description.trim())
+
+  // Close (the X, a tap beside the sheet, a swipe down, Back on the first step): asks first once anything changed.
+  const requestClose = () => {
+    if (busy) return
+    if (touched) setDiscarding(true)
+    else onClose()
+  }
+  const discard = () => {
+    setDiscarding(false)
+    setName('')
+    setDescription('')
+    setCurrent('look')
+    setLookState(pickDistinctLook(existing.map((entry) => entry.look)))
+    setEdited(false)
+    setPinned(false)
+    setDevices([])
+    setSandbox(SANDBOX_DEFAULT)
+    setPicking(undefined)
+    setModelError(undefined)
+    setError(undefined)
+    setRows(undefined)
+    loadChoices()
+    onClose()
+  }
+  // Android's back and Escape: out of a model list, else one step back, else Close.
+  const goBack = () => {
+    if (busy) return
+    if (picking || index > 0) back()
+    else requestClose()
+  }
   const title = NEW_BOT_STEP_LABELS[step]
 
   const pickComputer = (next: string) => {
     if (busy || next === nodeId) return
     setPinned(true)
+    setEdited(true)
     setNodeId(next)
   }
 
@@ -269,14 +305,19 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     setRows((before) => before && { ...before, ...Object.fromEntries(slots.map((slot) => [slot, pick])) })
     setPicking(undefined)
     setModelError(undefined)
+    setEdited(true)
   }
+  const changeSandbox = (next: NewBotSandbox) => { setSandbox(next); setEdited(true) }
 
   return (
+    <>
     <Sheet
       open={open}
       title="New bot"
-      onClose={onClose}
-      dismissible={!busy && !touched}
+      onClose={requestClose}
+      onBack={goBack}
+      swipeToClose
+      dismissible={!busy}
       footer={
         <div className="bot-new__foot">
           {(index > 0 || picking) && <Button variant="ghost" disabled={busy} onClick={back}>Back</Button>}
@@ -350,7 +391,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
           <p className="bot-new__hint">On {computer?.name}. Change it later in About.</p>
           <div className="bot-new__setting">
             <span>{BOT_SANDBOX_SWITCH}</span>
-            <PermissionSwitch label={BOT_SANDBOX_SWITCH} checked={sandbox.sandbox === 'on'} disabled={busy} onChange={(on) => setSandbox({ ...sandbox, sandbox: on ? 'on' : 'off' })} />
+            <PermissionSwitch label={BOT_SANDBOX_SWITCH} checked={sandbox.sandbox === 'on'} disabled={busy} onChange={(on) => changeSandbox({ ...sandbox, sandbox: on ? 'on' : 'off' })} />
           </div>
           {sandbox.sandbox === 'off' && <p className="bot-new__hint">{BOT_SANDBOX_OFF_TIP}</p>}
           <span className="bot-new__label">Network</span>
@@ -359,7 +400,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
             value={sandbox.network.kind}
             disabled={busy || sandbox.sandbox === 'off'}
             options={BOT_SANDBOX_NETWORK_KINDS.map((kind) => ({ value: kind, label: BOT_SANDBOX_NETWORK_NAMES[kind] }))}
-            onChange={(kind) => setSandbox({ ...sandbox, network: { kind } })}
+            onChange={(kind) => changeSandbox({ ...sandbox, network: { kind } })}
           />
           <p className="bot-new__hint">{sandbox.sandbox === 'off' ? 'Applies when the sandbox is on.' : BOT_SANDBOX_NETWORK_TIPS[sandbox.network.kind]}</p>
         </>}
@@ -380,7 +421,10 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
                 label={device.name}
                 checked={devices.includes(device.node)}
                 disabled={busy}
-                onChange={(on) => setDevices((before) => (on ? [...before.filter((id) => id !== device.node), device.node] : before.filter((id) => id !== device.node)))}
+                onChange={(on) => {
+                  setEdited(true)
+                  setDevices((before) => (on ? [...before.filter((id) => id !== device.node), device.node] : before.filter((id) => id !== device.node)))
+                }}
               />
             </div>
           ))}
@@ -410,6 +454,14 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
         {error && <Notice>{error}</Notice>}
       </form>
     </Sheet>
+    <Sheet open={open && discarding} title="Discard this new bot?" onClose={() => setDiscarding(false)}>
+      <p className="m-sheet__lead">What you picked and wrote here is lost.</p>
+      <div className="m-sheet__actions">
+        <Button variant="danger" onClick={discard}>Discard</Button>
+        <Button variant="ghost" onClick={() => setDiscarding(false)}>Keep editing</Button>
+      </div>
+    </Sheet>
+    </>
   )
 }
 
