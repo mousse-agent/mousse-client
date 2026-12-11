@@ -43,8 +43,12 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
+/* Just sent: the full ring and the dim fade out once; the mark then stays invisible and lets taps through. */
+.m-upload[data-phase='done'] { animation: m-upload-fade 0.45s ease-out 0.15s forwards; }
+@keyframes m-upload-fade { to { opacity: 0; visibility: hidden; } }
 @keyframes m-upload-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 @media (prefers-reduced-motion: reduce) {
   .m-upload__ring.is-unknown { animation-duration: 2.4s; }
   .m-upload__arc { transition: none; }
+  .m-upload[data-phase='done'] { animation-duration: 0.01s; animation-delay: 0s; }
 }

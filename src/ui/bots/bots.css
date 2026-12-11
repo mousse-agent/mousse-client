@@ -1439,3 +1439,16 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 
 /* A message the outbox could not send (BotChat FailedSendLine): calm text, with Retry and Delete as plain links. */
 .bot-failed-send button { color: var(--accent-text); font-weight: 500; padding: 6px 2px; }
+/* A picture or video in the picture boxes (BotMediaTile), the same while it goes up and once sent. */
+.bot-media { border: 0; color: #ffffff; }
+.bot-media.is-video { background: #16161a; }
+.bot-media__play { position: absolute; left: 50%; top: 50%; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; background: rgb(0 0 0 / 55%); }
+.bot-media__play svg { width: 18px; height: 18px; margin-left: 2px; }
+.bot-media__duration { position: absolute; left: 6px; bottom: 6px; padding: 0 6px; border-radius: 6px; background: rgb(0 0 0 / 55%); font-size: 11px; font-weight: 600; line-height: 18px; font-variant-numeric: tabular-nums; }
+/* A box with a mark over it (the done ring fading, a read's error): it takes the box's place in the grid. */
+.bot-media-slot { position: relative; display: block; height: var(--thumb); overflow: hidden; border-radius: 14px; }
+.bot-images[data-count='1'] > .bot-media-slot { height: min(44vw, 195px); }
+.bot-media-slot > .bot-image { width: 100%; height: 100%; }
+.bot-media-slot > .m-upload { border-radius: 14px; }
+.bot-media-slot > .bot-file-error { position: absolute; left: 6px; right: 6px; bottom: 6px; padding: 2px 6px; border-radius: 6px; background: rgb(0 0 0 / 60%); color: #ffffff; }
+.bot-image > .m-upload { border-radius: inherit; }

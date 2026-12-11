@@ -1,4 +1,5 @@
 import { isVideoName } from '../components/AttachmentTile'
+import { holdFileUrl, releaseFileUrl } from './fileUrls'
 
 /** A file picked or pasted into a composer that is sent as it is (a bot chat's file, a thread's video or document). */
 export interface PendingFile {
@@ -41,7 +42,7 @@ export function sendableName(file: Pick<File, 'name' | 'type'>): string {
 }
 
 export function pendingFile(file: File): PendingFile {
-  const preview = PREVIEWABLE.test(file.type) && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined
+  const preview = PREVIEWABLE.test(file.type) ? holdFileUrl(file) : undefined
   const kind = preview ? 'picture' : isVideoFile(file) ? 'video' : 'file'
   return {
     id: `file-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -59,5 +60,5 @@ export function videoTypeOf(file: Pick<File, 'name' | 'type'>): string | undefin
 }
 
 export function releaseFile(file: PendingFile): void {
-  if (file.preview && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(file.preview)
+  if (file.preview) releaseFileUrl(file.file)
 }

@@ -14,6 +14,8 @@ export type UploadPhase =
   | { kind: 'waiting' }
   /** Not sent: `onRetry` sends it again (same key, same files). */
   | { kind: 'failed'; onRetry?: () => void }
+  /** Just sent: the full ring fades out, and the picture stays as it is. */
+  | { kind: 'done' }
 
 /** How far the files of the message `key` have gone up, as a whole percent, as it changes. */
 export function useUploadPercent(key: string | undefined): number | undefined {
@@ -35,6 +37,18 @@ export function UploadMark({ phase, name }: { phase: UploadPhase; name?: string 
         ) : (
           <span className="m-upload__disc" role="img" aria-label={`Not sent${what}`}><RefreshCw size={18} aria-hidden /></span>
         )}
+      </span>
+    )
+  }
+  if (phase.kind === 'done') {
+    return (
+      <span className="m-upload" data-phase="done" aria-hidden="true">
+        <span className="m-upload__disc">
+          <svg className="m-upload__ring" viewBox="0 0 32 32">
+            <circle className="m-upload__track" cx="16" cy="16" r={RADIUS} />
+            <circle className="m-upload__arc" cx="16" cy="16" r={RADIUS} strokeDasharray={CIRCUMFERENCE} strokeDashoffset={0} />
+          </svg>
+        </span>
       </span>
     )
   }

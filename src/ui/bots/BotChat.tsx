@@ -75,7 +75,7 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalImageFile, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
+import { BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
@@ -460,10 +460,10 @@ const Message = memo(function Message({
   const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
   const skipImages = useMemo(() => galleryIndices(cards), [cards])
-  const images = !pending && files.some((file, index) => isImageAttachment(file) && !skipImages.has(index))
+  const images = !pending && files.some((file, index) => isMediaAttachment(file) && !skipImages.has(index))
   // On its way: its pictures from the files on this phone, in the boxes the sent message's take; other files by name.
-  const local = pending && localFiles?.some(isLocalImageFile) ? localFiles : undefined
-  const named = local ? files.filter((_file, index) => !(local[index] && isLocalImageFile(local[index]!))) : files
+  const local = pending && localFiles?.some(isLocalMediaFile) ? localFiles : undefined
+  const named = local ? files.filter((_file, index) => !(local[index] && isLocalMediaFile(local[index]!))) : files
 
   if (message.author === 'owner') {
     return (
@@ -698,10 +698,11 @@ const Message = memo(function Message({
   )
 }, sameMessage)
 
-function GroupTime({ message, pending, waiting }: { message: BotChatMessage; pending: boolean; waiting?: boolean }) {
+/** `media`: the message on its way shows pictures or videos, whose ring is its only sign of sending: its time shows. */
+function GroupTime({ message, pending, waiting, media }: { message: BotChatMessage; pending: boolean; waiting?: boolean; media?: boolean }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
-      {pending ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
+      {pending && !media ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
     </div>
   )
 }
@@ -1847,7 +1848,7 @@ export function BotChat({
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => outbox?.forget('bot.send', failedSends.get(message.id)!.key)} />
-                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} />}
+                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
                   </Fragment>
                 )
               })}

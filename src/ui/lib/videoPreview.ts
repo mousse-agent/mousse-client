@@ -2,14 +2,35 @@
 // URL, sought a moment in, and that frame drawn small. A platform that cannot decode it (or takes too long) gets
 // neither, and the tile shows a film glyph instead.
 
-/** Longest side of the poster, in pixels: twice the 88 px tile. */
-const POSTER_SIDE = 176
+/** Shorter side of the poster, in pixels: sharp in an 88 px tile and in a bot chat's larger picture box. */
+const POSTER_SIDE = 360
 /** How long reading may take before the tile settles for the glyph. */
 const READ_TIMEOUT_MS = 6000
 
 export interface VideoPreview {
   poster?: string
   durationMs?: number
+}
+
+const previews = new WeakMap<Blob, Promise<VideoPreview>>()
+const known = new WeakMap<Blob, VideoPreview>()
+
+/**
+ * A file's poster and length, read once however many places show it (the composer's tile, then the message on its way
+ * and the sent message): the second asks find it ready.
+ */
+export function videoPreviewOf(file: Blob): Promise<VideoPreview> {
+  let reading = previews.get(file)
+  if (!reading) {
+    reading = readVideoPreview(file).then((preview) => { known.set(file, preview); return preview })
+    previews.set(file, reading)
+  }
+  return reading
+}
+
+/** What `videoPreviewOf` read of the file, once it has. */
+export function knownVideoPreview(file: Blob): VideoPreview | undefined {
+  return known.get(file)
 }
 
 export function readVideoPreview(file: Blob, timeoutMs = READ_TIMEOUT_MS): Promise<VideoPreview> {

@@ -13,6 +13,12 @@ import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeCon
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { addOutgoing, outgoingMessages, resetOutgoing, settleOutgoing, unshownOutgoing, type OutgoingMessage } from '../../src/ui/lib/outgoingMessages'
 
+vi.mock('../../src/ui/lib/videoPreview', async (load) => ({
+  ...(await load<typeof import('../../src/ui/lib/videoPreview')>()),
+  videoPreviewOf: vi.fn(async () => ({ poster: 'data:image/jpeg;base64,FRAME', durationMs: 4_000 })),
+  knownVideoPreview: vi.fn(() => undefined),
+}))
+
 let urls = 0
 beforeEach(() => {
   installMatchMedia()
@@ -112,6 +118,52 @@ describe('a bot message with pictures on its way', () => {
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"] .bot-images[data-count="1"] .bot-image img')).not.toBeNull())
     expect(bots.attachment).not.toHaveBeenCalled()
     expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+})
+
+describe('a bot message with a video on its way', () => {
+  const clip = () => new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], 'Record_2026-12-11-16-22-15_580a26f1c07205ce395d924999109ced.mp4', { type: 'video/mp4' })
+
+  it('shows the video’s first frame with the ring, never its name as a chip or “Sending…”, then keeps the frame once sent', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    const bots = stubBots()
+    let finish: () => void = () => undefined
+    const video = clip()
+    bots.send = (botId, text, replyTo, key, files) => outbox.enqueue('bot.send', key!, { botId, text, files, attachments: files!.map((file) => ({ name: file.name })) }, async (id) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      return { seq: 5, id: 'sent-1', at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text, chips: [], clientRequestId: id, attachments: [{ name: video.name, mime: 'video/mp4' }] } as BotChatMessage
+    })
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} />)
+    await screen.findByPlaceholderText('Message Pip')
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [video] } })
+    fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: 'Testing video' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const ring = await screen.findByRole('progressbar', { name: `Sending ${video.name}` })
+    const row = ring.closest('[data-message-id^="pending:"]')!
+    await waitFor(() => expect(row.querySelector('.bot-media.is-video img')).toHaveAttribute('src', 'data:image/jpeg;base64,FRAME'))
+    expect(row.querySelector('.bot-media__duration')).toHaveTextContent('0:04')
+    expect(row.querySelector('.bot-file-pill')).toBeNull()
+    expect(screen.queryByText('Sending…')).toBeNull()
+    await act(async () => finish())
+    const sent = await waitFor(() => {
+      const box = document.querySelector('[data-message-id="sent-1"] .bot-images .bot-media.is-video')
+      expect(box).not.toBeNull()
+      return box!
+    })
+    await waitFor(() => expect(sent.querySelector('img')).toHaveAttribute('src', 'data:image/jpeg;base64,FRAME'))
+    // The ring, now full, fades out over the frame; the name is never the main element.
+    expect(document.querySelector('[data-message-id="sent-1"] .m-upload[data-phase="done"]')).not.toBeNull()
+    expect(document.querySelector('[data-message-id="sent-1"] .bot-file-pill')).toBeNull()
+  })
+
+  it('shows a video of a message from elsewhere as a video box, not its file name', async () => {
+    const bots = stubBots()
+    bots.chat = vi.fn(async () => ({ messages: [{ seq: 1, id: 'm9', at: '2026-11-12T10:00:00.000Z', author: 'owner', kind: 'text', text: 'From the laptop', chips: [], attachments: [{ name: 'walk.mov' }] } as BotChatMessage] }))
+    render(<BotChat bot={bot} bots={bots} />)
+    await screen.findByText('From the laptop')
+    expect(screen.getByRole('img', { name: 'Video: walk.mov' })).toBeInTheDocument()
+    expect(document.querySelector('.bot-file-pill')).toBeNull()
   })
 })
 

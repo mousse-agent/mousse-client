@@ -7,6 +7,7 @@ import { UploadMark, type UploadPhase } from '../components/UploadMark'
 import { useMemo } from 'react'
 import type { ChatItem } from '../../connection/types'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
+import { formatTimestamp } from './format'
 import './sentFiles.css'
 
 /** The words an image-only message carries for the agent: never shown as the person's. */
@@ -14,7 +15,8 @@ const IMAGE_ONLY = '[Image attachment]'
 
 function phaseOf(message: OutgoingMessage): UploadPhase {
   if (message.state === 'failed') return { kind: 'failed', ...(message.retry ? { onRetry: message.retry } : {}) }
-  return { kind: 'sending', percent: message.state === 'sent' ? 100 : message.percent }
+  if (message.state === 'sent') return { kind: 'done' }
+  return { kind: 'sending', ...(message.percent !== undefined ? { percent: message.percent } : {}) }
 }
 
 function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage }) {
@@ -34,7 +36,7 @@ function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage 
         </div>
         {text && <div className="m-tl-user__text">{text}</div>}
       </div>
-      <div className="m-tl-toolbar m-tl-toolbar--user m-tl-outgoing__status" role="status">
+      <div className="m-tl-toolbar m-tl-toolbar--user m-tl-outgoing__status" role={failed ? 'status' : undefined}>
         {failed ? (
           <>
             <span>Not sent{message.error ? `: ${message.error.replace(/\.$/, '')}` : ''}.</span>
@@ -42,7 +44,8 @@ function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage 
             <button type="button" onClick={() => removeOutgoing(scope, message.id)}>Delete</button>
           </>
         ) : (
-          <span>Sending…</span>
+          // The ring on the tiles is the only sign it is sending: the row shows the time, as the sent message's does.
+          <time className="m-tl-toolbar__time" dateTime={new Date(message.createdAt).toISOString()}>{formatTimestamp(message.createdAt)}</time>
         )}
       </div>
     </div>
