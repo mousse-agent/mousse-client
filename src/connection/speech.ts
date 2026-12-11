@@ -185,6 +185,9 @@ export function fitSpeakText(markdown: string, maxBytes = MAX_SPEAK_BYTES): stri
   if (encoder.encode(markdown).length <= maxBytes) return markdown
   let cut = markdown.slice(0, maxBytes)
   while (encoder.encode(cut).length > maxBytes) cut = cut.slice(0, -64)
+  // Never between the two halves of one character (an emoji, say).
+  const last = cut.charCodeAt(cut.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1)
   const breakAt = Math.max(cut.lastIndexOf('\n\n'), cut.lastIndexOf('. '))
   return breakAt > cut.length / 2 ? cut.slice(0, breakAt + 1) : cut
 }
@@ -199,14 +202,36 @@ export const SPEAK_PART_BYTES = 1536
 export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): string[] {
   const size = (value: string) => new TextEncoder().encode(value).length
   const blocks: string[] = []
-  // Fenced code blocks stay whole; the text around them splits at blank lines.
-  for (const [index, piece] of markdown.split(/(^```[^\n]*\n[\s\S]*?^```[^\n]*$)/m).entries()) {
-    if (index % 2 === 1) blocks.push(piece)
-    else blocks.push(...piece.split(/\n\s*\n/))
+  // Fenced code blocks stay whole, closed only by the same fence at least as long; the text around
+  // them splits at blank lines.
+  let text: string[] = []
+  let fence: { char: string; length: number; lines: string[] } | null = null
+  const flushText = () => {
+    blocks.push(...text.join('\n').split(/\n\s*\n/))
+    text = []
   }
+  for (const line of markdown.split('\n')) {
+    if (fence) {
+      fence.lines.push(line)
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1]
+      if (close && close[0] === fence.char && close.length >= fence.length) {
+        blocks.push(fence.lines.join('\n'))
+        fence = null
+      }
+      continue
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (open) {
+      flushText()
+      fence = { char: open[0]!, length: open.length, lines: [line] }
+    } else text.push(line)
+  }
+  // A fence never closed runs to the end, as Markdown reads it.
+  if (fence) blocks.push(fence.lines.join('\n'))
+  flushText()
   const pieces: string[] = []
   for (const block of blocks.map((value) => value.trim()).filter(Boolean)) {
-    if (size(block) <= maxBytes || block.startsWith('```')) {
+    if (size(block) <= maxBytes || /^ {0,3}(```|~~~)/.test(block)) {
       pieces.push(block)
       continue
     }

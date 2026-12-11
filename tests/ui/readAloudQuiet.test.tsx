@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } from '../../src/connection/speech'
-import { readAloud } from '../../src/ui/speech/readAloud'
+import { ClipPlayer, readAloud } from '../../src/ui/speech/readAloud'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 
 /** Audio that records which clip it plays; a clip ends when the test says so, or at once with `autoEnd`. */
@@ -112,6 +112,29 @@ describe('read aloud retries quietly', () => {
     expect(played()).toEqual(['one', 'two'])
   })
 
+  it('keeps at most one part waiting ahead of the one playing', async () => {
+    FakeAudio.autoEnd = false
+    const text = [paragraph('One'), paragraph('Two'), paragraph('Three')].join('\n\n')
+    const { speech, calls } = fakeSpeech(async (part, _call, onClip) => { onClip(clip(part.slice(0, 3).toLowerCase())) })
+    readAloud.toggle(speech, 'm', text)
+    await settle()
+    expect(calls.map((call) => call.text.slice(0, 3))).toEqual(['One', 'Two'])
+    act(() => FakeAudio.all[0]!.end())
+    await settle()
+    expect(calls.map((call) => call.text.slice(0, 3))).toEqual(['One', 'Two', 'Thr'])
+  })
+
+  it('a player whose caller handles failures (voice chat) still ends on a clip that cannot play', async () => {
+    FakeAudio.failing.add('bad')
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip('bad'))
+    player.push(clip('good'))
+    await settle()
+    expect(events.failed).toHaveBeenCalledTimes(1)
+    expect(played()).toEqual([])
+  })
+
   it('a clip that cannot be played is skipped, not the whole read', async () => {
     FakeAudio.failing.add('bad')
     const { speech } = fakeSpeech(async (_text, _call, onClip) => {
@@ -198,5 +221,19 @@ describe('reading a long reply in parts', () => {
     expect(long.length).toBeGreaterThan(1)
     for (const part of long) expect(new TextEncoder().encode(part).length).toBeLessThanOrEqual(1536)
     expect(long.join(' ')).toContain('Sentence 59 is here')
+  })
+
+  it('closes a fence only with the same fence at least as long, keeping its blank lines', () => {
+    const body = 'x'.repeat(1000)
+    const tilde = `~~~\n${body}\n\n${body}\n~~~`
+    expect(splitSpeakParts(`Intro.\n\n${tilde}\n\nAfter.`)).toEqual(['Intro.', tilde, 'After.'])
+    const four = `\`\`\`\`md\n\`\`\`\n${body}\n\n${body}\n\`\`\`\n\`\`\`\``
+    expect(splitSpeakParts(four)).toEqual([four])
+  })
+
+  it('never cuts between the two halves of an emoji', () => {
+    const parts = splitSpeakParts(`${'a'.repeat(1533)}😀${'a'.repeat(100)}`)
+    expect(parts.join('')).toBe(`${'a'.repeat(1533)}😀${'a'.repeat(100)}`)
+    for (const part of parts) expect(part).not.toMatch(/^[\udc00-\udfff]|[\ud800-\udbff]$/)
   })
 })

@@ -60,6 +60,8 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 interface PlayerEvents {
   playing(): void
   done(): void
+  /** A clip could not be played: ends the playback. Without it, the clip is skipped instead. */
+  failed?(error: Error): void
 }
 
 interface Playback {
@@ -71,12 +73,17 @@ interface Playback {
 /** play() interrupted by pause() rejects with AbortError: that is the pause, not a failure. */
 const isAbort = (error: unknown): boolean => !!error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
 
+const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
+
 /**
  * Plays clips in order through audio elements, which keep the pitch when the rate changes. A clip
- * that cannot be played is skipped.
+ * that cannot be played ends the playback when the caller handles `failed`, and is skipped otherwise.
  */
 export class ClipPlayer implements Playback {
   private readonly queue: SpeechClip[] = []
+  /** Clips taken from the queue to play so far. */
+  private started = 0
+  private readonly waiters = new Set<() => void>()
   private current: { audio: HTMLAudioElement; url: string } | null = null
   private finished = false
   private stopped = false
@@ -119,6 +126,26 @@ export class ClipPlayer implements Playback {
     this.stopped = true
     this.queue.length = 0
     this.release()
+    for (const wake of this.waiters) wake()
+  }
+
+  /**
+   * Resolves once `count` clips have started playing, or it has nothing left to play, or it
+   * stopped, or `signal` aborted.
+   */
+  whenStarted(count: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () => {
+        const idle = !this.current && this.queue.length === 0
+        if (this.started < count && !idle && !this.stopped && !signal.aborted) return
+        this.waiters.delete(check)
+        signal.removeEventListener('abort', check)
+        resolve()
+      }
+      this.waiters.add(check)
+      signal.addEventListener('abort', check)
+      check()
+    })
   }
 
   private release(): void {
@@ -138,9 +165,12 @@ export class ClipPlayer implements Playback {
     if (this.stopped || this.paused) return
     const clip = this.queue.shift()
     if (!clip) {
+      for (const wake of this.waiters) wake()
       if (this.finished) this.events.done()
       return
     }
+    this.started++
+    for (const wake of this.waiters) wake()
     const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
     const audio = new Audio(url)
     audio.preservesPitch = true
@@ -166,6 +196,11 @@ export class ClipPlayer implements Playback {
   }
 
   private skip(error: unknown): void {
+    if (this.events.failed) {
+      this.stop()
+      this.events.failed(asError(error))
+      return
+    }
     warn('skipped a clip that could not be played:', error)
     this.next()
   }
@@ -296,7 +331,8 @@ class ReadAloudStore {
 
   /**
    * Reads the message part by part. Each part is fetched once the one before has all its clips, so
-   * it is ready while that one still plays, and its clips queue behind it in order.
+   * it is ready while that one still plays, and its clips queue behind it in order. At most one part
+   * waits ahead of the one playing: while paused or slow to play, nothing more is fetched.
    */
   private start(read: PendingRead): void {
     const { id, controller, mine, finish, events } = this.begin(read.key, read.text)
@@ -306,7 +342,14 @@ class ReadAloudStore {
     const parts = splitSpeakParts(read.text)
     void (async () => {
       let queued = 0
+      // Clips queued by the end of each part.
+      const queuedBy: number[] = []
       for (const [index, part] of parts.entries()) {
+        // The part two back has finished playing: the one before this is next, so fetch this one now.
+        if (index >= 2) {
+          await player.whenStarted(queuedBy[index - 2]! + 1, signal)
+          if (!mine() || signal.aborted) return
+        }
         // Clips this part already gave: a new try skips that many, so none plays twice.
         let received = 0
         for (let attempt = 0; ; attempt++) {
@@ -345,6 +388,7 @@ class ReadAloudStore {
             if (!mine() || signal.aborted) return
           }
         }
+        queuedBy.push(queued)
       }
       if (mine()) player.end()
     })()
