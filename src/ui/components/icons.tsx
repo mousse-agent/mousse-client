@@ -316,8 +316,8 @@ function createMascotIcon(name: string, filled: boolean): ForwardRefExoticCompon
               <rect width="24" height="24" fill="#fff" />
               <g fill="#000">{eyes}</g>
               {cheer && (
-                <g className="mascot__smile" fill="none" stroke="#000" strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round">
-                  {MASCOT_EYES.map((cx) => <path key={cx} d={`M${cx - 1.5} 16.1L${cx} 14.3L${cx + 1.5} 16.1`} />)}
+                <g className="mascot__smile" fill="none" stroke="#000" strokeWidth={1.3} strokeLinecap="round">
+                  {MASCOT_EYES.map((cx) => <path key={cx} d={`M${cx - 0.85} 16.6C${cx - 0.85} 14.2 ${cx + 0.85} 14.2 ${cx + 0.85} 16.6`} />)}
                 </g>
               )}
             </mask>
