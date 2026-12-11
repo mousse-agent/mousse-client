@@ -171,11 +171,13 @@ describe('a bot message with a video on its way', () => {
 
   it('shares a sent video from its box, as its file chip did', async () => {
     const bots = stubBots()
-    bots.file = vi.fn(() => new Promise<never>(() => undefined))
+    const filePieces = vi.fn(() => new Promise<never>(() => undefined))
+    Object.assign(bots, { filePieces })
     bots.chat = vi.fn(async () => ({ messages: [{ seq: 1, id: 'm9', at: '2026-11-12T10:00:00.000Z', author: 'owner', kind: 'text', text: 'Clip', chips: [], attachments: [{ name: 'walk.mov', path: 'walk.mov' }] } as BotChatMessage] }))
     render(<BotChat bot={bot} bots={bots} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Share walk.mov' }))
-    await waitFor(() => expect(bots.file).toHaveBeenCalledWith('bot-1', 'walk.mov', undefined, expect.any(Function)))
+    // Download on the web (Share in the app): the file is read to the phone page by page, then handed on.
+    fireEvent.click(await screen.findByRole('button', { name: 'Download walk.mov' }))
+    await waitFor(() => expect(filePieces).toHaveBeenCalledWith('bot-1', 'walk.mov', expect.any(Function), expect.anything()))
     expect(screen.getByRole('button', { name: 'Open Video: walk.mov' })).toBeInTheDocument()
   })
 
