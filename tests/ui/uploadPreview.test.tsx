@@ -215,6 +215,15 @@ describe('a thread message with pictures on its way', () => {
     expect(outgoingMessages('s')).toEqual([])
   })
 
+  it('sent while the thread was still loading, is never taken for the history that arrives, only for its run', () => {
+    addOutgoing('s', { ...entry('one', 'sending'), after: undefined })
+    settleOutgoing('s', [user('old-1'), user('old-2')])
+    expect(outgoingMessages('s').map((message) => message.id)).toEqual(['one'])
+    addOutgoing('s', { ...entry('one', 'sending'), after: undefined, runId: 'run-9' })
+    settleOutgoing('s', [user('old-1'), user('old-2'), user('new', 'run-9')])
+    expect(outgoingMessages('s')).toEqual([])
+  })
+
   async function open() {
     const { connection, unmount } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     await screen.findByRole('button', { name: /^Thread settings: / })

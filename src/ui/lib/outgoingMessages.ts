@@ -120,8 +120,9 @@ export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: read
     const start = entry.after === undefined ? 0 : rows.findIndex((row) => row.id === entry.after) + 1
     const copy = entry.runId
       ? rows.find((row) => row.role === 'user' && !row.agent && row.turnId === entry.runId && !claimed.has(row.id))
-      // Its last row is gone from the window: only the run can tell its copy now.
-      : start === 0 && entry.after !== undefined
+      // Sent before the thread showed any row (it was still loading), or its last row is gone from the window: history
+      // arriving now could be taken for it, so only the run can tell its copy. Taken without one, it goes in a while.
+      : entry.after === undefined || start === 0
         ? undefined
         : rows.slice(start).find((row) => row.role === 'user' && !row.agent && !claimed.has(row.id))
     if (!copy) continue
