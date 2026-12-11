@@ -206,10 +206,12 @@ type PictureRead = () => Promise<{ mimeType: string; bytes: Uint8Array }>
 function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void): Promise<void> {
   const known = loading.get(key)
   if (known) return known
+  let notRead = true
   const read = (async () => {
     try {
       const shown = await oneAtATime(async () => {
         const image = await readPicture()
+        notRead = false
         const blob = new Blob([image.bytes as BlobPart], { type: image.mimeType })
         // Only the thumbnail is kept; the original goes once it is scaled. A small GIF is kept as it is, to animate.
         const gif = image.mimeType.toLowerCase() === 'image/gif'
@@ -230,6 +232,8 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
       // Read again when a thumbnail of it comes near the screen.
       if (error === CANCELLED) { loading.delete(key); return }
       if (isBotsUnsupported(error)) unsupported?.()
+      // Not read (a dropped link, the computer): read again when it next comes near. Read but not drawn: left so.
+      else if (notRead) loading.delete(key)
       remember(key, { failed: true })
     }
   })()
@@ -457,8 +461,19 @@ function pictureActions(name: string, read: () => Promise<BotFile>): FileAction[
  * A picture a reply names by its place in the bot's files folder (`fileRef`), read from there (`bots.chat.file`). Only
  * bytes the computer says are a PNG, JPEG, GIF or WebP show; anything else shows its name in the box.
  */
-function FolderThumb({ bots, botId, fileRef, name, className }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; fileRef: string; name: string; className?: string }) {
-  const messageId = useContext(BotImageMessage) ?? ''
+function FolderThumb({ bots, botId, fileRef, name, className, message, version }: {
+  bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }
+  botId: string
+  fileRef: string
+  name: string
+  className?: string
+  /** The message it belongs to, where its words don't say (a file attached to it). */
+  message?: string
+  /** What tells this file from one written again at its place (its size and first page), when known. */
+  version?: string
+}) {
+  const shownIn = useContext(BotImageMessage)
+  const messageId = message ?? shownIn ?? ''
   const read = useCallback(async () => {
     // A file of another type is refused after its first page, not read whole.
     const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES)
@@ -475,16 +490,20 @@ function FolderThumb({ bots, botId, fileRef, name, className }: { bots: Computer
   }), [name, read])
   return (
     <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
-      <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}`} read={read} name={name} {...(className ? {} : { className: 'is-inline' })} />
+      <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}${version ? `\n${version}` : ''}`} read={read} name={name} {...(className ? {} : { className: 'is-inline' })} />
     </FileHold>
   )
 }
 
 /** A message's picture its computer sends only from the files folder: one large box, as an attached picture shows. */
-function FolderPicture({ bots, botId, path, name, anchor }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; path: string; name: string; anchor?: string }) {
+function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }; botId: string; path: string; name: string; anchor?: string; messageId?: string }) {
+  const [rootRef, near] = useNearScreen()
+  // A file written again at its place since (read again when the chat opens) is a new picture, not the one kept.
+  const info = useBotFileInfo(bots, botId, path, near)
+  const version = info?.head ? `${info.size ?? '?'}\n${info.head}` : undefined
   return (
-    <span className="bot-images" data-count={1} data-file-anchor={anchor}>
-      <FolderThumb bots={bots} botId={botId} fileRef={path} name={name} className="bot-media-slot" />
+    <span ref={rootRef} className="bot-images" data-count={1} data-file-anchor={anchor}>
+      <FolderThumb bots={bots} botId={botId} fileRef={path} name={name} className="bot-media-slot" {...(messageId ? { message: messageId } : {})} {...(version ? { version } : {})} />
     </span>
   )
 }
@@ -844,7 +863,7 @@ export function BotOtherFiles({ files, images, bots, botId, message }: { files: 
         if (kind === 'pdf') return <BotPdfCard key={key} bots={reader} botId={botId!} file={file} anchor={anchor} {...kept} />
         if (kind === 'audio') return <BotAudio key={key} bots={reader} botId={botId!} file={file} anchor={anchor} {...kept} />
         // A picture or GIF the computer doesn't send as an image (too large for that): read from the files folder.
-        if (kind === 'image' || kind === 'gif') return <FolderPicture key={key} bots={reader} botId={botId!} path={file.path} name={file.name} anchor={anchor} />
+        if (kind === 'image' || kind === 'gif') return <FolderPicture key={key} bots={reader} botId={botId!} path={file.path} name={file.name} anchor={anchor} {...(messageId ? { messageId } : {})} />
         return <BotFileChip key={key} file={file} path={file.path} bots={reader} botId={botId!} index={at} cache={cache} anchor={anchor} />
       })}
     </div>

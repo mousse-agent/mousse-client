@@ -38,6 +38,11 @@ afterEach(() => {
 })
 
 describe('handedFilesOf', () => {
+  it('skips a file whose size is not a number without failing the reply', () => {
+    expect(() => handedFilesOf([{ id: 'a', name: 'a.pdf', path: '/a.pdf', size: { toString: null } }])).not.toThrow()
+    expect(handedFilesOf([{ id: 'a', name: 'a.pdf', path: '/a.pdf', size: { toString: null } }, { id: 'b', name: 'b.pdf', path: '/b.pdf', size: 5 }]).map((file) => file.id)).toEqual(['b'])
+  })
+
   it('keeps well-formed records without their paths, at most ten', () => {
     const files = handedFilesOf([
       { id: 'hf_1', name: 'app-debug.apk', path: '/tmp/app-debug.apk', size: 150_000_000, modifiedAt: 'x', type: 'other', caption: 'The build' },

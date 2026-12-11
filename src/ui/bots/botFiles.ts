@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { isBotsUnsupported, type BotChatFile, type BotChatMessage, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { extensionOf } from '../lib/replyFiles'
 import { botImageSource } from './BotImages'
+import { lexMarkdown } from '../timeline/markdownLexer'
 
 export type BotFileKind = 'image' | 'gif' | 'video' | 'audio' | 'pdf' | 'other'
 
@@ -31,13 +32,34 @@ export function botFileKind(file: Pick<BotChatFile, 'name' | 'mime'>): BotFileKi
 /** Places in the bot's files folder that the words of a message show as pictures (`![..](path)`). */
 export function inlinePicturePaths(text: string, botId: string): Set<string> {
   const found = new Set<string>()
-  // Code shows `![..](path)` as it is, drawing no picture: a file named there still shows among the files.
-  const prose = text.replace(/(^|\n)(```|~~~)[^\n]*\n[\s\S]*?(?:\n\2[^\n]*(?=\n|$)|$)/g, '$1').replace(/(`+)[\s\S]*?\1/g, '')
-  for (const match of prose.matchAll(/!\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-    const source = botImageSource(match[1], botId)
-    if (source.kind === 'file') found.add(source.ref)
+  if (!text.includes('![')) return found
+  // The pictures the words draw, from the same Markdown the chat shows: one named in code (a span, a fence or an
+  // indented block) draws nothing, so its file still shows among the files.
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) { value.forEach(visit); return }
+    if (!value || typeof value !== 'object') return
+    const token = value as { type?: string; href?: string; tokens?: unknown; items?: unknown; header?: unknown; rows?: unknown }
+    if (token.type === 'image' && token.href) {
+      for (const href of new Set([token.href, safeDecode(token.href)])) {
+        const source = botImageSource(href, botId)
+        if (source.kind === 'file') found.add(source.ref)
+      }
+    }
+    visit(token.tokens)
+    visit(token.items)
+    visit(token.header)
+    visit(token.rows)
   }
+  visit(lexMarkdown(text))
   return found
+}
+
+function safeDecode(href: string): string {
+  try {
+    return decodeURI(href)
+  } catch {
+    return href
+  }
 }
 
 /** A message's file with its place among all of them (as the computer counts them, for `bots.chat.attachment`). */
@@ -127,6 +149,8 @@ const infoKey = (bots: ComputerBots, botId: string, path: string) => {
   return `${id}\n${botId}\n${path}`
 }
 const MAX_KNOWN = 500
+/** Told each time what a file is was read, by any preview or tap, so every preview of it shows the same. */
+const infoListeners = new Set<(key: string) => void>()
 
 /** Reads what a file is (one page of it) once per chat opening, shared by every preview of it. */
 export function botFileInfo(bots: ComputerBots, botId: string, path: string): Promise<BotFileInfo> | undefined {
@@ -136,7 +160,10 @@ export function botFileInfo(bots: ComputerBots, botId: string, path: string): Pr
   if (!read) {
     read = bots.fileInfo(botId, path)
     infos.set(key, read)
+    const mine = read
     read.then((info) => {
+      // A read the chat's opening replaced since: what it says is older than the read after it.
+      if (infos.get(key) !== mine) return
       known.delete(key)
       known.set(key, info)
       fresh.add(key)
@@ -145,7 +172,9 @@ export function botFileInfo(bots: ComputerBots, botId: string, path: string): Pr
         known.delete(oldest)
         fresh.delete(oldest)
       }
+      for (const listener of [...infoListeners]) listener(key)
     }, (error: unknown) => {
+      if (infos.get(key) !== mine) return
       infos.delete(key)
       if (isBotsUnsupported(error)) noInfo.add(bots)
     })
@@ -169,14 +198,20 @@ export function refreshBotFileInfo(botId: string): void {
 export function useBotFileInfo(bots: ComputerBots | undefined, botId: string | undefined, path: string | undefined, near: boolean): BotFileInfo | undefined {
   const key = bots && botId && path ? infoKey(bots, botId, path) : undefined
   const [info, setInfo] = useState(() => (key ? known.get(key) : undefined))
+  // Read by this preview or anything else (a tap that needed it, another preview of the file): shown here too.
+  useEffect(() => {
+    if (!key) return undefined
+    const update = (changed: string) => { if (changed === key) setInfo(known.get(key)) }
+    infoListeners.add(update)
+    return () => { infoListeners.delete(update) }
+  }, [key])
   useEffect(() => {
     if (!key) return undefined
     const now = known.get(key)
     if (now) setInfo(now)
     if (fresh.has(key) || !near) return undefined
-    let live = true
-    botFileInfo(bots!, botId!, path!)?.then((read) => { if (live) setInfo(read) }, () => undefined)
-    return () => { live = false }
+    void botFileInfo(bots!, botId!, path!)?.catch(() => undefined)
+    return undefined
   }, [key, near])
   return info
 }

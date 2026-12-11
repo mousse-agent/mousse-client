@@ -39,12 +39,14 @@ export function handedFilesOf(value: unknown): HandedFileRef[] {
   return value.slice(0, MAX_HANDED_FILES).flatMap((item): HandedFileRef[] => {
     if (!isObject(item)) return []
     const { id, name, size, type, caption, path, modifiedAt } = item
+    if (typeof id !== 'string' || !id || id.length > 256 || typeof name !== 'string' || !name.trim()) return []
+    if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return []
     // The same file is the same place, size and change time (the desktop's rule); its path is used for nothing else.
-    const same = typeof path === 'string' && path ? `${path}\n${String(size)}\n${String(modifiedAt)}` : `id\n${String(id)}`
-    if (typeof id !== 'string' || !id || id.length > 256 || typeof name !== 'string' || !name.trim() || seen.has(same) || seen.has(`id\n${id}`)) return []
+    const changed = typeof modifiedAt === 'string' || typeof modifiedAt === 'number' ? String(modifiedAt) : ''
+    const same = typeof path === 'string' && path ? `${path}\n${size}\n${changed}` : `id\n${id}`
+    if (seen.has(same) || seen.has(`id\n${id}`)) return []
     seen.add(same)
     seen.add(`id\n${id}`)
-    if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return []
     return [{
       id,
       name: name.slice(0, 120),

@@ -34,7 +34,8 @@ export function VideoViewer({ name, load = { step: 'idle' }, src: own, from, sta
   const latest = useRef({ load, stop })
   latest.current = { load, stop }
   const shut = () => {
-    if (latest.current.load.step === 'reading') latest.current.stop?.()
+    // Also a read about to begin (its size still being looked up): it never begins.
+    if (latest.current.load.step === 'reading' || latest.current.load.step === 'idle') latest.current.stop?.()
     onClose()
   }
   useBackLayer(true, shut)

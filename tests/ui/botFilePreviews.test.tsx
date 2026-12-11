@@ -6,7 +6,7 @@ import { MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, SessionBots, type BotChat
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
-import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles } from '../../src/ui/bots/botFiles'
+import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles, useBotFileInfo } from '../../src/ui/bots/botFiles'
 import { resetMadeThumbs } from '../../src/ui/bots/BotFilePreviews'
 import { isBotRead } from '../../src/connection/computerStore'
 import { MEDIA_THUMB_LIMITS, botMediaKey, keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
@@ -130,6 +130,8 @@ describe('what each bot file shows as', () => {
     expect(inlinePicturePaths(`Write \`![chart](${folder}/chart.png)\` to show it`, 'bot-1').size).toBe(0)
     expect(inlinePicturePaths(`\`\`\`md\n![chart](${folder}/chart.png)\n\`\`\`\nDone`, 'bot-1').size).toBe(0)
     expect(inlinePicturePaths(`\`code\` and ![chart](${folder}/chart.png)`, 'bot-1')).toEqual(new Set(['chart.png']))
+    // An indented block is code too.
+    expect(inlinePicturePaths(`    ![chart](${folder}/chart.png)`, 'bot-1').size).toBe(0)
   })
 })
 
@@ -189,6 +191,24 @@ describe('reading bot files', () => {
     expect(fileInfo).toHaveBeenCalledTimes(2)
     // A file written again with the same size but other bytes is another file: its poster and copy are made again.
     expect(botMediaKey('bot-1', 'a.pdf', 10, 'aaaaaaaa')).not.toBe(botMediaKey('bot-1', 'a.pdf', 10, 'bbbbbbbb'))
+  })
+
+  it('keeps what the latest read says of a file when an older read answers after it', async () => {
+    const answers: Array<(info: { size: number; mime: string; head: string }) => void> = []
+    const { bots, fileInfo } = folderBots({ 'a.pdf': { mime: 'application/pdf', text: '%PDF' } })
+    fileInfo.mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    const first = botFileInfo(bots, 'bot-1', 'a.pdf')!
+    refreshBotFileInfo('bot-1')
+    const second = botFileInfo(bots, 'bot-1', 'a.pdf')!
+    answers[1]!({ size: 4, mime: 'application/pdf', head: 'bbbbbbbb' })
+    await second
+    answers[0]!({ size: 4, mime: 'application/pdf', head: 'aaaaaaaa' })
+    await first
+    // What a preview shows of it before reading it again is the latest answer.
+    function Head() { return <span>{useBotFileInfo(bots, 'bot-1', 'a.pdf', false)?.head}</span> }
+    render(<Head />)
+    expect(screen.getByText('bbbbbbbb')).toBeInTheDocument()
+    expect(fileInfo).toHaveBeenCalledTimes(2)
   })
 
   it('lets only one video or sound play at a time', () => {
@@ -308,6 +328,35 @@ describe('previews in the chat', () => {
     await act(async () => { tell() })
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
     expect(filePieces).toHaveBeenCalledTimes(1)
+  })
+
+  it('never plays a sound a Download read after a Play that failed', async () => {
+    const { bots, filePieces } = folderBots({ 'song.mp3': { mime: 'audio/mpeg', text: 'ID3' } })
+    filePieces.mockRejectedValueOnce(new Error('This file couldn’t be read. Try again.'))
+    render(<BotOtherFiles files={[{ name: 'song.mp3', path: 'song.mp3' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play song.mp3' }))
+    await screen.findByRole('alert')
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Play song.mp3' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Download/ }))
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull())
+    expect(document.querySelector('audio')!.autoplay).toBe(false)
+  })
+
+  it('never begins reading a video whose player was closed while its size was looked up', async () => {
+    let tell!: () => void
+    const { bots, fileInfo, filePieces } = folderBots({ 'clip.mp4': { mime: 'video/mp4', text: 'mp4', size: 3 } })
+    const info = fileInfo.getMockImplementation()!
+    fileInfo.mockImplementation(async (botId: string, path: string) => {
+      await new Promise<void>((resolve) => { tell = resolve })
+      return info(botId, path)
+    })
+    render(<BotImageFiles files={[{ name: 'clip.mp4', path: 'clip.mp4' }]} bots={bots} botId="bot-1" messageId="m1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Video: clip.mp4' }))
+    await waitFor(() => expect(document.querySelector('.m-tl-video')).not.toBeNull())
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await act(async () => { tell() })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    expect(filePieces).not.toHaveBeenCalled()
   })
 
   it('gives another file a chip with its type icon and size', async () => {

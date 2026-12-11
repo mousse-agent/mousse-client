@@ -13,7 +13,7 @@ import { OWN_TAPS_ATTRIBUTE } from '../components/MessageSelection'
 import { Sheet } from '../components/Sheet'
 import { UploadMark } from '../components/UploadMark'
 import { useLongPress } from '../hooks/useLongPress'
-import { botMediaKey, keepMediaThumb, mediaThumb, useMediaThumb, type MediaThumb } from '../lib/mediaThumbs'
+import { botMediaKey, keepMediaThumb, mediaThumb, mediaThumbGeneration, useMediaThumb, type MediaThumb } from '../lib/mediaThumbs'
 import { pauseOtherMedia } from '../lib/playOne'
 import { pdfFirstPage } from '../lib/pdfThumb'
 import {
@@ -22,6 +22,7 @@ import {
   openReplyFile,
   openTypeOf,
   replyFileFailureLine,
+  replyFileState,
   shareReplyFile,
   shownAddress,
   stopReplyFile,
@@ -77,7 +78,10 @@ function makeThumb(key: string, make: () => Promise<MediaThumb | undefined>, wan
   const run = queue.then(async () => {
     try {
       if (![...asked].some((wish) => wish())) return
+      const cleared = mediaThumbGeneration()
       const thumb = await make()
+      // The media cache was cleared meanwhile: what was read before it is not kept again.
+      if (cleared !== mediaThumbGeneration()) return
       if (thumb && (thumb.src || thumb.pages)) keepMediaThumb(key, thumb)
       else unmakeable.add(key)
     } catch {
@@ -154,21 +158,26 @@ async function keptKeyOf(kept: BotFileKept, botId: string, path: string, info?: 
 export function useBotDiskFile(bots: ComputerBots | undefined, botId: string, file: BotChatFile, info?: BotFileInfo, kept?: BotFileKept): BotDiskFile {
   const key = bots && file.path ? diskKey(bots, botId, file.path, info) : `none\n${file.name}`
   const load = useReplyFile(key)
+  // Stop before the read begins (its size or kept copy still being looked up) means it never begins.
+  const starts = useRef(0)
   // Read under the key the file will keep: its size and first page are learned first, so the key never changes under a
   // read in progress (which would hide its progress and let Stop miss it).
   const fetch = bots?.filePieces && file.path
     ? async () => {
+      const start = ++starts.current
       const known = info ?? await botFileInfo(bots, botId, file.path!)?.catch(() => undefined)
       const cacheKey = kept ? await keptKeyOf(kept, botId, file.path!, known).catch(() => undefined) : undefined
+      const at = diskKey(bots, botId, file.path!, known)
+      if (start !== starts.current) return replyFileState(at)
       return fetchReplyFile(
-        diskKey(bots, botId, file.path!, known),
+        at,
         { name: file.name, size: known?.size ?? 0 },
         (sink, signal) => bots.filePieces!(botId, file.path!, sink, signal),
         cacheKey ? { key: cacheKey, ...(known?.size !== undefined ? { size: known.size } : {}) } : undefined,
       )
     }
     : undefined
-  return { load, ...(fetch ? { fetch } : {}), stop: () => stopReplyFile(key) }
+  return { load, ...(fetch ? { fetch } : {}), stop: () => { starts.current += 1; stopReplyFile(key) } }
 }
 
 /** Opens a file read to the phone: a type a browser shows safely in a new tab on the web, else the phone's app. */
@@ -453,8 +462,11 @@ export function BotAudio({ bots, botId, file, anchor, cache, index }: { bots: Co
   // Plays on its own only right after its play button was tapped here: never because a menu action read it, or when
   // the chat opens again on a sound read before.
   const [asked, setAsked] = useState(false)
+  // A read that failed ends the wish to play: a later Download that reads it doesn't play it.
+  useEffect(() => { if (disk.load.step === 'failed') setAsked(false) }, [disk.load.step])
   const native = Capacitor.isNativePlatform()
   const withFile = async (use: (ready: Extract<ReplyFileLoad, { step: 'ready' }>) => Promise<void>) => {
+    setAsked(false)
     const end = disk.load.step === 'ready' ? disk.load : await disk.fetch?.()
     if (end?.step === 'ready') await use(end).catch((error: unknown) => failed(error, 'This file couldn’t be opened on this phone.'))
   }

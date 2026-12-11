@@ -134,8 +134,13 @@ export function resetMediaThumbs(): void {
   }
 }
 
+let generation = 0
+/** Changes on each Clear: a thumbnail made from a read started before it is not kept. */
+export const mediaThumbGeneration = (): number => generation
+
 /** Clear media cache in Settings: every thumbnail goes, and previews on screen show theirs gone. */
 export function clearMediaThumbs(): void {
+  generation += 1
   resetMediaThumbs()
   for (const listener of [...listeners]) listener()
 }

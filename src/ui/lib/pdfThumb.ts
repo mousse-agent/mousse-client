@@ -41,8 +41,8 @@ async function draw(bytes: Uint8Array): Promise<PdfThumb> {
   const lib = await loadPdfJs()
   // Scripts in the PDF never run, and no fonts or files are fetched from anywhere.
   const task = lib.getDocument({ data: bytes, useSystemFonts: true, disableAutoFetch: true, disableStream: true, enableXfa: false })
-  const doc = await task.promise
   try {
+    const doc = await task.promise
     const page = await doc.getPage(1)
     const base = page.getViewport({ scale: 1 })
     const viewport = page.getViewport({ scale: PAGE_WIDTH / base.width })
@@ -62,6 +62,6 @@ async function draw(bytes: Uint8Array): Promise<PdfThumb> {
     page.cleanup()
     return { pages: doc.numPages, ...(src ? { src } : {}) }
   } finally {
-    void task.destroy()
+    await task.destroy().catch(() => undefined)
   }
 }
