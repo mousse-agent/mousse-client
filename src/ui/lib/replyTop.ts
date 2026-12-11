@@ -17,5 +17,6 @@ export function replyTop(scroller: HTMLElement, reply: Element, slack = 0): numb
   const header = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0
   const top = box.top - scroller.getBoundingClientRect().top + scroller.scrollTop - header - REPLY_GAP
   const end = scroller.scrollHeight - scroller.clientHeight
-  return top < end - slack ? Math.max(0, top) : undefined
+  // A browser may round the position it scrolls to by up to a pixel: the stop keeps that pixel clear of the slack too.
+  return top < end - slack - 1 ? Math.max(0, Math.floor(top)) : undefined
 }
