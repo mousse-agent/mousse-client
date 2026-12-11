@@ -278,13 +278,18 @@ export const Share = /* @__PURE__ */ createIcon('Share', Share08Icon)
 export const TextSelect = /* @__PURE__ */ createIcon('TextSelect', TextSelectionIcon)
 export const SelectMessage = /* @__PURE__ */ createIcon('SelectMessage', CheckmarkSquare02Icon)
 
-// The Mousse mascot's head, drawn to sit level with the Hugeicons set: the head and ears span about 19 of the 24
+// The Mousse mascot's head, drawn to sit level with the Hugeicons set: the head and ears, scaled below, span about 21 of the 24
 // units, centred, so it reads as large as the chat bubble and gauge beside it. `Bot` is the outline with two eyes;
 // `BotActive` is the filled head with the eyes cut out, for a selected Bots tab. Its fill stops at the outline's
 // stroke centreline, with no stroke of its own, so picking the tab does not make the head grow. The filled head is built from parts
 // (head, two ears, eyes) so `cheer` can play a short happy wiggle once, the eyes turning to ^ ^ for a moment (mascotIcon.css).
 const MASCOT_OUTLINE = 'M5.08 11.34A7.79 6.64 0 1 0 19.01 11.3A4.3 4.3 0 1 0 12.91 7.68A7.79 6.64 0 0 0 11.09 7.7A4.3 4.3 0 1 0 5.08 11.34Z'
 const MASCOT_EYES = [8.93, 15.18]
+// The paths leave room inside the 24 box; these scales grow each head about its centre so its visible box matches the
+// chat bubble and gauge (about 21 of 24 units) on a real phone. The filled head stops at the outline's stroke
+// centreline, so it scales more. The outline keeps its stroke weight.
+const MASCOT_OUTLINE_SCALE = 1.06
+const MASCOT_FILLED_SCALE = 1.15
 
 export interface MascotIconProps extends IconProps {
   /** Plays the happy wiggle once as the icon mounts. */
@@ -296,6 +301,7 @@ function createMascotIcon(name: string, filled: boolean): ForwardRefExoticCompon
     const width = strokeWidth === undefined ? (typeof stroke === 'number' ? stroke : 1.5) : Number(strokeWidth)
     const color = typeof stroke === 'string' ? stroke : 'currentColor'
     const mask = useId()
+    const scale = filled ? MASCOT_FILLED_SCALE : MASCOT_OUTLINE_SCALE
     const eyes = MASCOT_EYES.map((cx) => <ellipse key={cx} className="mascot__eye" cx={cx} cy={15.1} rx={1.21} ry={2.11} />)
     return (
       <svg
@@ -310,10 +316,11 @@ function createMascotIcon(name: string, filled: boolean): ForwardRefExoticCompon
         className={`mousse-icon mascot${cheer ? ' mascot--cheer' : ''} ${className}`.trim()}
         {...props}
       >
+        <g transform={`translate(12 12) scale(${scale}) translate(-12 -12)`}>
         {filled ? (
           <>
-            <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
-              <rect width="24" height="24" fill="#fff" />
+            <mask id={mask} maskUnits="userSpaceOnUse" x="-4" y="-4" width="32" height="32">
+              <rect x="-4" y="-4" width="32" height="32" fill="#fff" />
               <g fill="#000">{eyes}</g>
               {cheer && (
                 <g className="mascot__smile" fill="none" stroke="#000" strokeWidth={1.3} strokeLinecap="round">
@@ -329,10 +336,11 @@ function createMascotIcon(name: string, filled: boolean): ForwardRefExoticCompon
           </>
         ) : (
           <>
-            <path d={MASCOT_OUTLINE} stroke={color} strokeWidth={width} strokeLinejoin="round" />
+            <path d={MASCOT_OUTLINE} stroke={color} strokeWidth={width / scale} strokeLinejoin="round" />
             <g fill={color}>{eyes}</g>
           </>
         )}
+        </g>
       </svg>
     )
   })
