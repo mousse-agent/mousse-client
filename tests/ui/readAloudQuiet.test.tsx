@@ -229,6 +229,9 @@ describe('reading a long reply in parts', () => {
     expect(splitSpeakParts(`Intro.\n\n${tilde}\n\nAfter.`)).toEqual(['Intro.', tilde, 'After.'])
     const four = `\`\`\`\`md\n\`\`\`\n${body}\n\n${body}\n\`\`\`\n\`\`\`\``
     expect(splitSpeakParts(four)).toEqual([four])
+    // An inline code span at the start of a line opens no fence.
+    const code = `\`\`\`\n${'a'.repeat(1000)}\n\n${'b'.repeat(1000)}\n\`\`\``
+    expect(splitSpeakParts(`\`\`\`inline\`\`\`\n\n${code}`)).toEqual(['```inline```', code])
   })
 
   it('never cuts between the two halves of an emoji', () => {

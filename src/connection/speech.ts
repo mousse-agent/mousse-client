@@ -201,13 +201,13 @@ export const SPEAK_PART_BYTES = 1536
  */
 export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): string[] {
   const size = (value: string) => new TextEncoder().encode(value).length
-  const blocks: string[] = []
+  const blocks: { text: string; code: boolean }[] = []
   // Fenced code blocks stay whole, closed only by the same fence at least as long; the text around
   // them splits at blank lines.
   let text: string[] = []
   let fence: { char: string; length: number; lines: string[] } | null = null
   const flushText = () => {
-    blocks.push(...text.join('\n').split(/\n\s*\n/))
+    for (const paragraph of text.join('\n').split(/\n\s*\n/)) blocks.push({ text: paragraph, code: false })
     text = []
   }
   for (const line of markdown.split('\n')) {
@@ -215,23 +215,27 @@ export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): 
       fence.lines.push(line)
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1]
       if (close && close[0] === fence.char && close.length >= fence.length) {
-        blocks.push(fence.lines.join('\n'))
+        blocks.push({ text: fence.lines.join('\n'), code: true })
         fence = null
       }
       continue
     }
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (open) {
+    // A backtick fence's info string has no backticks: ```inline``` is a code span, not a fence.
+    const open = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line)
+    const opener = open?.[1] ?? open?.[2]
+    if (opener) {
       flushText()
-      fence = { char: open[0]!, length: open.length, lines: [line] }
+      fence = { char: opener[0]!, length: opener.length, lines: [line] }
     } else text.push(line)
   }
   // A fence never closed runs to the end, as Markdown reads it.
-  if (fence) blocks.push(fence.lines.join('\n'))
+  if (fence) blocks.push({ text: fence.lines.join('\n'), code: true })
   flushText()
   const pieces: string[] = []
-  for (const block of blocks.map((value) => value.trim()).filter(Boolean)) {
-    if (size(block) <= maxBytes || /^ {0,3}(```|~~~)/.test(block)) {
+  for (const { text: raw, code } of blocks) {
+    const block = raw.trim()
+    if (!block) continue
+    if (code || size(block) <= maxBytes) {
       pieces.push(block)
       continue
     }
