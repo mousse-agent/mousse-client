@@ -21,48 +21,62 @@ function escapeLine(rest: string, underText: boolean): string {
   return /\d/.test(mark![0]!) ? `${lead}${mark!.slice(0, -1)}\\${mark!.slice(-1)}` : `${lead}\\${mark}`
 }
 
-/** The text of every code block and raw HTML block in the text, as Markdown reads it. */
-function textShownAsWritten(text: string): string {
-  const parts: string[] = []
+const TAG = /\uE000(\d+)\uE001/g
+
+/**
+ * The tagged lines Markdown reads in a way their escape would spoil: inside code (a block or a span) or raw HTML, where
+ * the backslash would show, and an underline that starts a paragraph of its own, as nothing above it is text (it was a
+ * rule, as after a closing code fence).
+ */
+function escapesToUndo(tagged: string, underlines: ReadonlySet<number>): number[] {
+  const undo: number[] = []
+  const tags = (raw: string) => [...raw.matchAll(TAG)].map((match) => Number(match[1]))
   const walk = (tokens: Token[] | undefined) => {
     for (const token of tokens ?? []) {
-      if (token.type === 'code' || (token.type === 'html' && (token as Tokens.HTML).block)) parts.push(token.raw)
+      if (token.type === 'code' || token.type === 'codespan' || (token.type === 'html' && (token as Tokens.HTML).block)) undo.push(...tags(token.raw))
+      else if (token.type === 'paragraph' || (token.type === 'text' && 'tokens' in token)) {
+        undo.push(...tags(token.raw.split('\n', 1)[0]!).filter((index) => underlines.has(index)))
+      }
       if ('tokens' in token) walk(token.tokens)
       if (token.type === 'list') for (const item of (token as Tokens.List).items) walk(item.tokens)
     }
   }
-  walk(lexRaw(text))
-  return parts.join('\n')
+  walk(lexRaw(tagged))
+  return undo
 }
 
 /**
  * Typed text that Markdown would turn into structure by accident, escaped so it shows as written: a line that is only
  * a list marker (an empty list item) and a `---` or `===` line right under a line of text (which would make that line
  * a heading), quoted lines included. Code is left as written: Markdown's own reading of the escaped text says which
- * lines are code (fenced or indented, in a list or a quote) or raw HTML, and those go back to how they were typed.
+ * lines are code (fenced, indented or a span, in a list or a quote) or raw HTML, and those go back to how they were typed,
+ * as does an underline with no text right above it.
  */
 export function escapeCasualMarkdown(text: string): string {
   if (!/^(?:[ \t]*>)*[ \t]*(?:\d{1,9}[.)]|[*+=-])/m.test(text)) return text
   const lines = text.split('\n')
   const escaped = new Map<number, string>()
+  const underlines = new Set<number>()
   let previousText = false
   lines.forEach((line, index) => {
     const quote = QUOTE.exec(line)![0]
     const rest = line.slice(quote.length)
     const next = escapeLine(rest, previousText)
-    if (next !== rest) escaped.set(index, quote + next)
+    if (next !== rest) {
+      escaped.set(index, quote + next)
+      if (!MARKER_ONLY.test(rest)) underlines.add(index)
+    }
     previousText = !!rest.trim()
   })
   if (!escaped.size) return text
   const join = () => lines.map((line, index) => escaped.get(index) ?? line).join('\n')
-  // An escape that landed in code would show its backslash there. Each escaped line is tagged and the text read as
-  // Markdown reads it; the lines whose tag shows up in code or raw HTML go back to how they were typed. Read again
-  // after undoing, as an undone line can change what follows it.
+  // Each escaped line is tagged and the text read as Markdown reads it; escapes it would spoil (escapesToUndo) go back
+  // to how they were typed. Read again after undoing, as an undone line can change what follows it.
   for (let pass = 0; pass < 3; pass++) {
     const tagged = lines.map((line, index) => (escaped.has(index) ? `${escaped.get(index)} \uE000${index}\uE001` : line)).join('\n')
-    const inCode = [...textShownAsWritten(tagged).matchAll(/\uE000(\d+)\uE001/g)].map((match) => Number(match[1]))
-    if (!inCode.length) break
-    for (const index of inCode) escaped.delete(index)
+    const undo = escapesToUndo(tagged, underlines)
+    if (!undo.length) break
+    for (const index of undo) escaped.delete(index)
   }
   return join()
 }
