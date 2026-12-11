@@ -8,10 +8,11 @@ import { Outbox } from '../../src/connection/outbox'
 import { LinkDownError } from '../../src/connection/types'
 import { endUpload, reportUpload, resetUploads, uploadProgress } from '../../src/connection/uploadProgress'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { keepSentBotImages, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { NetError } from '../../src/net/errors'
+import { knownVideoPreview } from '../../src/ui/lib/videoPreview'
 import { addOutgoing, outgoingMessages, resetOutgoing, settleOutgoing, unshownOutgoing, type OutgoingMessage } from '../../src/ui/lib/outgoingMessages'
 
 vi.mock('../../src/ui/lib/videoPreview', async (load) => ({
@@ -156,6 +157,16 @@ describe('a bot message with a video on its way', () => {
     // The ring, now full, fades out over the frame; the name is never the main element.
     expect(document.querySelector('[data-message-id="sent-1"] .m-upload[data-phase="done"]')).not.toBeNull()
     expect(document.querySelector('[data-message-id="sent-1"] .bot-file-pill')).toBeNull()
+    // Many more sent videos push its frame out of the small budget: the box on screen keeps showing it.
+    // Frames already read are kept at once, with no word to the boxes; the last is read first, and its word reaches them.
+    await act(async () => {
+      vi.mocked(knownVideoPreview).mockReturnValue({ poster: 'data:image/jpeg;base64,OTHER' })
+      for (let n = 0; n < 30; n++) keepSentBotImages(bots, 'bot-1', [{ name: `more-${n}.mp4` }], `other-${n}`, [clip()])
+      vi.mocked(knownVideoPreview).mockReturnValue(undefined)
+      keepSentBotImages(bots, 'bot-1', [{ name: 'last.mp4' }], 'other-last', [clip()])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(sent.querySelector('img')).toHaveAttribute('src', 'data:image/jpeg;base64,FRAME')
   })
 
   it('shares a sent video from its box, as its file chip did', async () => {
