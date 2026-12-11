@@ -72,6 +72,7 @@ describe('escapeCasualMarkdown', () => {
       expect(escapeCasualMarkdown(text)).toBe(text)
     }
     expect(escapeCasualMarkdown('> ```\n> x\n\n-')).toBe('> ```\n> x\n\n\\-')
+    expect(escapeCasualMarkdown('> ```\n> x\n\n> -')).toBe('> ```\n> x\n\n> \\-')
     expect(escapeCasualMarkdown('> - item\n>\n>     continuation\n>     -')).toBe('> - item\n>\n>     continuation\n>     \\-')
     // The same escaped words in code and in text: only the code keeps them as typed.
     expect(escapeCasualMarkdown('Plain\n-\nmore\n\n    code\n    -')).toBe('Plain\n\\-\nmore\n\n    code\n    -')
