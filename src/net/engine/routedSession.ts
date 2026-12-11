@@ -363,10 +363,9 @@ export class RoutedSessionLink implements SessionLink {
             const from = answered[index]!.received as number
             if (from >= value.size) continue
             const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from), {
-              // What the computer says it holds is the truth. Bytes only written out of this phone may still be on their
-              // way, so they move the ring no further than 90% of the value until the computer holds it whole.
-              onSent: (sent) => { holds[index] = Math.max(holds[index]!, Math.min(Math.floor(value.size * 0.9), from + sent)); report() },
-              onHeld: (received) => { holds[index] = Math.max(holds[index]!, Math.min(value.size, received)); report() },
+              // Only what the computer says it holds counts: bytes written out of this phone may still be on their way.
+              // A resumed value starts from what the computer already had (`from`).
+              onHeld: (received) => { holds[index] = Math.max(from, Math.min(value.size, received)); report() },
             })
             holds[index] = held
             report()
