@@ -333,6 +333,8 @@ function lastContent(tokens: Token[]): number {
 export interface MarkdownProps {
   text: string
   className?: string
+  /** Show every HTML tag as the text typed, `<br>` included (a person's own words); a reply's `<br>` breaks the line. */
+  literalHtml?: boolean
   /** The live reply: blocks that appear in it fade in (timeline.css). */
   streaming?: boolean
   /**
@@ -410,11 +412,62 @@ function useTokens(source: string, keep: boolean): Token[] {
   return direct ?? shown?.tokens ?? []
 }
 
-export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten }: MarkdownProps) {
+/**
+ * The tokens with each inline HTML tag as plain text, drawn exactly as typed. Block HTML already shows as text.
+ * Copies what it changes: the tokens may be shared through the cache.
+ */
+export function withLiteralHtml(tokens: Token[]): Token[] {
+  const convert = (list: Token[] | undefined): Token[] | undefined => {
+    if (!list) return list
+    let changed = false
+    const out = list.map((token) => {
+      const next = literal(token)
+      if (next !== token) changed = true
+      return next
+    })
+    return changed ? out : list
+  }
+  const literal = (token: Token): Token => {
+    if (token.type === 'html' && !(token as Tokens.HTML).block) return { type: 'escape', raw: token.raw, text: token.raw } as Tokens.Escape
+    let copy: Token = token
+    const set = (key: string, value: unknown) => {
+      if (copy === token) copy = { ...token }
+      ;(copy as unknown as Record<string, unknown>)[key] = value
+    }
+    if ('tokens' in token && token.tokens) {
+      const tokens = convert(token.tokens)
+      if (tokens !== token.tokens) set('tokens', tokens)
+    }
+    if (token.type === 'list') {
+      const items = (token as Tokens.List).items
+      const next = items.map((item) => {
+        const tokens = convert(item.tokens)!
+        return tokens === item.tokens ? item : { ...item, tokens }
+      })
+      if (next.some((item, index) => item !== items[index])) set('items', next)
+    }
+    if (token.type === 'table') {
+      const table = token as Tokens.Table
+      const cell = (value: Tokens.TableCell) => {
+        const tokens = convert(value.tokens)!
+        return tokens === value.tokens ? value : { ...value, tokens }
+      }
+      const header = table.header.map(cell)
+      const rows = table.rows.map((row) => row.map(cell))
+      if (header.some((value, index) => value !== table.header[index])) set('header', header)
+      if (rows.some((row, rowIndex) => row.some((value, index) => value !== table.rows[rowIndex]![index]))) set('rows', rows)
+    }
+    return copy
+  }
+  return convert(tokens)!
+}
+
+export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten, literalHtml }: MarkdownProps) {
   const [full, setFull] = useState(false)
   const short = useMemo(() => (!shorten || streaming || full ? undefined : shortenedText(text)), [shorten, streaming, full, text])
   const source = short ?? text
-  const tokens = useTokens(source, !streaming)
+  const lexed = useTokens(source, !streaming)
+  const tokens = useMemo(() => (literalHtml ? withLiteralHtml(lexed) : lexed), [literalHtml, lexed])
   return (
     <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>
       {blocks(tokens, 'b', !!streaming)}

@@ -1,5 +1,5 @@
 // A person's own message drawn as Markdown, with the same renderer and styles as replies (Markdown.tsx), so bold,
-// lists, code, links, headings, quotes and tables read the same. Raw HTML still shows as text, never as HTML.
+// lists, code, links, headings, quotes and tables read the same. HTML shows as the text typed, `<br>` included.
 import { Markdown } from './Markdown'
 
 /** A line that is only a list marker: `1.`, `1)`, `*`, `-` or `+`, with nothing after it. */
@@ -18,6 +18,8 @@ export function escapeCasualMarkdown(text: string): string {
   if (!/^[ \t]*(?:\d{1,9}[.)]|[*+=-])/m.test(text)) return text
   let fence: { char: string; length: number } | undefined
   let previousText = false
+  // An indented code block (four spaces or a tab, after a blank line) runs until a line indented less.
+  let indented = false
   return text
     .split('\n')
     .map((line) => {
@@ -33,13 +35,18 @@ export function escapeCasualMarkdown(text: string): string {
         return line
       }
       const blank = !line.trim()
+      const codeIndent = /^(?: {4}|\t)/.test(line)
+      if (indented && !blank && !codeIndent) indented = false
+      if (!indented && !blank && codeIndent && !previousText) indented = true
+      if (indented) {
+        previousText = false
+        return line
+      }
       const underline = previousText ? UNDERLINE.exec(line) : null
       const marker = MARKER_ONLY.exec(line)
-      // A marker indented four or more after a blank line may open an indented code block; leave it.
-      const inCode = marker && !previousText && /^(?: {4}|\t)/.test(marker[1]!)
       previousText = !blank
       if (underline) return `${underline[1]}\\${underline[2]}`
-      if (marker && !inCode) {
+      if (marker) {
         const [, indent, mark] = marker
         return /\d/.test(mark![0]!) ? `${indent}${mark!.slice(0, -1)}\\${mark!.slice(-1)}` : `${indent}\\${mark}`
       }
@@ -53,5 +60,5 @@ export function escapeCasualMarkdown(text: string): string {
  * person's own line breaks stay: the text keeps its single newlines (the bubble's `white-space: pre-wrap`).
  */
 export function PersonMarkdown({ text }: { text: string }) {
-  return <Markdown text={escapeCasualMarkdown(text)} className="m-md--person" />
+  return <Markdown text={escapeCasualMarkdown(text)} className="m-md--person" literalHtml />
 }

@@ -47,6 +47,10 @@ describe('escapeCasualMarkdown', () => {
     const text = '1. one\n2. two\n- a\n  - nested\n\n```\n-\n1.\ntext\n---\n```\n~~~\n*\n~~~'
     expect(escapeCasualMarkdown(text)).toBe(text)
   })
+
+  it('leaves an indented code block as written, and escapes again after it', () => {
+    expect(escapeCasualMarkdown('Example:\n\n    echo hello\n    -\n\n    1.\nafter\n-')).toBe('Example:\n\n    echo hello\n    -\n\n    1.\nafter\n\\-')
+  })
 })
 
 describe('a person message in the timeline', () => {
@@ -84,12 +88,14 @@ describe('a person message in the timeline', () => {
   })
 
   it('shows typed HTML as text, never as HTML', () => {
-    const { text } = renderPerson(person('Use <b>this</b> here\n\n<div onclick="x()">box</div>\n\n<script>alert(1)</script>'))
+    const { text } = renderPerson(person('Use <b>this</b> here,<br>not <br/> a break\n\n<div onclick="x()">box</div>\n\n<script>alert(1)</script>\n\n- item<br>one\n\n| a |\n|---|\n| cell<br>two |'))
     const box = text()
-    expect(box.querySelector('b, div[onclick], script')).toBeNull()
-    expect(box.textContent).toContain('<b>this</b>')
+    expect(box.querySelector('b, br, div[onclick], script')).toBeNull()
+    expect(box.textContent).toContain('<b>this</b> here,<br>not <br/> a break')
     expect(box.textContent).toContain('<div onclick="x()">box</div>')
     expect(box.textContent).toContain('<script>alert(1)</script>')
+    expect(box.querySelector('li')).toHaveTextContent('item<br>one')
+    expect(box.querySelector('td')).toHaveTextContent('cell<br>two')
   })
 
   it('shows a bare list marker and a --- under a line as typed', () => {
