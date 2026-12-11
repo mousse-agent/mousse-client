@@ -216,10 +216,10 @@ describe('a thread message with pictures on its way', () => {
   })
 
   async function open() {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    const { connection, unmount } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     await screen.findByRole('button', { name: /^Thread settings: / })
     await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
-    return () => (connection as FakeMousseConnection).lastSession!
+    return Object.assign(() => (connection as FakeMousseConnection).lastSession!, { unmount })
   }
   const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files } })
 
@@ -281,5 +281,22 @@ describe('a thread message with pictures on its way', () => {
     await waitFor(() => expect(outgoing).toHaveTextContent('Not sent: photo.png: This type of file is not taken.'))
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  })
+
+  it('sends a Retry through the thread as it is when pressed, after its screen opened again', async () => {
+    vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('The computer is not connected.'))
+    const first = await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Retry sending photo.png' })
+    const before = first()
+    first.unmount()
+    // The app opens again on a new connection: the message is still there, and Retry goes through the new one.
+    const second = await open()
+    expect(second()).not.toBe(before)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(second().sent).toHaveLength(1))
+    expect(before.sent).toHaveLength(0)
   })
 })

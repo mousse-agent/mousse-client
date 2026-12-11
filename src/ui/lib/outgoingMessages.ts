@@ -1,3 +1,4 @@
+import type { SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
 
 /**
@@ -33,6 +34,23 @@ export interface OutgoingMessage {
   runId?: string
   /** Sends it again, the same way. */
   retry?: () => void
+}
+
+/** Sends a thread's message: the thread's own send of the screen open now. */
+export type ThreadSend = (text: string, options: SendOptions, handled: (cause: unknown) => boolean) => Promise<boolean>
+const senders = new Map<string, ThreadSend>()
+
+/**
+ * The thread's send as it is now, by thread: Retry reads it when pressed, so a message goes through the link open
+ * then, not the one it was first sent on (the connection may have opened a new one, or the thread's screen opened again).
+ */
+export function setThreadSender(scope: string, send: ThreadSend | undefined): void {
+  if (send) senders.set(scope, send)
+  else senders.delete(scope)
+}
+
+export function threadSender(scope: string): ThreadSend | undefined {
+  return senders.get(scope)
 }
 
 /** How long a message the computer took waits for the thread to show it before it goes anyway. */

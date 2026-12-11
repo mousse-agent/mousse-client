@@ -3,7 +3,7 @@ import type { ComputerSession, SendOptions } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { NetError } from '../../net/errors'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
-import { addOutgoing, removeOutgoing, settleOutgoing, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
+import { addOutgoing, removeOutgoing, setThreadSender, settleOutgoing, threadSender, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
 import { isVideoName } from './AttachmentTile'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
@@ -67,6 +67,12 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
   // A message with attachments on its way goes once the thread shows the computer's copy.
   useEffect(() => settleOutgoing(scope, thread.items), [scope, thread.items])
+  // The send of the thread as it is now, for a Retry pressed later (`threadSender`).
+  const threadSend = thread.send
+  useEffect(() => {
+    setThreadSender(scope, threadSend)
+    return () => { if (threadSender(scope) === threadSend) setThreadSender(scope, undefined) }
+  }, [scope, threadSend])
   const items = useRef(thread.items)
   items.current = thread.items
 
@@ -125,7 +131,9 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       uncertain = false
       let failure: unknown
       const onProgress = (done: number, total: number) => { if (total > 0) updateOutgoing(scope, id, { percent: Math.min(100, Math.floor((done / total) * 100)) }) }
-      const done = await thread.send(text, { ...sendOptions, accepted: takenAs, onProgress }, (cause) => {
+      // A Retry goes through the thread's send as it is when pressed: the link may have changed since the first try.
+      const send = (again && threadSender(scope)) || thread.send
+      const done = await send(text, { ...sendOptions, accepted: takenAs, onProgress }, (cause) => {
         failure = cause
         return true
       })
