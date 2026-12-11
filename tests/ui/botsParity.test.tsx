@@ -870,8 +870,9 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     expect(onAskAbout).toHaveBeenCalledWith('Bank emails arrive on Fridays.')
   })
 
-  it('leaves background commands out of the transcript: running ones are listed above the composer', async () => {
+  it('leaves background commands out of the transcript: running ones are chips of the background rail above the composer', async () => {
     const stopWork = vi.fn(async () => undefined)
+    const onOpenWork = vi.fn()
     const watcherCard = { type: 'watcher' as const, watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }
     const messages: BotChatMessage[] = [
       stubMessage({ seq: 1, id: 'o1', author: 'owner', text: 'Tell me when the deploy is done' }),
@@ -880,8 +881,11 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
       // A reply with words keeps them; the command is one of its steps.
       stubMessage({ seq: 3, id: 'b-words', text: 'Watching it now.\n\nBackground: Wait for deploy · gh run watch', plainFrom: 16, cards: [watcherCard] }),
     ]
-    const bot = stubBot({ watchers: [{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }] })
-    const { container } = render(<BotChat bot={bot} bots={stubBots({ chat: vi.fn(async () => ({ messages })), stopWork })} />)
+    const bot = stubBot({
+      work: [{ id: 'wk-1', title: 'Mascot mockups', status: 'running', startedAt: '2026-11-12T09:50:00.000Z', subagents: [{ title: 'Designer', model: 'Opus' }] }],
+      watchers: [{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }],
+    })
+    const { container } = render(<BotChat bot={bot} bots={stubBots({ chat: vi.fn(async () => ({ messages })), stopWork })} onOpenWork={onOpenWork} />)
     expect(await screen.findByText('Watching it now.')).toBeInTheDocument()
     const transcript = container.querySelector('.bot-transcript')!
     expect(transcript.querySelector('[data-message-id="b-launch"]')).toBeNull()
@@ -889,11 +893,35 @@ describe('sheets and chrome: About (#1140), Memory, Presence, Tasks, Menu, Heade
     fireEvent.click(within(transcript as HTMLElement).getByRole('button', { name: 'Steps' }))
     expect(within(transcript as HTMLElement).getByText('Ran in the background · Wait for deploy')).toBeInTheDocument()
 
-    const work = screen.getByRole('list', { name: "Pip's work" })
-    expect(container.querySelector('.bot-chat__composer')?.contains(work)).toBe(true)
-    expect(within(work).getByText('Wait for deploy')).toBeInTheDocument()
-    fireEvent.click(within(work).getByRole('button', { name: 'Stop Wait for deploy' }))
-    await waitFor(() => expect(stopWork).toHaveBeenCalledWith('bot-1', 'w1'))
+    // The thread's rail, in the composer's area: one chip per piece of work, and none of them stops anything.
+    const rail = screen.getByRole('region', { name: 'Background work' })
+    expect(container.querySelector('.bot-chat__composer')?.contains(rail)).toBe(true)
+    const chips = within(rail).getAllByRole('button')
+    expect(chips.map((chip) => chip.querySelector('.m-bg-pill__title')?.textContent)).toEqual(['Mascot mockups', 'Wait for deploy'])
+    expect(chips[0]).toHaveAccessibleName(/^Work: Mascot mockups, running/)
+    expect(chips[1]).toHaveAccessibleName(/^Command: Wait for deploy, running/)
+    expect(within(rail).queryByRole('button', { name: /^Stop/ })).toBeNull()
+    expect(container.querySelector('.bot-work')).toBeNull()
+
+    // A tap opens the bot's page, where Stop is; it stops nothing and opens no sheet of its own.
+    fireEvent.click(chips[0]!)
+    expect(onOpenWork).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: 'Background work' })).toBeNull()
+    expect(stopWork).not.toHaveBeenCalled()
+  })
+
+  it('shows no rail while the bot runs nothing', async () => {
+    render(<BotChat bot={stubBot()} bots={stubBots()} onOpenWork={vi.fn()} />)
+    await screen.findByPlaceholderText('Message Pip')
+    expect(screen.queryByRole('region', { name: 'Background work' })).toBeNull()
+  })
+
+  it('lists background commands with Stop on the bot’s page', () => {
+    const onStopWork = vi.fn()
+    const bot = stubBot({ watchers: [{ id: 'w1', title: 'Wait for deploy', command: 'gh run watch', startedAt: '2026-11-12T10:00:00.000Z', until: 'done' }] })
+    render(<BotPresenceList bot={bot} onStopWork={onStopWork} />)
+    fireEvent.click(within(screen.getByRole('region', { name: 'Background commands' })).getByRole('button', { name: 'Stop Wait for deploy' }))
+    expect(onStopWork).toHaveBeenCalledWith('w1')
   })
 
   it('hides the checklist pill until the owner chooses Show checklist, and remembers the choice', async () => {
