@@ -89,13 +89,16 @@ import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import {
+  botExchanges,
   chatRows,
   formatWorkedFor,
   liveResumeLine,
+  namesLine,
   plainCards,
   withNotes,
   workedMs,
   type BotChatRow,
+  type BotExchange,
   type BotWindowLine,
   type OwnerMarks,
 } from './botChatShape'
@@ -740,6 +743,48 @@ function FailedSendLine({ error, onRetry, onDelete }: { error: string; onRetry()
   )
 }
 
+/**
+ * The quiet line a run of messages from the owner's other bots folds behind (`botExchanges`), as on the computer: their
+ * faces and "Juno sent 2 messages". A tap opens the run under it in place and folds it again; folding a run read past
+ * brings the line back into view, just under the header.
+ */
+const ExchangeLine = memo(function ExchangeLine({ exchange, open, allBots, onToggle }: { exchange: BotExchange; open: boolean; allBots: readonly ListBot[]; onToggle(exchange: BotExchange): void }) {
+  const line = useRef<HTMLParagraphElement>(null)
+  const senders = exchange.senders.map((from) => {
+    const sender = allBots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name))
+    return { key: from.botId ?? from.name, name: sender?.name ?? from.name, look: sender?.look ?? DEFAULT_BOT_LOOK }
+  })
+  const count = exchange.end - exchange.start
+  const toggle = () => {
+    onToggle(exchange)
+    if (!open) return
+    window.requestAnimationFrame(() => {
+      const element = line.current
+      const lane = element?.closest<HTMLElement>('.m-thread__scroll')
+      if (!element || !lane) return
+      const header = parseFloat(getComputedStyle(lane).scrollPaddingTop) || 0
+      const above = lane.getBoundingClientRect().top + header - element.getBoundingClientRect().top
+      if (above > 0) lane.scrollTop -= above + EXCHANGE_LANDING_MARGIN
+    })
+  }
+  return (
+    <p ref={line} className="bot-exchange-line" data-exchange-id={exchange.id}>
+      <button type="button" aria-expanded={open} onClick={toggle}>
+        <span className="bot-exchange-pill">
+          <span className="bot-exchange-faces" aria-hidden>
+            {senders.slice(0, 3).map((sender) => <LazyBotFace key={sender.key} look={sender.look} state="idle" size={20} view="head" still />)}
+          </span>
+          <span className="bot-exchange-text">{namesLine(senders.map((sender) => sender.name))} sent {count === 1 ? 'a message' : `${count} messages`}</span>
+          <ChevronRight size={14} className="bot-exchange-chevron" aria-hidden />
+        </span>
+      </button>
+    </p>
+  )
+})
+
+/** Space kept above a run's line brought back into view after folding the run from below it. */
+const EXCHANGE_LANDING_MARGIN = 12
+
 function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
   const className = `bot-system-line${row.note ? ' is-note' : ''}${row.note === 'error' ? ' is-error' : ''}`
   return (
@@ -839,6 +884,7 @@ const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.len
 
 /** How close to the end (px) the chat counts as at it. */
 const NEAR_END = 60
+const NO_OPEN_RUNS: ReadonlySet<string> = new Set()
 
 /** The chat of one bot on its computer. `bot` follows the computer's lists. */
 export function BotChat({
@@ -1224,8 +1270,15 @@ export function BotChat({
     return operation
   }, [bot.id, bots])
 
-  /** Loads a message when it is older than what is held, and resolves its drawn row (none when it can't be shown). */
+  /** Opens the folded run of other bots' messages that holds a message, when one does (set once the runs are known). */
+  const unfoldRef = useRef<(id: string) => void>(() => {})
+
+  /**
+   * Loads a message when it is older than what is held, opens its run when it is folded in one, and resolves its drawn
+   * row (none when it can't be shown).
+   */
   const revealMessage = useCallback(async (id: string): Promise<HTMLElement | null> => {
+    unfoldRef.current(id)
     let element = messageElement(id)
     for (let pages = 0; !element && pages < 40; pages += 1) {
       const before = chatRef.current
@@ -1233,7 +1286,10 @@ export function BotChat({
       const loaded = await loadOlder()
       if (!loaded) break
     }
-    for (let frame = 0; frame < 10 && !(element = messageElement(id)); frame += 1) await nextFrame()
+    for (let frame = 0; frame < 10 && !(element = messageElement(id)); frame += 1) {
+      unfoldRef.current(id)
+      await nextFrame()
+    }
     return element
   }, [loadOlder])
 
@@ -1329,6 +1385,31 @@ export function BotChat({
   )
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
 
+  // Runs of messages from the owner's other bots, each folded behind one quiet line until the owner opens it
+  // (`botExchanges`), as on the computer. A run is open while any of its messages was open: it stays open as it grows,
+  // as older pages load in front of it, and through a reload of the chat. The set belongs to this bot's chat.
+  const exchanges = useMemo(() => botExchanges(shown, places), [shown, places])
+  const exchangeAt = useMemo(() => {
+    const at = new Map<number, BotExchange>()
+    for (const exchange of exchanges) for (let index = exchange.start; index < exchange.end; index += 1) at.set(index, exchange)
+    return at
+  }, [exchanges])
+  const [opened, setOpened] = useState<{ botId: string; ids: ReadonlySet<string> }>(() => ({ botId: bot.id, ids: new Set() }))
+  const openIds = opened.botId === bot.id ? opened.ids : NO_OPEN_RUNS
+  const runOpen = useCallback((exchange: BotExchange) => exchange.ids.some((id) => openIds.has(id)), [openIds])
+  const setRunOpen = useCallback((exchange: BotExchange, open: boolean) => setOpened((current) => {
+    const ids = new Set(current.botId === bot.id ? current.ids : NO_OPEN_RUNS)
+    if (open === exchange.ids.some((id) => ids.has(id))) return current
+    if (open) ids.add(exchange.id)
+    else for (const id of exchange.ids) ids.delete(id)
+    return { botId: bot.id, ids }
+  }), [bot.id])
+  const toggleExchange = useCallback((exchange: BotExchange) => setRunOpen(exchange, !runOpen(exchange)), [setRunOpen, runOpen])
+  unfoldRef.current = (id: string) => {
+    const exchange = exchanges.find((run) => run.ids.includes(id))
+    if (exchange && !runOpen(exchange)) setRunOpen(exchange, true)
+  }
+
   const retryOn = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!
@@ -1369,6 +1450,19 @@ export function BotChat({
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
   }, [firstId, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
+  // A run of other bots' messages opened or folded moves the end without a scroll: whether the reader is still at it is
+  // read again, so the chat does not pull them to the end while they read what they opened there.
+  const foldsSeen = useRef(openIds)
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!element || foldsSeen.current === openIds) return
+    foldsSeen.current = openIds
+    const held = anchor.current
+    held.atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END
+    held.height = element.scrollHeight
+    setAway(!held.atEnd)
+    if (held.atEnd) setUnseen(false)
+  }, [openIds])
   const toEnd = () => {
     const element = scroller.current
     if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
@@ -1849,12 +1943,24 @@ export function BotChat({
                   )
                 }
                 const message = row.message
+                // Another bot's message, in its run's fold: the line sits on the run's first row, the messages under it
+                // only while it is open.
+                const exchange = exchangeAt.get(index)
+                const exchangeOpen = Boolean(exchange && runOpen(exchange))
+                const lead = exchange && index === exchange.start
+                  ? <>{day}<ExchangeLine exchange={exchange} open={exchangeOpen} allBots={allBots} onToggle={toggleExchange} /></>
+                  : day
+                // Two children either way, so the line stays mounted (and focused) as its run opens and folds.
+                if (exchange && !exchangeOpen) return lead ? <Fragment key={message.id}>{lead}{null}</Fragment> : null
                 const sending = index >= rows.length
                 const above = shown[index - 1]
-                const quote = Boolean(message.replyTo) && (sending || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
+                // A reply shows what it answers unless that is the message drawn right above it (not one folded there).
+                const aboveRun = exchangeAt.get(index - 1)
+                const aboveFolded = Boolean(aboveRun && aboveRun !== exchange && !runOpen(aboveRun))
+                const quote = Boolean(message.replyTo) && (sending || aboveFolded || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
                 return (
                   <Fragment key={message.id}>
-                    {day}
+                    {lead}
                     <Message
                       bot={bot}
                       repeats={sending ? undefined : repeatsOf.get(message.id)}

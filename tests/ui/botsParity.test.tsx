@@ -714,7 +714,8 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
       />,
     )
 
-    // Inter-bot bubble renders sender's name & text.
+    // Inter-bot bubble folds behind its line, as on the computer; opened, it renders the sender's name & text.
+    fireEvent.click(await screen.findByRole('button', { name: 'Juno sent a message' }))
     expect(await screen.findByText('Electricity bill is paid.')).toBeInTheDocument()
     expect(screen.getByText('Juno')).toBeInTheDocument()
     // Only another bot's message shows a face and name; Pip's own replies and its typing bubble use the full width.
@@ -1421,6 +1422,7 @@ describe('BotChat message selection', () => {
     ]
     const { container } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
     await screen.findByText('All paid.')
+    fireEvent.click(screen.getByRole('button', { name: 'Juno sent a message' }))
     const article = (id: string) => container.querySelector<HTMLElement>(`article[data-message-id="${id}"]`)!
     fireEvent.click(within(article('m3')).getByRole('button', { name: 'Select message' }))
     fireEvent.click(article('m1'))
@@ -1549,5 +1551,156 @@ describe('BotChat shows a new reply from its top', () => {
     await reply()
     expect(scroller.scrollTop).toBe(1000)
     expect(screen.getByRole('button', { name: 'New message' })).toBeInTheDocument()
+  })
+})
+
+describe('BotChat folds messages from the owner’s other bots, as on the computer', () => {
+  const pip = stubBot({ id: 'bot_pip', name: 'Pip' })
+  const juno = stubBot({ id: 'bot_juno', name: 'Juno', look: { kind: 'mousse', colour: 'purple', eyes: 'star', accessory: 'goggles' } })
+  const fromJuno = (seq: number, uuidTail: string, words: string, at = '2026-11-12T10:00:00.000Z') => stubMessage({
+    seq,
+    at,
+    id: `bm_botmsg_bot_juno_12345678-1234-1234-1234-${uuidTail}`,
+    author: 'bot',
+    text: `**Message from your bot Juno**\n\n${words.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n')}`,
+  })
+  const LONG = ['Nightly is done.', '', '## Results', '', '- **2,814 tests** ran', '- 0 failures', '', 'Logs: [the nightly logs](https://example.com/nightly)', '', ...Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of the report.`)].join('\n')
+  const owner = (seq: number, id: string, text: string, extra: Partial<BotChatMessage> = {}) => stubMessage({ seq, id, author: 'owner', text, at: '2026-11-12T10:01:00.000Z', ...extra })
+  const article = (container: HTMLElement, id: string) => container.querySelector<HTMLElement>(`article[data-message-id="${id}"]`)
+
+  it('finds runs of other bots’ messages, ended by any other row or a new day', async () => {
+    const { botExchanges, namesLine } = await import('../../src/ui/bots/botChatShape')
+    const rows = [
+      fromJuno(1, '000000000001', 'One'),
+      stubMessage({ seq: 2, id: 'bm_botmsg_bot_dot_12345678-1234-1234-1234-000000000002', text: '**Message from your bot Dotty**\n\n> Two' }),
+      fromJuno(3, '000000000003', 'Three'),
+      owner(4, 'o4', 'Mine'),
+      stubMessage({ seq: 5, id: 'r5', text: 'Pip’s own reply' }),
+      fromJuno(6, '000000000006', 'Six'),
+      fromJuno(7, '000000000007', 'Seven'),
+    ].map((message) => ({ kind: 'message' as const, message }))
+    const days = rows.map((_, index) => (index === 6 ? { day: 'Today' } : {}))
+    const runs = botExchanges(rows, days)
+    expect(runs.map(({ start, end, senders }) => ({ start, end, senders: senders.map((sender) => sender.name) }))).toEqual([
+      { start: 0, end: 3, senders: ['Juno', 'Dotty'] },
+      { start: 5, end: 6, senders: ['Juno'] },
+      { start: 6, end: 7, senders: ['Juno'] },
+    ])
+    expect(runs[0]!.id).toBe(rows[0]!.message.id)
+    expect(runs[0]!.ids).toEqual(rows.slice(0, 3).map((row) => row.message.id))
+    expect(namesLine(['Juno', 'Dotty', 'Max'])).toBe('Juno, Dotty and Max')
+  })
+
+  it('folds another bot’s long message behind its line and opens it in place, keeping its formatting and links', async () => {
+    const juno1 = fromJuno(2, '000000000002', LONG)
+    const messages = [owner(1, 'o1', 'Morning, Pip'), juno1, stubMessage({ seq: 3, id: 'r3', text: 'Pip’s own long reply.\n\n' + 'More words. '.repeat(200), at: '2026-11-12T10:02:00.000Z' })]
+    const { container } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    const line = await screen.findByRole('button', { name: 'Juno sent a message' })
+    expect(line).toHaveAttribute('aria-expanded', 'false')
+    expect(line.querySelectorAll('.bot-exchange-faces > *')).toHaveLength(1)
+    // Folded: none of its words are drawn. The owner's message and Pip's own reply are never folded.
+    expect(article(container, juno1.id)).toBeNull()
+    expect(screen.queryByText('Nightly is done.')).toBeNull()
+    expect(screen.getByText('Morning, Pip')).toBeInTheDocument()
+    expect(article(container, 'r3')).toHaveTextContent('More words.')
+    expect(container.querySelectorAll('.bot-exchange-line')).toHaveLength(1)
+
+    fireEvent.click(line)
+    expect(line).toHaveAttribute('aria-expanded', 'true')
+    const opened = article(container, juno1.id)!
+    expect(opened).toHaveClass('is-from-bot')
+    expect(within(opened).getByText('Juno')).toBeInTheDocument()
+    expect(within(opened).getByRole('heading', { name: 'Results' })).toBeInTheDocument()
+    expect(within(opened).getByText('2,814 tests').tagName).toBe('STRONG')
+    expect(within(opened).getByRole('link', { name: 'the nightly logs' })).toHaveAttribute('href', 'https://example.com/nightly')
+    expect(opened).toHaveTextContent('Line 30 of the report.')
+    // The line stays where it was, the same button, so focus stays on it.
+    expect(screen.getByRole('button', { name: 'Juno sent a message' })).toBe(line)
+
+    fireEvent.click(line)
+    expect(line).toHaveAttribute('aria-expanded', 'false')
+    expect(article(container, juno1.id)).toBeNull()
+  })
+
+  it('keeps an opened run open as new messages arrive and the run grows, and folds a new run', async () => {
+    let messages: BotChatMessage[] = [owner(1, 'o1', 'Morning, Pip'), fromJuno(2, '000000000002', LONG)]
+    const chat = vi.fn(async () => ({ messages }))
+    const bots = stubBots({ chat })
+    const { container, rerender } = render(<BotChat bot={{ ...pip, last: { text: 'a', at: '2026-11-12T10:00:00.000Z', author: 'bot' } }} allBots={[pip, juno]} bots={bots} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Juno sent a message' }))
+    expect(article(container, messages[1]!.id)).not.toBeNull()
+
+    // Juno writes again right after, then Pip replies, then Juno once more: the first run grows and stays open, the
+    // new run folds.
+    messages = [...messages, fromJuno(3, '000000000003', 'And one more thing.', '2026-11-12T10:03:00.000Z'), stubMessage({ seq: 4, id: 'r4', text: 'Thanks, Juno.', at: '2026-11-12T10:04:00.000Z' }), fromJuno(5, '000000000005', 'Later news.', '2026-11-12T10:05:00.000Z')]
+    rerender(<BotChat bot={{ ...pip, last: { text: 'b', at: '2026-11-12T10:05:00.000Z', author: 'bot' } }} allBots={[pip, juno]} bots={bots} />)
+    expect(await screen.findByText('Thanks, Juno.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Juno sent 2 messages' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('And one more thing.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Juno sent a message' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Later news.')).toBeNull()
+  })
+
+  it('folds the saved copy too, and an opened run stays open when the computer answers', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    const juno1 = fromJuno(2, '000000000002', LONG)
+    saved.write('bot_pip', { messages: [owner(1, 'o1', 'Morning, Pip'), juno1], hasMore: false, savedAt: 1 })
+    let answer!: (value: { messages: BotChatMessage[] }) => void
+    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
+    const { container } = render(<BotChat bot={{ ...pip, last: { text: 'Fresh', at: '2026-11-12T10:09:00.000Z', author: 'bot' } }} allBots={[pip, juno]} bots={{ ...stubBots({ chat }), saved }} />)
+    const line = await screen.findByRole('button', { name: 'Juno sent a message' })
+    expect(article(container, juno1.id)).toBeNull()
+    fireEvent.click(line)
+    expect(article(container, juno1.id)).not.toBeNull()
+    await act(async () => answer({ messages: [owner(1, 'o1', 'Morning, Pip'), juno1, stubMessage({ seq: 3, id: 'r3', text: 'Fresh', at: '2026-11-12T10:09:00.000Z' })] }))
+    expect(await screen.findByText('Fresh')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Juno sent a message' })).toHaveAttribute('aria-expanded', 'true')
+    expect(article(container, juno1.id)).not.toBeNull()
+  })
+
+  it('opens the run of a folded message a reply quotes', async () => {
+    const juno1 = fromJuno(2, '000000000002', 'Electricity bill is paid.')
+    // Right under the folded run, the reply still shows what it answers: the message above it is folded away.
+    const messages = [
+      juno1,
+      owner(4, 'o4', 'Which bill?', { at: '2026-11-12T10:02:00.000Z', replyTo: { id: juno1.id, author: 'bot', text: 'Electricity bill is paid.' } }),
+    ]
+    const { container } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={stubBots({ chat: vi.fn(async () => ({ messages })) })} />)
+    await screen.findByText('Which bill?')
+    expect(article(container, juno1.id)).toBeNull()
+    fireEvent.click(container.querySelector<HTMLButtonElement>(`article[data-message-id="o4"] .bot-reply-quote`)!)
+    await waitFor(() => expect(article(container, juno1.id)).not.toBeNull())
+    expect(screen.getByRole('button', { name: 'Juno sent a message' })).toHaveAttribute('aria-expanded', 'true')
+    // Opened, the quoted message is right above again, so the quote goes, as before.
+    expect(container.querySelector('article[data-message-id="o4"] .bot-reply-quote')).toBeNull()
+  })
+
+  it('leaves a reader who opened a run at the end where they are when the chat updates', async () => {
+    const view = { top: 0, open: false }
+    const height = () => 3000 + (view.open ? 1000 : 0)
+    const messages = [owner(1, 'o1', 'Morning, Pip'), fromJuno(2, '000000000002', LONG)]
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages })) })
+    const { container, rerender } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={bots} />)
+    const line = await screen.findByRole('button', { name: 'Juno sent a message' })
+    const scroller = container.querySelector<HTMLElement>('.m-thread__scroll')!
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => view.top,
+      set: (value: number) => { view.top = Math.max(0, Math.min(value, height() - 500)) },
+    })
+    scroller.scrollTop = 2500
+    fireEvent.scroll(scroller)
+    // Opening the run adds its words under the line; the chat does not scroll for it.
+    view.open = true
+    fireEvent.click(line)
+    expect(scroller.scrollTop).toBe(2500)
+    // Pip starts working: an ordinary update leaves the reader in the message they opened.
+    rerender(<BotChat bot={{ ...pip, state: 'working', activity: { icon: 'read', text: 'Reading' } }} allBots={[pip, juno]} bots={bots} />)
+    expect(await screen.findByText('Reading')).toBeInTheDocument()
+    expect(scroller.scrollTop).toBe(2500)
+    expect(line).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
   })
 })
