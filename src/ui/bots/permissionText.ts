@@ -7,7 +7,7 @@ import type { BotPermissionItem } from '../../connection/bots'
  * Short lines for the permissions the computer names, keyed by title in lower case. Each keeps what matters most for
  * safety: what runs without asking, and how far it reaches.
  */
-const SHORT: Record<string, string> = {
+const SHORT = new Map<string, string>(Object.entries({
   'run commands': 'Ordinary commands run. Destructive ones ask you first.',
   'run full commands': 'Any command without asking you, destructive ones too.',
   'use the browser': 'Shares your browser, its tabs and signed-in sites.',
@@ -24,14 +24,17 @@ const SHORT: Record<string, string> = {
   'use your mcp servers': 'Every MCP server in Mousse, without asking.',
   'use your skills': 'Every skill you have, without asking.',
   'use the automation tools': 'Drafts automations that you turn on.',
-}
+}))
 
 /** The words the computer puts before a switched-off permission's note: the switch already says so. */
 const SWITCHED_OFF = /^switched off for this bot[.:]\s*/i
 
-/** The first sentence of `text`, whatever its language; all of it when it has one. */
+/**
+ * The first sentence of `text`, whatever its language; all of it when it has one. A full stop ends one before a space;
+ * a CJK one ends one anywhere.
+ */
 function firstSentence(text: string): string {
-  const end = /[.!?。！？](?=\s)/.exec(text)
+  const end = /[.!?](?=\s)|[。！？](?=.)/u.exec(text)
   return end ? text.slice(0, end.index + 1) : text
 }
 
@@ -43,7 +46,7 @@ function firstSentence(text: string): string {
 export function permissionSummary(item: Pick<BotPermissionItem, 'title' | 'note' | 'mark' | 'gone'>): string {
   const note = item.note.trim()
   if (!note) return ''
-  const short = !item.mark && !item.gone ? SHORT[item.title.trim().toLowerCase()] : undefined
+  const short = !item.mark && !item.gone ? SHORT.get(item.title.trim().toLowerCase()) : undefined
   if (short) return short
   const line = firstSentence(note.replace(SWITCHED_OFF, '')).trim()
   return line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : firstSentence(note)

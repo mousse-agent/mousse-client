@@ -964,6 +964,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* Taps go to the row (a dimmed one's line paints above it). */
+  pointer-events: none;
 }
 .bot-about__row.bot-permission.is-off .bot-permission__head,
 .bot-about__row.bot-permission.is-off > .bot-permission__summary { opacity: 0.65; }

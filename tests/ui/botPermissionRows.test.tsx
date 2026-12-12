@@ -60,6 +60,7 @@ describe('a permission’s short line', () => {
     expect(permissionSummary({ title: 'use your GitHub tools', note: 'Asks you first before sending or changing something. What it does through threads does not wait for a card.' }))
       .toBe('Asks you first before sending or changing something.')
     expect(permissionSummary({ title: 'スレッドを使う', note: 'スレッドを読みます。 新しいスレッドはフルアクセスで動きます。' })).toBe('スレッドを読みます。')
+    expect(permissionSummary({ title: 'スレッドを使う', note: 'スレッドを読みます。新しいスレッドはフルアクセスで動きます。' })).toBe('スレッドを読みます。')
     expect(permissionSummary({ title: 'use your Linear tools', note: '12 tools: a, b, c, …' })).toBe('12 tools: a, b, c, …')
   })
 
@@ -70,6 +71,11 @@ describe('a permission’s short line', () => {
   it('leaves out the switched-off words the switch already shows', () => {
     expect(permissionSummary({ title: 'use the gmail extension', note: 'Switched off for this bot: its skills and MCP tools are not offered.' }))
       .toBe('Its skills and MCP tools are not offered.')
+  })
+
+  it('never reads a title as one of an object’s own names', () => {
+    expect(permissionSummary({ title: '__proto__', note: 'Its own words.' })).toBe('Its own words.')
+    expect(permissionSummary({ title: 'constructor', note: 'Its own words.' })).toBe('Its own words.')
   })
 
   it('is empty without a note, and such a row has nothing more to open', () => {
