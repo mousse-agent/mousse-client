@@ -141,7 +141,11 @@ function initialBots(): FakeBot[] {
       schedules: [],
       permissions: [
         { id: 'p1', title: 'search the web', note: 'Only reading pages.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true },
-        { id: 'p2', title: 'run commands', note: 'Ordinary commands just run. Destructive ones ask you first.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true },
+        // The computer's own texts for these (its About tooltips), so the rows show what a real one sends.
+        { id: 'p2', title: 'run commands', note: 'Commands start in its files folder and can reach other files on this computer. Deleting, moving or overwriting outside its folders, force-pushing, system and registry changes, running as administrator, uninstalling and stopping processes each ask you first.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true },
+        { id: 'p3', title: 'run full commands', note: 'Any command without asking you, destructive ones too.', grantedAt: minutesAgo(60 * 24 * 2), enabled: true },
+        { id: 'p4', title: 'use the browser', note: 'A browser it shares with you: the tabs you open there are its tabs too, until you take one back. It can open pages, click and type. Sites you sign in to there stay signed in for it.', grantedAt: minutesAgo(60 * 24 * 2), enabled: true },
+        { id: 'p5', title: 'use your threads', note: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.', grantedAt: minutesAgo(60 * 24), enabled: true, needsFullAccess: true },
       ],
       reminders: [],
       memory: [],

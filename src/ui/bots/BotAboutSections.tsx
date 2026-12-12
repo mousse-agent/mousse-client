@@ -1,7 +1,7 @@
 // The parts of a bot's page (BotPage.tsx) ported from mousse/src/renderer/components/bots/BotAboutPanel.tsx: its
 // face, name and doing line with quick Rename / Change look, Context & cache, Usage left, Can use with per-permission
 // switches (#1140, #1637), Automations, Reminders with wake labels and the Memory row; and the reads they show.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   isBotsUnsupported,
   type BotContextSummary,
@@ -57,6 +57,8 @@ import {
 import { Button, Spinner } from '../components/primitives'
 import { BotFace } from './face/BotFace'
 import { BotSandboxRow } from './BotSandboxSettings'
+import { permissionHasDetail, permissionSummary } from './permissionText'
+import { Sheet } from '../components/Sheet'
 import { useBotPose } from './BotHeader'
 import { memorySplitText } from './BotMemorySheet'
 import { threadAge } from '../sidebar/model'
@@ -401,6 +403,8 @@ export function BotLimitsSection({ limits, now }: { limits?: BotTalkUsage; now: 
 
 export function BotPermissionsSection({ bot, bots, about, onError }: { bot: ListBot; bots: ComputerBots; about: BotAbout; onError(message: string): void }) {
   const [switching, setSwitching] = useState<string>()
+  const [reading, setReading] = useState<BotPermissionItem>()
+  const idBase = useId()
   const { detail } = about
   const toggle = async (item: BotPermissionItem, enabled: boolean) => {
     if (!bots.setPermission) {
@@ -433,30 +437,44 @@ export function BotPermissionsSection({ bot, bots, about, onError }: { bot: List
           {detail.permissions.map((item, index) => {
             const Icon = permissionIcon(item)
             const off = item.mark ?? (item.gone ? 'Gone from Mousse' : undefined)
+            const summary = permissionSummary(item)
+            const summaryId = `${idBase}-${index}`
             return (
               <Fragment key={item.id}>
                 <div
-                  className={`bot-about__row${item.enabled === false ? ' is-off' : ''}${item.under ? ' is-indent' : ''}`}
+                  className={`bot-about__row bot-permission${item.enabled === false ? ' is-off' : ''}${item.under ? ' is-indent' : ''}`}
                   data-testid="bot-about-permission"
                 >
                   <Icon size={15} aria-hidden />
-                  <span>
-                    <span className="bot-about__title-line">
-                      {capital(item.title)}
+                  <div className="bot-permission__top">
+                    <span className="bot-permission__head">
+                      {permissionHasDetail(item) ? (
+                        <button
+                          type="button"
+                          className="bot-permission__open"
+                          aria-haspopup="dialog"
+                          {...(summary ? { 'aria-describedby': summaryId } : {})}
+                          onClick={() => setReading(item)}
+                        >
+                          {capital(item.title)}
+                        </button>
+                      ) : (
+                        <span className="bot-permission__title">{capital(item.title)}</span>
+                      )}
                       {off && <span className="bot-about__badge">{off}</span>}
                     </span>
-                    {item.note && <small>{item.note}</small>}
-                  </span>
-                  <div className="bot-about__controls">
-                    {item.enabled !== undefined && (
-                      <PermissionSwitch label={item.title} checked={item.enabled} disabled={switching === item.id} onChange={(enabled) => void toggle(item, enabled)} />
-                    )}
-                    {!item.builtIn && (
-                      <button type="button" aria-label={`Remove ${item.title}`} onClick={() => void about.change(() => bots.revokePermission(bot.id, item.id), 'Remove this permission')}>
-                        Remove
-                      </button>
-                    )}
+                    <div className="bot-about__controls">
+                      {item.enabled !== undefined && (
+                        <PermissionSwitch label={item.title} checked={item.enabled} disabled={switching === item.id} onChange={(enabled) => void toggle(item, enabled)} />
+                      )}
+                      {!item.builtIn && (
+                        <button type="button" aria-label={`Remove ${item.title}`} onClick={() => void about.change(() => bots.revokePermission(bot.id, item.id), 'Remove this permission')}>
+                          Remove
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {summary && <small id={summaryId} className="bot-permission__summary" data-testid="bot-permission-summary">{summary}</small>}
                 </div>
                 {index === commandsAt && sandbox}
               </Fragment>
@@ -465,7 +483,36 @@ export function BotPermissionsSection({ bot, bots, about, onError }: { bot: List
           {commandsAt < 0 && sandbox}
         </div>
       )}
+      <PermissionDetailSheet item={reading && detail?.permissions.find((item) => item.id === reading.id)} shown={reading} onClose={() => setReading(undefined)} />
     </PageSection>
+  )
+}
+
+/**
+ * A permission's whole note, opened from its row: the row shows only a short line. Reading it changes nothing; the
+ * row's switch and Remove stay the only ways to change it.
+ */
+function PermissionDetailSheet({ item, shown, onClose }: { item: BotPermissionItem | undefined; shown: BotPermissionItem | undefined; onClose(): void }) {
+  // Kept while the sheet slides away, and while a refresh briefly lacks the row.
+  const last = useRef<BotPermissionItem>()
+  if (item ?? shown) last.current = item ?? shown
+  const showing = last.current
+  const mark = showing ? showing.mark ?? (showing.gone ? 'Gone from Mousse' : undefined) : undefined
+  return (
+    <Sheet open={Boolean(shown)} title={showing ? capital(showing.title) : ''} onClose={onClose}>
+      {showing && (
+        <div className="bot-permission-detail" data-testid="bot-permission-detail">
+          {(mark || showing.enabled === false) && (
+            <p className="bot-permission-detail__state">
+              {mark && <span className="bot-about__badge">{mark}</span>}
+              {showing.enabled === false && !mark && <span>Switched off</span>}
+            </p>
+          )}
+          <p className="bot-permission-detail__note">{showing.note}</p>
+          {showing.needsFullAccess && <p className="bot-permission-detail__aside">Only a device with Full access to bots can switch this on.</p>}
+        </div>
+      )}
+    </Sheet>
   )
 }
 
