@@ -12,6 +12,7 @@ import type {
 } from '../../connection/bots'
 import type { LinkState } from '../../connection/computerStore'
 import type { ListsState } from '../../connection/types'
+import { botMessageFrom } from './botMessages'
 import { botGroupTime } from './messageGroups'
 import { guardTextCharacters } from './textGuard'
 
@@ -134,6 +135,54 @@ export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindow
   while (next < notes.length) merged.push(toRow(notes[next++]!))
   return merged
 }
+
+/** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it). */
+export interface BotExchangeSender { name: string; botId?: string }
+
+/**
+ * A run of messages the owner's other bots sent this bot, one after another (`botMessageFrom`), which the chat folds
+ * behind one quiet line ("Juno sent 2 messages") so they don't crowd out the owner's own conversation, as on the
+ * computer. `id`: its first message's id; `start` and `end`: its rows (`end` exclusive); `ids`: its messages' ids;
+ * `senders`: each sender once, in the order they first wrote.
+ */
+export interface BotExchange { id: string; start: number; end: number; ids: string[]; senders: BotExchangeSender[] }
+
+/** The sender of a row another of the owner's bots sent this bot, else undefined. */
+function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
+  if (row.kind !== 'message' || row.message.author !== 'bot') return undefined
+  const from = botMessageFrom(row.message)
+  return from ? { name: from.name, ...(from.botId ? { botId: from.botId } : {}) } : undefined
+}
+
+/** One bot by its id when both rows keep it, else by the name each holds. */
+const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+
+/**
+ * The runs of other bots' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a
+ * quiet line), and so does a new day (`days[i]`: the day line above row i, when it has one), so a day line never hides
+ * inside a fold.
+ */
+export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ day?: string } | undefined>): BotExchange[] {
+  const runs: BotExchange[] = []
+  let run: BotExchange | undefined
+  rows.forEach((row, index) => {
+    const from = exchangeSender(row)
+    if (!from) { run = undefined; return }
+    const id = (row as Extract<BotChatRow, { kind: 'message' }>).message.id
+    if (run && !days[index]?.day) {
+      run.end = index + 1
+      run.ids.push(id)
+      if (!run.senders.some((sender) => sameSender(sender, from))) run.senders.push(from)
+      return
+    }
+    run = { id, start: index, end: index + 1, ids: [id], senders: [from] }
+    runs.push(run)
+  })
+  return runs
+}
+
+/** "Juno", "Juno and Dotty", "Juno, Dotty and Max". */
+export const namesLine = (names: readonly string[]): string => (names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and '))
 
 export function tappedAnswerLine(label: string): string {
   return `You answered “${label}”`
