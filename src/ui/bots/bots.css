@@ -916,6 +916,64 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 }
 .bot-about__row > button:active, .bot-about__controls > button:not(.bot-switch):active { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-about__row small { display: block; font-size: 12.5px; color: var(--text-secondary); }
+/*
+ * About → Can use: a permission's row. Its title and badge share the first line with the switch and Remove; the short
+ * line runs under both, the full width, and never past two lines. The title is a button whose tap area covers the row
+ * (the whole note opens in a sheet); the switch and Remove sit above it and keep their own taps.
+ */
+.bot-about__row.bot-permission {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "icon top" ". summary";
+  column-gap: 10px;
+  row-gap: 0;
+  align-items: start;
+}
+.bot-about__row.bot-permission > svg { grid-area: icon; align-self: start; margin-top: 10px; }
+/* The title line; with large text, the switch and Remove wrap under the title rather than squeeze it. */
+.bot-permission__top { grid-area: top; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 10px; min-width: 0; }
+.bot-permission__top > .bot-permission__head {
+  flex: 1 1 8em;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 7px 0;
+}
+.bot-permission__open, .bot-permission__title {
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.bot-permission__open { padding: 0; background: none; border: 0; }
+.bot-permission__open::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.bot-permission__open:focus-visible { outline: none; }
+.bot-permission__open:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bot-permission__open:active::after { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
+.bot-permission__top > .bot-about__controls { margin-left: auto; position: relative; z-index: 1; }
+.bot-about__row.bot-permission > .bot-permission__summary {
+  grid-area: summary;
+  margin-top: -3px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  /* Taps go to the row (a dimmed one's line paints above it). */
+  pointer-events: none;
+}
+.bot-about__row.bot-permission.is-off .bot-permission__head,
+.bot-about__row.bot-permission.is-off > .bot-permission__summary { opacity: 0.65; }
+.bot-permission-detail { display: flex; flex-direction: column; gap: 10px; padding-bottom: 8px; }
+.bot-permission-detail p { margin: 0; }
+.bot-permission-detail__note { font-size: 14px; line-height: 1.5; color: var(--text-primary); white-space: pre-line; overflow-wrap: anywhere; }
+.bot-permission-detail__state { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--text-secondary); }
+.bot-permission-detail__aside { font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 .bot-about__empty { font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.5; }
 .bot-about__foot { display: flex; gap: 8px; }
 .bot-about__foot > * { flex: 1; }
@@ -960,8 +1018,10 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-sandbox-entry { width: 100%; align-items: center; text-align: left; color: var(--text-primary); }
 .bot-sandbox-entry > svg { margin-top: 0; }
 .bot-sandbox-entry.is-locked { align-items: flex-start; }
+/* Its name keeps its width: a long value wraps instead of running over it. */
+.bot-sandbox-entry > span:not(.bot-sandbox-entry__value) { min-width: min-content; }
 .bot-sandbox-entry.is-locked > svg { margin-top: 2px; }
-.bot-sandbox-entry .bot-sandbox-entry__value { flex: none; font-size: 13px; color: var(--text-secondary); }
+.bot-sandbox-entry .bot-sandbox-entry__value { flex: 0 1 auto; min-width: 0; max-width: 60%; font-size: 13px; color: var(--text-secondary); text-align: right; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bot-sandbox-entry__value.is-warn { color: var(--status-waiting, #e5a94c); }
 .bot-sandbox-entry:active:not(.is-locked) { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
 .bot-sandbox-sheet { display: flex; flex-direction: column; gap: 10px; }
