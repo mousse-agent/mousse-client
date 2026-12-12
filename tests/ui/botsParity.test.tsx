@@ -1658,6 +1658,19 @@ describe('BotChat folds messages from the owner’s other bots, as on the comput
     expect(article(container, juno1.id)).not.toBeNull()
   })
 
+  it('opens the run of a folded message Find in chat lands on', async () => {
+    const juno1 = fromJuno(2, '000000000002', LONG)
+    const messages = [owner(1, 'o1', 'Morning, Pip'), juno1]
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages })) })
+    const { container, rerender } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={bots} />)
+    await screen.findByRole('button', { name: 'Juno sent a message' })
+    rerender(<BotChat bot={pip} allBots={[pip, juno]} bots={bots} findSignal={1} />)
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find in chat' }), { target: { value: 'Line 30 of the report' } })
+    expect(await screen.findByText('1 of 1')).toBeInTheDocument()
+    await waitFor(() => expect(article(container, juno1.id)).not.toBeNull())
+    expect(screen.getByRole('button', { name: 'Juno sent a message' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('opens the run of a folded message a reply quotes', async () => {
     const juno1 = fromJuno(2, '000000000002', 'Electricity bill is paid.')
     // Right under the folded run, the reply still shows what it answers: the message above it is folded away.
