@@ -61,6 +61,7 @@ describe('a permission’s short line', () => {
       .toBe('Asks you first before sending or changing something.')
     expect(permissionSummary({ title: 'スレッドを使う', note: 'スレッドを読みます。 新しいスレッドはフルアクセスで動きます。' })).toBe('スレッドを読みます。')
     expect(permissionSummary({ title: 'スレッドを使う', note: 'スレッドを読みます。新しいスレッドはフルアクセスで動きます。' })).toBe('スレッドを読みます。')
+    expect(permissionSummary({ title: 'スレッドを使う', note: 'スレッドを読みます。\n新しいスレッドはフルアクセスで動きます。' })).toBe('スレッドを読みます。')
     expect(permissionSummary({ title: 'use your Linear tools', note: '12 tools: a, b, c, …' })).toBe('12 tools: a, b, c, …')
   })
 

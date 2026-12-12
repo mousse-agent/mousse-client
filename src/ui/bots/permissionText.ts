@@ -34,7 +34,7 @@ const SWITCHED_OFF = /^switched off for this bot[.:]\s*/i
  * a CJK one ends one anywhere.
  */
 function firstSentence(text: string): string {
-  const end = /[.!?](?=\s)|[。！？](?=.)/u.exec(text)
+  const end = /[.!?](?=\s)|[。！？]/u.exec(text)
   return end ? text.slice(0, end.index + 1) : text
 }
 
