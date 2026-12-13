@@ -963,7 +963,7 @@ describe('an attached picture too large to hand over as the message’s file', (
     expect(attachmentPicture).toHaveBeenCalledWith('bot-1', 'm1', 0, expect.any(Number))
     expect(attachment).not.toHaveBeenCalled()
     fireEvent.click(tile)
-    await waitFor(() => expect(attachment).toHaveBeenCalledWith('bot-1', 'm1', 0))
+    await waitFor(() => expect(attachment).toHaveBeenCalledWith('bot-1', 'm1', 0, expect.any(Function), { first: true }))
   })
 
   it('reads a gallery’s too-large picture from its place too', async () => {
