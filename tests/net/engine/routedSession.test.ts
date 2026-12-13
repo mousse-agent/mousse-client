@@ -202,13 +202,37 @@ describe('RoutedSessionLink', () => {
       }
     })
 
-    it('refuses more bytes than the reply says, and a whole read that does not match its hash', async () => {
+    it('reads in pages when the whole read does not match the reply, and refuses a reply whose hash nothing matches', async () => {
       const { link } = computer(serveWhole, 1, '0'.repeat(64))
       await expect(link.rpc('threads.list', {})).rejects.toMatchObject({ code: 'bad_request' })
+      // Damaged bytes on the bulk lane, right ones in pages.
+      const damaged = computer((stream) => {
+        const bad = whole.slice()
+        bad[10] ^= 1
+        stream.send({ t: 'blob', bytes: bad.length })
+        stream.send({ t: 'bytes' }, [bad])
+        stream.send({ t: 'done' })
+      })
+      expect(await damaged.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(damaged.calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
       const over = computer((stream) => stream.send({ t: 'blob', bytes: whole.length + 1 }))
       // Refused unread, then read in pages.
       expect(await over.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
       expect(over.calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
+    })
+
+    it('stops at once when cancelled while the computer has not said what it serves yet', async () => {
+      const controller = new AbortController()
+      const asked = { info: false }
+      const quiet = make((stream, message) => {
+        const method = message.header.method as string
+        if (method === 'net.info') { asked.info = true; return }
+        stream.send({ t: 'result', result: { ok: true, paged: { id: 'p1', bytes: whole.length, pages, sha256: hex(sha256(whole)) } } })
+      })
+      const call = quiet.link.rpc('threads.list', {}, { signal: controller.signal })
+      await vi.waitFor(() => expect(asked.info).toBe(true))
+      controller.abort()
+      await expect(call).rejects.toMatchObject({ code: 'cancelled' })
     })
 
     it('does not fall back to pages when the read is cancelled', async () => {

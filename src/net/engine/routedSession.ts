@@ -212,7 +212,7 @@ export function wholePaged(paged: Paged, whole: Uint8Array): unknown {
 
 /**
  * A paged reply read whole on the bulk lane when `readWhole` is given (the computer says `replyBlob`), else page by
- * page. A whole read that fails for any reason but a cancel is read in pages: a computer that turned out not to serve
+ * page. A whole read that fails for any reason but a cancel (its bytes not matching included) is read in pages: a computer that turned out not to serve
  * it, or a stream cut short, still answers, and one no longer held is refused as its pages are (desktop's
  * `readPagedReply`).
  */
@@ -222,13 +222,12 @@ export async function readPaged(
   readWhole?: (id: string) => Promise<Uint8Array>,
 ): Promise<unknown> {
   if (readWhole) {
-    let bytes: Uint8Array | undefined
     try {
-      bytes = await readWhole(paged.id)
+      // Bytes that don't match the reply's length or hash are read again in pages too.
+      return wholePaged(paged, await readWhole(paged.id))
     } catch (error) {
       if ((error instanceof NetError && error.code === 'cancelled') || (error instanceof Error && error.name === 'AbortError')) throw error
     }
-    if (bytes) return wholePaged(paged, bytes)
   }
   return reassemblePaged(paged, fetchPage)
 }
@@ -470,8 +469,20 @@ export class RoutedSessionLink implements SessionLink {
   }
 
   /** Whether the computer reads a paged reply whole on the bulk lane (`net.info`'s `replyBlob`); 0 when it can't say. */
-  private async replyBlobVersion(): Promise<number> {
-    const version = (await this.netInfo().catch(() => ({}) as Record<string, unknown>)).replyBlob
+  private async replyBlobVersion(signal?: AbortSignal): Promise<number> {
+    const info = this.netInfo().catch(() => ({}) as Record<string, unknown>)
+    // A call stopped while `net.info` is still on its way stops at once, not when that answers.
+    const stopped = signal
+      ? new Promise<never>((_, reject) => {
+          const stop = () => reject(new NetError('cancelled'))
+          if (signal.aborted) stop()
+          else {
+            signal.addEventListener('abort', stop, { once: true })
+            void info.finally(() => signal.removeEventListener('abort', stop))
+          }
+        })
+      : undefined
+    const version = (await (stopped ? Promise.race([info, stopped]) : info)).replyBlob
     return Number.isSafeInteger(version) ? (version as number) : 0
   }
 
@@ -521,7 +532,7 @@ export class RoutedSessionLink implements SessionLink {
     const paged = pagedOf(reply)
     if (paged) {
       // Whole in one stream from a computer that serves that; else, or when that fails, page by page.
-      const whole = (await this.replyBlobVersion()) >= REPLY_BLOB_VERSION
+      const whole = (await this.replyBlobVersion(signal)) >= REPLY_BLOB_VERSION
         ? (id: string) => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {})
         : undefined
       reply = obj(
