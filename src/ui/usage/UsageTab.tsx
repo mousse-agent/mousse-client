@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { EmptyState } from '../components/EmptyState'
 import { Monitor, WifiOff } from '../components/icons'
 import { ProviderIcon } from '../components/providerIcons'
-import { agoWords, limitSpeech, shareTone, untilWords, UsageStore, type CardLimit, type UsageCard, type UsageComputer, type UsageDevice, type UsageQuiet, type UsageView } from './usage'
+import { agoWords, leastOf, limitSpeech, shareTone, untilWords, USAGE_STALE_MS, UsageStore, type CardLimit, type UsageCard, type UsageComputer, type UsageDevice, type UsageQuiet, type UsageView } from './usage'
 import './usage.css'
 
 /** The readings, kept while the app runs, so the tab shows them at once while it reads again. */
@@ -38,6 +38,10 @@ export function UsageTab({ account, computers, refresh, onRefresh }: {
   const [view, setView] = useState<UsageView | undefined>(() => store.peek(computers))
   const [reading, setReading] = useState(true)
   const lastRefresh = useRef(refresh)
+  const shown = useRef(computers)
+  shown.current = computers
+  // A refusal that comes after a read stopped waiting takes that computer's readings off the screen at once.
+  useEffect(() => store.subscribe(() => setView(store.peek(shown.current))), [account])
   // The session identity is part of the key: a computer that reconnects is read again. So is going offline, which
   // comes after a quiet reconnect has already dropped the session: its readings then show as offline.
   const key = computers.map((computer) => `${computer.nodeId}@${computer.session?.key ?? (computer.away ? 'away' : 'off')}:${computer.bots.map((bot) => bot.id).join('+')}`).join(',')
@@ -100,15 +104,17 @@ function QuietLine({ label, rows }: { label: string; rows: readonly UsageQuiet[]
 /** One account: its provider, plan and email, the newest reading's limits, and the computers that read it. */
 function AccountCard({ card, now }: { card: UsageCard; now: number }) {
   const label = card.email ? `${card.name}, ${card.email}` : card.name
+  // Worked out at each tick, not only when read: a window that resets while the tab is open no longer counts.
+  const tightest = leastOf(card.limits.filter((limit) => limit.resetsAt === undefined || limit.resetsAt > now))
   return (
     <article className="usage-card" aria-label={label}>
       <div className="usage-card__head">
         <ProviderIcon providerId={card.provider} size={20} />
         <h3 className="usage-card__name">{card.name}</h3>
         {card.plan && <span className="usage-card__plan">{card.plan}</span>}
-        {card.tightest && (
-          <span className="usage-card__tightest" data-tone={shareTone(card.tightest.left)} aria-label={`Least left: ${limitSpeech(card.tightest, now)}`}>
-            {Math.round(card.tightest.left)}% left
+        {tightest && (
+          <span className="usage-card__tightest" data-tone={shareTone(tightest.left)} aria-label={`Least left: ${limitSpeech(tightest, now)}`}>
+            {Math.round(tightest.left)}% left
           </span>
         )}
       </div>
@@ -155,17 +161,28 @@ function LimitRow({ limit, now }: { limit: CardLimit; now: number }) {
   )
 }
 
-const deviceWords = (device: UsageDevice) =>
-  `${device.name}${device.via ? ` via ${device.via}` : ''}${device.offline ? ' (offline)' : ''}${device.failed ? ' (couldn’t read)' : ''}`
+/** A computer's own notes; its age too when it differs from the reading shown ("Old laptop (offline, read 3h ago)"). */
+const deviceWords = (device: UsageDevice, now: number, shownAge: string | undefined) => {
+  const age = device.readAt !== undefined ? agoWords(device.readAt, now) : undefined
+  const notes = [
+    ...(device.offline ? ['offline'] : []),
+    ...(device.failed ? ['couldn’t read'] : []),
+    ...(age && age !== shownAge ? [`read ${age}`] : []),
+  ]
+  return `${device.name}${device.via ? ` via ${device.via}` : ''}${notes.length ? ` (${notes.join(', ')})` : ''}`
+}
 
 /** "Studio Mac, Build server · read 1m ago": each computer once, then the age of the reading shown. */
 function DevicesLine({ card, now }: { card: UsageCard; now: number }) {
-  const age = card.readAt !== undefined ? `read ${agoWords(card.readAt, now)}` : undefined
+  const shownAge = card.readAt !== undefined ? agoWords(card.readAt, now) : undefined
+  const age = shownAge !== undefined ? `read ${shownAge}` : undefined
+  // Stale as time passes too, not only when read.
+  const stale = card.stale || (card.readAt !== undefined && now - card.readAt > USAGE_STALE_MS) || card.devices.some((device) => device.readAt !== undefined && now - device.readAt > USAGE_STALE_MS)
   return (
-    <p className="usage-devices" data-stale={card.stale ? 'true' : undefined}>
+    <p className="usage-devices" data-stale={stale ? 'true' : undefined}>
       {card.offline ? <WifiOff size={13} className="usage-devices__icon" aria-label="Offline" /> : <Monitor size={13} className="usage-devices__icon" />}
       <span className="usage-devices__words">
-        {card.devices.map(deviceWords).join(', ')}
+        {card.devices.map((device) => deviceWords(device, now, shownAge)).join(', ')}
         {age && <span className="usage-devices__age">{` · ${age}`}</span>}
       </span>
     </p>

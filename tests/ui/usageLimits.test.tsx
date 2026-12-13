@@ -7,7 +7,7 @@ import { NetError } from '../../src/net/errors'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { ConnectionProvider } from '../../src/ui/hooks/connection'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
-import { USAGE_FRESH_MS, USAGE_STALE_MS, UsageStore, type UsageComputer } from '../../src/ui/usage/usage'
+import { deviceSources, providerName, USAGE_FRESH_MS, USAGE_STALE_MS, usageView, UsageStore, type UsageComputer } from '../../src/ui/usage/usage'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -407,6 +407,79 @@ describe('Usage tab: access and links', () => {
     const view = await store.read([computer('a', 'A', { limits, key: 's2' })], { now: () => NOW + 5_000 })
     expect(view.cards[0]?.email).toBe('sam@example.com')
     expect(view.cards[0]?.limits[0]?.left).toBe(70)
+  })
+})
+
+describe('Usage tab: reads that overlap, late refusals and the passing of time', () => {
+  it('never lets an older read that answers late replace what a newer read kept', async () => {
+    let releaseOld: (value: unknown) => void = () => undefined
+    const old = new Promise((resolve) => { releaseOld = resolve })
+    const limits = limitsApi((call) => (call === 1 ? old : answer([claude(1, 70)])))
+    const store = new UsageStore(1_000)
+    const first = store.read([computer('a', 'A', { limits })], { now: () => NOW })
+    await store.read([computer('a', 'A', { limits, key: 's2' })], { force: true, now: () => NOW + 1_000 })
+    releaseOld(answer([claude(0, 10)]))
+    await first
+    const view = store.peek([computer('a', 'A', { limits, key: 's2' })], NOW + 2_000)
+    expect(view?.cards[0]?.limits.find((limit) => limit.label === '5-hour')?.left).toBe(70)
+  })
+
+  it('takes a computer’s reading away when its refusal comes after the read stopped waiting, and says so', async () => {
+    let refuse: () => void = () => undefined
+    const limits = limitsApi((call) => (call === 1 ? answer([claude(1, 70)]) : new Promise((_, reject) => { refuse = () => reject(new UsageLimitsRefusedError()) })))
+    const store = new UsageStore(20)
+    await store.read([computer('a', 'A', { limits })], { now: () => NOW })
+    const changed = vi.fn()
+    store.subscribe(changed)
+    const waited = await store.read([computer('a', 'A', { limits, key: 's2' })], { force: true, now: () => NOW + 1_000 })
+    // Nothing within the deadline: the earlier reading stands for now.
+    expect(waited.cards).toHaveLength(1)
+    refuse()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(store.peek([computer('a', 'A', { limits, key: 's2' })])?.cards ?? []).toEqual([])
+  })
+
+  it('keeps two identities apart even when joining their fields would read the same', () => {
+    const base = parseDeviceUsage(answer([claude(1, 70)]), NOW)!
+    const named = (email: string, organization: string) => ({
+      ...base, providers: base.providers.map((provider) => ({ ...provider, accounts: provider.accounts.map((account) => ({ ...account, email, organization })) })),
+    })
+    const view = usageView([
+      ...deviceSources('a', 'A', named('sam@example.com|x', 'y'), NOW),
+      ...deviceSources('b', 'B', named('sam@example.com', 'x|y'), NOW),
+    ], new Map(), NOW)
+    expect(view.cards).toHaveLength(2)
+  })
+
+  it('names a provider only from its own table, never from an object’s built-in names', () => {
+    expect(providerName('constructor')).toBe('Constructor')
+    expect(providerName('toString', 'Label')).toBe('Label')
+  })
+
+  it('works out the least left and each computer’s age as time passes, not only when read', async () => {
+    const real = Date.now()
+    const raw = {
+      version: 1, now: new Date(real).toISOString(),
+      providers: [{ id: 'claude-subscription', provider: 'claude-subscription', label: 'Claude subscription', state: 'shown', readAt: new Date(real - 60_000).toISOString(), accounts: [{
+        key: KEY_SAM, email: 'sam@example.com',
+        limits: [
+          { id: 'five_hour', label: '5-hour', left: 10, resetsAt: new Date(real - 30_000).toISOString() },
+          { id: 'seven_day', label: 'Weekly', left: 41, resetsAt: new Date(real + 50 * H).toISOString() },
+        ],
+      }] }],
+    }
+    const fresh = parseDeviceUsage(raw, real)!
+    const old = parseDeviceUsage({ ...raw, providers: raw.providers.map((provider) => ({ ...provider, readAt: new Date(real - 3 * H).toISOString() })) }, real)!
+    // Made a minute before the 5-hour window reset, with one computer's reading three hours old.
+    const view = usageView([...deviceSources('fresh', 'Fresh', fresh, real), ...deviceSources('old', 'Old', old, real - 3 * H, true)], new Map([['fresh', 'Fresh']]), real - 60_000)
+    expect(view.cards[0]?.tightest?.left).toBe(10)
+    render(<UsageTabWith view={view} />)
+    const card = await screen.findByRole('article', { name: 'Claude, sam@example.com' })
+    expect(within(card).getByText('41% left', { selector: '.usage-card__tightest' })).toBeInTheDocument()
+    const line = card.querySelector('.usage-devices')!
+    expect(line).toHaveTextContent(/^Fresh, Old \(offline, read 3h ago\) · read 1m ago$/)
+    expect(line).toHaveAttribute('data-stale', 'true')
   })
 })
 

@@ -259,7 +259,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // keeps its readings rather than losing them. One with no bots is read all the same.
   const accountState = useAccount()
   const usageAccount = accountState.status === 'signed-in' ? accountState.account.id : ''
-  const usageComputers = useMemo((): UsageComputer[] => enrolled.map((computer) => {
+  // A computer that removed this phone leaves the tab at once, with everything it told, before the inventory catches up.
+  const usageComputers = useMemo((): UsageComputer[] => enrolled.filter((computer) => views.get(computer.nodeId)?.link !== 'removed').map((computer) => {
     const view = views.get(computer.nodeId)
     const session = view?.session
     const bots = view?.lists?.bots

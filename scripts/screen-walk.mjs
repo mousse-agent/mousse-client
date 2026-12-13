@@ -42,6 +42,9 @@ function parseArgs(argv) {
     else if (key === '--text-scale' && value) { args.textScale = Number(value); i++ }
     else throw new Error(`Unknown argument ${key}`)
   }
+  for (const name of ['width', 'height', 'textScale']) {
+    if (!Number.isFinite(args[name]) || args[name] <= 0) throw new Error(`--${name === 'textScale' ? 'text-scale' : name} must be a number above 0`)
+  }
   return args
 }
 

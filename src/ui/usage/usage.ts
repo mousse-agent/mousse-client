@@ -128,10 +128,11 @@ const NAMES: Record<string, string> = {
 }
 
 export function providerName(id: string, label?: string): string {
-  return NAMES[id] ?? label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : id)
+  // Only the table's own entries: a provider id a computer sends is never looked up on the object's prototype.
+  return (Object.hasOwn(NAMES, id) ? NAMES[id] : undefined) ?? label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : id)
 }
 
-const leastOf = (limits: readonly DeviceLimit[]) =>
+export const leastOf = (limits: readonly DeviceLimit[]) =>
   limits.reduce<DeviceLimit | undefined>((least, limit) => (!least || limit.left < least.left ? limit : least), undefined)
 const hasNumbers = (source: LimitSource) => source.account.limits.length > 0 || source.budgetLeft !== undefined
 const when = (source: LimitSource) => source.readAt ?? source.fetchedAt
@@ -210,9 +211,10 @@ export function usageView(sources: readonly LimitSource[], asked: ReadonlyMap<st
     // A key is trusted only with the identity it came with: the same key naming another email or organization (a
     // conflict a computer should never send) stays its own account.
     const { key, email, organization } = source.account
+    // Each field on its own (JSON keeps them apart), so a separator inside one can never make two identities equal.
     const id = key
-      ? `${source.provider}|${key}|${email?.toLowerCase() ?? ''}|${organization?.toLowerCase() ?? ''}`
-      : `${source.nodeId}|${source.via ? 'bot' : 'own'}|${source.slot}`
+      ? JSON.stringify(['key', source.provider, key, email?.toLowerCase() ?? '', organization?.toLowerCase() ?? ''])
+      : JSON.stringify(['own', source.nodeId, source.via ? 'bot' : 'own', source.slot])
     groups.set(id, [...(groups.get(id) ?? []), source])
   }
   const cards = [...groups].flatMap(([id, list]): UsageCard[] => {
@@ -307,6 +309,9 @@ const withDeadline = <T,>(promise: Promise<T>, ms: number): Promise<T | typeof L
 export class UsageStore {
   private readonly candidates = new Map<string, string[]>()
   private readonly kept = new Map<string, KeptComputer>()
+  /** The latest read of each computer: an older one that answers later never changes what a newer one kept. */
+  private readonly reads = new Map<string, number>()
+  private readonly listeners = new Set<() => void>()
 
   constructor(private readonly deadlineMs = USAGE_READ_MS) {}
 
@@ -319,24 +324,44 @@ export class UsageStore {
     return ids
   }
 
+  /** Called when something kept changes outside a read: a refusal that came after the read stopped waiting. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /** A refusal that comes after the deadline still takes away what that computer told, then says so. */
+  private onLateRefusal(promise: Promise<unknown>, current: () => boolean, drop: () => boolean): void {
+    promise.catch((error) => {
+      if (!(error instanceof BotUsageRefusedError || error instanceof UsageLimitsRefusedError) || !current()) return
+      if (drop()) for (const listener of [...this.listeners]) listener()
+    })
+  }
+
   /** Reads the computer itself. True when it told its limits (or its earlier reading stands); false: read its bots. */
-  private async readDevice(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number): Promise<boolean> {
+  private async readDevice(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, current: () => boolean): Promise<boolean> {
     const session = computer.session!
     const before = kept.device
     const reading = before?.usage.providers.some((provider) => provider.state === 'reading')
     if (!force && before?.session === session.key && !reading && now() - before.fetchedAt < USAGE_FRESH_MS) return true
-    const usage = await withDeadline(session.limits!.read(), this.deadlineMs)
+    const asked = session.limits!.read()
+    const usage = await withDeadline(asked, this.deadlineMs)
+    // A newer read of this computer started meanwhile: what it keeps stands.
+    if (!current()) return true
     if (usage === REFUSED || usage === undefined) {
       delete kept.device
       return false
     }
-    if (usage === LATE) return !!before
+    if (usage === LATE) {
+      this.onLateRefusal(asked, current, () => (kept.device === before && before !== undefined ? (delete kept.device, true) : false))
+      return !!before
+    }
     kept.device = { usage, fetchedAt: now(), session: session.key }
     kept.bots.clear()
     return true
   }
 
-  private readBots(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number): Array<Promise<void>> {
+  private readBots(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, current: () => boolean): Array<Promise<void>> {
     const session = computer.session!
     const ids = this.pick(computer)
     for (const id of kept.bots.keys()) if (!ids.includes(id)) kept.bots.delete(id)
@@ -347,7 +372,10 @@ export class UsageStore {
       const fresh = before?.session === session.key && before.usage.state !== 'reading' && now() - before.fetchedAt < USAGE_FRESH_MS
       if (fresh && !force) return []
       const bot = computer.bots.find((row) => row.id === id)?.name ?? id
-      return [withDeadline(read(id), this.deadlineMs).then((usage) => {
+      const asked = read(id)
+      return [withDeadline(asked, this.deadlineMs).then((usage) => {
+        if (!current()) return
+        if (usage === LATE) this.onLateRefusal(asked, current, () => kept.bots.delete(id))
         if (usage === REFUSED) kept.bots.delete(id)
         else if (usage && usage !== LATE) kept.bots.set(id, { nodeId: computer.nodeId, computer: computer.name, bot, botId: id, usage, fetchedAt: now(), session: session.key })
         // Nothing within the deadline: an earlier reading stays, shown with its age.
@@ -360,6 +388,7 @@ export class UsageStore {
     const known = new Set(computers.map((computer) => computer.nodeId))
     for (const nodeId of [...this.kept.keys()]) if (!known.has(nodeId)) this.kept.delete(nodeId)
     for (const nodeId of [...this.candidates.keys()]) if (!known.has(nodeId)) this.candidates.delete(nodeId)
+    for (const nodeId of [...this.reads.keys()]) if (!known.has(nodeId)) this.reads.delete(nodeId)
   }
 
   /**
@@ -380,10 +409,15 @@ export class UsageStore {
       const kept: KeptComputer = this.kept.get(computer.nodeId) ?? { name: computer.name, bots: new Map() }
       kept.name = computer.name
       this.kept.set(computer.nodeId, kept)
+      const token = (this.reads.get(computer.nodeId) ?? 0) + 1
+      this.reads.set(computer.nodeId, token)
+      // Still the newest read of this computer, and the computer still kept as it was.
+      const current = () => this.reads.get(computer.nodeId) === token && this.kept.get(computer.nodeId) === kept
       // A computer without `usage.limits` is read through its bots at once.
-      if (computer.session.limits && await this.readDevice(computer, kept, force, now)) return
+      if (computer.session.limits && await this.readDevice(computer, kept, force, now, current)) return
+      if (!current()) return
       if (!computer.session.limits) delete kept.device
-      await Promise.all(this.readBots(computer, kept, force, now))
+      await Promise.all(this.readBots(computer, kept, force, now, current))
     }))
     return this.view(computers, now())
   }
