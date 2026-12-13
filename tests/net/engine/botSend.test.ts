@@ -8,6 +8,7 @@ import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
+import { jpegWithGps } from '../../fixtures/jpegWithGps'
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 const STAGE = `stg_${'5'.repeat(32)}`
@@ -83,6 +84,18 @@ describe('bot files over an engine pairing', () => {
     expect(chat.params).toEqual({ botId: 'bot-1', text: 'Look', clientRequestId: 'req-1', sent: [{ stage: STAGE, name: 'photo.jpg' }] })
     // A retry of the same message is answered from the computer's ledger, never taken twice.
     expect(chat.idem).toBe('req-1')
+  })
+
+  it('sends a JPEG without its location, read as it goes up', async () => {
+    const remote = owner(NEW_DESKTOP)
+    const session = open(remote.handler)
+    const { bytes, latitudeAt } = jpegWithGps()
+    await session.bots.send('bot-1', 'Here', undefined, 'req-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
+    const sent = remote.puts[0]!.data.reduce((all, part) => new Uint8Array([...all, ...part]), new Uint8Array())
+    expect(sent.length).toBe(bytes.length)
+    expect(sent[latitudeAt]).toBe(0)
+    // The digest the send opened with is of the bytes that went: without the location.
+    expect((remote.calls[1]!.params.items as Array<{ blob: string }>)[0]!.blob).toBe(`blb_${hex(sha256(sent))}`)
   })
 
   it('goes on from the bytes the computer already holds', async () => {
