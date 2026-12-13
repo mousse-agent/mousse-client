@@ -29,6 +29,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MousseFilesPlugin.class);
         registerPlugin(MoussePrivacyPlugin.class);
         registerPlugin(MousseUploadsPlugin.class);
+        registerPlugin(MousseSharePlugin.class);
         // Start the mousse-net engine (Rust transport and its loopback byte path) while the WebView
         // is still loading. It runs off the main thread, and does nothing in builds without the engine.
         MousseNetEngine.INSTANCE.prewarm(this);

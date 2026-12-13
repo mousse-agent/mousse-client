@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.
 - A bot's picture opens full size faster, in one go, once your computer has the newer Mousse.
 - Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
+- Share photos, videos, files, text or links from any app into a thread or bot chat.
 - The keyboard stays open after you press Send, so you can type the next message straight away.
 - A message sent while a reply is just starting waits in the queue and joins it, instead of showing an error.
 - Pictures and files from your computer load faster over a slow connection.

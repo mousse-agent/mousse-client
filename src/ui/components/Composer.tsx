@@ -26,6 +26,7 @@ import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, rele
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
+import { appendSharedText, COMPOSER_SHARE_EVENT, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 
 /** How long a closing emoji panel waits for the soft keyboard to take its place before it goes anyway. */
@@ -975,6 +976,60 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const takeLatest = useRef(take)
   takeLatest.current = take
 
+  // Items shared from another app (sharedItems.ts): taken when the composer opens, or at once when it is open. Each
+  // file shows as "Getting it ready…" with how far it is read, then goes through the normal add path above. Closing
+  // the composer stops the reads and lets go of what they read, so the WebView frees its room.
+  const [readying, setReadying] = useState<Array<{ id: string; item: SharedFile; read: number }>>([])
+  const shareMounted = useRef(false)
+  const shareReads = useRef(new Set<AbortController>())
+  useEffect(() => {
+    if (!draftKey) return undefined
+    shareMounted.current = true
+    const key = draftKey
+    const takeShared = () => {
+      const handoff = takeHandoff(key)
+      if (!handoff) return
+      if (handoff.text) setText((current) => appendSharedText(current, handoff.text))
+      if (!handoff.files.length) return
+      const entries = handoff.files.map((item, index) => ({ id: `share-${Date.now()}-${index}-${item.uri}`, item, read: 0 }))
+      setReadying((current) => [...current, ...entries])
+      const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
+      void Promise.all(entries.map(({ id, item }) => {
+        const stop = new AbortController()
+        shareReads.current.add(stop)
+        let shown = 0
+        const onProgress = (read: number) => {
+          // A few updates a second at most: one per percent.
+          if (item.size > 0 && read - shown < item.size / 100) return
+          shown = read
+          if (shareMounted.current) setReadying((current) => current.map((entry) => (entry.id === id ? { ...entry, read } : entry)))
+        }
+        return loadSharedFile(item, { onProgress, signal: stop.signal }).then(
+          (file) => { if (shareMounted.current && !stop.signal.aborted) takeLatest.current([file]) },
+          (error: unknown) => { if (!stop.signal.aborted) failed.push({ name: item.name, reason: error instanceof SharedFileError ? error.reason : 'unreadable' }) }
+        ).finally(() => {
+          shareReads.current.delete(stop)
+          if (shareMounted.current) setReadying((current) => current.filter((entry) => entry.id !== id))
+        })
+      })).then(() => {
+        if (failed.length && shareMounted.current) setNote({ tone: 'info', parts: [{ text: sharedLoadNote(failed) }] })
+      })
+    }
+    takeShared()
+    const onShare = (event: Event) => { if ((event as CustomEvent<string>).detail === key) takeShared() }
+    window.addEventListener(COMPOSER_SHARE_EVENT, onShare)
+    return () => {
+      shareMounted.current = false
+      window.removeEventListener(COMPOSER_SHARE_EVENT, onShare)
+      // Stopped only when the composer is really gone, not when React runs this again at once (StrictMode).
+      setTimeout(() => {
+        if (shareMounted.current) return
+        for (const stop of shareReads.current) stop.abort()
+        shareReads.current.clear()
+      }, 0)
+    }
+  }, [draftKey])
+
   /** In the app: the camera, or the iOS photo library, through the camera plugin rather than the system's chooser. */
   function fromNative(source: 'camera' | 'library') {
     setAttaching(false)
@@ -1107,10 +1162,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           <button type="button" onClick={dictation.cancelPreparing}>Cancel</button>
         </div>
       )}
-      {(images.length > 0 || files.length > 0 || skill) && (
+      {(images.length > 0 || files.length > 0 || readying.length > 0 || skill) && (
         // One row of 88 px tiles that scrolls sideways: a picture's thumbnail, a video's frame with its length, a file's
         // icon and short name. Remove is the accent circle on each tile's corner. A picked skill is a chip before them.
-        <div className="m-composer__attachments" data-tiles={images.length + files.length > 0 || undefined}>
+        <div className="m-composer__attachments" data-tiles={images.length + files.length + readying.length > 0 || undefined}>
           {skill && (
             <span className="m-attachment m-attachment--skill">
               <Sparkles size={14} />
@@ -1123,6 +1178,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           ))}
           {files.map((file) => (
             <AttachmentTile key={file.id} kind={file.kind} name={file.name} src={file.preview ?? file.poster} durationMs={file.durationMs} refused={!!file.refusal} onRemove={() => removeFile(file.id)} />
+          ))}
+          {readying.map(({ id, item, read }) => (
+            <span key={id} className="m-composer__readying" role="status" aria-label={`${item.name}: ${readyingText(read, item.size)}`}>
+              <AttachmentTile kind={item.mimeType.startsWith('image/') ? 'picture' : item.mimeType.startsWith('video/') ? 'video' : 'file'} name={item.name} busy />
+              <span className="m-composer__readying-text" aria-hidden="true">{readyingText(read, item.size)}</span>
+            </span>
           ))}
         </div>
       )}
