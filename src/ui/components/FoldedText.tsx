@@ -21,6 +21,12 @@ export const REPLY_FOLD: FoldShape = { lines: 14, over: 2.5 }
 /** The event a fold sends up from its Show more: a view that follows the end lets go, so the message is read from where it was. */
 export const FOLD_OPEN_EVENT = 'mousse-fold-open'
 
+/**
+ * A picture in Markdown or HTML. A last part with one is not shown again under the fold: a long reply draws its last
+ * blocks only once it is opened, and the copy must not load a picture before then.
+ */
+const PICTURE = /!\[|<img\b/i
+
 /** A line of indented code. */
 const INDENTED = /^(?: {4}|\t)/
 
@@ -34,9 +40,17 @@ const TAIL_MAX = 280
 export function foldTail(text: string): string | undefined {
   const trimmed = text.replace(/\r\n?/g, '\n').trimEnd()
   if (trimmed.length < 2 * TAIL_MAX) return undefined
+  const tail = lastPart(trimmed)
+  return tail && !PICTURE.test(tail) ? tail : undefined
+}
+
+/** The last paragraph or question line of `trimmed`, when it is short and outside code. */
+function lastPart(trimmed: string): string | undefined {
   const fences = (part: string) => (part.match(/^ {0,3}(?:```|~~~)/gm) ?? []).length
-  const paragraphBreak = /\n[ \t]*\n(?![\s\S]*\n[ \t]*\n)/.exec(trimmed)
-  if (paragraphBreak) {
+  // The last blank line, found in one pass however many the text has.
+  let paragraphBreak: RegExpExecArray | undefined
+  for (const found of trimmed.matchAll(/\n[ \t]*\n/g)) paragraphBreak = found
+  if (paragraphBreak?.index !== undefined) {
     const head = trimmed.slice(0, paragraphBreak.index)
     const raw = trimmed.slice(paragraphBreak.index + paragraphBreak[0].length)
     const last = raw.trim()

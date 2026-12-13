@@ -41,6 +41,15 @@ describe('the part a fold keeps in view', () => {
     expect(foldTail(`\`\`\`\n${DEMO_LOG}\nstill code?`)).toBeUndefined()
     expect(foldTail(`${DEMO_LOG}\n\n    indented code?`)).toBeUndefined()
     expect(foldTail(`${DEMO_LOG}\nnot a question`)).toBeUndefined()
+    // A picture in it is never drawn twice, nor before the reply is opened.
+    expect(foldTail(`${DEMO_LOG}\n\n![chart](https://example.com/chart.png) Is this right?`)).toBeUndefined()
+    expect(foldTail(`${DEMO_LOG}\n\n<img src="https://example.com/a.png"> Is this right?`)).toBeUndefined()
+  })
+
+  it('finds the last part of a long text with many paragraphs quickly', () => {
+    const started = performance.now()
+    expect(foldTail(`${'a line\n\n'.repeat(50_000)}Done?`)).toBe('Done?')
+    expect(performance.now() - started).toBeLessThan(200)
   })
 })
 
