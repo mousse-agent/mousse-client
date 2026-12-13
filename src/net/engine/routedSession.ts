@@ -16,6 +16,7 @@ import type {
 import type { EngineClient } from './client'
 import type { HeldThreads } from './heldThreads'
 import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
+import { Gate } from '../gate'
 
 /** How long a subscription (lists, terminals, bots) is kept warm after the screen leaves it. Thread streams have none. */
 export const WARM_LEASE_MS = 4 * 60_000
@@ -23,8 +24,13 @@ export const WARM_LEASE_MS = 4 * 60_000
 export const WARM_LEASE_MAX_RECORDS = 2048
 /** How long letting go of a thread stream (`routed.stream.close`) may take; an open of that thread waits for it. */
 export const THREAD_CLOSE_DEADLINE_MS = 2_000
-/** Pages of a paged routed reply fetched at once. */
-export const PAGE_CONCURRENCY = 4
+/**
+ * Pages of a paged routed reply fetched at once. A page is 45 KiB: eight cover a relay's round trip at its usual
+ * speed, so a large reply (a picture's piece, a long history page) comes about as fast as the link allows.
+ */
+export const PAGE_CONCURRENCY = 8
+/** Pages fetched at once over every paged reply of one link: well within the calls a computer takes at once. */
+export const PAGES_IN_FLIGHT = 8
 export const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
 const MAX_PAGES = 4096
 
@@ -223,6 +229,8 @@ export class RoutedSessionLink implements SessionLink {
   private info?: Promise<Record<string, unknown>>
   private readonly held?: HeldThreads
   private detachHeld?: () => void
+  /** Pages of paged replies being fetched, over every reply. */
+  private readonly pages = new Gate(PAGES_IN_FLIGHT)
 
   constructor(
     readonly client: EngineClient,
@@ -437,7 +445,7 @@ export class RoutedSessionLink implements SessionLink {
     if (paged) {
       reply = obj(
         await reassemblePaged(paged, async (id, index) => {
-          const page = obj(await this.client.rpc('routed.page', { id, index }, { id: newId('rpc'), ...(signal ? { signal } : {}) }))
+          const page = obj(await this.pages.run(() => this.client.rpc('routed.page', { id, index }, { id: newId('rpc'), ...(signal ? { signal } : {}) })))
           if (page.ok !== true) throw refusal(page.error)
           return page.result
         }),

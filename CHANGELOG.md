@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pictures and files in bot chats open several times faster over a slow connection.
 - Large photos sent from your computer now show as pictures in bot chats, not just their names.
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.

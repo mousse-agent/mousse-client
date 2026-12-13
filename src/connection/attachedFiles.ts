@@ -29,7 +29,7 @@ export function isThreadAttachmentPath(threadId: string, path: string): boolean 
 /** The largest attached file the computer hands over (`REMOTE_BOT_FILE_BYTES`); one that says it is larger is refused. */
 export const ATTACHED_FILE_MAX_BYTES = 25 * 1024 * 1024
 /** Pages asked for at once: a file is hundreds of small pages, so one at a time would be slow over a relay. */
-export const ATTACHED_FILE_PAGES_AT_ONCE = 4
+export const ATTACHED_FILE_PAGES_AT_ONCE = 8
 /** Waits before a page refused as busy is asked for again. */
 export const ATTACHED_FILE_BUSY_WAITS_MS: readonly number[] = [500, 2_000, 5_000]
 

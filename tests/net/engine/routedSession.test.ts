@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { b64url } from '../../../src/net/bytes'
 import { sha256 } from '../../../src/net/crypto'
 import { EngineClient } from '../../../src/net/engine/client'
-import { routedCall, RoutedSessionLink, WARM_LEASE_MS } from '../../../src/net/engine/routedSession'
+import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink, WARM_LEASE_MS } from '../../../src/net/engine/routedSession'
 import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
 
 const make = (handler: Handler) => {
@@ -67,8 +67,8 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpc('routed.pty.list', { threadId: 'x' })).rejects.toMatchObject({ code: 'forbidden', reason: 'capability' })
   })
 
-  it('reassembles a paged reply fetching four pages at once and checks its hash', async () => {
-    const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: { big: 'x'.repeat(50) } }))
+  it('reassembles a paged reply fetching several pages at once and checks its hash', async () => {
+    const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: { big: 'x'.repeat(120) } }))
     const pageSize = 8
     const pages = Math.ceil(whole.length / pageSize)
     const pending: Array<() => void> = []
@@ -92,8 +92,37 @@ describe('RoutedSessionLink', () => {
       if (!next) break
       next()
     }
-    expect(await call).toEqual({ big: 'x'.repeat(50) })
-    expect(peak).toBe(4)
+    expect(await call).toEqual({ big: 'x'.repeat(120) })
+    expect(peak).toBe(PAGE_CONCURRENCY)
+  })
+
+  it('fetches the pages of two paged replies together within one cap', async () => {
+    const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: { big: 'x'.repeat(120) } }))
+    const pageSize = 8
+    const pages = Math.ceil(whole.length / pageSize)
+    const pending: Array<() => void> = []
+    let peak = 0
+    let active = 0
+    const { link } = make((stream: ServerStream, message) => {
+      if (message.header.method === 'routed.threads.list')
+        return stream.send({ t: 'result', result: { ok: true, paged: { id: `p-${(message.header.params as { n: number }).n}`, bytes: whole.length, pages, sha256: hex(sha256(whole)) } } })
+      const { index } = message.header.params as { index: number }
+      active++
+      peak = Math.max(peak, active)
+      pending.push(() => {
+        active--
+        stream.send({ t: 'result', result: { ok: true, result: { index, data: toB64(whole.subarray(index * pageSize, (index + 1) * pageSize)) } } })
+      })
+    })
+    const calls = [link.rpc('threads.list', { n: 1 }), link.rpc('threads.list', { n: 2 })]
+    while (true) {
+      await flush()
+      const next = pending.shift()
+      if (!next) break
+      next()
+    }
+    expect(await Promise.all(calls)).toEqual([{ big: 'x'.repeat(120) }, { big: 'x'.repeat(120) }])
+    expect(peak).toBe(PAGES_IN_FLIGHT)
   })
 
   it('rejects a paged reply whose hash does not match', async () => {
