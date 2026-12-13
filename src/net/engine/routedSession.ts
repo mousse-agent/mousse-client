@@ -31,6 +31,8 @@ export const THREAD_CLOSE_DEADLINE_MS = 2_000
 export const PAGE_CONCURRENCY = 8
 /** `net.info`'s `replyBlob` from which a paged reply is read whole (`mousse.blob` `{ t: 'reply', id }`). */
 export const REPLY_BLOB_VERSION = 1
+/** Paged replies read whole at once over one link: the computer takes 2 per caller (`routedReplyReadsPerCaller`). */
+export const WHOLE_REPLIES_IN_FLIGHT = 2
 /** Pages fetched at once over every paged reply of one link: well within the calls a computer takes at once. */
 export const PAGES_IN_FLIGHT = 8
 export const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
@@ -282,6 +284,8 @@ export class RoutedSessionLink implements SessionLink {
   private detachHeld?: () => void
   /** Pages of paged replies being fetched, over every reply. */
   private readonly pages = new Gate(PAGES_IN_FLIGHT)
+  /** Paged replies being read whole; a third waits its turn instead of being refused for room. */
+  private readonly wholeReads = new Gate(WHOLE_REPLIES_IN_FLIGHT)
 
   constructor(
     readonly client: EngineClient,
@@ -530,7 +534,7 @@ export class RoutedSessionLink implements SessionLink {
     if (paged) {
       // Whole in one stream from a computer that serves that; else, or when that fails, page by page.
       const whole = this.replyBlobVersion() >= REPLY_BLOB_VERSION
-        ? (id: string) => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {})
+        ? (id: string) => this.wholeReads.run(() => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {}))
         : undefined
       reply = obj(
         await readPaged(
