@@ -3,6 +3,7 @@
 // display stream.
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
+import { SessionSecretRequests } from './secretRequests'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
@@ -959,6 +960,7 @@ export class RealComputerSession implements ComputerSession {
   readonly speech: ComputerSpeech
   readonly bots: ComputerBots
   readonly threadMenu: ThreadActions
+  readonly secretRequests: SessionSecretRequests
   readonly terminals: ThreadTerminals
   readonly files: ThreadFiles
   readonly panels: ThreadPanelsApi
@@ -1009,6 +1011,10 @@ export class RealComputerSession implements ComputerSession {
       this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
       // A bot's file read for the person goes as one stream on the bulk lane where the link has it (`mousse.blob`).
       this.leaf.readBotFile ? (botId, path, maxBytes, readOptions) => this.leaf.readBotFile!(botId, path, maxBytes, readOptions) : undefined,
+    )
+    this.secretRequests = new SessionSecretRequests(
+      (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
+      this.leaf.rpcResult ? (id, method) => this.leaf.rpcResult!(id, method) : undefined,
     )
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)

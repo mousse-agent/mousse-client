@@ -39,6 +39,7 @@ import type {
   ThreadSummary
 } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
+import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_TURNS, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
@@ -138,6 +139,7 @@ function initialChats(): ListChat[] {
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
+  if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
   if (threadId === LONG_MESSAGES_THREAD_ID) return longMessageItems(BASE_TIME)
   if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
@@ -275,6 +277,12 @@ export class FakeSession implements ComputerSession {
   readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
   readonly background: FakeBackground
+  /** A thread's requests for a secret: the demo thread has one waiting. */
+  readonly secretRequests = new FakeSecretRequests((threadId) => {
+    const list = this.itemsFor(threadId)
+    for (const item of list) if (item.tool?.rawName === 'secret_request' && item.status === 'streaming') item.status = 'done'
+    this.emit(threadId)
+  })
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What each new thread was created with, for tests. */

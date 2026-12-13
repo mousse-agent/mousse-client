@@ -17,6 +17,14 @@ let send = (secure: boolean): void => {
   void plugin.setSecure({ secure }).catch(() => undefined)
 }
 
+/**
+ * Demo builds only (the fake connection's `&secretShots`): the window is never marked secure, so a secret card can be
+ * screenshotted with dummy values. Real builds never call it.
+ */
+export function allowScreenshotsForDemo(): void {
+  send = () => undefined
+}
+
 /** Hides the app from screenshots and the app switcher until every hold is released; returns the release. */
 export function holdPrivateScreen(): () => void {
   holds += 1

@@ -1,3 +1,4 @@
+import type { SecretRequestsApi } from './secretRequests'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
 import type { ThreadTerminals } from './terminals'
@@ -772,6 +773,8 @@ export interface ComputerSession {
   readonly usageLimits?: UsageLimitsApi
   /** What a thread runs in the background (subagents, commands, monitors, wake-ups), and its Stop and Cancel. */
   readonly background?: ThreadBackgroundApi
+  /** A thread's requests for a secret (`secret_request`), answered from the phone where the computer offers it. */
+  readonly secretRequests?: SecretRequestsApi
   close(): void
 }
 
