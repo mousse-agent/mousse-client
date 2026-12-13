@@ -881,7 +881,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   /**
-   * A photo from the Android system camera: its bytes are kept in memory and the camera's file on the phone is let go.
+   * A photo from the Android system camera: its bytes are kept in memory and the camera's own file for it is deleted.
    * A video (a thread's camera input takes both) stays as it is.
    */
   function onCaptured(input: HTMLInputElement) {
@@ -889,7 +889,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     input.value = ''
     void Promise.all(picked.map((file) => (file.type.startsWith('image/') ? keepCapturedPhoto(file).catch(() => file) : file))).then((kept) => takeLatest.current(kept))
   }
-  // A camera closed without a photo leaves an empty file too: it goes the next time a composer opens.
+  // A camera closed without a photo leaves an empty file: one over an hour old goes when a composer opens.
   useEffect(() => { if (native.videoChoice) void releaseCameraFiles() }, [native.videoChoice])
 
   function onPicked(input: HTMLInputElement) {
