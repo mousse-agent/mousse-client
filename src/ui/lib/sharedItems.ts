@@ -114,7 +114,11 @@ type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<Pick<Re
 
 const CONTENT_PREFIX = '/_capacitor_content_/'
 /** Encoded dots, slashes and backslashes, and raw backslashes: ways to smuggle a path segment past the checks. */
-const SMUGGLED = /%2e|%2f|%5c|\\/i
+// What the WebView's URL parser takes as a dot segment ('.', '..', or either with its dots percent-encoded), or a
+// backslash, which it reads as a slash in an https URL. Encoded slashes and backslashes (%2F, %5C) are not path
+// separators to it, and other apps' URIs carry them (Google Photos, documents), so they are allowed.
+const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i
+const SMUGGLED = /\\/
 
 /**
  * The URL the page reads a shared file from: the WebView's local server opens the content URI. The WebView normalises
@@ -126,8 +130,7 @@ export function sharedReadUrl(uri: string, convert: (uri: string) => string = (v
   if (!/^content:\/\//i.test(uri) || SMUGGLED.test(uri)) return undefined
   const rest = uri.slice('content://'.length).split(/[?#]/, 1)[0]!
   const segments = rest.split('/')
-  if (!segments[0] || segments.some((segment, index) => index > 0 && (segment === '.' || segment === '..'))) return undefined
-  if (segments[0] === '.' || segments[0] === '..') return undefined
+  if (!segments[0] || segments.some((segment) => DOT_SEGMENT.test(segment))) return undefined
   let url: URL
   const converted = convert(uri)
   try {

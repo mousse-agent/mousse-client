@@ -114,14 +114,19 @@ describe('shared items', () => {
 describe('reading a shared file safely', () => {
   it('reads only the URI’s own path under the content prefix', () => {
     expect(realItems.sharedReadUrl('content://media/external/video/media/18', capacitorConvert)).toBe('https://localhost/_capacitor_content_/media/external/video/media/18')
+    // Other apps' URIs carry encoded slashes: Google Photos and documents must still be read.
+    const photos = 'content://com.google.android.apps.photos.contentprovider/-1/1/content%3A%2F%2Fmedia%2Fexternal%2Fimages%2Fmedia%2F1234/ORIGINAL/NONE/image%2Fjpeg/987654'
+    expect(realItems.sharedReadUrl(photos, capacitorConvert)).toBe(`https://localhost/_capacitor_content_/${photos.slice('content://'.length)}`)
+    const doc = 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fclip.mp4'
+    expect(realItems.sharedReadUrl(doc, capacitorConvert)).toBe(`https://localhost/_capacitor_content_/${doc.slice('content://'.length)}`)
     for (const uri of [
       'content://x/../../_capacitor_file_/data/data/com.ryspa.mousse/files/keys',
       'content://x/a/../b',
       'content://x/./b',
       'content://x/%2e%2e/%2e%2e/_capacitor_file_/data',
       'content://x/%2E%2E/secret',
-      'content://x/a%2fb',
-      'content://x/a%5cb',
+      'content://x/.%2e/_capacitor_file_/data',
+      'content://x/%2e./_capacitor_file_/data',
       'content://x/a\\..\\b',
       'content://../_capacitor_file_/data',
       'file:///data/data/com.ryspa.mousse/files/keys'

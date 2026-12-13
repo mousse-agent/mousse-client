@@ -212,7 +212,8 @@ public class MousseSharePlugin extends Plugin {
     }
 
     private static final Pattern AUTHORITY = Pattern.compile("[A-Za-z0-9._-]+");
-    private static final Pattern SMUGGLED = Pattern.compile("%2e|%2f|%5c|\\\\", Pattern.CASE_INSENSITIVE);
+    /** A path segment the WebView's URL parser takes as `.` or `..`, its dots percent-encoded or not. */
+    private static final Pattern DOT_SEGMENT = Pattern.compile("(?:\\.|%2e){1,2}", Pattern.CASE_INSENSITIVE);
 
     /**
      * The page reads a shared file at `/_capacitor_content_/<authority><path>`, and the WebView normalises `..` before
@@ -221,14 +222,17 @@ public class MousseSharePlugin extends Plugin {
      */
     static boolean isPlainPath(Uri uri) {
         String raw = uri.toString();
-        if (SMUGGLED.matcher(raw).find()) return false;
+        // A backslash is a slash to the WebView in an https URL. Encoded slashes and backslashes (%2F, %5C) are not
+        // separators to it, and other apps' URIs carry them (Google Photos, documents), so they are allowed.
+        if (raw.indexOf('\\') >= 0) return false;
         String authority = uri.getEncodedAuthority();
         if (authority == null || !AUTHORITY.matcher(authority).matches() || authority.equals(".") || authority.equals("..")) return false;
-        for (String segment : uri.getPathSegments()) {
-            if (segment.equals(".") || segment.equals("..")) return false;
-        }
         String path = uri.getEncodedPath();
-        if (path != null && (path.contains("/./") || path.contains("/../") || path.endsWith("/.") || path.endsWith("/.."))) return false;
+        if (path != null) {
+            for (String segment : path.split("/", -1)) {
+                if (DOT_SEGMENT.matcher(segment).matches()) return false;
+            }
+        }
         return true;
     }
 
