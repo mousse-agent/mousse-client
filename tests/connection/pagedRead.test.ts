@@ -34,7 +34,8 @@ function heldComputer(size: number, options: { mime?: string; short?: number } =
       next()
     }
   }
-  return { rpc, answerAll, peak: () => peak, asked }
+  const answerOne = async () => { await flush(); waiting.shift()?.(); await flush() }
+  return { rpc, answerAll, answerOne, peak: () => peak, asked }
 }
 
 describe('reading a file in pages', () => {
@@ -97,6 +98,31 @@ describe('reading a file in pages', () => {
     await computer.answerAll()
     expect(await settled).toMatchObject({ code: 'cancelled' })
     expect(pieces).toEqual([0, PAGE, 2 * PAGE])
+  })
+})
+
+describe('a streamed read stopped before its first page', () => {
+  it('asks for nothing once stopped while its first page waited for a place', async () => {
+    const busy = heldComputer(20 * PAGE)
+    const asked: string[] = []
+    const bots = new SessionBots(async (method, params) => {
+      if (method === 'net.info') return { bots: { 'bots.chat.file': 3 } }
+      asked.push(params.path as string)
+      return busy.rpc(method, params)
+    })
+    // Another read holds every place: its first page is answered, its next eight wait.
+    const other = bots.file('bot-1', 'big.png')
+    await busy.answerOne()
+    const stop = new AbortController()
+    const pieces: number[] = []
+    const read = bots.filePieces('bot-1', 'one.txt', (piece) => { pieces.push(piece.offset) }, stop.signal).catch((error: unknown) => error)
+    await flush()
+    stop.abort()
+    await busy.answerAll()
+    await other
+    expect(await read).toMatchObject({ code: 'cancelled' })
+    expect(pieces).toEqual([])
+    expect(asked).not.toContain('one.txt')
   })
 })
 

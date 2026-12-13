@@ -1945,7 +1945,10 @@ async function streamPages(
     if (page.bytes.length !== Math.min(PAGE_BYTES, page.size - offset)) throw new Error(broken)
     return { page, data: isObject(raw) && typeof raw.dataB64 === 'string' ? raw.dataB64 : '' }
   }
-  const head = take(await (reads.gate ? reads.gate.run(() => read(0)) : read(0)), 0)
+  // A read stopped while its first page waited for a place asks for nothing.
+  const readFirst = () => (signal?.aborted ? Promise.reject(stopped()) : read(0))
+  const head = take(await (reads.gate ? reads.gate.run(readFirst) : readFirst()), 0)
+  if (signal?.aborted) throw stopped()
   const first = { size: head.page.size, mime: head.page.mime }
   const mimeType = first.mime ?? 'application/octet-stream'
   await sink({ offset: 0, size: first.size, data: head.data, bytes: head.page.bytes.length, mimeType })
