@@ -115,6 +115,15 @@ function dropFull(key: string, only?: Blob): void {
   fullBytes -= kept.size
 }
 
+/**
+ * The picture under `key` was read again for its thumbnail, so it may have changed: the kept full picture goes, and a
+ * full read still under way is no longer joined or kept (a viewer showing it gets its result all the same).
+ */
+function supersedeFull(key: string): void {
+  dropFull(key)
+  fullReads.delete(key)
+}
+
 /** The kept full-size picture under `key`, now the most recently used. */
 function keptFull(key: string): Blob | undefined {
   const blob = fullImages.get(key)
@@ -131,7 +140,8 @@ function readFullImage(key: string, read: FullRead, onProgress: (received: numbe
       made.progress = [received, size]
       for (const listener of made.listeners) listener(received, size)
     }).then(
-      (blob) => { if (fullReads.get(key) === made) fullReads.delete(key); keepFull(key, blob); return blob },
+      // Kept only while still the current read: one outdated meanwhile (`supersedeFull`) puts nothing back.
+      (blob) => { if (fullReads.get(key) === made) { fullReads.delete(key); keepFull(key, blob) } return blob },
       (error: unknown) => { if (fullReads.get(key) === made) fullReads.delete(key); throw error },
     )
     fullReads.set(key, made)
@@ -288,8 +298,8 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
         // The whole picture, read for its thumbnail: the viewer shows it at once, while it is among the last few.
         // Read again (let go, or written again at its place under the same key): a full picture kept from before goes.
+        supersedeFull(key)
         if (thumb && !image.drawn) keepFull(key, blob)
-        else dropFull(key)
         return { blob: thumb ?? blob, original: !thumb && !image.drawn, animated: gif && !thumb, still: gif && !!thumb }
       }, () => mounted.has(key))
       remember(key, {

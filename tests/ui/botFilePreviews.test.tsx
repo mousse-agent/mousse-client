@@ -801,6 +801,47 @@ describe('an attached picture too large to hand over as the message’s file', (
     await waitFor(() => expect(file).toHaveBeenCalledTimes(2))
   })
 
+  it('keeps nothing from a full read that its thumbnail, read again meanwhile, made out of date', async () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly report: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+      observe() { this.report([{ isIntersecting: true }]) }
+      disconnect() {}
+    })
+    const path = 'attachments/2026-12-13/photo.jpg'
+    const { bots, file } = folderBots({}, {
+      attachment: vi.fn(async (_botId: string, messageId: string) => {
+        if (messageId === 'm1') throw tooLarge()
+        return { mimeType: 'image/gif', bytes: new Uint8Array([71, 73, 70]) }
+      }) as never,
+    })
+    const finishes: Array<() => void> = []
+    file.mockImplementation(async () => {
+      await new Promise<void>((resolve) => finishes.push(resolve))
+      return { mime: 'image/jpeg', bytes: new TextEncoder().encode('jpeg') }
+    })
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
+    Object.assign(bots, { filePicture })
+    const picture = <BotImageFiles files={[{ name: 'photo.jpg', mime: 'image/jpeg', image: true, path }]} bots={bots} botId="bot-1" messageId="m1" />
+    const first = render(picture)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    // A full read starts, and the viewer closes before it ends.
+    fireEvent.click(tile)
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+    first.unmount()
+    const others = Array.from({ length: BOT_IMAGE_LIMITS.entries + 1 }, (_, i) => ({ name: `o${i}.gif`, mime: 'image/gif', image: true }))
+    const crowd = render(<BotImageFiles files={others as never} bots={bots} botId="bot-1" messageId="m2" />)
+    await waitFor(() => expect(document.querySelectorAll('.bot-images img').length).toBeGreaterThan(BOT_IMAGE_LIMITS.entries))
+    crowd.unmount()
+    // Its thumbnail is read again; only then does the old full read end.
+    render(picture)
+    await waitFor(() => expect(filePicture).toHaveBeenCalledTimes(2))
+    await act(async () => finishes[0]!())
+    fireEvent.click(await screen.findByRole('button', { name: 'Open image: photo.jpg' }))
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(2))
+  })
+
   it('lets a viewer opened again while the picture is still being read join that read', async () => {
     const path = 'attachments/2026-12-13/photo.jpg'
     const { bots, file } = folderBots({}, { attachment: vi.fn(async () => { throw tooLarge() }) })
