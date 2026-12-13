@@ -369,9 +369,15 @@ describe('bots', () => {
       expect(screen.getByRole('group', { name: 'logo.svg' })).toHaveTextContent('logo.svg')
       expect(screen.getByRole('button', { name: 'Remove logo.svg' })).toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      // A photo goes smaller unless Full size is on.
+      const fullSize = screen.getByRole('button', { name: 'Full size' })
+      expect(fullSize).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(fullSize)
+      expect(fullSize).toHaveAttribute('aria-pressed', 'true')
 
       // Removing one gives its thumbnail back; the other files go with the message.
       fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }))
+      expect(screen.queryByRole('button', { name: 'Full size' })).not.toBeInTheDocument()
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb')
       fireEvent.change(input, { target: { value: 'Summarize this' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))

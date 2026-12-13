@@ -19,9 +19,17 @@ export function photoCancelled(error: unknown): boolean {
   return /cancel/i.test(error instanceof Error ? error.message : String(error))
 }
 
-function fromBase64(data: string, name: string, type: string): File {
-  const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
-  return new File([bytes], name, { type })
+/** The plugin's base64 as a file: decoded natively (a `data:` URL read as a blob), not a character at a time. */
+async function fromBase64(data: string, name: string, type: string): Promise<File> {
+  try {
+    const blob = await (await fetch(`data:${type};base64,${data}`)).blob()
+    return new File([blob], name, { type })
+  } catch {
+    const binary = atob(data)
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+    return new File([bytes], name, { type })
+  }
 }
 
 /**
@@ -33,7 +41,7 @@ export async function takePhoto(): Promise<File> {
   const photo = await Camera.getPhoto({ source: CameraSource.Camera, resultType: CameraResultType.Base64, quality: 90, correctOrientation: true, saveToGallery: false })
   if (!photo.base64String) throw new Error('The photo could not be read.')
   const format = photo.format === 'png' ? 'png' : 'jpeg'
-  return fromBase64(photo.base64String, `photo-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`, `image/${format}`)
+  return await fromBase64(photo.base64String, `photo-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`, `image/${format}`)
 }
 
 /** Picks up to `limit` pictures from the photo library; the plugin's copies live in the app's temporary folder. */
