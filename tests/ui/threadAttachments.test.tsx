@@ -310,6 +310,21 @@ describe('a thread’s attachments', () => {
     expect(screen.queryByText(/may have been sent/)).toBeNull()
   })
 
+  it('goes on with a cut-off upload through the computer’s session open now after the person left the thread', async () => {
+    const upload = deferred<void>()
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockReturnValueOnce(upload.promise).mockResolvedValue(undefined)
+    const first = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Keep going')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    first.unmount()
+    upload.reject(new NetError('peer_offline', 'The computer went offline.'))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(send.mock.calls[1]![2]?.clientRequestId).toBe(send.mock.calls[0]![2]?.clientRequestId)
+  })
+
   it('forgets a message once the computer took it, even when its composer went meanwhile', async () => {
     const upload = deferred<void>()
     vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)

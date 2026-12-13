@@ -98,6 +98,8 @@ class MousseUploadService : Service() {
                 app.getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(app, state))
                 return true
             }
+            // Held before the service starts, so a pause in between never takes the engine to the background.
+            MousseNetEngine.holdForeground(true)
             return try {
                 ContextCompat.startForegroundService(app, state.put(Intent(app, MousseUploadService::class.java)))
                 running = true
@@ -105,6 +107,7 @@ class MousseUploadService : Service() {
             } catch (error: Exception) {
                 // ForegroundServiceStartNotAllowedException (Android 12+) when the app is in the background.
                 Log.w(TAG, "could not start sending in the background: $error")
+                MousseNetEngine.holdForeground(false)
                 false
             }
         }

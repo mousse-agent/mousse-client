@@ -78,3 +78,17 @@ describe('keeping sends going in the background', () => {
     stop()
   })
 })
+
+describe('the outbox keeps the app going for its sends with files', () => {
+  it('holds each waiting message by its own key, so a message counts once with its bytes', async () => {
+    const { ComputerStore, memoryListsCache } = await import('../../src/connection/computerStore')
+    const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache: memoryListsCache(), drop: () => undefined, open: () => new Promise(() => undefined) })
+    void store.outbox.enqueue('bot.send', 'k1', { files: [{ name: 'a.jpg' }] }, async () => 'ok').catch(() => undefined)
+    void store.outbox.enqueue('bot.send', 'k2', { text: 'no files' }, async () => 'ok').catch(() => undefined)
+    reportUpload('k1', 10, 100)
+    expect(uploadSummary()).toEqual({ count: 1, sent: 10, total: 100 })
+    store.dispose()
+    endUpload('k1')
+    expect(uploadSummary().count).toBe(0)
+  })
+})
