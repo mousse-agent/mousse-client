@@ -104,7 +104,7 @@ function ProgressCard({ card }: { card: BotProgressCard }) {
 }
 
 function GalleryCard({ card, bots, botId, messageId }: { card: BotRemoteGalleryCard; bots: ComputerBots; botId: string; messageId: string }) {
-  const withIndex = card.files.filter((file): file is { name: string; caption?: string; index: number } => file.index !== undefined)
+  const withIndex = card.files.filter((file): file is { name: string; caption?: string; index: number; path?: string } => file.index !== undefined)
   const withoutIndex = card.files.filter((file) => file.index === undefined)
   return (
     <section className="bot-card bot-gallery" aria-label={card.title ?? 'Pictures'}>
@@ -114,7 +114,7 @@ function GalleryCard({ card, bots, botId, messageId }: { card: BotRemoteGalleryC
           bots={bots}
           botId={botId}
           messageId={messageId}
-          indexedFiles={withIndex.map((file) => ({ name: file.caption ?? file.name, index: file.index }))}
+          indexedFiles={withIndex.map((file) => ({ name: file.caption ?? file.name, index: file.index, ...(file.path ? { path: file.path } : {}) }))}
         />
       )}
       {withoutIndex.length > 0 && (

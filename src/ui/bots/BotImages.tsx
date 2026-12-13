@@ -558,7 +558,7 @@ function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: C
 /** A message's attached images: one large, several in a small grid. A computer that can't send them shows name pills. */
 export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, messageId, clientRequestId }: {
   files?: BotChatFile[]
-  indexedFiles?: ReadonlyArray<{ name: string; index: number }>
+  indexedFiles?: ReadonlyArray<{ name: string; index: number; path?: string }>
   skipIndices?: ReadonlySet<number>
   bots: ComputerBots
   botId: string
@@ -570,7 +570,7 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
   // share the boxes, in the message's order, as they showed while they went up (`BotLocalImages`).
   const pills = noAttachments.has(bots)
   const media = indexedFiles
-    ? indexedFiles.map((entry) => ({ file: { name: entry.name, image: true as const } as BotChatFile, index: entry.index }))
+    ? indexedFiles.map((entry) => ({ file: { name: entry.name, image: true as const, ...(entry.path ? { path: entry.path } : {}) } as BotChatFile, index: entry.index }))
     : (files ?? []).flatMap((file, index) => (isMediaAttachment(file) && !skipIndices?.has(index) ? [{ file, index }] : []))
   // A computer that can't send pictures shows them by name; videos keep their box, as nothing is read for them.
   const boxed = pills ? media.filter((entry) => isVideoAttachment(entry.file)) : media

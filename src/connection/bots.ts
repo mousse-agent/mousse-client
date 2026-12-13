@@ -203,7 +203,8 @@ export interface BotProgressCard {
 export interface BotRemoteGalleryCard {
   type: 'gallery'
   title?: string
-  files: Array<{ name: string; caption?: string; index?: number }>
+  /** `path`: its place in the bot's files folder, where a picture too large for `index` is read. */
+  files: Array<{ name: string; caption?: string; index?: number; path?: string }>
 }
 
 export interface BotAutomationCard {
@@ -1424,6 +1425,7 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
           name: file.name as string,
           ...(str(file.caption) ? { caption: file.caption as string } : {}),
           ...(typeof file.index === 'number' && Number.isSafeInteger(file.index) && file.index >= 0 ? { index: file.index } : {}),
+          ...(isBotFileRef(file.path) ? { path: file.path } : {}),
         }
         : undefined)
     return files.length ? { type: 'gallery', ...(title ? { title } : {}), files } : undefined
