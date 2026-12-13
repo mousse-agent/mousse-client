@@ -377,6 +377,13 @@ export interface PendingQuestions {
 /** Answers by question id: an option id or typed text, or a list of them for multiple choice. */
 export type QuestionAnswers = Record<string, string | string[]>
 
+/** How one try of an answer is sent: its idempotency key, and when it must not be sent any more. */
+export interface AnswerCallOptions {
+  key?: string
+  signal?: AbortSignal
+  notAfter?: number
+}
+
 /** What became of an answer to an approval or questions (the desktop's `QuestionAnswerOutcome`). */
 export interface QuestionAnswerOutcome {
   ok: boolean
@@ -623,9 +630,9 @@ export interface ComputerSession {
   /**
    * Answers questions the computer is waiting on, with `key` as the call's idempotency key: every try of one answer
    * passes the same key, so the computer takes it once (`answerSender.ts`). An aborted `signal` (the answer was
-   * withdrawn) stops a call not sent yet, also one waiting for the path to recover.
+   * withdrawn), or a call still waiting for its path after `notAfter`, is not sent.
    */
-  answerQuestions?(threadId: string, requestId: string, answers: QuestionAnswers, key?: string, signal?: AbortSignal): Promise<QuestionAnswerOutcome>
+  answerQuestions?(threadId: string, requestId: string, answers: QuestionAnswers, options?: AnswerCallOptions): Promise<QuestionAnswerOutcome>
   /** Dismisses questions the computer is waiting on. False when they are no longer pending. */
   dismissQuestions?(threadId: string, requestId: string): Promise<boolean>
   send(threadId: string, text: string, options?: SendOptions): Promise<void>

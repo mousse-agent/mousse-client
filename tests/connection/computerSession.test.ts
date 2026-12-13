@@ -574,7 +574,7 @@ describe('computer session', () => {
     expect(session.state()).toBe('open')
 
     // Every try of one answer names the same key, so the computer takes it once.
-    const answering = session.answerQuestions('t1', 'q1', { pick: 'a' }, 'answer-key-1')
+    const answering = session.answerQuestions('t1', 'q1', { pick: 'a' }, { key: 'answer-key-1' })
     const call = await remote.answer('orchestrator.answerQuestions', { ok: true })
     expect(call.params).toEqual({ threadId: 't1', requestId: 'q1', answers: { pick: 'a' } })
     expect(call.idem).toBe('answer-key-1')

@@ -64,6 +64,8 @@ export interface AnswerTry {
    * keep trying is over: passed to the call, so one still waiting for the path to recover is not sent then either.
    */
   signal: AbortSignal
+  /** When the time to keep trying ends (ms since the epoch): the call is not sent after it, even after a sleep. */
+  notAfter: number
 }
 
 export interface AnswerSenderOptions {
@@ -247,7 +249,7 @@ export class AnswerSender {
       const urgent = entry.urgent
       entry.urgent = false
       try {
-        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced && !expired(), signal: entry.withdrawn.signal })
+        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced && !expired(), signal: entry.withdrawn.signal, notAfter: startedAt + this.keepTryingMs })
         // Taken, or refused by the computer: a bare refusal means the request no longer waits there.
         return done(outcome.ok || outcome.reason ? outcome : { ...outcome, reason: 'expired' })
       } catch (error) {

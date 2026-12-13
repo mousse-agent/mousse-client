@@ -41,6 +41,7 @@ import type {
   OpenProjectResult,
   PermissionMode,
   Project,
+  AnswerCallOptions,
   QuestionAnswerOutcome,
   QuestionAnswers,
   QueuedMessage,
@@ -1349,8 +1350,13 @@ export class RealComputerSession implements ComputerSession {
       throw new Error(seen ? 'That reply ended, and another one started before the Stop arrived. Tap Stop again to stop it.' : 'A reply is still running in this thread. Stop it in Mousse on the computer.')
   }
 
-  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers, key?: string, signal?: AbortSignal): Promise<QuestionAnswerOutcome> {
-    const value = await this.leaf.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, { idem: key ?? crypto.randomUUID(), ...(signal ? { signal } : {}) })
+  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers, options: AnswerCallOptions = {}): Promise<QuestionAnswerOutcome> {
+    const { key, signal, notAfter } = options
+    const value = await this.leaf.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, {
+      idem: key ?? crypto.randomUUID(),
+      ...(signal ? { signal } : {}),
+      ...(notAfter !== undefined ? { notAfter } : {}),
+    })
     if (!isObject(value) || typeof value.ok !== 'boolean') return badAnswer('orchestrator.answerQuestions')
     await this.settleQuestions(threadId, requestId)
     return answerOutcomeOf(value)

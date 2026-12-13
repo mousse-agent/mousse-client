@@ -36,8 +36,8 @@ class Session {
   watchLists(_handlers: ListsHandlers) { return () => undefined }
   close(reason: SessionEndReason) { this.reason = reason; this.current = 'closed'; for (const listener of [...this.listeners]) listener('closed') }
   readonly answered: Array<{ requestId: string; key?: string }> = []
-  answerQuestions = vi.fn(async (_threadId: string, requestId: string, _answers: unknown, key?: string) => {
-    this.answered.push({ requestId, key })
+  answerQuestions = vi.fn(async (_threadId: string, requestId: string, _answers: unknown, options?: { key?: string }) => {
+    this.answered.push({ requestId, key: options?.key })
     return { ok: true }
   })
 }
@@ -361,6 +361,35 @@ describe('answers to approvals and questions', () => {
     await vi.advanceTimersByTimeAsync(2 * 60_000)
     expect(sessions.flatMap((session) => session.answered)).toHaveLength(1)
     expect(store.answers.pending()).toBe(0)
+    store.dispose()
+  })
+
+  it('makes no dial kept only for an answer once that answer is gone', async () => {
+    let opens = 0
+    const sessions: Session[] = []
+    const store = new ComputerStore({
+      nodeId: 'node',
+      accountId: 'acct',
+      cache: memoryListsCache(),
+      drop: () => undefined,
+      open: async () => {
+        opens += 1
+        if (opens > 1) throw offline()
+        sessions.push(new Session())
+        return sessions.at(-1)! as unknown as ComputerSession
+      },
+    })
+    const leave = store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    leave()
+    sessions[0]!.close('lost')
+    void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS + 5_000)
+    // The person dismisses it: the reconnect waiting for it is not made.
+    store.answers.cancel('r1')
+    const before = opens
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(opens).toBe(before)
     store.dispose()
   })
 

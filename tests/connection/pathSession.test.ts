@@ -437,6 +437,25 @@ describe('path session', () => {
     await listing
   })
 
+  it('does not send a call that waited for the relay past the time it may be sent', async () => {
+    const t = await setup()
+    t.failRelay(new NetError('route_unreachable', 'Relay connection failed.'))
+    t.relay.end.close(new NetError('route_unreachable', 'The relay closed the connection (code 1006).'))
+    await until(() => t.opened.filter((kind) => kind === 'relay').length === 2)
+    const answer = t.session.rpc('orchestrator.answerQuestions', { threadId: 't1', requestId: 'r1', answers: {} }, { idem: 'answer-1', notAfter: Date.now() + 2 })
+    const settled = answer.then(() => 'sent', (error: unknown) => (error as NetError).code)
+    // The relay is back only after that time (the phone may have slept meanwhile).
+    await new Promise((resolve) => setTimeout(resolve, 6))
+    t.failRelay(undefined)
+    await until(() => t.relays.length === 2)
+    expect(await settled).toBe('cancelled')
+    const listing = t.session.rpc('projects.list', {})
+    const first = await t.relays[1].remote.next('rpc.request')
+    expect(first).toMatchObject({ method: 'projects.list' })
+    await t.relays[1].remote.send({ t: 'rpc.result', id: first.id, result: { projects: [] } })
+    await listing
+  })
+
   it('keeps the session open while Mousse ID cannot renew the registration for a moment', async () => {
     const t = await setup()
     // Mousse ID itself redeploys, or the phone's network is not back yet after the app returns.
