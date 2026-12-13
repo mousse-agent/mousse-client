@@ -505,6 +505,27 @@ export class FakeSession implements ComputerSession {
     await sleep(this.opts.latencyMs)
     if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
     this.sent.push({ kind: 'steer', threadId, text, ...(options ? { options } : {}) })
+    this.steerIn(threadId, text.trim())
+  }
+
+  /** How long a steer's queue row stays `steering` before the running reply reads it, ms. */
+  steerReadMs = 2_000
+
+  /**
+   * Like the computer: a steer joins the running turn at once. Its copy is written last in the turn, a steered message
+   * naming its queue row, and the row (`item`, a queued message sent now, or a new one) stays listed as `steering`
+   * until the reply reads it after its current step.
+   */
+  private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
+    const queue = this.queues.get(threadId) ?? []
+    const row: QueuedMessage = item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'steer', state: 'steering' }
+    row.intent = 'steer'
+    row.state = 'steering'
+    if (!queue.includes(row)) queue.push(row)
+    this.queues.set(threadId, queue)
+    this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, steered: true, steerItemId: row.id, createdAt: Date.now(), status: 'done' })
+    this.emit(threadId)
+    setTimeout(() => this.queues.set(threadId, (this.queues.get(threadId) ?? []).filter((entry) => entry.id !== row.id)), this.steerReadMs)
   }
 
   async threadFiles(): Promise<ThreadFilesSupport> {
@@ -570,8 +591,10 @@ export class FakeSession implements ComputerSession {
       this.drain(threadId)
       return
     }
-    await this.steer(threadId, item.content)
-    await this.removeQueued(threadId, itemId)
+    await sleep(this.opts.latencyMs)
+    if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
+    this.sent.push({ kind: 'steer', threadId, text: item.content })
+    this.steerIn(threadId, item.content, item)
   }
 
   async contextUsage(threadId: string): Promise<ContextUsage | undefined> {
@@ -666,7 +689,9 @@ export class FakeSession implements ComputerSession {
 
   /** Like the computer: the next queued message runs once the turn ends. */
   private drain(threadId: string): void {
-    const queue = this.queues.get(threadId)
+    // A steer the reply never read is not a turn of its own here.
+    const queue = this.queues.get(threadId)?.filter((item) => item.state !== 'steering')
+    if (queue) this.queues.set(threadId, queue)
     const next = queue?.shift()
     if (!next) return
     void this.send(threadId, next.content, next.mode ? { mode: next.mode } : undefined)

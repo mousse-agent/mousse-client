@@ -561,6 +561,16 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
 .m-tl-steer .mousse-icon { flex: none; }
 .m-tl-answer > .m-tl-user { margin-block: 6px; }
+/* Messages steered into the reply one after another (SteerGroup, the desktop's steer-group.css): one block under one
+   mark, the bubbles 4px apart, with one time and one row of actions under the last. Spaced as a single steer was: the
+   mark 4px over the first bubble, the actions 6px under the last. */
+.m-tl-steers { display: flex; flex-direction: column; gap: 4px; }
+.m-tl-answer > .m-tl-steers { margin-block: 6px; }
+.m-tl-steers > .m-tl-steer { align-self: flex-end; margin-bottom: 0; }
+.m-tl-steers > .m-tl-toolbar { margin-top: 2px; }
+/* A steer on its way into the reply: drawn where it will land, a little quieter until the computer's copy replaces it,
+   with "Steering…" where its time will be. */
+.m-tl-user[data-steering] .m-tl-user__bubble { opacity: .72; }
 .m-tl-user__pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: calc(100% - 24px); }
 .m-tl-pill {
   display: inline-flex;

@@ -187,6 +187,7 @@ describe('a queued message', () => {
     const queue = {
       items: [{ id: 'q1', content: 'Then **ship** it\n---\nsoon', imageCount: 0, enqueuedAt: at, intent: 'queue', state: 'pending' }],
       busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, steer: noop, remove: noop, move: noop,
+      steersOnTheWay: [], beginSteer: noop, endSteer: noop,
       startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
     } satisfies ThreadQueue
     const { container } = render(<QueuedMessages queue={queue} />)

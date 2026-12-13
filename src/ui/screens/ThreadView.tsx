@@ -4,6 +4,7 @@ import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import { useSpeech } from '../hooks/connection'
 import { useThreadQueue } from '../hooks/useThreadQueue'
+import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace } from '../lib/keepInPlace'
 import { JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
@@ -93,7 +94,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // While a compaction runs it holds the queue; Send now on the first message skips it.
   const compacting = thread.active && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming')
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
-  const queue = useThreadQueue(session, threadId, thread.active, hold)
+  // A steer sent from here shows at the end of the running reply at once, until the computer's copy replaces it.
+  const takesSteer = replyTakesSteer(thread.active, thread.display.phase)
+  const queueThread = useMemo(() => ({ items: thread.items, takesSteer }), [thread.items, takesSteer])
+  const queue = useThreadQueue(session, threadId, thread.active, hold, queueThread)
+  const shownItems = useMemo(() => withSteersOnTheWay(thread.items, queue.steersOnTheWay), [thread.items, queue.steersOnTheWay])
   // A passing error (a Stop that failed, an answer too late, a queued message already gone) is a toast; one that needs
   // the person to act (a message that did not send) stays above the composer until they do.
   const { error: threadError, errorNeedsAction, clearError: clearThreadError } = thread
@@ -117,8 +122,9 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const transcript = useRef<HTMLDivElement>(null)
   // Follow the stream while the reader is at the end; leave them alone once they move up, even a little. A long reply
   // is read from its top: the newest row, when it is the agent's message.
-  const items = useRef(thread.items)
-  items.current = thread.items
+  // A steer drawn at the end of the reply is the newest row: the view follows to it, not to the reply above it.
+  const items = useRef(shownItems)
+  items.current = shownItems
   const newest = useCallback(() => {
     const item = items.current.at(-1)
     if (!item) return undefined
@@ -179,7 +185,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       }
     } else if (held) Object.assign(held, topRow(element))
     land()
-  }, [thread.items, thread.display, thread.loadingEarlier, queue.items, oldest, following, land])
+  }, [shownItems, thread.display, thread.loadingEarlier, queue.items, oldest, following, land])
   useEffect(() => { if (!thread.loadingEarlier) prepended.current = undefined }, [thread.loadingEarlier])
   // A row drawn at its real height while the page is on its way moves what the reader sees, with no scroll: what they
   // see then is what the page keeps in place.
@@ -291,7 +297,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
           {!thread.loading && (thread.items.length > 0 || thread.display.questions.length > 0) && (
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
             <Timeline
-              items={thread.items}
+              items={shownItems}
               display={thread.display}
               active={thread.active}
               onApprovePlan={approvePlan}

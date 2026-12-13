@@ -1,0 +1,144 @@
+import type { ChatItem, QueuedMessage, TurnPhase } from '../../connection/types'
+import { parseUserContent } from '../../connection/timelineItems'
+
+/**
+ * A steer sent from this phone that the thread does not show yet (the desktop's `steersOnTheWay.ts`). It is drawn at
+ * the end of the running reply from the moment it is sent, so the message never leaves the screen between the composer
+ * (or the queue) and the copy the computer writes into the turn, and never shows in the queue on the way.
+ */
+export interface SteerOnTheWay {
+  key: string
+  /** The words as the thread shows the computer's copy (trimmed, without the markers a message may carry). */
+  text: string
+  /** The queued message it is, when known: the computer's copy names it (`steerItemId`). */
+  itemId?: string
+  /** When it was sent, ms. */
+  at: number
+  /**
+   * Where the thread stood when it was sent: its newest row (and that row's time, should the row go), and the person's
+   * messages with these words then. Its copy comes after that row and is none of them; an older page loaded since is
+   * neither.
+   */
+  after?: string
+  since: number
+  known: readonly string[]
+  /** The messages waiting in the queue when it was sent: a steer typed in the composer never stands for one of them. */
+  queuedBefore?: readonly string[]
+}
+
+/** A row drawn for a steer on its way. `pending:` rows are not selectable (Timeline.tsx `selectableItem`). */
+export const STEER_ROW_PREFIX = 'pending:steer:'
+
+/**
+ * How long a steer the computer took stays drawn when its copy does not arrive (the desktop's `SENT_NOW_HIDE_MS`). The
+ * computer writes the copy as it takes the steer, so this only covers a reply run by another process, or a copy lost.
+ */
+export const STEER_SETTLE_MS = 15_000
+
+/** Phases in which the running turn takes a steer now: not while it is still set up, nor once its provider finished. */
+const TAKES_STEER: ReadonlySet<TurnPhase> = new Set(['thinking', 'streaming', 'tool_running', 'awaiting_input'])
+
+/**
+ * Whether a steer sent now joins the turn the thread shows last, so it can be drawn there (the desktop's
+ * `turnTakesSteer`). An older computer that reports no phase is taken at its word that a turn runs.
+ */
+export function replyTakesSteer(active: boolean, phase: TurnPhase | undefined): boolean {
+  return active && (phase === undefined || TAKES_STEER.has(phase))
+}
+
+/** A message of the person's the computer wrote (not one drawn here). */
+const isCopy = (item: ChatItem): boolean => item.role === 'user' && !item.steering
+
+/** A message's words as the thread shows its copy: without the markers it may carry, trimmed. */
+function shownWords(content: string): string {
+  return (content.includes('[') ? parseUserContent(content).text : content).trim()
+}
+
+/** `itemId`: the queued message it is (Send now). `queued`: the queue as it is when it is sent. */
+export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
+  const text = shownWords(content)
+  const rows = items.filter((item) => !item.steering)
+  const last = rows.at(-1)
+  return {
+    key,
+    text,
+    ...(extra.itemId ? { itemId: extra.itemId } : {}),
+    at: Date.now(),
+    ...(last ? { after: last.id } : {}),
+    since: rows.reduce((latest, item) => Math.max(latest, item.createdAt), 0),
+    // Copies already in the thread when it was sent are never its own: by its words, or (sent now again after an earlier
+    // try came back to the queue) by its queue item.
+    known: rows.filter((item) => isCopy(item) && (item.text.trim() === text || (!!extra.itemId && item.steerItemId === extra.itemId))).map((item) => item.id),
+    ...(extra.queued ? { queuedBefore: extra.queued.map((item) => item.id) } : {}),
+  }
+}
+
+/**
+ * The steers whose copy is in the thread, by key. A copy that names its queue item settles that steer only. Otherwise a
+ * new message with a steer's words settles it, each message one steer, in the order they were sent; a message naming
+ * the queue item of another steer drawn here is that one's.
+ */
+export function landedSteers(steers: readonly SteerOnTheWay[], items: readonly ChatItem[]): Set<string> {
+  return new Set(landedSteerCopies(steers, items).keys())
+}
+
+/** `landedSteers`, with the id of the copy that settled each steer. */
+export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: readonly ChatItem[]): Map<string, string> {
+  const landed = new Map<string, string>()
+  if (!steers.length) return landed
+  const taken = new Set<string>()
+  const named = new Set(steers.flatMap((steer) => (steer.itemId ? [steer.itemId] : [])))
+  const copies = items.flatMap((item, index) => (isCopy(item) ? [{ item, index }] : []))
+  const settle = (steer: SteerOnTheWay, found: { item: ChatItem } | undefined) => {
+    if (!found) return
+    landed.set(steer.key, found.item.id)
+    taken.add(found.item.id)
+  }
+  for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => item.steerItemId === steer.itemId && !steer.known.includes(item.id) && !taken.has(item.id)))
+  for (const steer of steers) {
+    if (landed.has(steer.key)) continue
+    const start = steer.after ? items.findIndex((item) => item.id === steer.after) : -1
+    settle(steer, copies.find(({ item, index }) =>
+      !taken.has(item.id) &&
+      item.text.trim() === steer.text &&
+      !steer.known.includes(item.id) &&
+      (start >= 0 ? index > start : item.createdAt >= steer.since) &&
+      (!item.steerItemId || item.steerItemId === steer.itemId || (!steer.itemId && !named.has(item.steerItemId)))))
+  }
+  return landed
+}
+
+/**
+ * The thread with the steers on their way drawn last, as the steered messages they will be: they join the running
+ * reply, after everything in it, as the computer writes them. The same array when there is nothing to draw.
+ */
+export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTheWay[]): ChatItem[] {
+  const landed = landedSteers(steers, items)
+  const shown = steers.filter((steer) => steer.text && !landed.has(steer.key))
+  if (!shown.length) return items
+  let last = items.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
+  return [
+    ...items,
+    ...shown.map((steer): ChatItem => {
+      last = Math.max(last + 1, steer.at)
+      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, createdAt: last, status: 'done', steered: true, steering: true }
+    }),
+  ]
+}
+
+/**
+ * The queued messages a steer on its way stands for, which the queue does not show: one sent now (by its item), and
+ * for each steer typed in the composer the newest waiting message with its words that was not already waiting when it
+ * was sent (the computer may list it a moment before it moves it into the reply).
+ */
+export function queueItemsOnTheWay(steers: readonly SteerOnTheWay[], items: readonly QueuedMessage[]): Set<string> {
+  const ids = new Set<string>()
+  for (const steer of steers) if (steer.itemId) ids.add(steer.itemId)
+  for (const steer of steers) {
+    if (steer.itemId) continue
+    const waiting = items.filter((item) =>
+      item.state === 'pending' && !ids.has(item.id) && !steer.queuedBefore?.includes(item.id) && shownWords(item.content) === steer.text)
+    if (waiting.length) ids.add(waiting[waiting.length - 1].id)
+  }
+  return ids
+}

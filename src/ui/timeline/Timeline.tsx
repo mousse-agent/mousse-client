@@ -23,7 +23,6 @@ import {
   isActivity,
   isLiveThought,
   isRunningCall,
-  isSteered,
   isWorkNotice,
   liveRunOf,
   liveThoughtText,
@@ -55,7 +54,7 @@ import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
 import { WithSentQuotes } from '../components/SentQuotes'
-import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
+import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
@@ -130,7 +129,8 @@ function UserMessage({ item }: { item: ChatItem }) {
 const personTail = (text: string) => <PersonMarkdown text={text} />
 const replyTail = (text: string) => <div className="m-tl-assistant__text"><Markdown text={text} /></div>
 
-const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) {
+/** `grouped`: one of a block of steers (SteerGroup), which carries the steer mark and the row of actions for them all. */
+const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { item: ChatItem; grouped?: boolean }) {
   const images = item.images ?? []
   const references = item.references ?? []
   const files = item.files ?? []
@@ -138,14 +138,9 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
   const attached = images.length > 0 || files.length > 0
   const row = useMessageRow(item.id)
   return (
-    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined}>
+    <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined} data-steering={item.steering || undefined}>
       <SwipeReplyMark />
-      {item.steered && (
-        <div className="m-tl-steer" title="Sent into the reply while it ran">
-          <SteerIcon size={14} aria-hidden="true" />
-          <span className="m-sr-only">Steered: sent into the reply while it ran</span>
-        </div>
-      )}
+      {item.steered && !grouped && <SteerMark />}
       {references.length > 0 && (
         <div className="m-tl-user__pills">
           {references.map((reference, index) => {
@@ -172,14 +167,58 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
           )}
         </div>
       )}
-      <div className="m-tl-toolbar m-tl-toolbar--user">
-        {item.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(item.createdAt).toISOString()}>{formatTimestamp(item.createdAt)}</time>}
-        {item.text.trim() && <CopyButton text={item.text} />}
-        {item.text.trim() && <SelectMessageButton id={item.id} />}
-      </div>
+      {!grouped && <UserToolbar items={[item]} />}
     </div>
   )
 })
+
+/** The mark over a message, or a block of them, sent into the reply while it ran (the native app's SteerLabel). */
+function SteerMark() {
+  return (
+    <div className="m-tl-steer" title="Sent into the reply while it ran">
+      <SteerIcon size={14} aria-hidden="true" />
+      <span className="m-sr-only">Steered: sent into the reply while it ran</span>
+    </div>
+  )
+}
+
+/**
+ * The time, Copy and Select under a message of yours, or under a block of steers for them all: the newest one's time,
+ * and all their words. While a steer is on its way (`steering`), a quiet "Steering…" stands in its place until the
+ * computer's copy replaces it.
+ */
+function UserToolbar({ items }: { items: ChatItem[] }) {
+  const last = items[items.length - 1]
+  if (items.some((item) => item.steering))
+    return (
+      <div className="m-tl-toolbar m-tl-toolbar--user">
+        <span className="m-tl-toolbar__time m-tl-steering">Steering…</span>
+      </div>
+    )
+  const words = items.map((item) => item.text.trim()).filter(Boolean).join('\n\n')
+  return (
+    <div className="m-tl-toolbar m-tl-toolbar--user">
+      {last.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(last.createdAt).toISOString()}>{formatTimestamp(last.createdAt)}</time>}
+      {words && <CopyButton text={items.length === 1 ? last.text : words} />}
+      {words && (items.length === 1 ? <SelectMessageButton id={last.id} /> : <SelectMessagesButton ids={items.map((item) => item.id)} />)}
+    </div>
+  )
+}
+
+/**
+ * Messages steered into the reply one after another by one sender (steer-group.tsx): one block where they entered it,
+ * under one steer mark, the bubbles stacked tight, with one time and one row of actions under the last. A single steer
+ * is a block of one, so a second one joins it in place.
+ */
+function SteerGroup({ items }: { items: ChatItem[] }) {
+  return (
+    <div className="m-tl-steers" role="group" aria-label={items.length > 1 ? 'Steered messages' : 'Steered message'} data-steered data-steering={items.some((item) => item.steering) || undefined}>
+      <SteerMark />
+      {items.map((item) => <PersonMessage key={item.id} item={item} grouped />)}
+      <UserToolbar items={items} />
+    </div>
+  )
+}
 
 // ---- Assistant and system rows ----
 
@@ -622,8 +661,8 @@ function foldRowOf(segment: Segment, recovered: ReadonlySet<string>): FoldRow {
   if (segment.kind === 'group') return { kind: 'tools', keep: segment.items.some(unrecovered) }
   // Subagents still working stay in view.
   if (segment.kind === 'cards') return { kind: 'cards', running: segment.items.some((item) => item.status === 'streaming') }
+  if (segment.kind === 'steers') return { kind: 'steer' }
   const item = segment.item
-  if (isSteered(item)) return { kind: 'steer' }
   if (isActivity(item)) return { kind: 'message', toolsOnly: true, keep: unrecovered(item) }
   // What the thread's monitors, background commands and holds reported folds with the work (message-list.tsx foldRowOf).
   if (isWorkNotice(item)) return { kind: 'message', work: true }
@@ -751,6 +790,7 @@ const TurnView = memo(function TurnView({
                     <SubagentGroup items={segment.items} live={live} nested={nested} />
                   </div>
                 )
+              if (segment.kind === 'steers') return <SteerGroup key={`${segment.items[0].id}-steers`} items={segment.items} />
               return segment.kind === 'item' ? (
                 <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
               ) : (

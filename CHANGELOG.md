@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.
 - A bot's picture opens full size faster, in one go, once your computer has the newer Mousse.
 - A message sent while a reply is just starting waits in the queue and joins it, instead of showing an error.
 - Pictures and files from your computer load faster over a slow connection.

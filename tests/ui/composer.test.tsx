@@ -388,6 +388,73 @@ describe('composer controls', () => {
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']))
   })
 
+  it('puts a steer straight at the end of the running reply, marked Steering until its copy lands, never in the queue', async () => {
+    setSendModeWhileReplying('steer')
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    type('Later')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    // Everything the person sends from here, wherever it shows: never in the queue, never twice in the thread.
+    const timeline = document.querySelector<HTMLElement>('.m-transcript')!
+    const seenInQueue: string[] = []
+    const seenTwice: string[] = []
+    const watch = () => {
+      for (const words of ['Use the cached icons', 'Later']) {
+        if ([...document.querySelectorAll('.m-queued')].some((queue) => queue.textContent?.includes(words))) seenInQueue.push(words)
+        if (within(timeline).queryAllByText(words).length > 1) seenTwice.push(words)
+      }
+    }
+    const observer = new MutationObserver(watch)
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    try {
+      await waitFor(() => expect(within(timeline).getByText('Later').closest('[data-steering]')).toBeNull())
+      const listed = vi.spyOn(session(), 'listQueue')
+      type('Use the cached icons')
+      fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+      // At the tap, before the computer answers: at the end of the reply, as a steer, quietly marked.
+      const drawn = within(timeline).getByText('Use the cached icons').closest('.m-tl-user')!
+      expect(drawn).toHaveAttribute('data-steering')
+      expect(drawn.closest('.m-tl-answer')).not.toBeNull()
+      expect(drawn.closest('.m-tl-steers')).toHaveTextContent('Steering…')
+      // The two steers sent one after another are one block.
+      expect(within(screen.getByRole('group', { name: 'Steered messages' })).getByText('Later')).toBeInTheDocument()
+      // The computer's copy takes its place: the time and actions show, and the queue (read again after the steer, while
+      // the computer still lists the steer as moving into the reply) never shows it.
+      await waitFor(() => expect(within(timeline).getByText('Use the cached icons').closest('[data-steering]')).toBeNull())
+      expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Use the cached icons'])
+      await waitFor(() => expect(listed).toHaveBeenCalled())
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+      expect((await session().listQueue('t-voices')).map((item) => [item.content, item.state])).toContainEqual(['Use the cached icons', 'steering'])
+      watch()
+      expect(seenInQueue).toEqual([])
+      expect(seenTwice).toEqual([])
+      expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Steering…')).not.toBeInTheDocument()
+    } finally {
+      observer.disconnect()
+    }
+  })
+
+  it('shows a queued message sent now in the reply at once, never back in the queue', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    type('Later')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    fireEvent.click(await within(queue).findByRole('button', { name: 'Send now' }))
+    // The running reply: the last turn's answer.
+    const timeline = [...document.querySelectorAll<HTMLElement>('.m-tl-answer')].at(-1)!
+    expect(within(timeline).getByText('Later').closest('.m-tl-user')).toHaveAttribute('data-steering')
+    await waitFor(() => expect(within(timeline).getByText('Later').closest('[data-steering]')).toBeNull())
+    expect(within(timeline).getAllByText('Later')).toHaveLength(1)
+    expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later'])
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+  })
+
   it('stops an answer still being sent when a message is queued to the thread', async () => {
     const { session } = await open('t-voices', { tickMs: 200 })
     type('Long job')
@@ -432,6 +499,9 @@ describe('composer controls', () => {
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(await within(queue).findByText('Will steer when the thread starts')).toBeInTheDocument()
     expect(within(queue).getByText('When will it look decent')).toBeInTheDocument()
+    // Only there: it is not drawn at the end of the reply as well while it waits.
+    expect(screen.getAllByText('When will it look decent')).toHaveLength(1)
+    expect(document.querySelector('[data-steering]')).toBeNull()
     expect(screen.queryByText(/has not started its turn|ordinal/)).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
@@ -456,6 +526,8 @@ describe('composer controls', () => {
     // Back in the list (it left it at the tap), saying it goes once the reply runs.
     expect(await screen.findByText('Will steer when the thread starts')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Queued messages' })).getByText('Later')).toBeInTheDocument()
+    expect(screen.getAllByText('Later')).toHaveLength(1)
+    expect(document.querySelector('[data-steering]')).toBeNull()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     await waitFor(() => expect(fake.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']), { timeout: 5_000 })
   }, 15_000)

@@ -336,6 +336,28 @@ export function SelectMessageButton({ id, className = 'm-tl-action' }: { id: str
   )
 }
 
+/** One Select for a block of messages that share one row of actions (a run of steers): selects or deselects them all. */
+export function SelectMessagesButton({ ids, className = 'm-tl-action' }: { ids: readonly string[]; className?: string }) {
+  const context = useContext(MessageSelectionContext)
+  const eligible = ids.filter((id) => context?.eligible.has(id))
+  if (!context || !eligible.length) return null
+  const selected = eligible.every((id) => context.selection.ids.has(id))
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label={selected ? 'Deselect messages' : 'Select messages'}
+      aria-pressed={selected}
+      onClick={(event) => {
+        event.stopPropagation()
+        for (const id of eligible) if (selected || !context.selection.ids.has(id)) context.selection.toggle(id)
+      }}
+    >
+      <SelectMessage size={14} aria-hidden />
+    </button>
+  )
+}
+
 /** The swipe's reply mark, revealed at the row's right as it is pulled left. */
 export function SwipeReplyMark() {
   return <span className="m-swipe-reply" aria-hidden><Reply size={16} /></span>

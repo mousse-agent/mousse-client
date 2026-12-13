@@ -719,13 +719,24 @@ export const isRunningCall = (item: ChatItem): boolean => (item.kind === 'tool' 
 /** A thought still being written. */
 export const isLiveThought = (item: ChatItem | undefined): boolean => item?.kind === 'thinking' && item.status === 'streaming'
 
-export type Segment = { kind: 'item'; item: ChatItem } | { kind: 'group'; items: ChatItem[] } | { kind: 'cards'; items: ChatItem[] }
+/** `steers`: messages steered into the reply one after another by the same sender, with nothing between them. */
+export type Segment =
+  | { kind: 'item'; item: ChatItem }
+  | { kind: 'group'; items: ChatItem[] }
+  | { kind: 'cards'; items: ChatItem[] }
+  | { kind: 'steers'; items: ChatItem[] }
+
+/** Who sent a steered message: the person, or another thread's agent (or a bot). Only one sender's steers group. */
+function senderOf(item: ChatItem): string {
+  return item.agent ? `agent:${item.agent.threadId ?? ''}:${item.agent.bot ?? ''}` : 'person'
+}
 
 /**
  * Runs of activity rows with two or more calls fold into one group; narration between them splits them. While the
  * turn runs (`live`), every run with a call is a group, even a run of one, so a row never turns into a group (or back)
  * as the turn goes on (message-list.tsx `partitionTurnSegments`). The run at the very end is the live row's
- * (`liveRunOf`) until text closes it.
+ * (`liveRunOf`) until text closes it. Messages steered into the reply one after another by the same sender are one
+ * block (`steers`, message-list.tsx `steerGroupRow`), a single steer too, so a second one joins it in place.
  */
 export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   const segments: Segment[] = []
@@ -740,7 +751,12 @@ export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
     cards = []
   }
   for (const item of replies) {
-    if (isSubagentItem(item)) {
+    if (isSteered(item)) {
+      flush()
+      const last = segments.at(-1)
+      if (last?.kind === 'steers' && senderOf(last.items[0]) === senderOf(item)) last.items.push(item)
+      else segments.push({ kind: 'steers', items: [item] })
+    } else if (isSubagentItem(item)) {
       if (run.length) flush()
       cards.push(item)
     } else if (isActivity(item)) {
@@ -764,7 +780,7 @@ export function liveRunOf(segments: Segment[], live: boolean): { index: number; 
   if (!live) return undefined
   const index = segments.length - 1
   const last = segments[index]
-  if (!last || last.kind === 'cards') return undefined
+  if (!last || last.kind === 'cards' || last.kind === 'steers') return undefined
   if (last.kind === 'group') return { index, items: last.items }
   return isActivity(last.item) ? { index, items: [last.item] } : undefined
 }

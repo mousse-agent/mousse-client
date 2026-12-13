@@ -39,6 +39,8 @@ export interface DesktopMessage {
   turnEnd?: unknown
   /** On a user message sent into a reply already running (Steer). */
   steered?: unknown
+  /** On a steered message that is the copy of a queued message: that queue item's id. */
+  steerItemId?: unknown
   /** Mousse's notices carried with the message (src/connection/mousseNotices.ts), and who sent it when an agent did. */
   subagentNotice?: unknown
   settleNotice?: unknown

@@ -949,6 +949,8 @@ describe('timeline', () => {
     const steered = toChatItem({ id: 's1', role: 'user', content: 'Use three retries', timestamp: '2026-10-21T10:00:30Z', steered: true })
     expect(steered?.steered).toBe(true)
     expect(toChatItem({ id: 'p', role: 'user', content: 'Plain', timestamp: '2026-10-21T10:00:30Z' })?.steered).toBeUndefined()
+    // The queue item a steered copy names: a steer sent from the phone knows its copy by it.
+    expect(toChatItem({ id: 's9', role: 'user', content: 'Go on', timestamp: '2026-10-21T10:00:30Z', steered: true, steerItemId: 'q9' })?.steerItemId).toBe('q9')
     const turn: ChatItem[] = [
       items[0],
       { ...items[2], id: 'b1', createdAt: at + 2000 },
@@ -968,6 +970,50 @@ describe('timeline', () => {
     expect(screen.getByText('First pass done.')).toBeInTheDocument()
     expect(screen.getByText('Now with three retries.')).toBeInTheDocument()
     expect(screen.queryByText(/npm test/)).not.toBeInTheDocument()
+  })
+
+  it('groups steers sent one after another: one steer mark, one time and one row of actions, bubbles stacked tight', () => {
+    const steer = (id: string, text: string, offset: number, extra: Partial<ChatItem> = {}): ChatItem =>
+      ({ id, role: 'user', kind: 'message', text, createdAt: at + offset, status: 'done', steered: true, ...extra })
+    const turn: ChatItem[] = [
+      items[0],
+      { id: 'n1', role: 'assistant', kind: 'message', text: 'Looking for a mail service.', createdAt: at + 3000, status: 'done' },
+      steer('s1', 'U can use', 10_000),
+      steer('s2', 'If so pls use that', 12_000),
+    ]
+    for (const active of [true, false]) {
+      const { container, unmount } = render(<Timeline items={turn} display={idle} active={active} />)
+      const group = screen.getByRole('group', { name: 'Steered messages' })
+      expect(within(group).getByText('U can use')).toBeInTheDocument()
+      expect(within(group).getByText('If so pls use that')).toBeInTheDocument()
+      // One steer mark, one time and one Copy and Select for the two, under the last.
+      expect(container.querySelectorAll('.m-tl-steer')).toHaveLength(1)
+      expect(within(group).getAllByText(/^Steered/)).toHaveLength(1)
+      expect(group.querySelectorAll('time')).toHaveLength(1)
+      expect(group.querySelector('time')).toHaveAttribute('dateTime', new Date(at + 12_000).toISOString())
+      expect(within(group).getAllByRole('button', { name: 'Copy' })).toHaveLength(1)
+      expect(within(group).getAllByRole('button', { name: 'Select messages' })).toHaveLength(1)
+      expect(group.lastElementChild).toHaveClass('m-tl-toolbar')
+      // Each bubble stays its own message row, with no actions of its own.
+      const rows = group.querySelectorAll('[data-item-id]')
+      expect([...rows].map((row) => row.getAttribute('data-item-id'))).toEqual(['s1', 's2'])
+      for (const row of rows) expect(row.querySelector('.m-tl-toolbar, .m-tl-steer')).toBeNull()
+      unmount()
+    }
+
+    // Select picks both; a reply between two steers, or another sender, starts a block of its own.
+    const { container } = render(<Timeline items={turn} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Select messages' }))
+    expect(container.querySelectorAll('[data-item-id="s1"].is-selected, [data-item-id="s2"].is-selected')).toHaveLength(2)
+    cleanup()
+    render(<Timeline items={[
+      ...turn.slice(0, 3),
+      { id: 'n2', role: 'assistant', kind: 'message', text: 'Checking it.', createdAt: at + 11_000, status: 'done' },
+      turn[3],
+      steer('s3', 'From the release thread', 13_000, { agent: { threadId: 't-release', title: 'Release' } }),
+    ]} display={idle} active={false} />)
+    expect(screen.queryByRole('group', { name: 'Steered messages' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('group', { name: 'Steered message' })).toHaveLength(3)
   })
 
   it("shows Mousse's own tools with its logo and in words, and a web search's sites", () => {

@@ -308,6 +308,13 @@ export interface ChatItem {
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
   steered?: boolean
+  /** On a steered message: the queue item it is the copy of, as the computer names it (`steerItemId`). */
+  steerItemId?: string
+  /**
+   * A steer this phone sent that the computer's copy has not replaced yet: drawn where it will land, at the end of the
+   * running reply, in a quiet "Steering" state (`steersOnTheWay.ts`).
+   */
+  steering?: boolean
   /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
   notice?: import('./mousseNotices').ChatNotice
   /** Another thread's agent (or a bot) sent this message: its words only, under who sent it. */
