@@ -14,6 +14,7 @@ import { SnapshotAssembler } from './lists'
 import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 import { sendIdOf, stagedBytesOf, type StagedValue } from '../net/engine/routedSession'
+import { withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -704,6 +705,8 @@ const STAGE_ID = /^bst_[0-9a-f]{32}$/
 export interface BotOutgoingFile {
   readonly name: string
   readonly size: number
+  /** Its type, when it has one (a `File` does). */
+  readonly type?: string
   slice(start: number, end: number): Blob
 }
 
@@ -2296,7 +2299,9 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
+    // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked, nothing else changed).
+    const files = await Promise.all(picked.map((file) => withoutLocation(file, partBytes).catch(() => file)))
     const content = text.trim()
     if (!content && !files.length) throw new Error('Write a message first.')
     if (files.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)

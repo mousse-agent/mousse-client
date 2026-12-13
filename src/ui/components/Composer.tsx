@@ -16,7 +16,6 @@ import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib/pendingFiles'
 import { videoPreviewOf } from '../lib/videoPreview'
-import { withoutLocation } from '../lib/photoLocation'
 import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { AttachmentTile } from './AttachmentTile'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -306,8 +305,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }, [files])
   useEffect(() => () => filesRef.current.forEach(releaseFile), [])
-  // A bot message's JPEGs go without their location (an edit of their EXIF only); every file keeps its own bytes.
-  const hasPhotos = !!fileOptions && files.some((entry) => entry.file.type === 'image/jpeg')
   // The skill, images and files wait with the draft, so they are still here when the app comes back or the page
   // reloads (the text and quotes are kept the same way). Nothing is saved until the kept ones are read back.
   const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey && !startEmpty ? loadDraftSkill(draftKey) : undefined))
@@ -565,12 +562,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }
 
-  /** A bot message's files as they go: each as it is, a JPEG without its location. */
-  async function sendableFiles(payload: SendExtras): Promise<SendExtras> {
-    if (!payload.files?.length) return payload
-    return { ...payload, files: await Promise.all(payload.files.map((file) => withoutLocation(file).catch(() => file))) }
-  }
-
   async function submit(event?: FormEvent, invert = false) {
     event?.preventDefault()
     // While dictating, Done is in send's place: the words heard are not in the text yet.
@@ -607,8 +598,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const sentImages = images
     const sentFiles = files
     const sentSkill = skill
-    // Only a bot message with JPEGs waits, for their location to be left out.
-    const payload = hasPhotos ? await sendableFiles(extras()) : extras()
+    const payload = extras()
     setText('')
     setQuotes([])
     setImages([])

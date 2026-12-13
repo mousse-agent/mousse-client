@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { stripJpegLocation, withoutLocation } from '../../src/ui/lib/photoLocation'
+import { stripJpegLocation, withoutLocation } from '../../src/connection/photoLocation'
 
 /**
  * A JPEG with an EXIF block (little-endian): IFD0 holds Orientation (6) and a pointer to a GPS directory with
@@ -32,6 +32,8 @@ function jpegWithGps(): { bytes: Uint8Array<ArrayBuffer>; latitudeAt: number; or
   return { bytes, latitudeAt: tiffAt + 68, orientationAt: tiffAt + orientationAt }
 }
 
+const read = async (part: Blob) => new Uint8Array(await part.arrayBuffer())
+
 describe('photos sent to a bot', () => {
   it('blanks the location of a full-size JPEG and keeps its orientation', () => {
     const { bytes, latitudeAt, orientationAt } = jpegWithGps()
@@ -56,7 +58,7 @@ describe('photos sent to a bot', () => {
 
   it('sends a photo as its own bytes: a JPEG without its location, anything else untouched', async () => {
     const { bytes, latitudeAt } = jpegWithGps()
-    const sent = await withoutLocation(new File([bytes], 'photo.jpg', { type: 'image/jpeg' }))
+    const sent = await withoutLocation(new File([bytes], 'photo.jpg', { type: 'image/jpeg' }), read)
     const out = new Uint8Array(await sent.arrayBuffer())
     expect(sent.name).toBe('photo.jpg')
     expect(sent.type).toBe('image/jpeg')
@@ -66,8 +68,8 @@ describe('photos sent to a bot', () => {
     const changed = [...out].flatMap((byte, index) => (byte === bytes[index] ? [] : [index]))
     expect(changed.every((index) => index >= 4 + 2 + 6 + 38)).toBe(true)
     const png = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'clear.png', { type: 'image/png' })
-    expect(await withoutLocation(png)).toBe(png)
+    expect(await withoutLocation(png, read)).toBe(png)
     const plain = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9])], 'plain.jpg', { type: 'image/jpeg' })
-    expect(await withoutLocation(plain)).toBe(plain)
+    expect(await withoutLocation(plain, read)).toBe(plain)
   })
 })
