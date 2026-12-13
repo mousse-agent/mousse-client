@@ -881,7 +881,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   /**
-   * A photo from the Android system camera: its bytes are kept in memory and the camera's own file for it is deleted.
+   * A photo from the Android system camera: its bytes are kept in memory, without a JPEG's location (`keepCapturedPhoto`).
    * A video (a thread's camera input takes both) stays as it is.
    */
   function onCaptured(input: HTMLInputElement) {

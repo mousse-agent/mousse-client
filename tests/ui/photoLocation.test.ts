@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { stripJpegLocation, withoutLocation } from '../../src/connection/photoLocation'
 import { jpegWithGps } from '../fixtures/jpegWithGps'
+import { keepCapturedPhoto } from '../../src/ui/lib/nativePhotos'
 
 const read = async (part: Blob) => new Uint8Array(await part.arrayBuffer())
 
@@ -51,5 +52,19 @@ describe('photos sent to a bot', () => {
     expect(await withoutLocation(png, read)).toBe(png)
     const plain = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9])], 'plain.jpg', { type: 'image/jpeg' })
     expect(await withoutLocation(plain, read)).toBe(plain)
+  })
+
+  it('keeps a camera photo without its location, so a saved draft never holds it', async () => {
+    const { bytes, latitudeAt, orientationAt } = jpegWithGps()
+    const kept = await keepCapturedPhoto(new File([bytes], 'JPEG_20261213_190000_1.jpg', { type: 'image/jpeg' }))
+    const out = new Uint8Array(await kept.arrayBuffer())
+    expect(out[latitudeAt]).toBe(0)
+    expect(out[orientationAt]).toBe(6)
+    expect(kept.name).toBe('JPEG_20261213_190000_1.jpg')
+  })
+
+  it('passes on a photo too large for any composer without copying it', async () => {
+    const huge = { name: 'big.jpg', type: 'image/jpeg', size: 26 * 1024 * 1024, arrayBuffer: () => { throw new Error('read') } } as unknown as File
+    expect(await keepCapturedPhoto(huge)).toBe(huge)
   })
 })
