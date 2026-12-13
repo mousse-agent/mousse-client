@@ -3,6 +3,7 @@ package com.ryspa.mousse.client;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -116,9 +117,26 @@ public class MousseSharePlugin extends Plugin {
         return uris;
     }
 
+    /**
+     * Only a content URI another app serves. A file URI, or a content URI of one of Mousse's own providers, could name
+     * Mousse's private files (its keys and saved sessions): read with Mousse's own rights, they would be attached and
+     * sent. Such a share is dropped, whatever app sent it.
+     */
+    private boolean isForeignContent(Uri uri) {
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) return false;
+        String authority = uri.getAuthority();
+        if (authority == null || authority.isEmpty()) return false;
+        try {
+            ProviderInfo provider = getContext().getPackageManager().resolveContentProvider(authority, 0);
+            if (provider != null && getContext().getPackageName().equals(provider.packageName)) return false;
+        } catch (Exception error) {
+            return false;
+        }
+        return !authority.startsWith(getContext().getPackageName());
+    }
+
     private JSObject describe(Uri uri, String sharedType) {
-        String scheme = uri.getScheme();
-        if (!ContentResolver.SCHEME_CONTENT.equals(scheme) && !ContentResolver.SCHEME_FILE.equals(scheme)) return null;
+        if (!isForeignContent(uri)) return null;
         ContentResolver resolver = getContext().getContentResolver();
         String name = null;
         long size = -1;

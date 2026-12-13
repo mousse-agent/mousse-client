@@ -42,7 +42,9 @@ export function parseShare(raw: unknown): PendingShare | undefined {
     if (!item || typeof item !== 'object') return []
     const entry = item as Record<string, unknown>
     if (entry.kind === 'text' && typeof entry.text === 'string' && entry.text.trim()) return [{ kind: 'text', text: entry.text.trim() }]
-    if (entry.kind === 'file' && typeof entry.uri === 'string' && entry.uri) {
+    // Only another app's content URI: a file URI (or anything else) could name the app's own private files, which the
+    // page would read with the app's rights (the native side drops those too).
+    if (entry.kind === 'file' && typeof entry.uri === 'string' && /^content:\/\//i.test(entry.uri)) {
       return [{
         kind: 'file',
         uri: entry.uri,

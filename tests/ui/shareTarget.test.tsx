@@ -49,6 +49,14 @@ describe('shared items', () => {
     })
   })
 
+  it('never takes a file that is not another app’s content URI, so the app’s own files can’t be shared out', () => {
+    expect(parseShare({ id: 's2', items: [
+      { kind: 'file', uri: 'file:///data/data/com.ryspa.mousse/files/keys.json', name: 'keys.json', size: 10 },
+      { kind: 'file', uri: 'https://localhost/_capacitor_file_/data/x', name: 'x', size: 1 },
+    ] })).toBeUndefined()
+    expect(parseShare({ id: 's3', items: [{ kind: 'file', uri: 'content://media/external/1', name: 'a.jpg', mimeType: 'image/jpeg', size: 3 }] })?.items).toHaveLength(1)
+  })
+
   it('says how many items, or a lone text’s first line', () => {
     expect(shareSubtitle({ id: 'a', items: [photo, video] })).toBe('2 items')
     expect(shareSubtitle({ id: 'a', items: [photo] })).toBe('1 item')
