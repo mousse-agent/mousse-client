@@ -15,6 +15,8 @@ import { NetError } from '../net/errors'
 export const THREAD_FILES_SINCE = { 'orchestrator.send': 11, 'queue.enqueue': 4 } as const
 /** The row versions from which `files` may hold videos. */
 export const THREAD_VIDEO_FILES_SINCE = { 'orchestrator.send': 12, 'queue.enqueue': 5 } as const
+/** The row versions that take a message's files as raw bytes, named in `sentFiles`. */
+export const THREAD_SENT_FILES_SINCE = { 'orchestrator.send': 14, 'queue.enqueue': 7 } as const
 /** Files in one message, when the computer does not say. */
 export const THREAD_FILES_MAX = 10
 /** Bytes of all of one message's files together, when the computer does not say: what older computers take. */
@@ -67,8 +69,9 @@ export function threadFilesSupportOf(info: unknown, canStage: boolean): ThreadFi
     : undefined
   // `*` among them: any type (a computer that takes any file as a plain attachment).
   const extensions = listed?.has('*') ? undefined : listed
-  // Files as raw bytes, with their own limits: `threadFiles.maxBytes` stays the older form's, for older phones.
-  const sent = isObject(said.sentFiles) ? said.sentFiles : undefined
+  // Files as raw bytes, with their own limits: `threadFiles.maxBytes` stays the older form's, for older phones. Only
+  // where the calls that name them take `sentFiles` too.
+  const sent = isObject(said.sentFiles) && from(THREAD_SENT_FILES_SINCE) ? said.sentFiles : undefined
   const maxFileBytes = sent ? count(sent.maxFileBytes, 0) : 0
   return {
     files: true,

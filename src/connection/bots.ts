@@ -2304,10 +2304,20 @@ export function plainBotError(method: string, error: unknown): unknown {
     return new Error((typeof reason === 'string' ? BOT_SAVE_FOLDER_REFUSALS[reason] : undefined) ?? 'Its computer can’t save the memory in that folder. Pick another one.')
   // A file on its way: the computer holds too many from this phone, or takes none from other devices.
   if (method === 'bots.stage' && code === 'conflict') return new Error('The computer couldn’t take this file now. Send it again in a moment.')
-  if ((method === 'bots.stage' || method === 'bots.send.open') && code === 'too_large') return new Error('A file is larger than this computer takes.')
+  // The numbers a refusal names, where the computer sends them (`details`: `freeBytes`, `limitBytes`).
+  const named = (key: string): number | undefined => {
+    const value = ((error as { details?: Record<string, unknown> } | undefined)?.details ?? {})[key]
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  }
+  if ((method === 'bots.stage' || method === 'bots.send.open') && code === 'too_large') {
+    const limit = named('limitBytes')
+    return new Error(limit ? `A file is larger than the ${botSizeText(limit)} this computer takes.` : 'A file is larger than this computer takes.')
+  }
   // A message's files the computer can't take now: no room on its disk, or as many on their way as it holds at once.
-  if ((method === 'bots.send.open' || method === 'bots.chat.send') && code === 'conflict' && typeof reason === 'string' && BOT_SEND_REFUSALS[reason])
-    return new Error(BOT_SEND_REFUSALS[reason])
+  if ((method === 'bots.send.open' || method === 'bots.chat.send') && code === 'conflict' && typeof reason === 'string' && BOT_SEND_REFUSALS[reason]) {
+    const free = reason === 'stage_no_room' ? named('freeBytes') : undefined
+    return new Error(free !== undefined ? `The computer has only ${botSizeText(free)} free. Free up some space there, then send it again.` : BOT_SEND_REFUSALS[reason])
+  }
   if (code === 'conflict') return new Error(method === 'bots.chat.attachment' ? 'This file can’t be shown here.' : 'The computer couldn’t do this now. It may have changed meanwhile.')
   if (code === 'bad_request') return new Error('The computer didn’t accept this request.')
   return error

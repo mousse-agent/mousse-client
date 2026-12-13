@@ -177,7 +177,7 @@ function session(remote: ReturnType<typeof computer>) {
  * (`threadFiles.sentFiles`, beside the older form's 18 MiB) and bots (`botFiles`).
  */
 const STREAMING = {
-  routed: { 'send.open': 1, 'orchestrator.send': 13, 'queue.enqueue': 5 },
+  routed: { 'send.open': 1, 'orchestrator.send': 14, 'queue.enqueue': 7 },
   threadFiles: { maxFiles: 10, maxBytes: 18 * MB, sentFiles: { maxFileBytes: 2 * 1024 * MB, maxBytes: 4 * 1024 * MB } },
   bots: { 'bots.send.open': 2, 'bots.chat.send': 5, 'bots.stage': 2 },
   botFiles: { v: 1, maxFileBytes: 2 * 1024 * MB, maxBytes: 4 * 1024 * MB },
@@ -337,6 +337,15 @@ describe('large videos from the phone', () => {
     const video = new DiskVideo('clip.mp4', 100 * MB)
     await expect(phone.send('t1', '', { files: [video.asFile()] })).rejects.toThrow('A message takes up to 18 MB of files.')
     expect(remote.calls.map((call) => call.method)).toEqual(['net.info'])
+    expect(video.bytesRead).toBe(0)
+    phone.close()
+  })
+
+  it('keeps the older form and its 18 MB where the calls that name raw files are older, even with sentFiles said', async () => {
+    const remote = computer({ info: { ...STREAMING, routed: { 'send.open': 1, 'orchestrator.send': 13, 'queue.enqueue': 6 } } })
+    const phone = session(remote)
+    const video = new DiskVideo('clip.mp4', 100 * MB)
+    await expect(phone.send('t1', '', { files: [video.asFile()] })).rejects.toThrow('A message takes up to 18 MB of files.')
     expect(video.bytesRead).toBe(0)
     phone.close()
   })

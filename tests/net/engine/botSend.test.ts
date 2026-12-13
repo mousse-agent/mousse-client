@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest'
 import { RealComputerSession } from '../../../src/connection/computerSession'
 import { sha256 } from '../../../src/net/crypto'
-import { EngineClient } from '../../../src/net/engine/client'
+import { EngineClient, fromEngineError } from '../../../src/net/engine/client'
+import { plainBotError } from '../../../src/connection/bots'
 import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
@@ -155,5 +156,21 @@ describe('bot files over an engine pairing', () => {
     await session.bots.send('bot-1', 'Look', undefined, 'req-4', [photo(70_000).file])
     expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.stage', 'bots.stage', 'bots.stage', 'bots.chat.send'])
     expect(remote.puts).toHaveLength(0)
+  })
+})
+
+describe('a bot message’s files the computer refuses', () => {
+  const said = (wire: Record<string, unknown>) => (plainBotError('bots.send.open', fromEngineError(wire)) as Error).message
+
+  it('says no room on the computer in the phone’s words, with the free space when the computer names it', () => {
+    expect(said({ code: 'conflict', reason: 'stage_no_room' })).toBe('The computer doesn’t have enough free space for this. Free up some space there, then send it again.')
+    expect(said({ code: 'conflict', reason: 'stage_no_room', details: { freeBytes: 1_288_490_189 } })).toBe('The computer has only 1.2 GB free. Free up some space there, then send it again.')
+    expect(said({ code: 'conflict', reason: 'stage_no_room', freeBytes: 300 * 1024 * 1024 })).toBe('The computer has only 300 MB free. Free up some space there, then send it again.')
+  })
+
+  it('says a file over the limit with the limit when named, and too many files on their way', () => {
+    expect(said({ code: 'too_large', reason: 'stage_too_large' })).toBe('A file is larger than this computer takes.')
+    expect(said({ code: 'too_large', reason: 'stage_too_large', details: { limitBytes: 2 * 1024 ** 3 } })).toBe('A file is larger than the 2 GB this computer takes.')
+    expect(said({ code: 'conflict', reason: 'stage_full' })).toBe('The computer is taking as many files as it can right now. Send this again once the others are through.')
   })
 })
