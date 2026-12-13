@@ -85,10 +85,38 @@ export function escapeCasualMarkdown(text: string): string {
   return join()
 }
 
+/** A run with no spaces at least this long reads as a pasted key or token, not words. */
+const KEY_RUN = 20
+/** Characters Markdown may read as styling or an escape inside a run: emphasis, strike, a link, an entity, a backslash. */
+const KEY_MARKS = /[\\*_~[\]&]/g
+
+/**
+ * A long run with no spaces (a pasted key or token) escaped so Markdown shows every character of it as typed: `*`,
+ * `_` and `~` in a key must not become italics or strike, and a backslash or entity must not be read. Code (fenced,
+ * indented or a span), links and one word in emphasis (`**word**`) are left as they are.
+ */
+export function escapeKeyRuns(text: string): string {
+  if (!/[\\*_~[\]&]/.test(text)) return text
+  let fence: string | undefined
+  return text.split('\n').map((line) => {
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (open) {
+      if (!fence) fence = open[1]![0]
+      else if (open[1]![0] === fence) fence = undefined
+      return line
+    }
+    if (fence || /^(?: {4}|\t)/.test(line)) return line
+    return line.replace(/\S+/g, (run) => {
+      if (run.length < KEY_RUN || run.includes('`') || /:\/\/|^<|^www\./i.test(run) || /^([*_~]+)[^*_~]+\1[.,;:!?]?$/.test(run)) return run
+      return run.replace(KEY_MARKS, '\\$&')
+    })
+  }).join('\n')
+}
+
 /**
  * The words of a message in a person's place (yours, or an agent's or bot's sent to the thread) as Markdown. The
  * person's own line breaks stay: the text keeps its single newlines (the bubble's `white-space: pre-wrap`).
  */
 export function PersonMarkdown({ text }: { text: string }) {
-  return <Markdown text={escapeCasualMarkdown(text)} className="m-md--person" literalHtml />
+  return <Markdown text={escapeCasualMarkdown(escapeKeyRuns(text))} className="m-md--person" literalHtml />
 }

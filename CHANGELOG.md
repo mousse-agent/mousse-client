@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A pasted key or token shows in your sent message exactly as you pasted it, with no letters turned into italics or strikethrough.
 - You can answer an agent's request for a secret from your phone, once your computer has the newer Mousse.
 - A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.
 - A bot's picture opens full size faster, in one go, once your computer has the newer Mousse.
