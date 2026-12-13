@@ -1026,6 +1026,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // the reads and lets go of what they read, so the WebView frees its room.
   const shareMounted = useRef(false)
   const shareReads = useRef(new Map<string, AbortController>())
+  // Shared files whose tile was removed: not read if still waiting, not attached if already read.
+  const shareRemoved = useRef(new Set<string>())
   const sharedFitLatest = useRef(sharedFit)
   sharedFitLatest.current = sharedFit
   /**
@@ -1052,11 +1054,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (limitNote) setNote(limitNote)
       const entries = fits.map((item, index) => ({ id: `share-${Date.now()}-${index}-${item.uri}`, item, read: 0 }))
       setReadying((current) => [...current, ...entries])
-      const loaded: File[] = []
+      const loaded: Array<{ id: string; file: File }> = []
       const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
-      const overLimit: File[] = []
+      // Each over-budget note as it was when its read stopped, not worked out again from the room left at the end.
+      const overLimitNotes: ComposerNote[] = []
       for (const { id, item } of entries) {
         if (!shareMounted.current) break
+        // Removed before its turn: never read.
+        if (shareRemoved.current.has(id)) continue
         const stop = new AbortController()
         shareReads.current.set(id, stop)
         let shown = 0
@@ -1067,10 +1072,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           if (shareMounted.current) setReadying((current) => current.map((entry) => (entry.id === id ? { ...entry, read } : entry)))
         }
         try {
-          loaded.push(await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, loaded) }))
+          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, loaded.map((entry) => entry.file)) })
+          loaded.push({ id, file })
         } catch (error) {
           if (stop.signal.aborted) continue
-          if (error instanceof SharedFileError && error.reason === 'limit') overLimit.push(sharedStandIn({ ...item, size: error.read }))
+          if (error instanceof SharedFileError && error.reason === 'limit') {
+            const note = sharedFitLatest.current([], [sharedStandIn({ ...item, size: error.read })]).note
+            if (note) overLimitNotes.push(note)
+          }
           else failed.push({ name: item.name, reason: error instanceof SharedFileError && error.reason === 'space' ? 'space' : 'unreadable' })
         } finally {
           shareReads.current.delete(id)
@@ -1078,11 +1087,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       }
       if (!shareMounted.current) return
       // One add for the whole share, checked again against what the composer holds now; then one note for it all.
-      const takeNote = loaded.length ? await takeLatest.current(loaded) : undefined
+      // A tile removed after its read is not attached.
+      const kept = loaded.filter((entry) => !shareRemoved.current.has(entry.id)).map((entry) => entry.file)
+      for (const { id } of entries) shareRemoved.current.delete(id)
+      const takeNote = kept.length ? await takeLatest.current(kept) : undefined
       if (!shareMounted.current) return
       setReadying((current) => current.filter((entry) => !entries.some((done) => done.id === entry.id)))
-      const limitAfterRead = overLimit.length ? sharedFitLatest.current([], overLimit).note : undefined
-      const notes = [limitNote, limitAfterRead, takeNote, failed.length ? plainInfo(sharedLoadNote(failed)) : undefined]
+      const notes = [limitNote, ...overLimitNotes, takeNote, failed.length ? plainInfo(sharedLoadNote(failed)) : undefined]
         .filter((note): note is ComposerNote => !!note)
         .filter((note, index, all) => all.findIndex((other) => noteText(other) === noteText(note)) === index)
       if (notes.length) setNote({ tone: notes.some((note) => note.tone === 'danger') ? 'danger' : 'info', parts: notes.flatMap((note, index) => (index ? [{ text: ' ' }, ...note.parts] : note.parts)) })
@@ -1253,7 +1264,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           ))}
           {readying.map(({ id, item, read }) => (
             <span key={id} className="m-composer__readying" role="status" aria-label={`${item.name}: ${readyingText(read, item.size)}`}>
-              <AttachmentTile kind={item.mimeType.startsWith('image/') ? 'picture' : item.mimeType.startsWith('video/') ? 'video' : 'file'} name={item.name} busy onRemove={() => { shareReads.current.get(id)?.abort(); setReadying((current) => current.filter((entry) => entry.id !== id)) }} />
+              <AttachmentTile kind={item.mimeType.startsWith('image/') ? 'picture' : item.mimeType.startsWith('video/') ? 'video' : 'file'} name={item.name} busy onRemove={() => { shareRemoved.current.add(id); shareReads.current.get(id)?.abort(); setReadying((current) => current.filter((entry) => entry.id !== id)) }} />
               <span className="m-composer__readying-text" aria-hidden="true">{readyingText(read, item.size)}</span>
             </span>
           ))}

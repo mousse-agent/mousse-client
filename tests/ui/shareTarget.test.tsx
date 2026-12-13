@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
   slow: false,
   waiting: [] as Array<() => void>,
   release() { for (const go of this.waiting.splice(0)) go() },
+  releaseOne() { this.waiting.shift()?.() },
   reading: 0,
   mostAtOnce: 0
 }))
@@ -319,6 +320,28 @@ describe('a composer already open', () => {
     act(() => handToComposer('node-studio.t-voices', [{ kind: 'text', text: 'and more' }]))
     await waitFor(() => expect(box).toHaveValue('Look\n\nand more'))
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('keeps removed tiles removed: a queued one is never read, a read one is never attached', async () => {
+    native.slow = true
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const first = { ...doc, name: 'first.pdf', uri: 'content://docs/11' }
+    const second = { ...doc, name: 'second.pdf', uri: 'content://docs/12' }
+    const third = { ...doc, name: 'third.pdf', uri: 'content://docs/13' }
+    act(() => handToComposer('node-studio.t-voices', [first, second, third]))
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf']))
+    act(() => native.releaseOne())
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf', 'second.pdf']))
+    // first.pdf is read and waits for the batch; third.pdf has not been read yet.
+    const tile = (name: string) => screen.getByRole('status', { name: new RegExp(`^${name.replace('.', '\\.')}: Getting it ready`) })
+    fireEvent.click(within(tile('first.pdf')).getByRole('button', { name: 'Remove first.pdf' }))
+    fireEvent.click(within(tile('third.pdf')).getByRole('button', { name: 'Remove third.pdf' }))
+    act(() => native.releaseOne())
+    expect(await attached('Remove second.pdf')).toBeInTheDocument()
+    expect(native.reads).toEqual(['first.pdf', 'second.pdf'])
+    expect(screen.queryByRole('button', { name: 'Remove first.pdf' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove third.pdf' })).not.toBeInTheDocument()
   })
 
   it('says in one note what was over the limit and what could not be read, and keeps the rest', async () => {
