@@ -115,6 +115,9 @@ describe('buildChangelog files each Unreleased line under the release that first
     try {
       execFileSync('git', ['clone', '-q', '--no-tags', `file://${repo}`, tagless])
       expect(() => buildChangelog({ root: tagless, version: '0.1.1-rc.3', strict: true })).toThrow(/release tags/)
+      // A tag that only starts with v is not a release either.
+      execFileSync('git', ['tag', 'vnext'], { cwd: tagless })
+      expect(() => buildChangelog({ root: tagless, version: '0.1.1-rc.3', strict: true })).toThrow(/release tags/)
     } finally {
       rmSync(tagless, { recursive: true, force: true })
     }

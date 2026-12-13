@@ -164,8 +164,8 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
     let history = false
     try {
       history = git(['rev-parse', '--is-shallow-repository']).trim() === 'false'
-      // A full clone made without tags (`--no-tags`) has no releases to file lines under.
-      if (strict && history && !git(['tag', '--list', 'v*']).trim()) history = false
+      // A full clone made without tags (`--no-tags`), or with no tag that is a version, has no releases to file lines under.
+      if (strict && history && !git(['tag', '--list', 'v*']).split('\n').some((tag) => VERSION.test(tag.trim()))) history = false
     } catch {
       history = false
     }
