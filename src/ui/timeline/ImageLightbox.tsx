@@ -64,15 +64,16 @@ export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
  * `src` is undefined while the caller still fetches the picture (a bot's full-size file), and `failed` says that
  * fetch failed: the viewer opens at once and shows the spinner, then the picture or the error, in place. `preview`: a
  * small copy shown meanwhile, in the spinner's place, until the picture is decoded; `progress` (0 to 1): how far the
- * fetch got, shown as a bar.
+ * fetch got, shown as a bar. `onUnreadable`: `src` came but can't be drawn (the caller lets go of any copy it kept).
  */
-export function ImageLightbox({ src, name, onClose, failed = false, preview, progress }: {
+export function ImageLightbox({ src, name, onClose, failed = false, preview, progress, onUnreadable }: {
   src: string | undefined
   name: string
   onClose: () => void
   failed?: boolean
   preview?: string
   progress?: number
+  onUnreadable?: () => void
 }) {
   useBackLayer(true, onClose)
   const close = useRef<HTMLButtonElement>(null)
@@ -318,7 +319,10 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
           data-gesturing={gesturing || undefined}
           data-loading={!ready || undefined}
           onLoad={(event) => loaded(event.currentTarget, visit.count)}
-          onError={() => settle(visit.count, 'error')}
+          onError={() => {
+            if (current.src === src) onUnreadable?.()
+            settle(visit.count, 'error')
+          }}
           style={zoomed ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` } : undefined}
         />
       )}

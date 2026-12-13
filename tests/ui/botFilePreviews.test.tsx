@@ -5,7 +5,7 @@ import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { BOT_FIRST_PAGE_REUSE_MS, BotsUnsupportedError, MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { BotFilesComputer, BotImageFiles, BotMarkdownImage, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { BOT_IMAGE_LIMITS, BotFilesComputer, BotImageFiles, BotMarkdownImage, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles, useBotFileInfo } from '../../src/ui/bots/botFiles'
 import { resetMadeThumbs } from '../../src/ui/bots/BotFilePreviews'
 import { isBotRead } from '../../src/connection/computerStore'
@@ -742,6 +742,63 @@ describe('an attached picture too large to hand over as the message’s file', (
     expect(again.querySelector('.m-tl-lightbox > img')).toHaveAttribute('src', 'blob:3')
     expect(within(again).queryByRole('progressbar')).toBeNull()
     expect(file).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets go of a kept full picture the phone cannot draw, so the next open reads it again', async () => {
+    const path = 'attachments/2026-12-13/photo.jpg'
+    const { bots, file } = folderBots({ [path]: { mime: 'image/jpeg', text: 'not really a jpeg' } }, { attachment: vi.fn(async () => { throw tooLarge() }) })
+    Object.assign(bots, { filePicture: vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const })) })
+    render(<BotImageFiles files={[{ name: 'photo.jpg', mime: 'image/jpeg', image: true, path }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    fireEvent.click(tile)
+    const full = await waitFor(() => {
+      const element = screen.getByRole('dialog').querySelector('.m-tl-lightbox > img')
+      expect(element).toBeTruthy()
+      return element!
+    })
+    fireEvent.error(full)
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent("This image can't be shown"))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(tile)
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(2))
+  })
+
+  it('lets go of a kept full picture once its thumbnail is read again (it may have been written again)', async () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly report: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+      observe() { this.report([{ isIntersecting: true }]) }
+      disconnect() {}
+    })
+    const path = 'attachments/2026-12-13/photo.jpg'
+    const { bots, file } = folderBots({ [path]: { mime: 'image/jpeg', text: 'whole jpeg' } }, {
+      attachment: vi.fn(async (_botId: string, messageId: string) => {
+        if (messageId === 'm1') throw tooLarge()
+        return { mimeType: 'image/gif', bytes: new Uint8Array([71, 73, 70]) }
+      }) as never,
+    })
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
+    Object.assign(bots, { filePicture })
+    const picture = <BotImageFiles files={[{ name: 'photo.jpg', mime: 'image/jpeg', image: true, path }]} bots={bots} botId="bot-1" messageId="m1" />
+    const first = render(picture)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    fireEvent.click(tile)
+    await waitFor(() => expect(screen.getByRole('dialog').querySelector('.m-tl-lightbox > img')).toBeTruthy())
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+    first.unmount()
+    // Enough other pictures that its thumbnail is let go.
+    const others = Array.from({ length: BOT_IMAGE_LIMITS.entries + 1 }, (_, i) => ({ name: `o${i}.gif`, mime: 'image/gif', image: true }))
+    const crowd = render(<BotImageFiles files={others as never} bots={bots} botId="bot-1" messageId="m2" />)
+    await waitFor(() => expect(document.querySelectorAll('.bot-images img').length).toBeGreaterThan(BOT_IMAGE_LIMITS.entries))
+    crowd.unmount()
+    render(picture)
+    const again = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(filePicture).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(again.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    fireEvent.click(again)
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(2))
   })
 
   it('lets a viewer opened again while the picture is still being read join that read', async () => {

@@ -107,6 +107,14 @@ function keepFull(key: string, blob: Blob): void {
   }
 }
 
+/** Lets go of the kept full-size picture under `key`; with `only`, just when that is the one kept (a newer stays). */
+function dropFull(key: string, only?: Blob): void {
+  const kept = fullImages.get(key)
+  if (!kept || (only && kept !== only)) return
+  fullImages.delete(key)
+  fullBytes -= kept.size
+}
+
 /** The kept full-size picture under `key`, now the most recently used. */
 function keptFull(key: string): Blob | undefined {
   const blob = fullImages.get(key)
@@ -279,7 +287,9 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         // A large GIF is only ever its first frame: never the animated original held whole.
         if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
         // The whole picture, read for its thumbnail: the viewer shows it at once, while it is among the last few.
+        // Read again (let go, or written again at its place under the same key): a full picture kept from before goes.
         if (thumb && !image.drawn) keepFull(key, blob)
+        else dropFull(key)
         return { blob: thumb ?? blob, original: !thumb && !image.drawn, animated: gif && !thumb, still: gif && !!thumb }
       }, () => mounted.has(key))
       remember(key, {
@@ -399,11 +409,14 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
   const [url, setUrl] = useState<string>()
   const [failed, setFailed] = useState(false)
   const [progress, setProgress] = useState<number>()
+  /** The bytes shown: let go of if the webview can't draw them, so the next open reads the picture again. */
+  const shown = useRef<Blob | undefined>(undefined)
   useEffect(() => {
     let live = true
     let made: string | undefined
     const show = (blob: Blob) => {
       made = URL.createObjectURL(blob)
+      shown.current = blob
       setUrl(made)
     }
     setFailed(false)
@@ -423,7 +436,8 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
       if (made) URL.revokeObjectURL(made)
     }
   }, [cacheKey, read])
-  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} />
+  const unreadable = useCallback(() => { if (shown.current) dropFull(cacheKey, shown.current) }, [cacheKey])
+  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} onUnreadable={unreadable} />
 }
 
 /** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
