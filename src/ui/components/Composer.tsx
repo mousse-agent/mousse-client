@@ -22,7 +22,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import Video01Icon from '@hugeicons/core-free-icons/Video01Icon'
 import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
-import { nativePhotoSources, photoCancelled, pickPhotos, takePhoto } from '../lib/nativePhotos'
+import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, releaseCameraFiles, takePhoto } from '../lib/nativePhotos'
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
@@ -880,6 +880,18 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setNote({ tone: 'info', parts: [{ text: `${computer} can’t receive files.`, strong: true }, { text: ' Update Mousse there to send them.' }] })
   }
 
+  /**
+   * A photo from the Android system camera: its bytes are kept in memory and the camera's file on the phone is let go.
+   * A video (a thread's camera input takes both) stays as it is.
+   */
+  function onCaptured(input: HTMLInputElement) {
+    const picked = [...(input.files ?? [])]
+    input.value = ''
+    void Promise.all(picked.map((file) => (file.type.startsWith('image/') ? keepCapturedPhoto(file).catch(() => file) : file))).then((kept) => takeLatest.current(kept))
+  }
+  // A camera closed without a photo leaves an empty file too: it goes the next time a composer opens.
+  useEffect(() => { if (native.videoChoice) void releaseCameraFiles() }, [native.videoChoice])
+
   function onPicked(input: HTMLInputElement) {
     const picked = [...(input.files ?? [])]
     input.value = ''
@@ -1258,7 +1270,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           aria-hidden
           tabIndex={-1}
           data-testid="composer-camera-input"
-          onChange={(event) => onPicked(event.target)}
+          onChange={(event) => (native.videoChoice ? onCaptured(event.target) : onPicked(event.target))}
         />
         <input
           ref={photos}
@@ -1271,7 +1283,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           data-testid={fileOptions || threadTakesFiles ? 'composer-photo-input' : 'composer-file-input'}
           onChange={(event) => onPicked(event.target)}
         />
-        {threadTakesVideos && native.videoChoice && (
+        {native.videoChoice && (
           <input
             ref={photoCamera}
             type="file"
@@ -1281,7 +1293,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             aria-hidden
             tabIndex={-1}
             data-testid="composer-photo-camera-input"
-            onChange={(event) => onPicked(event.target)}
+            onChange={(event) => onCaptured(event.target)}
           />
         )}
         {threadTakesVideos && native.videoChoice && (

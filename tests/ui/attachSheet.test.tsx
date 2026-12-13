@@ -78,6 +78,14 @@ describe('attach sheet in the app', () => {
     expect(native.pickPhotos).not.toHaveBeenCalled()
   })
 
+  it('on Android, the photo camera stays there for a computer without videos', async () => {
+    native.on = true
+    vi.spyOn(FakeSession.prototype, 'threadFiles').mockResolvedValue({ files: true, videos: false, maxFiles: 10, maxBytes: 18 * 1024 * 1024 })
+    await openThread()
+    await waitFor(() => expect(screen.queryByTestId('composer-video-input')).not.toBeInTheDocument())
+    expect(screen.getByTestId('composer-photo-camera-input')).toHaveAttribute('capture', 'environment')
+  })
+
   it('picks pictures from the native library for a computer without videos, and a closed picker shows no error', async () => {
     native.on = true
     native.platform = 'ios'
