@@ -64,6 +64,9 @@ struct Span {
     /// How many spans this row stands for, and when the first began (Unix ms).
     times: u32,
     first_wall_ms: u64,
+    /// Also written to the platform log when it ends (Android's `MoussePerf`).
+    /// Off for [`record`] rows: those stay in the speed log only.
+    to_log: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -122,9 +125,11 @@ impl Timer {
 
     /// Fold this span, when it ends, into the last one of its group
     /// ([`Timer::start_in`]) if that one has the same action and was marked with
-    /// the same `kind` too (any other row of the group in between ends the run): a retry that keeps failing stays one row with a
-    /// count instead of filling the log, and misses of another kind (a wait, a
-    /// busy answer) keep their own row. A span without a group never folds.
+    /// the same `kind` too. Any other finished row of the group in between
+    /// that is not itself a repeat ends the run; rows still open do not. A
+    /// retry that keeps failing stays one row with a count instead of filling
+    /// the log, and misses of another kind (a wait, a busy answer) keep their
+    /// own row. A span without a group never folds.
     pub fn repeating(&self, kind: &'static str) {
         with_span(self.0, |span| span.repeat = Some(kind));
     }
@@ -168,6 +173,7 @@ fn begin_ago(action: &str, key: &str, ago: Duration) -> u64 {
         repeat: None,
         times: 1,
         first_wall_ms: wall_ms,
+        to_log: true,
     });
     id
 }
@@ -197,6 +203,34 @@ pub(crate) fn mark(id: u64, name: &str) {
     }
 }
 
+/// A finished row with a longer note (up to [`RECORD_NOTE`] bytes): one
+/// result to show as it is, such as a direct QUIC attempt's report. With a
+/// `repeat` kind it folds like [`Timer::repeating`] into the last row of
+/// `group` with the same action and kind.
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+pub(crate) fn record(
+    action: &str,
+    key: &str,
+    group: &str,
+    note: &str,
+    repeat: Option<&'static str>,
+) -> u64 {
+    let id = begin_ago(action, key, Duration::ZERO);
+    let (group, note) = (group.to_string(), cut(note, RECORD_NOTE));
+    with_span(id, |span| {
+        span.group = Some(group);
+        span.note = Some(note);
+        span.repeat = repeat;
+        span.to_log = false;
+    });
+    end(id);
+    id
+}
+
+/// The longest note [`record`] keeps.
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+const RECORD_NOTE: usize = 640;
+
 fn set_note(id: u64, note: &str) {
     with_span(id, |span| span.note = Some(cut(note, 48)));
 }
@@ -209,7 +243,7 @@ pub(crate) fn end(id: u64) {
             if spans[at].end.is_none() {
                 spans[at].end = Some(totals());
                 fold_repeat(&mut spans, at);
-                if let Some(span) = spans.iter().find(|span| span.id == id) {
+                if let Some(span) = spans.iter().find(|span| span.id == id && span.to_log) {
                     line = Some(render(&public(span)));
                 }
                 trim(&mut spans);
@@ -244,19 +278,25 @@ fn fold_repeat(spans: &mut VecDeque<Span>, at: usize) {
     let (Some(kind), Some(group)) = (spans[at].repeat, spans[at].group.clone()) else {
         return;
     };
-    // The last earlier row of the same computer, of any action: anything else
-    // in between (a connect, a direct path that worked) ends the run.
+    // The last earlier row of the same computer with the same action. Any
+    // other finished row of that computer in between that is not a repeat (a
+    // connect, a direct path that worked) ends the run; repeats of other
+    // actions (each attempt's report row) do not.
+    let action = spans[at].action.clone();
+    let mine = |span: &Span| span.group.as_ref() == Some(&group);
     let Some(before) = spans
         .iter()
         .take(at)
-        .rposition(|span| span.group.as_ref() == Some(&group))
+        .rposition(|span| mine(span) && span.action == action)
     else {
         return;
     };
-    if spans[before].action != spans[at].action
-        || spans[before].repeat != Some(kind)
-        || spans[before].end.is_none()
-    {
+    let broken = spans
+        .iter()
+        .take(at)
+        .skip(before + 1)
+        .any(|span| mine(span) && span.end.is_some() && span.repeat.is_none());
+    if broken || spans[before].repeat != Some(kind) || spans[before].end.is_none() {
         return;
     }
     if let Some(old) = spans.remove(before) {
@@ -414,6 +454,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_record_is_a_finished_row_with_its_whole_note() {
+        let note = format!("unanswered; try 2; {}", "x".repeat(300));
+        let id = record(
+            "quic report",
+            "0123456789abcdef0123",
+            "g-record",
+            &note,
+            None,
+        );
+        let span = perf_spans()
+            .into_iter()
+            .rev()
+            .find(|span| span.action == "quic report")
+            .unwrap();
+        assert!(span.done);
+        assert_eq!(span.key, "0123456789abcdef");
+        assert_eq!(span.note.as_deref(), Some(note.as_str()));
+        let report = perf_report();
+        assert!(report.contains("quic report 0123456789abcdef"), "{report}");
+        assert!(report.contains(&note), "{report}");
+        // Kept in the speed log only, never written to the platform log.
+        let logged = SPANS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|span| span.id == id)
+            .map(|span| span.to_log);
+        assert_eq!(logged, Some(false));
+    }
+
+    #[test]
     fn spans_keep_first_marks_and_count_only_their_own_window() {
         count_call();
         let timer = Timer::start("open thread", "abcdef0123456789xyz");
@@ -540,6 +611,7 @@ mod tests {
             repeat,
             times: 1,
             first_wall_ms: 0,
+            to_log: true,
         }
     }
 
@@ -624,6 +696,44 @@ mod tests {
         assert_eq!(notes, ["unanswered", "unanswered · ×2 over under a minute"]);
     }
 
+    /// Each attempt's report row folds with the computer's earlier failed
+    /// reports, and the attempt rows fold too: report rows in between do not
+    /// end the attempt rows' run, and a success ends both.
+    #[test]
+    fn report_rows_fold_alongside_attempt_rows() {
+        let group = "mac00005-full-id";
+        for n in 1..=3 {
+            let timer = Timer::start_in("quic-r", "mac00005", group);
+            record(
+                "quic-r report",
+                "mac00005",
+                group,
+                &format!("unanswered; try {n}"),
+                Some("unanswered"),
+            );
+            timer.note("unanswered");
+            timer.repeating("failed");
+        }
+        let timer = Timer::start_in("quic-r", "mac00005", group);
+        record("quic-r report", "mac00005", group, "won; try 4", None);
+        timer.note("moving");
+        drop(timer);
+        let notes = |action: &str| -> Vec<String> {
+            rows(action, "mac00005")
+                .into_iter()
+                .map(|span| span.note.unwrap_or_default())
+                .collect()
+        };
+        assert_eq!(
+            notes("quic-r"),
+            ["unanswered · ×3 over under a minute", "moving"]
+        );
+        assert_eq!(
+            notes("quic-r report"),
+            ["unanswered; try 3 · ×3 over under a minute", "won; try 4"]
+        );
+    }
+
     /// A span without a group never folds.
     #[test]
     fn a_span_without_a_group_never_folds() {
@@ -651,6 +761,7 @@ mod tests {
             repeat: Some("failed"),
             times: 8,
             first_wall_ms: 60_000,
+            to_log: true,
         };
         assert_eq!(repeat_note(&span).as_deref(), Some("×8 over 9 min"));
         span.times = 1;
