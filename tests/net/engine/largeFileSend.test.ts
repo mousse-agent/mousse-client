@@ -116,6 +116,7 @@ function computer(options: { info: Record<string, unknown>; dropAfter?: number; 
       if (method === 'routed.send.open') return stream.send({ t: 'result', result: { ok: true, result: openSend(params.send as string, params.items as never) } })
       if (method === 'bots.send.open') return stream.send({ t: 'result', result: openSend(params.send as string, params.items as never) })
       if (method === 'routed.orchestrator.send') return stream.send({ t: 'result', result: { ok: true, result: { text: '', silent: false } } })
+      if (method === 'routed.queue.enqueue') return stream.send({ t: 'result', result: { ok: true, result: { item: { id: 'q1' } } } })
       if (method === 'bots.chat.send')
         return stream.send({ t: 'result', result: { message: { seq: 9, id: 'bm_1', at: '2026-12-13T13:20:07.845Z', author: 'owner', kind: 'text', text: '', chips: [], clientRequestId: params.clientRequestId } } })
       return stream.send({ t: 'error', error: { code: 'method_not_found' } })
@@ -236,6 +237,32 @@ describe('large videos from the phone', () => {
       phone.close()
     }, 120_000)
   }
+
+  it('sends a queued message’s pictures as their staged value and its files as raw bytes, in one send', async () => {
+    const remote = computer({ info: STREAMING })
+    const phone = session(remote)
+    const image = { name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo'.padEnd(4000, 'A') }
+    const clip = new DiskVideo('clip.mp4', 3 * MB + 7)
+    const notes = new File(['%PDF-1.4 notes'], 'notes.pdf', { type: 'application/pdf' })
+    await phone.enqueue('t1', 'Later', { images: [image], files: [clip.asFile(), notes], clientRequestId: 'msg-queue' })
+
+    const opened = remote.calls.find((call) => call.method === 'routed.send.open')!
+    const items = opened.params.items as Array<{ size: number; blob: string }>
+    expect(opened.params.method).toBe('queue.enqueue')
+    expect(items.map((item) => item.size)).toEqual([JSON.stringify([image]).length, 3 * MB + 7, notes.size])
+    expect(items[1]!.blob).toBe(clip.digest())
+    const queued = remote.calls.find((call) => call.method === 'routed.queue.enqueue')!
+    const stage = (n: number) => `stg_${String(n).padStart(32, '0')}`
+    expect(queued.params).toMatchObject({
+      threadId: 't1',
+      content: 'Later',
+      stagedValues: { images: stage(1) },
+      sentFiles: [{ name: 'clip.mp4', stage: stage(2) }, { name: 'notes.pdf', stage: stage(3) }],
+    })
+    expect(queued.params).not.toHaveProperty('files')
+    expect(remote.digestOf(stage(2))).toBe(clip.digest())
+    phone.close()
+  })
 
   it('goes on from what the computer holds after the link drops halfway, without reading the file again from the start', async () => {
     const size = 100 * MB

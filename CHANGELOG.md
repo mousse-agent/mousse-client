@@ -13,7 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pictures in bot chats load as small copies, so they show sooner.
 - Tapping a picture in a bot chat shows it right away, then the full picture loads faster, with a progress bar.
 - A bot chat picture you opened before opens again instantly.
-- Send videos and files up to about 2 GB to threads and bots, once your computer's Mousse takes them; older computers say their own limit.
+- Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - Answers to approvals and questions keep trying quietly when your computer is busy or offline, and go through once.
 - Pictures from a bot's files show sooner.
 - When your computer is busy for a moment, the app waits quietly instead of showing an error.

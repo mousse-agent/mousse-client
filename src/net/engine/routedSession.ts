@@ -403,22 +403,29 @@ export class RoutedSessionLink implements SessionLink {
    * with each value's size and digest, the bytes of what the computer does not hold yet on the bulk lane
    * (`stage.put` on `mousse.put`), then answers the ids the call names in `stagedValues`. `idem` is the call's own, so
    * a retry of the same request finds the bytes already there. A value is sent as its JSON text, or as it is when it
-   * is a value of a send already (`isStagedValue`: a file's value, read a piece at a time). `files` are more values
-   * of the same send, each sent as it is (a thread message's files as raw bytes); their ids come back under `files`.
+   * is a value of a send already (`isStagedValue`: a file's value, read a piece at a time).
    */
-  async stageValues(
+  async stageValues(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>> {
+    return (await this.sendValues(method, values, [], idem, onProgress)).named
+  }
+
+  /**
+   * `stageValues` with more values in the same send, each sent as it is and named by the call itself rather than in
+   * `stagedValues` (a thread message's files as raw bytes, named in `sentFiles`). Answers the ids of both.
+   */
+  async sendValues(
     method: string,
     values: Record<string, unknown>,
+    raw: readonly StagedValue[],
     idem: string,
     onProgress?: (sent: number, total: number) => void,
-    files: readonly StagedValue[] = [],
-  ): Promise<Record<string, string> & { files?: string[] }> {
+  ): Promise<{ named: Record<string, string>; raw: string[] }> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     const keys = Object.keys(values)
-    if ((!keys.length && !files.length) || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
+    if ((!keys.length && !raw.length) || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
     await this.requireStaging(method)
     // Pictures alone keep their own words; a message with files says attachments.
-    const what = keys.includes('files') || files.length ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
+    const what = keys.includes('files') || raw.length ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
     const staged = keys.map((key) => {
       const value = values[key]
       if (isStagedValue(value)) return value
@@ -430,14 +437,12 @@ export class RoutedSessionLink implements SessionLink {
     })
     const send = sendIdOf(method, idem)
     const stages = await this.sendStaged(
-      [...staged, ...files],
+      [...staged, ...raw],
       (items) => this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}` }).then((value) => this.unwrap(value)),
       what.one,
       onProgress,
     )
-    const named: Record<string, string> & { files?: string[] } = Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
-    if (files.length) named.files = stages.slice(keys.length)
-    return named
+    return { named: Object.fromEntries(keys.map((key, index) => [key, stages[index]!])), raw: stages.slice(keys.length) }
   }
 
   /**

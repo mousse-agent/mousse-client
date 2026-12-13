@@ -1080,7 +1080,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const limits = (nearCount || nearBytes) && (
     <div className="m-composer__limits" aria-live="polite">
       {nearCount ? <b>{files.length} of {maxFiles} files</b> : <span>{files.length} {files.length === 1 ? 'file' : 'files'}</span>}
-      {nearBytes && <b>{megabytes(fileBytes).toFixed(1)} of {mbText(maxFileBytes)}</b>}
+      {nearBytes && <b>{maxFileBytes >= 1024 * 1024 * 1024 ? (fileBytes / 1024 / 1024 / 1024).toFixed(1) : megabytes(fileBytes).toFixed(1)} of {mbText(maxFileBytes)}</b>}
     </div>
   )
   const attachLabel = fileOptions ? 'Attach files' : threadFiles ? 'Attach' : 'Attach images'

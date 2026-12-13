@@ -1749,13 +1749,13 @@ export class RealComputerSession implements ComputerSession {
       const images = options.images?.length ? { images: this.stagedImages(options.images) } : {}
       // Each file is read a piece at a time, for its digest and again as it goes up: never whole, never base64 at once.
       const changed = (file: { name: string }) => new Error(`${threadFileName(file)} changed or can’t be read on this phone. Attach it again.`)
-      if (support.sentFiles) {
+      if (support.sentFiles && this.leaf.sendValues) {
         // Raw bytes, one value of the send per file, named in `sentFiles`.
         const values = []
         for (const file of options.files) values.push(await stagedFileOf(file, { changed: () => changed(file) }))
-        const { files: stages = [], ...named } = await this.leaf.stageValues(method, images, idem, options.onProgress, values)
+        const { named, raw } = await this.leaf.sendValues(method, images, values, idem, options.onProgress)
         if (Object.keys(named).length) extras.stagedValues = named
-        extras[THREAD_SENT_FILES_KEY] = options.files.map((file, index) => ({ name: threadFileName(file), stage: stages[index]! }))
+        extras[THREAD_SENT_FILES_KEY] = options.files.map((file, index) => ({ name: threadFileName(file), stage: raw[index]! }))
       } else {
         // An older computer: the `files` value, its JSON text (base64 within) made as it goes.
         const picked = options.files

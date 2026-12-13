@@ -146,13 +146,18 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
-  stageValues?(
+  stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>>
+  /**
+   * `stageValues` with more values in the same send (`raw`), sent as they are and named by the call itself (a thread
+   * message's files as raw bytes, in `sentFiles`): answers the ids of both. Absent on a link without the bulk lane.
+   */
+  sendValues?(
     method: string,
     values: Record<string, unknown>,
+    raw: ReadonlyArray<StagedValue>,
     idem: string,
     onProgress?: (sent: number, total: number) => void,
-    files?: ReadonlyArray<StagedValue>,
-  ): Promise<Record<string, string> & { files?: string[] }>
+  ): Promise<{ named: Record<string, string>; raw: string[] }>
   /**
    * Sends raw values (a bot's files) as one send that `open` opens, the bytes on the bulk lane, and answers each one's
    * stage id (`RoutedSession.sendStaged`). Absent on a link without the bulk lane.
