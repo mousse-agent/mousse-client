@@ -292,13 +292,16 @@ export class ComputerStore {
   readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
   /**
    * Answers to the computer's approvals and questions, sent again quietly with one key while it is busy, offline or
-   * slow, for up to half an hour. Each try waits for the link (and wakes a link shown as failed), so an answer goes as
-   * soon as the computer is back, even when its thread was closed meanwhile.
+   * slow, for up to half an hour. Each try waits for the link, so an answer goes as soon as the computer is back, even
+   * when its thread was closed meanwhile.
    */
   readonly answers: AnswerSender = new AnswerSender({
-    attempt: async (answer, key) => {
+    attempt: async (answer, key, { urgent, wanted }) => {
       if (this.disposed || this.current.link === 'removed') throw new Error(this.downError().message)
-      const session = await this.whenOpen(true)
+      // Only a try the person is waiting on wakes a link shown as failed; the background ones wait for the store's own
+      // reconnects, so a pending answer never dials more often than the link would by itself.
+      const session = await this.whenOpen(urgent)
+      if (!wanted()) throw new Error('The answer was withdrawn.')
       if (!session.answerQuestions) throw Object.assign(new Error('This computer does not take answers from the phone yet.'), { code: 'unknown_method' })
       return session.answerQuestions(answer.threadId, answer.requestId, answer.answers, key)
     },

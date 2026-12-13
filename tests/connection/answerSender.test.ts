@@ -114,6 +114,65 @@ describe('sending an answer', () => {
   })
 })
 
+describe('what a try is told', () => {
+  it('lets only a try the person waits on wake the link: the first, and one a second tap asks for', async () => {
+    const urgent: boolean[] = []
+    const sender = new AnswerSender({ attempt: async (_answer, _key, attempt) => { urgent.push(attempt.urgent); throw new LinkDownError() } })
+    void sender.send(answer)
+    await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS + ANSWER_BACKGROUND_EVERY_MS * 2)
+    expect(urgent[0]).toBe(true)
+    expect(urgent.slice(1).every((value) => !value)).toBe(true)
+    const before = urgent.length
+    void sender.send(answer)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(urgent.slice(before)).toEqual([true])
+    sender.cancelAll()
+  })
+
+  it('sends nothing for an answer dismissed or replaced while its try waited for the link', async () => {
+    const sent: string[] = []
+    const waiting: Array<() => void> = []
+    /** The link comes back: every try waiting for it goes on. */
+    const linkBack = () => { for (const resume of waiting.splice(0)) resume() }
+    const sender = new AnswerSender({
+      attempt: async (tried, _key, attempt) => {
+        // Waits for the link, as the store's tries do, then checks the answer is still wanted before sending it.
+        await new Promise<void>((resolve) => { waiting.push(resolve) })
+        if (!attempt.wanted()) throw new Error('withdrawn')
+        sent.push(String(tried.answers.approval))
+        return { ok: true }
+      },
+    })
+    const first = sender.send(answer)
+    await vi.advanceTimersByTimeAsync(0)
+    const second = sender.send({ ...answer, answers: { approval: 'reject' } })
+    await vi.advanceTimersByTimeAsync(0)
+    linkBack()
+    expect(await first).toEqual({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
+    expect(await second).toEqual({ ok: true })
+    expect(sent).toEqual(['reject'])
+
+    const dismissed = sender.send({ ...answer, requestId: 'r2' })
+    await vi.advanceTimersByTimeAsync(0)
+    sender.cancel('r2')
+    linkBack()
+    expect(await dismissed).toEqual({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
+    expect(sent).toEqual(['reject'])
+  })
+
+  it('updates why it has not gone yet: offline, then busy once the computer is back but full', async () => {
+    let busy = false
+    const sender = new AnswerSender({ attempt: async () => { throw busy ? new NetError('rate_limited') : new LinkDownError() } })
+    void sender.send(answer)
+    await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS)
+    expect(sender.snapshot().r1?.outcome?.delay).toBe('offline')
+    busy = true
+    await vi.advanceTimersByTimeAsync(ANSWER_BACKGROUND_EVERY_MS)
+    expect(sender.snapshot().r1).toEqual({ sending: false, outcome: { ok: false, reason: 'not_sent', retrying: true, delay: 'busy' } })
+    sender.cancelAll()
+  })
+})
+
 describe('answerDelay', () => {
   it('tells busy, offline and slow apart from a refusal', () => {
     expect(answerDelay(new NetError('rate_limited'))).toBe('busy')

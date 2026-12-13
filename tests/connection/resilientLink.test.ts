@@ -318,6 +318,23 @@ describe('answers to approvals and questions', () => {
     store.dispose()
   })
 
+  it('never dials the computer more often while an answer waits than the link would by itself', async () => {
+    const dials = async (answering: boolean) => {
+      let opens = 0
+      let up = true
+      const { store, sessions } = setup(() => { opens += 1; return up })
+      await vi.advanceTimersByTimeAsync(0)
+      up = false
+      sessions[0]!.close('lost')
+      if (answering) void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+      store.dispose()
+      return opens
+    }
+    const alone = await dials(false)
+    expect(await dials(true)).toBeLessThanOrEqual(alone + 1)
+  })
+
   it('stops an answer still being sent when the computer removes this phone', async () => {
     const { store, sessions } = setup(() => false)
     await vi.advanceTimersByTimeAsync(0)

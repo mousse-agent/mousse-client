@@ -50,9 +50,23 @@ export interface AnswerStatus {
   outcome?: QuestionAnswerOutcome
 }
 
+/** What a try knows besides the answer and its key. */
+export interface AnswerTry {
+  /**
+   * The person is waiting on this try (the first one, or one a second tap asked for): it may wake a link shown as failed.
+   * A background try sees the link as it is, as the outbox's own retries do.
+   */
+  urgent: boolean
+  /** Whether the answer is still wanted: a try that waited for the link checks it before it sends anything. */
+  wanted(): boolean
+}
+
 export interface AnswerSenderOptions {
-  /** One try, with the answer's key. Throws what the computer or the link threw. */
-  attempt(answer: QuestionAnswer, key: string): Promise<QuestionAnswerOutcome>
+  /**
+   * One try, with the answer's key. Throws what the computer or the link threw. A try that finds the answer no longer
+   * wanted (`AnswerTry.wanted`) sends nothing and throws.
+   */
+  attempt(answer: QuestionAnswer, key: string, attempt: AnswerTry): Promise<QuestionAnswerOutcome>
   /** Why an answer cannot go right now whatever its last try said, such as `offline` while the link is down. */
   delayNow?(): AnswerDelay | undefined
   /** The words of a refusal (`failed`), and whether to answer on the computer instead of trying again. */
@@ -78,6 +92,8 @@ interface Sending {
   replaced: boolean
   /** Ends the wait before the next try. */
   wake?: () => void
+  /** A tap asked for the next try: it may wake a link shown as failed. */
+  urgent: boolean
   /** Each tap waiting for its outcome, told `not_sent` after `quietMs` from its own tap, or the outcome at the end. */
   waiting: Set<(outcome: QuestionAnswerOutcome) => void>
   last?: AnswerDelay
@@ -121,6 +137,7 @@ export class AnswerSender {
     if (current && !current.replaced && current.same === same) {
       // The same answer again (a second tap, or a tap after "Not sent yet"): it tries now and waits again.
       const shown = this.wait(answer.requestId, current)
+      current.urgent = true
       current.wake?.()
       return shown
     }
@@ -130,7 +147,7 @@ export class AnswerSender {
       current.replaced = true
       current.wake?.()
     }
-    const entry: Sending = { same, threadId: answer.threadId, replaced: false, waiting: new Set() }
+    const entry: Sending = { same, threadId: answer.threadId, replaced: false, urgent: true, waiting: new Set() }
     this.sending.set(answer.requestId, entry)
     const shown = this.wait(answer.requestId, entry)
     void this.run(answer, this.options.newKey?.() ?? crypto.randomUUID(), entry)
@@ -196,18 +213,24 @@ export class AnswerSender {
       for (const told of [...entry.waiting]) told(outcome)
     }
     for (let tries = 0; ; tries += 1) {
-      if (entry.replaced) return done({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
+      const withdrawn = (): void => done({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
+      if (entry.replaced) return withdrawn()
+      const urgent = entry.urgent
+      entry.urgent = false
       try {
-        const outcome = await this.options.attempt(answer, key)
+        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced })
         // Taken, or refused by the computer: a bare refusal means the request no longer waits there.
         return done(outcome.ok || outcome.reason ? outcome : { ...outcome, reason: 'expired' })
       } catch (error) {
+        // Dismissed or answered differently while this try waited (for the link): it sent nothing.
+        if (entry.replaced) return withdrawn()
         const delay = answerDelay(error)
         if (!delay) {
           const refusal = (this.options.describe ?? answerRefusal)(error)
           return done({ ok: false, reason: 'failed', message: refusal.message, ...(refusal.answerOnComputer ? { answerOnComputer: true } : {}) })
         }
         entry.last = delay
+        this.showDelay(answer.requestId, entry)
       }
       const elapsed = Date.now() - startedAt
       if (elapsed >= this.keepTryingMs) return done({ ok: false, reason: 'not_sent', delay: this.options.delayNow?.() ?? entry.last })
@@ -222,6 +245,14 @@ export class AnswerSender {
       })
       entry.wake = undefined
     }
+  }
+
+  /** A card that already says "Not sent yet" follows why: offline, then busy once the computer is back but full. */
+  private showDelay(requestId: string, entry: Sending): void {
+    const shown = this.statuses[requestId]
+    if (this.sending.get(requestId) !== entry || entry.waiting.size > 0 || !shown?.outcome?.retrying) return
+    const delay = this.options.delayNow?.() ?? entry.last
+    if (delay && delay !== shown.outcome.delay) this.setStatus(requestId, { sending: false, outcome: { ...shown.outcome, delay } })
   }
 
   private setStatus(requestId: string, status: AnswerStatus | undefined): void {
