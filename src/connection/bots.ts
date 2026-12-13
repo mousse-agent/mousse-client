@@ -2397,7 +2397,9 @@ export class SessionBots implements ComputerBots {
       const read = async () => {
         const bytes = await partBytes(file.slice(0, file.size))
         if (bytes.length !== file.size) throw changed()
-        return (isJpegFile(file) && stripJpegLocation(bytes)) || bytes
+        // Freshly read and ours alone: the location is blanked in these bytes, with no copy.
+        if (isJpegFile(file)) stripJpegLocation(bytes, true)
+        return bytes
       }
       values.push({ size: file.size, blob: blobIdOf(await read()), read })
     }
