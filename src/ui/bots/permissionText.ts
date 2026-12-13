@@ -33,7 +33,7 @@ const SWITCHED_OFF = /^switched off for this bot[.:]\s*/i
  * The first sentence of `text`, whatever its language; all of it when it has one. A full stop ends one before a space;
  * a CJK one ends one anywhere.
  */
-function firstSentence(text: string): string {
+export function firstSentence(text: string): string {
   const end = /[.!?](?=\s)|[。！？]/u.exec(text)
   return end ? text.slice(0, end.index + 1) : text
 }

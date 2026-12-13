@@ -58,6 +58,7 @@ import { Button, Spinner } from '../components/primitives'
 import { BotFace } from './face/BotFace'
 import { BotSandboxRow } from './BotSandboxSettings'
 import { permissionHasDetail, permissionSummary } from './permissionText'
+import { reminderTitle } from './reminderText'
 import { Sheet } from '../components/Sheet'
 import { useBotPose } from './BotHeader'
 import { memorySplitText } from './BotMemorySheet'
@@ -650,31 +651,159 @@ export function BotAutomationsSection({ bot, bots, about }: { bot: ListBot; bots
   )
 }
 
-/** Its reminders and follow-ups, as cards with Cancel. */
+/** A reminder's full time, for its sheet: "Tue 15 Dec, 09:00". */
+function reminderFullTime(at: string): string {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+/** What a follow-up waits for besides a time ("when CI finishes"); none for a reminder or a wake-up at a time. */
+const waitsFor = (reminder: BotReminderItem) => reminder.wake?.trim() || undefined
+
+/**
+ * Its reminders and follow-ups, as compact rows: one line of title (reminderTitle), and under it what it waits for
+ * and when, quietly. A tap opens the whole text and its details in a sheet; Cancel stays its own button beside the row,
+ * and closing the sheet (its X, a tap outside, Back) never cancels anything.
+ */
 export function BotRemindersSection({ bot, bots, about }: { bot: ListBot; bots: ComputerBots; about: BotAbout }) {
   const reminders = about.detail?.reminders ?? []
-  if (!reminders.length) return null
+  const [reading, setReading] = useState<BotReminderItem>()
+  const idBase = useId()
+  const cancel = (reminder: BotReminderItem) => void about.change(() => bots.cancelReminder(bot.id, reminder.id), 'Cancel this reminder')
+  if (!reminders.length && !reading) return null
   return (
     <section className="bot-own" aria-label="Reminders">
       <OwnedHeading title="Reminders" count={reminders.length} />
-      <ul className="bot-own__list">
-        {reminders.map((reminder) => {
+      <ul className="bot-own__list bot-own-rows">
+        {reminders.map((reminder, index) => {
           const kind = reminderKind(reminder)
+          const Icon = OWNED_ICON[kind]
+          const title = reminderTitle(reminder)
+          const trigger = waitsFor(reminder)
+          // The fallback title already says what it waits for.
+          // When first, so a long trigger never cuts it off.
+          const meta = [nextRunWords(reminder.dueAt, about.now), trigger && !title.endsWith(trigger) ? trigger : ''].filter(Boolean)
+          const id = `${idBase}-${index}`
           return (
-            <OwnedCard
-              key={reminder.id}
-              kind={kind}
-              title={reminder.text}
-              // A reminder is once: its time shows once, as when it is next ("in 3h", "next Wed 11:50 PM"). A chip only
-              // for what adds to it: what a follow-up waits for.
-              {...(reminder.wake ? { chip: capital(reminder.wake) } : {})}
-              next={nextRunWords(reminder.dueAt, about.now)}
-              actions={<OwnedAction icon={X} label={`Cancel reminder: ${reminder.text}`} onClick={() => void about.change(() => bots.cancelReminder(bot.id, reminder.id), 'Cancel this reminder')} />}
-            />
+            <li key={reminder.id} className="bot-own-row" data-kind={kind} data-testid="bot-reminder-row">
+              <button
+                type="button"
+                className="bot-own-row__open"
+                aria-haspopup="dialog"
+                aria-labelledby={`${id}-title`}
+                aria-describedby={`${id}-kind ${id}-meta`}
+                onClick={() => setReading(reminder)}
+              >
+                <span className="bot-own-row__tile" aria-hidden="true"><Icon size={16} /></span>
+                <span className="bot-own-row__body">
+                  <span className="bot-own-row__title" id={`${id}-title`}>{title}</span>
+                  <span className="m-sr-only" id={`${id}-kind`}>{OWNED_KIND_LABEL[kind]}</span>
+                  <span className="bot-own-row__meta" id={`${id}-meta`}>
+                    {meta.map((part, at) => (
+                      <Fragment key={at}>
+                        {at > 0 && <span aria-hidden="true"> · </span>}
+                        <span className={at === 0 ? 'bot-own-row__when' : undefined}>{part}</span>
+                      </Fragment>
+                    ))}
+                  </span>
+                </span>
+              </button>
+              <button type="button" className="bot-own-row__cancel" aria-label={`Cancel reminder: ${title}`} title="Cancel reminder" onClick={() => cancel(reminder)}>
+                <X size={18} aria-hidden />
+              </button>
+            </li>
           )
         })}
       </ul>
+      <ReminderSheet
+        shown={reading}
+        current={reading && reminders.find((reminder) => reminder.id === reading.id)}
+        botName={bot.name}
+        now={about.now}
+        onCancel={(reminder) => { setReading(undefined); cancel(reminder) }}
+        onClose={() => setReading(undefined)}
+      />
     </section>
+  )
+}
+
+/**
+ * A reminder opened from its row: its whole text (for a wake-up, the brief the bot wrote itself), when it goes off and
+ * what it waits for, and its id. Cancel here is a button of its own; the sheet's close only closes it.
+ */
+function ReminderSheet({ shown, current, botName, now, onCancel, onClose }: {
+  shown: BotReminderItem | undefined
+  current: BotReminderItem | undefined
+  botName: string
+  now: number
+  onCancel(reminder: BotReminderItem): void
+  onClose(): void
+}) {
+  // Kept while the sheet slides away, and once the reminder has gone off or been cancelled meanwhile.
+  const last = useRef<BotReminderItem>()
+  if (current ?? shown) last.current = current ?? shown
+  const showing = last.current
+  if (!showing) return null
+  const kind = reminderKind(showing)
+  const Icon = OWNED_ICON[kind]
+  const trigger = waitsFor(showing)
+  const text = showing.text.trim()
+  const gone = Boolean(shown) && !current
+  const when = [reminderFullTime(showing.dueAt), nextRunWords(showing.dueAt, now)].filter(Boolean).join(' · ')
+  const noun = kind === 'follow-up' ? 'follow-up' : 'reminder'
+  return (
+    <Sheet
+      open={Boolean(shown)}
+      title={reminderTitle(showing)}
+      onClose={onClose}
+      swipeToClose
+      footer={gone ? undefined : (
+        <Button variant="danger" block icon={<X size={16} aria-hidden />} onClick={() => onCancel(showing)}>
+          Cancel {noun}
+        </Button>
+      )}
+    >
+      <div className="bot-reminder-detail" data-testid="bot-reminder-detail" data-kind={kind}>
+        <dl className="bot-reminder-detail__facts">
+          <div>
+            <dt>Kind</dt>
+            <dd><span className="bot-reminder-detail__kind"><Icon size={14} aria-hidden />{OWNED_KIND_LABEL[kind]}</span></dd>
+          </div>
+          {trigger && (
+            <div>
+              <dt>Waits for</dt>
+              <dd>{capital(trigger)}</dd>
+            </div>
+          )}
+          <div>
+            {/* A follow-up that waits for something wakes by this time anyway. */}
+            <dt>{trigger ? 'At the latest' : kind === 'start' ? 'Starts' : kind === 'follow-up' ? 'Follows up' : 'Reminds you'}</dt>
+            <dd>{when}</dd>
+          </div>
+          {typeof showing.ownerSet === 'boolean' && (
+            <div>
+              <dt>Set by</dt>
+              <dd>{showing.ownerSet ? 'You' : botName}</dd>
+            </div>
+          )}
+        </dl>
+        {gone && <p className="bot-reminder-detail__gone" role="status">It has gone off or was cancelled.</p>}
+        {text ? (
+          <section className="bot-reminder-detail__text" aria-label="Full text">
+            <h3>Full text</h3>
+            {/* As written: its links and ids stay as they are, to read or copy. */}
+            <p className="bot-reminder-detail__note">{text}</p>
+          </section>
+        ) : (
+          <p className="bot-reminder-detail__empty">{kind === 'follow-up' ? `${botName} carries on in the chat then, with no note of its own.` : 'It has no text.'}</p>
+        )}
+        <p className="bot-reminder-detail__id">
+          <span>ID</span>
+          <code>{showing.id}</code>
+        </p>
+      </div>
+    </Sheet>
   )
 }
 

@@ -875,19 +875,51 @@ describe('timeline', () => {
     }
   })
 
-  it('folds a long prompt until Show full message is tapped', () => {
+  it('folds a long prompt until Show more is tapped, keeping the question under it in view', () => {
     const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('m-tl-user__text') ? 600 : 0
+      return this.classList.contains('m-fold__inner') && this.closest('[data-role="user"]') ? 600 : 0
     })
     try {
-      const { container } = render(<Timeline items={[{ ...items[0], text: 'long\n'.repeat(40) }]} display={idle} active={false} />)
-      const text = container.querySelector('.m-tl-user__text')!
-      expect(text).toHaveClass('m-tl-user__text--folded')
-      fireEvent.click(screen.getByRole('button', { name: 'Show full message' }))
-      expect(text).not.toHaveClass('m-tl-user__text--folded')
+      const { container } = render(<Timeline items={[{ ...items[0], text: `${'long line of a log\n'.repeat(40)}\nWhy does it fail?` }]} display={idle} active={false} />)
+      const fold = container.querySelector('.m-tl-user__text .m-fold')!
+      expect(fold).toHaveClass('m-fold--folded')
+      expect(screen.getByTestId('fold-tail')).toHaveTextContent('Why does it fail?')
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+      expect(fold).not.toHaveClass('m-fold--folded')
+      expect(screen.queryByTestId('fold-tail')).toBeNull()
       expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
     } finally {
       height.mockRestore()
+    }
+  })
+
+  it('folds a very long reply once it has come in, but never one coming in now', () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-fold__inner') && this.closest('[data-role="assistant"]') ? 3000 : 0
+    })
+    try {
+      const reply = (status: ChatItem['status']): ChatItem[] => [items[0], { id: 'long', role: 'assistant', kind: 'message', text: `${'A long paragraph. '.repeat(200)}\n\nShall I go on?`, createdAt: at + 1000, status }]
+      const { container, rerender } = render(<Timeline items={reply('streaming')} display={idle} active />)
+      const fold = () => container.querySelector('[data-item-id="long"] .m-fold')!
+      expect(fold()).not.toHaveClass('m-fold--folded')
+      expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+      // Read as it came in: left open when it ends, with Show less.
+      rerender(<Timeline items={reply('done')} display={idle} active={false} />)
+      expect(fold()).not.toHaveClass('m-fold--folded')
+      expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument()
+    } finally {
+      height.mockRestore()
+    }
+    const height2 = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-fold__inner') && this.closest('[data-role="assistant"]') ? 3000 : 0
+    })
+    try {
+      // Opened later, it folds, with its closing question still in view.
+      const { container } = render(<Timeline items={[items[0], { id: 'old', role: 'assistant', kind: 'message', text: `${'A long paragraph. '.repeat(200)}\n\nShall I go on?`, createdAt: at + 1000, status: 'done' }]} display={idle} active={false} />)
+      expect(container.querySelector('[data-item-id="old"] .m-fold')).toHaveClass('m-fold--folded')
+      expect(within(container.querySelector<HTMLElement>('[data-item-id="old"]')!).getByTestId('fold-tail')).toHaveTextContent('Shall I go on?')
+    } finally {
+      height2.mockRestore()
     }
   })
 

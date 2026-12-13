@@ -247,23 +247,22 @@ describe('Now: what the bot owns, as coloured cards', () => {
     await waitFor(() => expect(removeSchedule).toHaveBeenCalledWith('b1', 's1'))
   })
 
-  it('shows reminders and follow-ups as cards of their own kind, with Cancel', async () => {
+  it('shows reminders and follow-ups as compact rows of their own kind, with Cancel', async () => {
     const { cancelReminder } = page()
     const reminders = await screen.findByRole('region', { name: 'Reminders' })
-    const [bill, deploy] = within(reminders).getAllByTestId('bot-own-card')
+    const [bill, deploy] = within(reminders).getAllByTestId('bot-reminder-row')
     expect(bill).toHaveAttribute('data-kind', 'reminder')
     expect(deploy).toHaveAttribute('data-kind', 'follow-up')
-    expect(deploy!.querySelector('.bot-own-chip')).toHaveTextContent('When CI finishes')
-    expect(deploy!.querySelector('.bot-own-card__next')).toHaveTextContent('in 3h')
-    // A one-off reminder says its time once, as when it is next, with no chip repeating it.
-    expect(bill!.querySelector('.bot-own-chip')).toBeNull()
-    expect(bill!.querySelector('.bot-own-card__next')).toHaveTextContent(/^next \S+/)
-    expect(bill!.querySelector('.bot-own-card__meta')!.textContent!.match(/\d{1,2}:\d{2}/g)).toHaveLength(1)
-    for (const card of [bill!, deploy!]) {
-      for (const button of within(card).getAllByRole('button')) expect(button).toHaveClass('bot-own-card__action')
-    }
+    // One line of title; when it goes off first, then what it waits for, quietly.
+    expect(deploy!.querySelector('.bot-own-row__title')).toHaveTextContent('Check the deploy')
+    expect(deploy!.querySelector('.bot-own-row__meta')).toHaveTextContent('in 3h · when CI finishes')
+    // A one-off reminder says its time once, as when it is next.
+    expect(bill!.querySelector('.bot-own-row__meta')).toHaveTextContent(/^next \S+/)
+    expect(bill!.querySelector('.bot-own-row__meta')!.textContent!.match(/\d{1,2}:\d{2}/g)).toHaveLength(1)
+    expect(within(deploy!).getByRole('button', { name: 'Check the deploy' })).toHaveAccessibleDescription('Follow-up in 3h when CI finishes')
     fireEvent.click(within(bill!).getByRole('button', { name: 'Cancel reminder: Pay the electricity bill' }))
     await waitFor(() => expect(cancelReminder).toHaveBeenCalledWith('b1', 'rem_1'))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('keeps what it waits on you for, with its icon and the way to answer it in the chat', async () => {

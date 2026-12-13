@@ -540,10 +540,21 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
    line breaks. HTML they typed shows as the text they typed, not in the code font. */
 .m-md.m-md--person { line-height: inherit; }
 .m-md--person .m-md-raw { font: inherit; color: inherit; }
-/* A long prompt shows its first 176px, fading out, until "Show full message" is tapped. */
-.m-tl-user__text--folded { max-height: 176px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent); }
-.m-tl-user__fold { display: block; min-height: 32px; margin: 2px 0 -4px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13.5px; line-height: 1.3; -webkit-tap-highlight-color: transparent; }
-.m-tl-user__fold:active { color: var(--text-primary); }
+/* A very long message (FoldedText.tsx) shows a few lines, fading out, with Show more under it; the height is set in
+   lines of its own text, so large text folds at the same place. Clipped, not scrolled: nothing under the fold takes
+   the focus or a scroll. */
+.m-fold { min-width: 0; }
+.m-fold--folded { overflow: hidden; overflow: clip; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5rem), transparent); }
+/* The question under a pasted log, still in view under the fold. */
+.m-fold__tail { margin-top: 6px; }
+.m-fold__tail .m-md > :first-child { margin-top: 0; }
+.m-fold__tail .m-md > :last-child { margin-bottom: 0; }
+.m-fold__toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; margin: 0 0 -6px; padding: 0 2px; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 14px; font-weight: 500; line-height: 1.3; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.m-fold__toggle:active { opacity: .7; }
+.m-fold__toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+/* In your own bubble: quieter, as the bubble is already tinted. */
+.m-tl-user__bubble .m-fold__toggle, .bot-you-bubble .m-fold__toggle { color: var(--text-secondary); }
+.m-tl-user__bubble .m-fold__toggle:active, .bot-you-bubble .m-fold__toggle:active { color: var(--text-primary); opacity: 1; }
 /* Over a message sent into a running reply: the native app's SteerLabel, a 12px mark and "Steer" in muted footnote. */
 .m-tl-steer { display: inline-flex; align-items: center; gap: 4px; margin-bottom: -2px; color: var(--an-foreground-muted); font-size: 13px; line-height: 18px; }
 .m-tl-steer .mousse-icon { flex: none; }
@@ -575,6 +586,9 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 
 /* ---------- Assistant messages ---------- */
 .m-tl-assistant { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* Its parts (words, applets) keep their gap inside the fold. */
+.m-tl-assistant .m-fold__inner { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.m-tl-assistant > .m-fold__toggle { align-self: flex-start; }
 .m-tl-assistant__text { font-size: var(--chat-font-size); color: color-mix(in srgb, var(--text-primary) 90%, transparent); }
 /* global.css: a block that appears in the live reply fades in. Opacity only, so nothing around it
    moves; only the live reply has data-streaming, so opening a finished thread replays nothing. */

@@ -1,4 +1,5 @@
 import type { Route, ThreadPanelView } from '../state/router'
+import { isBotPageTab } from '../bots/BotPage'
 
 const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pullRequest', 'sideChats', 'actions'])
 
@@ -8,18 +9,19 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=new:node-studio
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=bot:node-studio:bot-inbox
+ *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
  */
 export function demoRoutesFromQuery(search: string): Route[] | undefined {
   const screen = new URLSearchParams(search).get('screen')
   if (!screen) return undefined
-  const [name, nodeId, threadId] = screen.split(':')
+  const [name, nodeId, threadId, tab] = screen.split(':')
   const root: Route = { name: 'home' }
   if (name === 'settings') return [root, { name: 'settings' }]
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]
   if (name === 'thread' && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }]
-  if (name === 'bot' && nodeId && threadId) return [root, { name: 'bot', nodeId, botId: threadId }]
+  if (name === 'bot' && nodeId && threadId) return [root, { name: 'bot', nodeId, botId: threadId, ...(isBotPageTab(tab) ? { panel: tab } : {}) }]
   if (name && PANELS.has(name) && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }, { name: 'thread', nodeId, threadId, panel: name as ThreadPanelView }]
   return undefined
 }
