@@ -1069,13 +1069,15 @@ export function BotChat({
     return states
   }, [queued, bot.id, live])
 
-  // The largest file this computer takes, asked once per computer; the composer leaves out a larger one with a calm note.
+  // The largest file this computer takes, asked again each time the link comes back (the computer may have been
+  // updated meanwhile, or the last ask failed); the composer leaves out a larger one with a calm note.
   const [fileLimit, setFileLimit] = useState<number>()
   useEffect(() => {
+    if (!live) return
     let current = true
     bots.fileLimit?.().then((limit) => { if (current) setFileLimit(limit) }, () => undefined)
     return () => { current = false }
-  }, [bots])
+  }, [bots, live])
   const composerFiles = useMemo(() => botComposerFiles(fileLimit), [fileLimit])
 
   // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
