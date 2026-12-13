@@ -1885,7 +1885,7 @@ async function readPages(
   onProgress?: (received: number, size: number) => void,
   reads: PageReads = {},
 ): Promise<{ mime?: string; bytes: Uint8Array }> {
-  const raw = await read(0)
+  const raw = await (reads.gate ? reads.gate.run(() => read(0)) : read(0))
   if (isObject(raw) && typeof raw.size === 'number' && raw.size > limit) throw new Error(tooLarge)
   const page = parsePage(raw, limit)
   if (!page || page.offset !== 0) throw new Error(broken)
@@ -1945,7 +1945,7 @@ async function streamPages(
     if (page.bytes.length !== Math.min(PAGE_BYTES, page.size - offset)) throw new Error(broken)
     return { page, data: isObject(raw) && typeof raw.dataB64 === 'string' ? raw.dataB64 : '' }
   }
-  const head = take(await read(0), 0)
+  const head = take(await (reads.gate ? reads.gate.run(() => read(0)) : read(0)), 0)
   const first = { size: head.page.size, mime: head.page.mime }
   const mimeType = first.mime ?? 'application/octet-stream'
   await sink({ offset: 0, size: first.size, data: head.data, bytes: head.page.bytes.length, mimeType })
@@ -2680,7 +2680,7 @@ export class SessionBots implements ComputerBots {
     // several at once.
     const broken = () => new Error('This file can’t be shown here.')
     const part = (offset: number) => this.call('bots.chat.attachment', { botId, messageId, index, ...(offset ? { offset } : {}) }, false)
-    const first = parseAttachmentPart(await part(0))
+    const first = parseAttachmentPart(await this.pages.run(() => part(0)))
     if (!first || first.offset !== 0) throw broken()
     const { size: total, mime } = first
     const step = first.bytes.length

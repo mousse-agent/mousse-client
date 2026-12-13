@@ -18,10 +18,14 @@ export async function readInOrder<P>(
   // Only the pages on their way are kept: one handed over is let go, so a long read holds no more than its window.
   const asked = new Map<number, Promise<P>>()
   let stop = false
-  // The first page to fail ends the read at once, even while an earlier one is still on its way.
-  let fail!: (error: unknown) => void
-  const failed = new Promise<never>((_, reject) => { fail = reject })
-  failed.catch(() => undefined)
+  // The first page to fail ends the read at once, even while an earlier one is still on its way. Each wait has its own
+  // way to be woken, dropped once it settles, so nothing keeps a page that was handed over.
+  let failure: { error: unknown } | undefined
+  let wake: ((error: unknown) => void) | undefined
+  const fail = (error: unknown) => {
+    failure ??= { error }
+    wake?.(error)
+  }
   const ask = (index: number) => {
     const offset = offsets[index]!
     // A read that already ended, or whose page just failed, asks for nothing more, even from a page queued behind the
@@ -44,8 +48,18 @@ export async function readInOrder<P>(
     for (let index = 0; index < Math.min(atOnce, offsets.length); index++) ask(index)
     for (let index = 0; index < offsets.length; index++) {
       if (options.signal?.aborted) throw options.stopped?.() ?? new Error('Stopped.')
-      const page = await Promise.race([asked.get(index)!, failed])
+      if (failure) throw failure.error
+      const pending = asked.get(index)!
       asked.delete(index)
+      let page: P
+      try {
+        page = await new Promise<P>((resolve, reject) => {
+          wake = reject
+          pending.then(resolve, reject)
+        })
+      } finally {
+        wake = undefined
+      }
       if (index + atOnce < offsets.length) ask(index + atOnce)
       await use(page, offsets[index]!)
     }

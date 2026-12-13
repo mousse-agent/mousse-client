@@ -71,8 +71,8 @@ describe('reading a file in pages', () => {
     const reads = [bots.attachment('bot-1', 'm1', 0), bots.attachment('bot-1', 'm2', 0), bots.file('bot-1', 'a.png')]
     await computer.answerAll()
     await Promise.all(reads)
-    // The three first pages, then the rest within the cap.
-    expect(computer.peak()).toBeLessThanOrEqual(BOT_PAGES_IN_FLIGHT + 3)
+    // First pages too.
+    expect(computer.peak()).toBe(BOT_PAGES_IN_FLIGHT)
   })
 
   it('refuses a file whose page in the middle is short, and asks for nothing more after', async () => {
