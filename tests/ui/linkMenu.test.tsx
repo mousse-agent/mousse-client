@@ -116,6 +116,15 @@ describe('a held link in a message', () => {
     expect(screen.getByText('https://example.com/another', { selector: '.m-link-menu__address' })).toBeInTheDocument()
   })
 
+  it('closes when the link that opened it leaves the screen, so Open never acts for a view no longer shown', async () => {
+    const view = renderThread()
+    fireEvent.contextMenu(screen.getByRole('link', { name: 'the docs' }))
+    expect(menu()).not.toBeNull()
+    // Another thread opens: this one's messages go, the menu stays mounted at the app's root.
+    view.rerender(<><ToastHost /><LinkMenuHost /></>)
+    await waitFor(() => expect(menu()).toBeNull())
+  })
+
   it('still opens on a tap, with no menu', () => {
     renderThread()
     fireEvent.click(screen.getByRole('link', { name: 'the docs' }), { detail: 1 })

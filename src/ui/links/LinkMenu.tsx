@@ -2,7 +2,7 @@
 // phone's browser offers for a held link and the desktop's right-click does (mousse/src/main/contextMenu.ts). A tap still
 // opens the link. One menu serves the whole app (LinkMenuHost, at its root), so a link in a long chat costs no more
 // than its own handlers.
-import { useRef, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import { Sheet } from '../components/Sheet'
 import { Copy, ExternalLink, Share } from '../components/icons'
 import { useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
@@ -16,6 +16,8 @@ export interface LinkMenuRequest {
   href: string
   /** Opens it as a tap on it does (the view's own opener, such as the Pull request panel, else the phone's browser). */
   open(): void
+  /** The link the menu was opened from: when it leaves the screen (another thread opened), the menu closes with it. */
+  owner?: object
 }
 
 interface MenuState {
@@ -39,8 +41,9 @@ export function openLinkMenu(request: LinkMenuRequest): void {
   setState({ request, open: true })
 }
 
-export function closeLinkMenu(): void {
-  if (state.open) setState({ ...state, open: false })
+/** Closes the menu; with `owner`, only while it is that link's menu. */
+export function closeLinkMenu(owner?: object): void {
+  if (state.open && (owner === undefined || state.request?.owner === owner)) setState({ ...state, open: false })
 }
 
 /** How long "Link copied" stays: a quick confirmation, not something to read. */
@@ -88,11 +91,15 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
   latest.current = { href, open }
   /** The address the finger went down on: a live reply may change this link (a longer address) while it is held. */
   const pressed = useRef<string>(undefined)
+  /** This link, as the owner of the menu it opens. */
+  const self = useRef({}).current
+  // A menu left open when its link goes (another thread or screen came up) would act for a view no longer shown.
+  useEffect(() => () => closeLinkMenu(self), [self])
   const press = useLongPress(() => {
     const { href: now, open: opener } = latest.current
     // Not a link the finger chose: the hold ends with nothing opened.
     if (pressed.current !== undefined && pressed.current !== now) return
-    openLinkMenu({ href: now, open: opener })
+    openLinkMenu({ href: now, open: opener, owner: self })
   })
   return {
     ...press,
@@ -146,7 +153,7 @@ export function LinkMenuHost() {
     },
   ]
   return (
-    <Sheet open={open} title={link.name} onClose={closeLinkMenu}>
+    <Sheet open={open} title={link.name} onClose={() => closeLinkMenu()}>
       <p className="m-link-menu__address" title={link.address}>{link.address}</p>
       <div className="m-options" role="menu" aria-label="Link actions">
         {actions.map((action) => (
