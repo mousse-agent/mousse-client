@@ -18,7 +18,7 @@ import { ImageLightbox } from '../timeline/ImageLightbox'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { attachmentIconOf } from '../components/AttachmentTile'
 import { BotAudio, BotPdfCard, BotVideo, copyImageAction, FileHold, openShareActions, storedActions, type FileAction } from './BotFilePreviews'
-import { botFileInfo, botFileKind, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
+import { botFileInfo, botFileKind, currentBotFileInfo, fileAnchor, useBotFileInfo, versionedKey } from './botFiles'
 import { UploadMark, useUploadPercent, type UploadPhase } from '../components/UploadMark'
 import { durationText } from '../components/AttachmentTile'
 import { isVideoFile } from '../lib/pendingFiles'
@@ -544,7 +544,7 @@ const folderThumbKey = (bots: ComputerBots, botId: string, messageId: string, pa
   `file\n${computerId(bots)}\n${botId}\n${messageId}\n${path}${version ? `\n${version}` : ''}`
 
 /** A folder picture's thumbnail read early (`readFolderThumbEarly`), by computer, bot and place, until it is taken. */
-const earlyThumbs = new Map<string, Promise<BotFile>>()
+const earlyThumbs = new Map<string, { read: Promise<BotFile>; info: Promise<BotFileInfo> }>()
 /** Early reads at once, at most: a chat opened at once does not read every picture together (as `MAX_READS`). */
 const MAX_EARLY_THUMBS = 3
 let earlyThumbsRunning = 0
@@ -556,29 +556,36 @@ const earlyKey = (bots: ComputerBots, botId: string, path: string) => `${compute
 function folderThumbRead(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string): Promise<BotFile> {
   const key = earlyKey(bots, botId, path)
   const early = earlyThumbs.get(key)
-  if (early) {
-    earlyThumbs.delete(key)
-    return early
-  }
+  earlyThumbs.delete(key)
+  // Only while what the file is still comes from the ask it was read alongside: after the chat opened again (the
+  // file may be another now), it is read again.
+  if (early && early.info === currentBotFileInfo(bots, botId, path)) return early.read
   return bots.filePicture ? bots.filePicture(botId, path, THUMB_EDGE) : bots.file(botId, path, SHOWN_IMAGE_TYPES)
 }
 
 /**
- * Starts reading a folder picture's thumbnail while what the file is now (`fileInfo`) is still being learned, so its
- * box waits one round trip, not two. Both read the file as it is now, so the picture read matches the key it is kept
- * under. Only from a computer that draws pictures small, and a few at once.
+ * Starts reading a folder picture's thumbnail while what the file is now (`info`) is still being learned, so its box
+ * waits one round trip, not two. Both read the file as it is now, so the picture read matches the key it is kept
+ * under. Only from a computer that draws pictures small, and a few at once. A failed read is let go at once.
  */
-function readFolderThumbEarly(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string): void {
+function readFolderThumbEarly(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string, info: Promise<BotFileInfo>): void {
   const key = earlyKey(bots, botId, path)
   if (!bots.filePicture || earlyThumbs.has(key) || earlyThumbsRunning >= MAX_EARLY_THUMBS) return
   earlyThumbsRunning++
   const read = bots.filePicture(botId, path, THUMB_EDGE)
-  earlyThumbs.set(key, read)
-  const settled = () => {
-    earlyThumbsRunning = Math.max(0, earlyThumbsRunning - 1)
-    setTimeout(() => { if (earlyThumbs.get(key) === read) earlyThumbs.delete(key) }, EARLY_THUMB_KEPT_MS)
-  }
-  read.then(settled, settled)
+  const entry = { read, info }
+  earlyThumbs.set(key, entry)
+  const mine = () => earlyThumbs.get(key) === entry
+  read.then(
+    () => {
+      earlyThumbsRunning = Math.max(0, earlyThumbsRunning - 1)
+      setTimeout(() => { if (mine()) earlyThumbs.delete(key) }, EARLY_THUMB_KEPT_MS)
+    },
+    () => {
+      earlyThumbsRunning = Math.max(0, earlyThumbsRunning - 1)
+      if (mine()) earlyThumbs.delete(key)
+    },
+  )
 }
 
 /** A message's picture its computer sends only from the files folder: one large box, as an attached picture shows. */
@@ -599,7 +606,7 @@ function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: C
     if (asked) {
       // Not shown yet under the key it has now: its picture is read meanwhile, not after.
       const key = folderThumbKey(bots, botId, shownMessage, path, version)
-      if (!fileImages.has(key) && !loading.has(key)) readFolderThumbEarly(bots, botId, path)
+      if (!fileImages.has(key) && !loading.has(key)) readFolderThumbEarly(bots, botId, path, asked)
       asked.then(done, done)
     } else done()
     return () => { live = false }

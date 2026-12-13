@@ -173,6 +173,11 @@ export function botFileInfo(bots: ComputerBots, botId: string, path: string): Pr
   return read
 }
 
+/** The read of what a file is that is current (`botFileInfo`), without starting one. */
+export function currentBotFileInfo(bots: ComputerBots, botId: string, path: string): Promise<BotFileInfo> | undefined {
+  return infos.get(infoKey(bots, botId, path))
+}
+
 /**
  * A bot's chat opened: what its files are is read again as they come near the screen (a file may have been written
  * again at its place since), showing what was known meanwhile.

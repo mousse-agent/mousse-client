@@ -507,7 +507,6 @@ export class EngineClient {
       const failed = (error: unknown): void => finish(error instanceof Error ? error : new NetError('internal'))
       const open = (): void => {
         waitingToReopen = false
-        const openedAt = Date.now()
         let opened: Channel
         try {
           opened = this.open(label, options.priority)
@@ -530,14 +529,19 @@ export class EngineClient {
           // first refusal and within the exchange's deadline. Still refused then: busy.
           if (!answered && reason !== undefined && REFUSED.has(reason) && this.state() === 'open') {
             const now = Date.now()
-            firstRefusal ??= openedAt
-            const left = Math.min(firstRefusal + ENGINE_LIMITS.busyRetryMs, startedAt + options.deadlineMs) - now
-            if (left <= 0) return finish(new NetError('rate_limited'))
-            waitingToReopen = true
+            // The window starts at the refusal, not at the open: a refusal that came late still gets its retries.
+            firstRefusal ??= now
+            const until = Math.min(firstRefusal + ENGINE_LIMITS.busyRetryMs, startedAt + options.deadlineMs)
             const wait = Math.min(ENGINE_LIMITS.refusedRetryMaxMs, ENGINE_LIMITS.refusedRetryFirstMs * 2 ** refusals++)
+            // No time for another try before either limit: busy now, not a last open the limits would cut short.
+            if (now + wait >= until) return finish(new NetError('rate_limited'))
+            waitingToReopen = true
             reopen = setTimeout(() => {
-              if (!settled) open()
-            }, Math.min(wait, left))
+              if (settled) return
+              // A wait that ran late (the phone asleep, a busy page) opens nothing past the limits.
+              if (Date.now() >= until) return finish(new NetError('rate_limited'))
+              open()
+            }, wait)
             return
           }
           finish(reason !== undefined && REFUSED.has(reason) ? new NetError('rate_limited') : linkLost(reason))

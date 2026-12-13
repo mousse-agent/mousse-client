@@ -464,6 +464,30 @@ describe('previews in the chat', () => {
     await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'big.png', expect.any(Set)))
   })
 
+  it('reads a folder picture again when its early read failed, or the chat opened again since', async () => {
+    for (const how of ['failed', 'reopened'] as const) {
+      resetBotFileImages()
+      resetBotFileInfo()
+      let tell!: () => void
+      const { bots, fileInfo } = folderBots({ 'big.png': { mime: 'image/png', text: 'whole png' } })
+      fileInfo.mockImplementation(async () => {
+        await new Promise<void>((resolve) => { tell = resolve })
+        return { size: 9, mime: 'image/png', head: 'aaaaaaaa' }
+      })
+      const picture = { mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }
+      const filePicture = vi.fn(async () => picture)
+      if (how === 'failed') filePicture.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'peer_offline' }))
+      Object.assign(bots, { filePicture })
+      const shown = render(<BotOtherFiles files={[{ name: 'big.png', path: 'big.png' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+      await waitFor(() => expect(filePicture).toHaveBeenCalledTimes(1))
+      await act(async () => { await Promise.resolve() })
+      if (how === 'reopened') refreshBotFileInfo('bot-1')
+      await act(async () => { tell() })
+      await waitFor(() => expect(filePicture).toHaveBeenCalledTimes(2))
+      shown.unmount()
+    }
+  })
+
   it('shows a picture a reply names in its text drawn small', async () => {
     const { bots, file } = folderBots({ 'chart.png': { mime: 'image/png', text: 'whole png' } })
     const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))

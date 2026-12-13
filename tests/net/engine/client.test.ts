@@ -244,6 +244,40 @@ describe('EngineClient', () => {
     }
   })
 
+  it('counts the quiet retries from the refusal, so a refusal that comes late still gets them', async () => {
+    vi.useFakeTimers()
+    try {
+      let first = true
+      const { client } = make((stream, message) => {
+        if (first) {
+          first = false
+          setTimeout(() => stream.reset('refused'), 35_000)
+          return
+        }
+        stream.send({ t: 'result', id: message.header.id, result: 'ok' })
+      })
+      const call = client.rpc('threads.list', {}, { deadlineMs: 60_000 })
+      await vi.advanceTimersByTimeAsync(35_100)
+      expect(await call).toBe('ok')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says busy at once when no retry fits before the call deadline, opening nothing more', async () => {
+    vi.useFakeTimers()
+    try {
+      const { connection, client } = make((stream) => setTimeout(() => stream.reset('refused'), 980))
+      const call = client.rpc('threads.list', {}, { deadlineMs: 1_000 })
+      const busy = expect(call).rejects.toMatchObject({ code: 'rate_limited' })
+      await vi.advanceTimersByTimeAsync(990)
+      await busy
+      expect(connection.opened).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not retry a stream that ended after the computer answered on it', async () => {
     const { connection, client } = make((stream) => {
       stream.send({ t: 'progress', data: 1 })
