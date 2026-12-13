@@ -118,7 +118,9 @@ export const preferencesWhatsNewStore: WhatsNewStore = {
   usedBefore() {
     let local = false
     try {
-      local = window.localStorage.length > 0
+      // On the web, Preferences keeps this record in the same storage: it alone does not count.
+      const storage = window.localStorage
+      for (let index = 0; index < storage.length && !local; index++) local = !storage.key(index)?.endsWith(WHATS_NEW_KEY)
     } catch {
       // No web storage: only the saved settings count.
     }

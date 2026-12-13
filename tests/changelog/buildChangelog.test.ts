@@ -53,8 +53,14 @@ describe('buildChangelog files each Unreleased line under the release that first
     expect(list[0]!.items).toEqual(['Third change.', 'Second change.', 'First change.'])
   })
 
-  it('an older build lists nothing newer than itself', () => {
-    expect(versions(buildChangelog({ root: repo, version: '0.1.0' }))).toEqual(['0.1.0'])
+  it('an older build lists nothing newer than itself, and takes no line from a newer release', () => {
+    // Lines rc.1 and rc.2 first had stay out; the untagged line has no release yet, so it is this build's.
+    expect(buildChangelog({ root: repo, version: '0.1.0', today: '2026-12-06' })).toEqual([{ version: '0.1.0', date: '2026-12-06', items: ['Third change.', 'Old change.'] }])
+    // Built again after its own tag: rc.2's line and the line added since stay out of rc.1, which keeps its own.
+    expect(buildChangelog({ root: repo, version: '0.1.1-rc.1', today: '2026-12-06' })).toEqual([
+      { version: '0.1.1-rc.1', date: '2026-12-04', items: ['First change.'] },
+      { version: '0.1.0', date: '2026-11-01', items: ['Old change.'] }
+    ])
   })
 
   it('a stable tag wins over the pre-releases for a stable build', () => {

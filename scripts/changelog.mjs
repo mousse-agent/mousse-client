@@ -97,11 +97,12 @@ export const isPrerelease = (version) => version.includes('-')
 const stableOf = (version) => version.replace(/-.*$/, '')
 
 /**
- * Where each Unreleased line belongs: the oldest listed tag containing the commit that added the line.
- * @param {{ git: (args: string[]) => string, file: string, lines: number[], listed: (version: string) => boolean }} options
+ * Where each Unreleased line belongs: the oldest release tag containing the commit that added the line, whichever
+ * build asks, so a build never files a newer release's line under itself.
+ * @param {{ git: (args: string[]) => string, file: string, lines: number[] }} options
  * @returns {Map<number, { version: string, date: string }>} by line; lines no tag contains are absent
  */
-function releasedLines({ git, file, lines, listed }) {
+function releasedLines({ git, file, lines }) {
   const commitByLine = new Map()
   let commit = ''
   let at = 0
@@ -124,7 +125,7 @@ function releasedLines({ git, file, lines, listed }) {
       const tags = git(['tag', '--list', 'v*', '--contains', sha])
         .split('\n')
         .map((tag) => tag.trim().replace(/^v/, ''))
-        .filter((version) => VERSION.test(version) && listed(version))
+        .filter((version) => VERSION.test(version))
         .sort(compareVersions)
       const version = tags[0]
       byCommit.set(sha, version ? { version, date: releaseDate(git, version) } : null)
@@ -154,10 +155,11 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
   const file = 'CHANGELOG.md'
   const { unreleased, releases } = parseChangelog(readFileSync(resolve(root, file), 'utf8'))
   const prerelease = isPrerelease(version)
-  // A stable build lists stable versions only; pre-release tags or tags newer than this build are not its releases.
-  const listed = (candidate) => (prerelease || !isPrerelease(candidate)) && compareVersions(candidate, version) <= 0
+  // A release this build lists: up to its own version, and for a stable build a pre-release counts as its stable version.
+  const listed = (candidate) => compareVersions(prerelease ? candidate : stableOf(candidate), version) <= 0
 
   let placed = new Map()
+  let builtBefore = false
   if (unreleased.length) {
     let history = false
     try {
@@ -169,7 +171,9 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
     }
     if (history) {
       try {
-        placed = releasedLines({ git, file, lines: unreleased.map((item) => item.line), listed })
+        placed = releasedLines({ git, file, lines: unreleased.map((item) => item.line) })
+        // Built again from a later checkout after its own tag: a line that tag lacks came after this release.
+        builtBefore = git(['tag', '--list', `v${version}`]).trim() !== ''
       } catch (error) {
         // A CHANGELOG.md not committed yet has nothing to blame: its lines are this build's.
         if (strict) throw error
@@ -188,6 +192,8 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
   // Unreleased lines first: they are newer than anything written under a version heading for the same version.
   for (const item of unreleased) {
     const found = placed.get(item.line)
+    // A line a newer release first had, or one added after this version's own tag, is not this build's.
+    if (found ? !listed(found.version) : builtBefore) continue
     const key = found ? found.version : version
     section(prerelease ? key : stableOf(key), found ? found.date : today).items.push(item.text)
   }

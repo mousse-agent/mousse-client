@@ -129,10 +129,6 @@ describe('the saved last seen version', () => {
     expect(await preferencesWhatsNewStore.read()).toBe('0.4.8')
     expect((await Preferences.get({ key: WHATS_NEW_KEY })).value).toBe('0.4.8')
     // Its own record alone does not count as data from an earlier version.
-    await Preferences.clear()
-    localStorage.clear()
-    await Preferences.set({ key: WHATS_NEW_KEY, value: '0.4.8' })
-    localStorage.clear()
     expect(await preferencesWhatsNewStore.usedBefore()).toBe(false)
   })
 
