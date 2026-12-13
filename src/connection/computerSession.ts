@@ -968,6 +968,8 @@ export class RealComputerSession implements ComputerSession {
       (stream) => this.leaf.snapshot(stream),
       // A call's result by its id, without its params (`/secform`'s lost answers): a link without it can't tell.
       (id, method) => (this.leaf.rpcResult ? this.leaf.rpcResult(id, method) : Promise.reject(new NetError('outcome_uncertain'))),
+      // A message's files to a bot go as one send on the bulk lane where the link has it (`bots.send.open`).
+      this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
     )
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)

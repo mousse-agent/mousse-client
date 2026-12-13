@@ -10,6 +10,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When your computer is busy for a moment, the app waits quietly instead of showing an error.
 - Pictures and files in bot chats open several times faster over a slow connection.
 - Large photos sent from your computer now show as pictures in bot chats, not just their names.
+- Photos you send to a bot go much faster, most of all over the relay.
+- Photos for a bot are made smaller first. Full size sends them as they are.
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.
 - The phone tries again on its own to reach your computer directly while the app is open.

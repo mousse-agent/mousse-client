@@ -53,8 +53,19 @@ export function sendIdOf(method: string, idem: string): string {
 }
 
 /** A staged value as the computer reads it back: the JSON text of the value, and its size and digest. */
-export function stagedValueOf(value: unknown): { bytes: Uint8Array; size: number; blob: string } {
-  const bytes = utf8(JSON.stringify(value))
+export function stagedValueOf(value: unknown): StagedValue {
+  return stagedBytesOf(utf8(JSON.stringify(value)))
+}
+
+/** One value of a send: its bytes, and their size and digest as the computer checks them. */
+export interface StagedValue {
+  bytes: Uint8Array
+  size: number
+  blob: string
+}
+
+/** Raw bytes (a file) as a value of a send. */
+export function stagedBytesOf(bytes: Uint8Array): StagedValue {
   return { bytes, size: bytes.byteLength, blob: `blb_${hexOf(sha256(bytes))}` }
 }
 
@@ -338,13 +349,32 @@ export class RoutedSessionLink implements SessionLink {
     const what = keys.includes('files') ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
     if (staged.some((value) => value.size > ROUTED_STAGE_ITEM_BYTES))
       throw new NetError('too_large', `These ${what.all} are larger together than one message may carry.`)
-    const items = staged.map(({ size, blob }) => ({ size, blob }))
     const send = sendIdOf(method, idem)
+    const stages = await this.sendStaged(
+      staged,
+      (items) => this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}` }).then((value) => this.unwrap(value)),
+      what.one,
+      onProgress,
+    )
+    return Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
+  }
+
+  /**
+   * Sends the bytes of `values` as one send that `open` opens (`routed.send.open`, or `bots.send.open` for a bot's
+   * files): each opening answers what the computer holds of each value, and only the rest goes, on the bulk lane
+   * (`stage.put` on `mousse.put`) as one stream per value, never a call per part. Answers each value's stage id.
+   */
+  async sendStaged(
+    values: readonly StagedValue[],
+    open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
+    one: string,
+    onProgress?: (sent: number, total: number) => void,
+  ): Promise<string[]> {
+    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    const items = values.map(({ size, blob }) => ({ size, blob }))
     for (let round = 1; ; round++) {
       // Each opening is a request of its own: its answer is where the send stands now.
-      const opened = obj(
-        await this.unwrap(await this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}` })),
-      )
+      const opened = obj(await open(items))
       const answered = Array.isArray(opened.items) ? opened.items.map(obj) : []
       if (
         (opened.state !== 'receiving' && opened.state !== 'complete' && opened.state !== 'accepted') ||
@@ -358,16 +388,16 @@ export class RoutedSessionLink implements SessionLink {
             (item.received as number) > items[index]!.size,
         )
       )
-        throw new NetError('bad_request', 'The computer sent an unexpected answer to routed.send.open.')
+        throw new NetError('bad_request', 'The computer sent an unexpected answer when the send was opened.')
       const stages = answered.map((item) => item.stage as string)
       // How far the whole send has come: what the computer holds of each value, as it says so.
-      const total = staged.reduce((sum, value) => sum + value.size, 0)
-      const holds = answered.map((item, index) => (opened.state === 'accepted' ? staged[index]!.size : (item.received as number)))
+      const total = values.reduce((sum, value) => sum + value.size, 0)
+      const holds = answered.map((item, index) => (opened.state === 'accepted' ? values[index]!.size : (item.received as number)))
       const report = () => onProgress?.(holds.reduce((sum, value) => sum + value, 0), total)
       report()
       try {
         if (opened.state !== 'accepted')
-          for (const [index, value] of staged.entries()) {
+          for (const [index, value] of values.entries()) {
             const from = answered[index]!.received as number
             if (from >= value.size) continue
             const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from), {
@@ -377,13 +407,13 @@ export class RoutedSessionLink implements SessionLink {
             })
             holds[index] = held
             report()
-            if (held !== value.size) throw new NetError('bad_request', `The computer did not keep the whole ${what.one}.`)
+            if (held !== value.size) throw new NetError('bad_request', `The computer did not keep the whole ${one}.`)
           }
       } catch (error) {
         if (round < SEND_ROUNDS && bytesLost(error)) continue
         throw error
       }
-      return Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
+      return stages
     }
   }
 
