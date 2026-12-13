@@ -66,7 +66,9 @@ export function steerOnTheWay(key: string, content: string, items: readonly Chat
     at: Date.now(),
     ...(last ? { after: last.id } : {}),
     since: rows.reduce((latest, item) => Math.max(latest, item.createdAt), 0),
-    known: rows.filter((item) => isCopy(item) && item.text.trim() === text).map((item) => item.id),
+    // Copies already in the thread when it was sent are never its own: by its words, or (sent now again after an earlier
+    // try came back to the queue) by its queue item.
+    known: rows.filter((item) => isCopy(item) && (item.text.trim() === text || (!!extra.itemId && item.steerItemId === extra.itemId))).map((item) => item.id),
     ...(extra.queued ? { queuedBefore: extra.queued.map((item) => item.id) } : {}),
   }
 }
@@ -92,7 +94,7 @@ export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: reado
     landed.set(steer.key, found.item.id)
     taken.add(found.item.id)
   }
-  for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => item.steerItemId === steer.itemId))
+  for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => item.steerItemId === steer.itemId && !steer.known.includes(item.id) && !taken.has(item.id)))
   for (const steer of steers) {
     if (landed.has(steer.key)) continue
     const start = steer.after ? items.findIndex((item) => item.id === steer.after) : -1

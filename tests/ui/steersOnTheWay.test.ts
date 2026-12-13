@@ -55,6 +55,14 @@ describe('steers on their way', () => {
     expect([...landedSteers(typed, [...thread, copy('c1')])]).toEqual(['composer:a'])
   })
 
+  it('is not settled by an earlier try’s copy of the same queue item still in the thread when it is sent again', () => {
+    const earlier: ChatItem = { id: 'c-old', role: 'user', kind: 'message', text: 'Use that', createdAt: at + 6000, status: 'done', steered: true, steerItemId: 'q9' }
+    const again = steerOnTheWay('item:q9', 'Use the cached one', [...thread, earlier], { itemId: 'q9' })
+    expect(steerLanded(again, [...thread, earlier])).toBe(false)
+    const copy: ChatItem = { ...earlier, id: 'c-new', createdAt: at + 9000 }
+    expect(steerLanded(again, [...thread, earlier, copy])).toBe(true)
+  })
+
   it('hides the queued messages a steer drawn in the reply stands for, never one that was already waiting', () => {
     const waiting = [queued('q0', 'Use that')]
     const composer = steerOnTheWay('composer:1', 'Use that', thread, { queued: waiting })
