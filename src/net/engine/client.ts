@@ -334,7 +334,9 @@ export class EngineClient {
     const options = { signal }
     let mime = ''
     let name = ''
-    const chunks: Uint8Array[] = []
+    // The bytes go straight into one buffer of the size the computer names (within `maxBytes`): how it cuts them into
+    // messages never costs the phone more than the file itself.
+    let out = new Uint8Array(0)
     let size = -1
     let received = 0
     const budget = new AbortController()
@@ -363,10 +365,14 @@ export class EngineClient {
             mime = typeof message.header.mime === 'string' ? message.header.mime : ''
             name = typeof message.header.name === 'string' ? message.header.name : ''
             extra.check?.({ size, mime, name })
+            out = new Uint8Array(size)
           } else if (message.header.t === 'bytes' && message.parts[0]) {
-            received += message.parts[0].byteLength
-            if (size < 0 || received > size) throw new NetError('bad_request')
-            chunks.push(message.parts[0])
+            const part = message.parts[0]
+            if (size < 0 || received + part.byteLength > size) throw new NetError('bad_request')
+            // An empty one carries nothing and is not kept.
+            if (!part.byteLength) return
+            out.set(part, received)
+            received += part.byteLength
             try {
               extra.onProgress?.(received, size)
             } catch {
@@ -382,12 +388,6 @@ export class EngineClient {
       options.signal?.removeEventListener('abort', stop)
     }
     if (received !== size) throw new NetError('bad_request')
-    const out = new Uint8Array(received)
-    let at = 0
-    for (const chunk of chunks) {
-      out.set(chunk, at)
-      at += chunk.byteLength
-    }
     return { bytes: out, size: received, mime, name }
   }
 

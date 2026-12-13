@@ -28,6 +28,31 @@ describe('EngineClient.getBotFile', () => {
     expect(opened.server.received[0]!.header).toEqual({ t: 'botFile', botId: 'bot-1', path: 'out/shot.png' })
   })
 
+  it('keeps nothing for empty pieces and nothing per piece: the file comes whole into one buffer of its size', async () => {
+    const { client } = make((stream) => {
+      stream.send({ t: 'blob', bytes: 3, mime: 'image/png', name: 'a.png' })
+      for (let i = 0; i < 1000; i++) stream.send({ t: 'bytes' }, [new Uint8Array(0)])
+      stream.send({ t: 'bytes' }, [new Uint8Array([7])])
+      stream.send({ t: 'bytes' }, [new Uint8Array(0)])
+      stream.send({ t: 'bytes' }, [new Uint8Array([8, 9])])
+      stream.send({ t: 'done' })
+    })
+    const progress: number[] = []
+    const file = await client.getBotFile('bot-1', 'a.png', 100, { onProgress: (received) => progress.push(received) })
+    expect([...file.bytes]).toEqual([7, 8, 9])
+    expect(file.bytes.buffer.byteLength).toBe(3)
+    expect(progress).toEqual([1, 3])
+  })
+
+  it('refuses bytes past the size the computer named', async () => {
+    const { client } = make((stream) => {
+      stream.send({ t: 'blob', bytes: 2, mime: 'image/png', name: 'a.png' })
+      stream.send({ t: 'bytes' }, [new Uint8Array([1, 2, 3])])
+      stream.send({ t: 'done' })
+    })
+    await expect(client.getBotFile('bot-1', 'a.png', 100)).rejects.toMatchObject({ code: 'bad_request' })
+  })
+
   it('refuses a file larger than asked for as too large, at the header, without reading on', async () => {
     const { connection, client } = make((stream) => {
       stream.send({ t: 'blob', bytes: 101, mime: 'image/png', name: 'a.png' })
