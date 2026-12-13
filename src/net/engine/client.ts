@@ -30,6 +30,17 @@ export const ENGINE_LIMITS = {
   uploadIdleMs: 60_000,
   snapshotIdleMs: 60_000,
   blobChunkBytes: 48 * 1024,
+  /**
+   * A stream the computer refused unread (no room there for another yet) opens again after this wait, doubled at each
+   * further refusal up to `refusedRetryMaxMs`, as the desktop's own client does (`refusedStreamRetryFirstMs`).
+   */
+  refusedRetryFirstMs: 50,
+  refusedRetryMaxMs: 1_000,
+  /**
+   * How long an exchange keeps opening a stream the computer refuses unread before it says busy (`rate_limited`),
+   * within its own deadline (desktop's `busyRetryMs`). Nothing ran there, so a short burst never shows as an error.
+   */
+  busyRetryMs: 30_000,
 }
 
 /** A bot call rides on the bot label (its own places and credit); every other on the thread one. */
@@ -465,6 +476,12 @@ export class EngineClient {
     return new Promise<EngineMessage>((resolve, reject) => {
       let channel: Channel | undefined
       let settled = false
+      const startedAt = Date.now()
+      // How often the computer refused the stream unread, since when, and whether the exchange waits to open it again.
+      let refusals = 0
+      let firstRefusal: number | undefined
+      let waitingToReopen = false
+      let reopen: ReturnType<typeof setTimeout> | undefined
       const lost = (reason: string): void => finish(linkLost(reason))
       this.running.add(lost)
       const finish = (error: Error | undefined, message?: EngineMessage): void => {
@@ -472,6 +489,7 @@ export class EngineClient {
         settled = true
         this.running.delete(lost)
         clearTimeout(timer)
+        clearTimeout(reopen)
         options.signal?.removeEventListener('abort', abort)
         if (error) {
           if (channel?.isOpen()) channel.reset(error instanceof NetError ? error.code : 'internal')
@@ -482,57 +500,90 @@ export class EngineClient {
         }
       }
       const abort = (): void => finish(new NetError('cancelled'))
-      const expire = (): void => finish(new NetError('deadline_exceeded'))
+      // Still refused when its time is up: busy, not slow, and nothing ran there.
+      const expire = (): void => finish(waitingToReopen ? new NetError('rate_limited') : new NetError('deadline_exceeded'))
       let timer = setTimeout(expire, options.deadlineMs)
       options.signal?.addEventListener('abort', abort, { once: true })
-      try {
-        channel = this.open(label, options.priority)
-      } catch (error) {
-        return finish(error instanceof Error ? error : new NetError('internal'))
-      }
-      const opened = channel
-      // An idle deadline counts from the last whole message, or with `idleOnBytes` from the last bytes that came.
-      if (options.idle && options.idleOnBytes)
-        opened.onBytes(() => {
-          if (settled) return
-          clearTimeout(timer)
-          timer = setTimeout(expire, options.deadlineMs)
-        })
-      opened.onEnd((reason) => finish(reason !== undefined && REFUSED.has(reason) ? new NetError('rate_limited') : linkLost(reason)))
-      opened.onMessage((message) => {
-        if (settled) return
-        if (options.idle) {
-          clearTimeout(timer)
-          timer = setTimeout(expire, options.deadlineMs)
-        }
-        const t = message.header.t
-        if (t === 'error') return finish(fromEngineError(message.header.error))
-        // A sub stream that the computer ends with an error (a refused read) says why before it closes.
-        if (t === 'end' && message.header.error) return finish(fromEngineError(message.header.error))
-        if (t === 'progress') {
-          try {
-            options.onProgress?.(message.header.data)
-          } catch {
-            /* A progress listener does not end the call. */
-          }
-          return
-        }
-        if (t === (options.until ?? 'result')) return finish(undefined, message)
+      const failed = (error: unknown): void => finish(error instanceof Error ? error : new NetError('internal'))
+      const open = (): void => {
+        waitingToReopen = false
+        let opened: Channel
         try {
-          options.onMessage?.(message)
+          opened = this.open(label, options.priority)
         } catch (error) {
-          if (error instanceof SnapshotDone) return finish(undefined, message)
-          finish(error instanceof Error ? error : new NetError('internal'))
+          return failed(error)
         }
-      })
-      try {
-        opened.send(header, parts)
-      } catch (error) {
-        return finish(error instanceof Error ? error : new NetError('internal'))
+        channel = opened
+        let answered = false
+        // An idle deadline counts from the last whole message, or with `idleOnBytes` from the last bytes that came.
+        if (options.idle && options.idleOnBytes)
+          opened.onBytes(() => {
+            if (settled || opened !== channel) return
+            clearTimeout(timer)
+            timer = setTimeout(expire, options.deadlineMs)
+          })
+        opened.onEnd((reason) => {
+          if (settled || opened !== channel) return
+          // Refused before anything came back (no room there for another stream yet): the link is fine and nothing ran,
+          // so the same request opens again after a short wait that grows, quietly, for at most `busyRetryMs` from the
+          // first refusal and within the exchange's deadline. Still refused then: busy.
+          if (!answered && reason !== undefined && REFUSED.has(reason) && this.state() === 'open') {
+            const now = Date.now()
+            // The window starts at the refusal, not at the open: a refusal that came late still gets its retries.
+            firstRefusal ??= now
+            const until = Math.min(firstRefusal + ENGINE_LIMITS.busyRetryMs, startedAt + options.deadlineMs)
+            const wait = Math.min(ENGINE_LIMITS.refusedRetryMaxMs, ENGINE_LIMITS.refusedRetryFirstMs * 2 ** refusals++)
+            // No time for another try before either limit: busy now, not a last open the limits would cut short.
+            if (now + wait >= until) return finish(new NetError('rate_limited'))
+            waitingToReopen = true
+            reopen = setTimeout(() => {
+              if (settled) return
+              // A wait that ran late (the phone asleep, a busy page) opens nothing past the limits.
+              if (Date.now() >= until) return finish(new NetError('rate_limited'))
+              open()
+            }, wait)
+            return
+          }
+          finish(reason !== undefined && REFUSED.has(reason) ? new NetError('rate_limited') : linkLost(reason))
+        })
+        opened.onMessage((message) => {
+          if (settled || opened !== channel) return
+          answered = true
+          if (options.idle) {
+            clearTimeout(timer)
+            timer = setTimeout(expire, options.deadlineMs)
+          }
+          const t = message.header.t
+          if (t === 'error') return finish(fromEngineError(message.header.error))
+          // A sub stream that the computer ends with an error (a refused read) says why before it closes.
+          if (t === 'end' && message.header.error) return finish(fromEngineError(message.header.error))
+          if (t === 'progress') {
+            try {
+              options.onProgress?.(message.header.data)
+            } catch {
+              /* A progress listener does not end the call. */
+            }
+            return
+          }
+          if (t === (options.until ?? 'result')) return finish(undefined, message)
+          try {
+            options.onMessage?.(message)
+          } catch (error) {
+            if (error instanceof SnapshotDone) return finish(undefined, message)
+            failed(error)
+          }
+        })
+        try {
+          opened.send(header, parts)
+        } catch (error) {
+          return failed(error)
+        }
+        // What follows on a stream since refused (waiting to open again, or opened again) no longer decides the exchange.
+        void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
+          if (opened === channel && opened.isOpen()) failed(error)
+        })
       }
-      void Promise.resolve(options.after?.(opened)).catch((error: unknown) => {
-        if (opened.isOpen()) finish(error instanceof Error ? error : new NetError('internal'))
-      })
+      open()
     })
   }
 }

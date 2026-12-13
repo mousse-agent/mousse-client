@@ -39,6 +39,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
   failed, also after they are opened again; a failed message shows where it was sent, with Retry and Delete, and never
   replaces what the person is writing. When a computer removes this phone, its outbox is emptied.
+- **A busy computer.** A stream the computer refuses unread because it has no room for another yet is opened again
+  by the engine client (`src/net/engine/client.ts`), after a wait that grows from 50 ms to a second, for up to 30
+  seconds within the call's own deadline. Nothing ran there, so a short burst never shows; only a computer still busy
+  after that says so (`rate_limited`).
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down.
 

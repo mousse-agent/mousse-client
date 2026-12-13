@@ -1862,6 +1862,8 @@ export function parsePage(value: unknown, limit: number): { size: number; offset
  * (`REMOTE_BOT_FILE_PAGES_AT_ONCE`, here more: a phone is on a relay more often).
  */
 export const BOT_PAGES_AT_ONCE = 8
+/** How long a file's first page, once read, serves the next read of the file (`firstPage`). */
+export const BOT_FIRST_PAGE_REUSE_MS = 5_000
 /**
  * Bot pages one computer is asked for at once, over every file read together: well within the bot calls a connection
  * may have open (16, with the bot streams that stay open).
@@ -2255,6 +2257,8 @@ export class SessionBots implements ComputerBots {
   private versions?: Promise<Record<string, unknown>>
   /** Pages of files and pictures asked for at once from this computer, over every read. */
   private readonly pages = new Gate(BOT_PAGES_IN_FLIGHT)
+  /** Each file's first page, as read last (`firstPage`), by bot and place. */
+  private readonly firstPages = new Map<string, { page: Promise<unknown>; until: number }>()
 
   constructor(
     private readonly rpc: Rpc,
@@ -2705,10 +2709,31 @@ export class SessionBots implements ComputerBots {
     return { mimeType: mime, bytes }
   }
 
+  /**
+   * A file's first page (`bots.chat.file` at offset 0). What a file is (`fileInfo`) and a read of it both start there:
+   * one read soon after the other (a preview that learned the file's size, then reads it) takes the page already
+   * asked for instead of waiting a round trip for it again. A failed ask is never kept.
+   */
+  private firstPage(botId: string, path: string): Promise<unknown> {
+    const now = Date.now()
+    for (const [key, kept] of this.firstPages) if (kept.until <= now) this.firstPages.delete(key)
+    const key = `${botId}\n${path}`
+    const kept = this.firstPages.get(key)
+    if (kept) return kept.page
+    const page = this.call('bots.chat.file', { botId, path }, false)
+    const entry = { page, until: Infinity }
+    this.firstPages.set(key, entry)
+    page.then(
+      () => { entry.until = Date.now() + BOT_FIRST_PAGE_REUSE_MS },
+      () => { if (this.firstPages.get(key) === entry) this.firstPages.delete(key) },
+    )
+    return page
+  }
+
   async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit = MAX_BOT_READ_BYTES): Promise<BotFile> {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     const read = await readPages(
-      (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false),
+      (offset) => (offset ? this.call('bots.chat.file', { botId, path, offset }, false) : this.firstPage(botId, path)),
       Math.min(limit, MAX_BOT_READ_BYTES),
       `This file is larger than ${Math.round(Math.min(limit, MAX_BOT_READ_BYTES) / 1024 / 1024)} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
@@ -2745,7 +2770,7 @@ export class SessionBots implements ComputerBots {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     let raw: unknown
     try {
-      raw = await this.call('bots.chat.file', { botId, path }, false)
+      raw = await this.firstPage(botId, path)
     } catch (error) {
       if ((error as { code?: unknown } | undefined)?.code === 'too_large') return { mime: 'application/octet-stream', tooLarge: true }
       throw error
@@ -2764,7 +2789,7 @@ export class SessionBots implements ComputerBots {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     const limit = (await this.botVersion('bots.chat.file')) >= BOT_LARGE_FILE_VERSION ? MAX_BOT_LARGE_READ_BYTES : MAX_BOT_READ_BYTES
     return streamPages(
-      (offset) => this.call('bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, false).catch((error: unknown) => {
+      (offset) => (offset ? this.call('bots.chat.file', { botId, path, offset }, false) : this.firstPage(botId, path)).catch((error: unknown) => {
         throw (error as { code?: unknown } | undefined)?.code === 'too_large' ? new NetError('file_too_large', 'This file is too large to open here.') : error
       }),
       limit,
