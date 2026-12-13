@@ -81,7 +81,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     const queued = await session.steer(threadId, text, options)
     if (queued?.notReady) retrySteer(session, threadId, queued.itemId)
     // The reply takes no steer now: the message is queued, and goes after it.
-    else if (queued) showToast({ key: `steer:${threadId}`, message: 'The reply couldn’t take it now, so your message is queued to go next.' })
+    else if (queued) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
   })
 
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
@@ -145,7 +145,11 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         if (steerRun && typeof itemId === 'string')
           // The message is queued either way: a reply not started yet takes it once it runs (tried again quietly), and
           // after any other refusal it goes after the reply. Never failed back to the composer, nor shown as an error.
-          await through.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (isSteerNotReady(cause)) retrySteer(through, threadId, itemId, steerRun) })
+          await through.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => {
+            if (isSteerNotReady(cause)) retrySteer(through, threadId, itemId, steerRun)
+            // The reply refused it while it still waits in the queue (not one that ended or already took it): say so.
+            else if (!replyGone(cause)) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
+          })
       }, handled)
       return result(queued)
     }
@@ -349,4 +353,13 @@ async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadI
 interface QuietLink {
   open(): Promise<ComputerSession>
   keep(): () => void
+}
+
+/** A steer the reply refused while the message waits in the queue: it goes after the reply instead. */
+const STEER_QUEUED_INSTEAD = 'The reply couldn’t take it now, so your message is queued to go next.'
+
+/** The reply ended or paused, or the message already left the queue: nothing to say about the steer. */
+function replyGone(cause: unknown): boolean {
+  const code = (cause as { code?: unknown } | undefined)?.code
+  return code === 'run_not_active' || code === 'run_paused' || code === 'queue_item_not_found'
 }

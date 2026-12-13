@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SteerNotReadyError, type ComputerSession, type SessionState } from '../../src/connection/types'
 import { retrySteer, STEER_RETRY_MS, useSteersWaiting } from '../../src/ui/lib/steerRetry'
+import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
 function sessionWith(state: () => SessionState, steerQueued: () => Promise<void>) {
   return { nodeId: 'node', state, steerQueued: vi.fn(steerQueued) } as unknown as ComputerSession & { steerQueued: ReturnType<typeof vi.fn> }
@@ -34,5 +35,21 @@ describe('retrySteer', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(session.steerQueued).not.toHaveBeenCalled()
     expect(result.current.has('q2')).toBe(false)
+  })
+})
+
+describe('steering a queued message that waits for the reply', () => {
+  it('sends no second promote, from the list or its menu, while the phone already moves it in', async () => {
+    const item = { id: 'q3', content: 'Later', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
+    const steerQueued = vi.fn(async () => { throw new SteerNotReadyError() })
+    const session = { nodeId: 'node', state: () => 'open', listQueue: vi.fn(async () => [item]), steerQueued } as unknown as ComputerSession
+    const { result } = renderHook(() => useThreadQueue(session, 't3', true))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    act(() => result.current.steer('q3'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(result.current.steersWaiting?.has('q3')).toBe(true)
+    act(() => result.current.steer('q3'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(steerQueued).toHaveBeenCalledTimes(1)
   })
 })

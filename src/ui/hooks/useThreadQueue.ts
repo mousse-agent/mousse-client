@@ -72,6 +72,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const [error, setError] = useState<string>()
   const [editDraft, setEditDraft] = useState<QueueEditDraft | undefined>(() => openEdits.get(editKey))
   const alive = useRef(true)
+  const steersWaiting = useSteersWaiting(session.nodeId, threadId)
   const generation = useRef(0)
 
   useEffect(() => {
@@ -153,8 +154,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   }
 
   const steer = (itemId: string) => {
-    // A second tap while the first is on its way sends nothing more.
-    if (busyIds.has(itemId)) return
+    // A second tap while the first is on its way sends nothing more, nor one (from the list or its menu) while the
+    // phone already moves it in once the reply runs.
+    if (busyIds.has(itemId) || steersWaiting.has(itemId)) return
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
     // A reply that has not started its turn yet takes the message once it runs: it stays in the list, saying so, and
@@ -215,7 +217,6 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   }
 
   const items = useMemo(() => [...listed.filter((item) => !hidden.has(item.id)), ...optimistic], [listed, hidden, optimistic])
-  const steersWaiting = useSteersWaiting(session.nodeId, threadId)
   // A message that was moved into the reply (or left the queue) leaves the list as soon as the phone knows.
   useEffect(() => { refresh() }, [steersWaiting, refresh])
 
