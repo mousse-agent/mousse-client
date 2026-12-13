@@ -435,7 +435,7 @@ const isTooLarge = (error: unknown): boolean => (error as { code?: unknown } | u
  */
 export function attachedPictureReads(bots: ComputerBots, botId: string, messageId: string, index: number, path?: string): { thumb: PictureRead; full: PictureRead } {
   const folder = path && bots.file ? bots as ComputerBots & { file: NonNullable<ComputerBots['file']> } : undefined
-  const fallBack = (read: () => Promise<BotFile>, drawn: boolean): PictureRead => async () => {
+  const fallBack = (read: () => Promise<BotFile>): PictureRead => async () => {
     try {
       return await bots.attachment(botId, messageId, index)
     } catch (error) {
@@ -443,13 +443,13 @@ export function attachedPictureReads(bots: ComputerBots, botId: string, messageI
       // A computer that doesn't hand over its files folder: only this picture shows its name, never every picture.
       const file = await read().catch((readError: unknown) => { throw isBotsUnsupported(readError) ? error : readError })
       if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
-      return { mimeType: file.mime, bytes: file.bytes, ...(drawn ? { drawn: true } : {}) }
+      return { mimeType: file.mime, bytes: file.bytes, ...(file.drawn ? { drawn: true } : {}) }
     }
   }
   const whole = () => folder!.file(botId, path!, SHOWN_IMAGE_TYPES)
   return {
-    thumb: fallBack(() => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole()), !!folder?.filePicture),
-    full: fallBack(whole, false),
+    thumb: fallBack(() => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole())),
+    full: fallBack(whole),
   }
 }
 

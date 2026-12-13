@@ -596,7 +596,7 @@ describe('an attached picture too large to hand over as the message’s file', (
     const { bots, file } = folderBots({ 'attachments/2026-12-13/image-1 (2).png': { mime: 'image/png', text: 'whole png' } }, {
       attachment: vi.fn(async () => { throw tooLarge() }),
     })
-    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp') }))
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
     Object.assign(bots, { filePicture })
     render(<BotImageFiles files={[{ name: 'image-1.png', mime: 'image/png', image: true, path: 'attachments/2026-12-13/image-1 (2).png' }]} bots={bots} botId="bot-1" messageId="m1" />)
     const tile = await screen.findByRole('button', { name: 'Open image: image-1.png' })
@@ -612,11 +612,11 @@ describe('an attached picture too large to hand over as the message’s file', (
     const serve = (version: number) => new SessionBots(async (method, params) => {
       calls.push([method, params])
       if (method === 'net.info') return { bots: { 'bots.chat.file': version } }
-      return { size: 4, offset: 0, mime: version >= 2 ? 'image/webp' : 'image/png', dataB64: b64('pict') }
+      return { size: 4, offset: 0, mime: version >= 2 ? 'image/webp' : 'image/png', dataB64: b64('pict'), ...(version >= 2 ? { thumb: { width: 480, height: 320, of: 'h' } } : {}) }
     })
-    expect((await serve(4).filePicture('bot-1', 'shot.png', 480)).mime).toBe('image/webp')
+    expect(await serve(4).filePicture('bot-1', 'shot.png', 480)).toMatchObject({ mime: 'image/webp', drawn: true })
     expect(calls.at(-1)).toEqual(['bots.chat.file', { botId: 'bot-1', path: 'shot.png', width: 480 }])
-    expect((await serve(1).filePicture('bot-1', 'shot.png', 480)).mime).toBe('image/png')
+    expect(await serve(1).filePicture('bot-1', 'shot.png', 480)).not.toHaveProperty('drawn')
     expect(calls.at(-1)).toEqual(['bots.chat.file', { botId: 'bot-1', path: 'shot.png' }])
   })
 

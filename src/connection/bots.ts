@@ -456,7 +456,8 @@ export interface BotChatFile { name: string; mime?: string; image?: true; path?:
 export interface BotAppletRef { appletId: string; revisionId: string; sourceHash: string; title: string; description: string }
 
 /** A file read from a bot's files folder. */
-export interface BotFile { mime: string; bytes: Uint8Array }
+/** `drawn`: the computer drew the picture smaller (`filePicture`), so these are not the file's own bytes. */
+export interface BotFile { mime: string; bytes: Uint8Array; drawn?: true }
 
 /** A file of a bot's files folder as its first page tells it: how large it is and the type the computer names. */
 export interface BotFileInfo {
@@ -2675,15 +2676,21 @@ export class SessionBots implements ComputerBots {
   async filePicture(botId: string, path: string, width: number): Promise<BotFile> {
     if ((await this.botVersion('bots.chat.file')) < BOT_FILE_PICTURES_VERSION) return this.file(botId, path, IMAGE_TYPES)
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
-    const drawn = Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH))
+    const wide = Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH))
+    // A picture already that small comes as the file itself: only a page that says `thumb` is a drawing.
+    let drawn = false
     const read = await readPages(
-      (offset) => this.call('bots.chat.file', { botId, path, width: drawn, ...(offset ? { offset } : {}) }, false),
+      async (offset) => {
+        const page = await this.call('bots.chat.file', { botId, path, width: wide, ...(offset ? { offset } : {}) }, false)
+        if (!offset && isObject(page) && isObject(page.thumb)) drawn = true
+        return page
+      },
       MAX_BOT_READ_BYTES,
       `This file is larger than ${Math.round(MAX_BOT_READ_BYTES / 1024 / 1024)} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
       (mime) => (mime && IMAGE_TYPES.has(mime) ? undefined : 'This file can’t be shown here.'),
     )
-    return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
+    return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes, ...(drawn ? { drawn: true as const } : {}) }
   }
 
   async fileInfo(botId: string, path: string): Promise<BotFileInfo> {

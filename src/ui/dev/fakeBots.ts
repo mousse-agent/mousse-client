@@ -608,7 +608,7 @@ export class FakeBots implements ComputerBots {
   }
 
   async filePicture(botId: string, path: string): Promise<BotFile> {
-    return this.file(botId, path)
+    return { ...(await this.file(botId, path)), drawn: true }
   }
 
   async fileInfo(botId: string, path: string): Promise<BotFileInfo> {
