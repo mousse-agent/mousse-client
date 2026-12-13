@@ -511,6 +511,15 @@ describe('Usage tab: reads that overlap, late refusals and the passing of time',
     expect(store.peek(a())?.cards.map((card) => [card.email, card.limits.find((limit) => limit.label === '5-hour')?.left])).toEqual([['sam@example.com', 60]])
   })
 
+  it('drops a bot’s reading as soon as its computer stops sharing it, before the computer answers', async () => {
+    const { api } = botApi({ state: 'shown', provider: 'claude', readAt: NOW, limits: [{ label: 'Weekly', left: 33 }] })
+    const store = new UsageStore(20)
+    await store.read([computer('a', 'A', { api, bots: [{ id: 'b0', name: 'Pip' }] })], { now: () => NOW })
+    const hanging = { read: vi.fn(() => new Promise<DeviceUsage | undefined>(() => undefined)) } satisfies UsageLimitsApi
+    const unshared = [computer('a', 'A', { api, limits: hanging, key: 's2' })]
+    expect(store.peek(unshared)?.cards ?? []).toEqual([])
+  })
+
   it('keeps entries apart when a reply repeats a provider id', () => {
     const base = parseDeviceUsage(answer([claude(1, 70, {}), claude(1, 20, {})]), NOW)!
     expect(base.providers.map((provider) => provider.id)).toEqual(['claude-subscription', 'claude-subscription'])

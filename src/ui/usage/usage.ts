@@ -377,7 +377,8 @@ export class UsageStore {
     if (usage === LATE) {
       // Its bots may still tell what the computer refused, unless a newer request now speaks for the computer.
       this.onLateRefusal(asked, withdraw, () => (current() ? Promise.all(this.readBots(computer, kept, false, now, current)) : Promise.resolve()))
-      return current() ? !!before : true
+      // What is kept now, not before: an overlapping refusal may have withdrawn it meanwhile.
+      return current() ? !!kept.device : true
     }
     // A newer request to this computer started meanwhile: what it keeps stands.
     if (!current()) return true
@@ -422,6 +423,14 @@ export class UsageStore {
     for (const nodeId of [...this.kept.keys()]) if (!known.has(nodeId)) this.kept.delete(nodeId)
     for (const nodeId of [...this.candidates.keys()]) if (!known.has(nodeId)) this.candidates.delete(nodeId)
     for (const nodeId of [...this.reads.keys()]) if (!known.has(nodeId)) this.reads.delete(nodeId)
+    // A connected computer's bots that it no longer shares take their readings with them at once (an offline one's
+    // list is not known, so its readings stay).
+    for (const computer of computers) {
+      const kept = computer.session ? this.kept.get(computer.nodeId) : undefined
+      if (!kept) continue
+      const shared = new Set(computer.bots.map((bot) => bot.id))
+      for (const id of [...kept.bots.keys()]) if (!shared.has(id)) kept.bots.delete(id)
+    }
   }
 
   /**
