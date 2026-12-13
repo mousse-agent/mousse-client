@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
-import type { ComputerSession, QueuedMessage } from '../../connection/types'
+import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
 import { isSteerNotReady } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
+import { queueItemsOnTheWay, steerLanded, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { showToast } from '../toast/toastStore'
 
 const QUEUE_POLL_MS = 4_000
@@ -22,7 +23,10 @@ export interface QueueHold {
 }
 
 export interface ThreadQueue {
-  /** The messages waiting, in order; one still on its way to the computer shows last, busy. */
+  /**
+   * The messages waiting, in order; one still on its way to the computer shows last, busy. A message moved into the
+   * running reply (`steering`) is not among them: the thread shows it there.
+   */
   items: QueuedMessage[]
   busyIds: ReadonlySet<string>
   /** Messages waiting to be moved into the reply once it has started its turn: they say "Will steer when the thread starts". */
@@ -37,6 +41,18 @@ export interface ThreadQueue {
   enqueue(text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean): Promise<boolean>
   /** Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. */
   steer(itemId: string): void
+  /**
+   * Steers sent from here that the thread does not show yet: drawn at the end of the running reply from the moment
+   * they are sent (`withSteersOnTheWay`), until the computer's copy arrives.
+   */
+  steersOnTheWay: SteerOnTheWay[]
+  /**
+   * A steer typed in the composer is on its way: drawn in the reply at once, when the reply takes steers now. Returns
+   * its key for `endSteer`, or undefined when it is not drawn.
+   */
+  beginSteer(text: string): string | undefined
+  /** The steer's send answered: `taken` keeps it drawn until its copy arrives; otherwise it goes at once. */
+  endSteer(key: string, taken: boolean): void
   remove(itemId: string): void
   move(itemId: string, delta: -1 | 1): void
   startEdit(item: QueuedMessage): void
@@ -60,11 +76,21 @@ export function canEditQueued(item: QueuedMessage): boolean {
 /** Open edits by thread, so a visit to another thread and back keeps the editor and its draft. */
 const openEdits = new Map<string, QueueEditDraft>()
 
+/** What the queue needs of the thread to draw steers in its reply. */
+export interface QueueThread {
+  /** The thread's rows: a steer drawn in the reply goes once its copy is among them. */
+  items: readonly ChatItem[]
+  /** The running reply takes a steer now (`replyTakesSteer`): only then is one drawn in it. */
+  takesSteer: boolean
+}
+
+const NO_THREAD: QueueThread = { items: [], takesSteer: false }
+
 /**
  * The thread's message queue on the computer, as the desktop's useThreadQueue: read on open, when a
  * turn starts or ends, and every few seconds while a turn runs or messages wait.
  */
-export function useThreadQueue(session: ComputerSession, threadId: string, active: boolean, hold: QueueHold | null = null): ThreadQueue {
+export function useThreadQueue(session: ComputerSession, threadId: string, active: boolean, hold: QueueHold | null = null, thread: QueueThread = NO_THREAD): ThreadQueue {
   const editKey = `${session.nodeId}.${threadId}`
   const [listed, setListed] = useState<QueuedMessage[]>([])
   const [optimistic, setOptimistic] = useState<QueuedMessage[]>([])
@@ -75,6 +101,13 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const alive = useRef(true)
   const steersWaiting = useSteersWaiting(session.nodeId, threadId)
   const generation = useRef(0)
+  // Steers sent from here on their way into the running reply, drawn there until their copy arrives.
+  const [onTheWay, setOnTheWay] = useState<SteerOnTheWay[]>([])
+  const drawnNow = useRef(onTheWay)
+  drawnNow.current = onTheWay
+  const settleTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const latestThread = useRef(thread)
+  latestThread.current = thread
 
   useEffect(() => {
     alive.current = true
@@ -84,7 +117,14 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     setBusyIds(new Set())
     setError(undefined)
     setEditDraft(openEdits.get(editKey))
-    return () => { alive.current = false; generation.current++ }
+    const timers = settleTimers.current
+    return () => {
+      alive.current = false
+      generation.current++
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+      setOnTheWay([])
+    }
   }, [session, threadId, editKey])
 
   const refresh = useCallback(() => {
@@ -158,22 +198,77 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }
 
+  const dropSteer = useCallback((key: string) => {
+    clearTimeout(settleTimers.current.get(key))
+    settleTimers.current.delete(key)
+    setOnTheWay((current) => (current.some((steer) => steer.key === key) ? current.filter((steer) => steer.key !== key) : current))
+  }, [])
+  /** Draws a steer in the running reply from now on, when the reply takes steers now. */
+  const drawSteer = (key: string, text: string, itemId?: string): boolean => {
+    const { items: rows, takesSteer } = latestThread.current
+    if (!takesSteer || !text.trim()) return false
+    const drawn = steerOnTheWay(key, text, rows, itemId)
+    setOnTheWay((current) => [...current.filter((steer) => steer.key !== key), drawn])
+    return true
+  }
+  const endSteer = useCallback((key: string, taken: boolean) => {
+    if (!taken) { dropSteer(key); return }
+    // Taken: drawn until its copy shows (it may have already). One whose copy never comes (a reply another process
+    // runs) goes after a while.
+    if (!drawnNow.current.some((steer) => steer.key === key)) return
+    clearTimeout(settleTimers.current.get(key))
+    settleTimers.current.set(key, setTimeout(() => dropSteer(key), STEER_SETTLE_MS))
+  }, [dropSteer])
+
+  // A drawn steer goes once its copy is in the thread, or once the reply it joined has ended (a copy the reply never
+  // read is taken out of it, and the message waits in the queue or starts a turn of its own).
+  const rows = thread.items
+  useEffect(() => {
+    if (!onTheWay.length) return
+    for (const steer of onTheWay) if (!active || steerLanded(steer, rows)) dropSteer(steer.key)
+  }, [onTheWay, rows, active, dropSteer])
+  // A message sent now that the queue lists as waiting again after it was moved into the reply (a Stop put it back
+  // first in the queue): it shows there again at once.
+  const seenSteering = useRef(new Set<string>())
+  useEffect(() => {
+    for (const item of listed) if (item.state === 'steering') seenSteering.current.add(item.id)
+    for (const steer of onTheWay) {
+      if (!steer.itemId) continue
+      const item = listed.find((entry) => entry.id === steer.itemId)
+      if (item?.state === 'pending' && seenSteering.current.has(item.id)) {
+        seenSteering.current.delete(item.id)
+        dropSteer(steer.key)
+      }
+    }
+  }, [listed, onTheWay, dropSteer])
+
   const steer = (itemId: string) => {
     // A second tap while the first is on its way sends nothing more, nor one (from the list or its menu) while the
     // phone already moves it in once the reply runs.
     if (busyIds.has(itemId) || steersWaiting.has(itemId)) return
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
-    // A reply that has not started its turn yet takes the message once it runs: it stays in the list, saying so, and
-    // is moved in quietly then, never shown as an error.
+    // Sent into a running reply, it shows there at once, where its copy will land. One with pictures or files shows
+    // once its copy, which has them, arrives. A reply that has not started its turn yet takes the message once it
+    // runs: it stays in the list, saying so, and is moved in quietly then, never shown as an error.
+    const key = `item:${itemId}`
+    const item = listed.find((entry) => entry.id === itemId)
+    const wordsOnly = !!item && item.imageCount === 0 && !splitAppendedFiles(item.content).line
+    const drawn = wordsOnly && drawSteer(key, item.content, itemId)
     let notReady = false
     const asked = generation.current
     void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause)), asked).then((ok) => {
+      if (drawn) endSteer(key, ok)
       if (notReady) retrySteer(session, threadId, itemId)
       if (!shown(asked)) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
     })
+  }
+
+  const beginSteer = (text: string): string | undefined => {
+    const key = `composer:${crypto.randomUUID()}`
+    return drawSteer(key, text) ? key : undefined
   }
 
   const remove = (itemId: string) => {
@@ -232,7 +327,13 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     })
   }
 
-  const items = useMemo(() => [...listed.filter((item) => !hidden.has(item.id)), ...optimistic], [listed, hidden, optimistic])
+  // A message moved into the running reply (`steering`) shows in the thread, where the computer wrote its copy as it
+  // took it, not here too; nor does one a steer drawn in the reply stands for.
+  const onTheWayIds = useMemo(() => queueItemsOnTheWay(onTheWay, listed), [onTheWay, listed])
+  const items = useMemo(
+    () => [...listed.filter((item) => !hidden.has(item.id) && item.state !== 'steering' && !onTheWayIds.has(item.id)), ...optimistic],
+    [listed, hidden, onTheWayIds, optimistic],
+  )
   // A message that was moved into the reply (or left the queue) leaves the list as soon as the phone knows.
   useEffect(() => { refresh() }, [steersWaiting, refresh])
 
@@ -247,6 +348,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     refresh,
     enqueue,
     steer,
+    steersOnTheWay: onTheWay,
+    beginSteer,
+    endSteer,
     remove,
     move,
     // The words only: the line naming a message's files stays as it is (QueuedEditor puts it back).

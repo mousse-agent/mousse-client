@@ -568,9 +568,14 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     ...(error ? { error } : {}),
     ...(meta ? { meta } : {}),
     ...(parts ? { parts } : {}),
-    ...(message.role === 'user' && message.steered === true ? { steered: true } : {}),
+    ...(message.role === 'user' && message.steered === true ? { steered: true, ...steerItemOf(message) } : {}),
     ...(agent ? { agent } : {}),
   }
+}
+
+/** The queue item a steered message is the copy of, when the computer names it: a steer sent here knows its copy by it. */
+function steerItemOf(message: DesktopMessage): Pick<ChatItem, 'steerItemId'> {
+  return typeof message.steerItemId === 'string' && message.steerItemId ? { steerItemId: message.steerItemId } : {}
 }
 
 /**

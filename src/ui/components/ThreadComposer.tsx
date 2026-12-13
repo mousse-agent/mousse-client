@@ -74,15 +74,26 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     }
   }
   /**
-   * Steers the running reply. A steer the computer could only queue (the reply has not started its turn yet) is sent:
-   * the message waits in the queue, saying so, while the phone moves it into the reply quietly once it runs.
+   * Steers the running reply. The message shows at the end of the reply at once, where the computer's copy will land,
+   * quietly marked as steering until that copy arrives; it never waits in the queue on the way. A steer the computer
+   * could only queue (the reply has not started its turn yet) shows in the queue instead, saying so, while the phone
+   * moves it into the reply quietly once it runs.
    */
-  const steerNow = (text: string, options?: SteerOptions) => attempt(async () => {
-    const queued = await session.steer(threadId, text, options)
-    if (queued?.notReady) retrySteer(session, threadId, queued.itemId)
-    // The reply takes no steer now: the message is queued, and goes after it.
-    else if (queued) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
-  })
+  const steerNow = (text: string, options?: SteerOptions): Promise<boolean> => {
+    const drawn = queue.beginSteer(text)
+    let taken = false
+    return attempt(async () => {
+      const queued = await session.steer(threadId, text, options)
+      taken = !queued
+      if (queued?.notReady) retrySteer(session, threadId, queued.itemId)
+      // The reply takes no steer now: the message is queued, and goes after it.
+      else if (queued) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
+    }).then((ok) => {
+      // Only a steer the reply took stays drawn there; one left in the queue shows only in the queue.
+      if (drawn) queue.endSteer(drawn, ok && taken)
+      return ok
+    })
+  }
 
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
