@@ -7,7 +7,7 @@
 // A `data:` PNG, JPEG, GIF or WebP in a reply shows as it is. A web image is never loaded (it would
 // tell its server who read the chat and when): it shows as a link that opens in the browser. SVG never shows.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { botFileRef, isBotsUnsupported, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
+import { botFileRef, isBotsUnsupported, type BotAttachmentImage, type BotChatFile, type BotFile, type BotFileInfo, type ComputerBots } from '../../connection/bots'
 import { SHOWN_IMAGE_TYPES } from '../../connection/threadPictures'
 import { localImagePath } from '../timeline/replyImageSources'
 import { Image as ImageIcon, Paperclip, Share } from '../components/icons'
@@ -559,12 +559,15 @@ const isTooLarge = (error: unknown): boolean => (error as { code?: unknown } | u
 export function attachedPictureReads(bots: ComputerBots, botId: string, messageId: string, index: number, path?: string): { thumb: PictureRead; full: PictureRead } {
   const folder = path && bots.file ? bots as ComputerBots & { file: NonNullable<ComputerBots['file']> } : undefined
   const large = mediaKey(bots, botId, messageId, index)
-  // `first`: read whole for the person (to view, open or share), ahead of thumbnails still being read.
-  const fallBack = (read: (onProgress?: (received: number, size: number) => void) => Promise<BotFile>, first = false): PictureRead => async (onProgress) => {
+  // `attachment`: how it is asked for as the message's file; `read`, from its place once that is refused as too large.
+  const fallBack = (
+    attachment: (onProgress?: (received: number, size: number) => void) => Promise<BotAttachmentImage>,
+    read: (onProgress?: (received: number, size: number) => void) => Promise<BotFile>,
+  ): PictureRead => async (onProgress) => {
     try {
       // One already refused as too large is read from its place straight away, never asked for again.
       if (folder && tooLargeAttachments.has(large)) throw Object.assign(new Error('Too large.'), { code: 'too_large' })
-      return await bots.attachment(botId, messageId, index, onProgress, first ? { first } : undefined)
+      return await attachment(onProgress)
     } catch (error) {
       if (!folder || !isTooLarge(error)) throw error
       tooLargeAttachments.add(large)
@@ -576,9 +579,12 @@ export function attachedPictureReads(bots: ComputerBots, botId: string, messageI
   }
   const whole = (onProgress?: (received: number, size: number) => void, first = false) =>
     folder!.file(botId, path!, SHOWN_IMAGE_TYPES, onProgress, undefined, first ? { first } : undefined)
+  // The box shows it drawn as wide as the box by a computer that can (a few parts, not the whole picture).
+  const small = () => (bots.attachmentPicture ? bots.attachmentPicture(botId, messageId, index, THUMB_EDGE) : bots.attachment(botId, messageId, index))
   return {
-    thumb: fallBack(() => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole())),
-    full: fallBack((onProgress) => whole(onProgress, true), true),
+    thumb: fallBack(small, () => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole())),
+    // Read whole for the person (to view, open or share): ahead of thumbnails still being read.
+    full: fallBack((onProgress) => bots.attachment(botId, messageId, index, onProgress, { first: true }), (onProgress) => whole(onProgress, true)),
   }
 }
 

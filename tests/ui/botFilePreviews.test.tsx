@@ -918,6 +918,54 @@ describe('an attached picture too large to hand over as the message’s file', (
     expect(calls.at(-1)).toEqual(['bots.chat.file', { botId: 'bot-1', path: 'shot.png' }])
   })
 
+  it('asks a computer that draws attached pictures smaller for one that wide, and an older one for the whole picture', async () => {
+    const calls: Array<[string, Record<string, unknown>]> = []
+    // Each with its `net.info` already answered (`canReact` asks it), as once its chat page has loaded.
+    const serve = async (version: number) => {
+      const bots = new SessionBots(async (method, params) => {
+        calls.push([method, params])
+        if (method === 'net.info') return { bots: { 'bots.chat.attachment': version } }
+        const drawn = version >= 2 && params.width !== undefined
+        return { size: 4, offset: 0, mime: drawn ? 'image/webp' : 'image/png', dataB64: b64('pict'), ...(drawn ? { thumb: { width: 480, height: 320, of: 'h' } } : {}) }
+      })
+      await bots.canReact()
+      return bots
+    }
+    expect(await (await serve(2)).attachmentPicture('bot-1', 'm1', 0, 480)).toMatchObject({ mimeType: 'image/webp', drawn: true })
+    expect(calls.at(-1)).toEqual(['bots.chat.attachment', { botId: 'bot-1', messageId: 'm1', index: 0, width: 480 }])
+    // A picture already that small comes as itself: not a drawing.
+    const plain = new SessionBots(async (method) => (method === 'net.info' ? { bots: { 'bots.chat.attachment': 2 } } : { size: 4, offset: 0, mime: 'image/png', dataB64: b64('pict') }))
+    await plain.canReact()
+    expect(await plain.attachmentPicture('bot-1', 'm1', 0, 480)).not.toHaveProperty('drawn')
+    expect(await (await serve(1)).attachmentPicture('bot-1', 'm1', 0, 480)).not.toHaveProperty('drawn')
+    expect(calls.at(-1)).toEqual(['bots.chat.attachment', { botId: 'bot-1', messageId: 'm1', index: 0 }])
+  })
+
+  it('does not hold an attached picture up for a version check that has not answered: it reads it whole and asks once', async () => {
+    const calls: string[] = []
+    const bots = new SessionBots(async (method) => {
+      calls.push(method)
+      if (method === 'net.info') return new Promise(() => {}) // never answers
+      return { size: 4, offset: 0, mime: 'image/png', dataB64: b64('pict') }
+    })
+    expect(await bots.attachmentPicture('bot-1', 'm1', 0, 480)).toMatchObject({ mimeType: 'image/png' })
+    expect(await bots.attachmentPicture('bot-1', 'm1', 0, 480)).toMatchObject({ mimeType: 'image/png' })
+    expect(calls.filter((call) => call === 'net.info')).toHaveLength(1)
+  })
+
+  it('shows an attached picture drawn small, and reads it whole to view full screen', async () => {
+    const attachment = vi.fn(async () => ({ mimeType: 'image/png', bytes: new TextEncoder().encode('whole png') }))
+    const attachmentPicture = vi.fn(async () => ({ mimeType: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
+    const { bots } = folderBots({}, { attachment, attachmentPicture } as Partial<ComputerBots>)
+    render(<BotImageFiles files={[{ name: 'photo.png', mime: 'image/png', image: true }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.png' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    expect(attachmentPicture).toHaveBeenCalledWith('bot-1', 'm1', 0, expect.any(Number))
+    expect(attachment).not.toHaveBeenCalled()
+    fireEvent.click(tile)
+    await waitFor(() => expect(attachment).toHaveBeenCalledWith('bot-1', 'm1', 0, expect.any(Function), { first: true }))
+  })
+
   it('reads a gallery’s too-large picture from its place too', async () => {
     const parsed = parseBotMessage({ id: 'm1', seq: 1, at: '2026-12-13T10:00:00Z', author: 'bot', kind: 'text', text: '', chips: [],
       cards: [{ type: 'gallery', files: [{ name: 'shot.png', index: 0, path: 'out/shot.png' }] }] })

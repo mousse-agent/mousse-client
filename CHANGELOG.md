@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pictures and files from your computer load faster over a slow connection.
+- Pictures in bot chats load as small copies, so they show sooner.
 - Tapping a picture in a bot chat shows it right away, then the full picture loads faster, with a progress bar.
 - A bot chat picture you opened before opens again instantly.
 - Answers to approvals and questions keep trying quietly when your computer is busy or offline, and go through once.
