@@ -8,12 +8,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.
 - A bot's picture opens full size faster, in one go, once your computer has the newer Mousse.
+- Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - A message sent while a reply is just starting waits in the queue and joins it, instead of showing an error.
 - Pictures and files from your computer load faster over a slow connection.
 - Pictures in bot chats load as small copies, so they show sooner.
 - Tapping a picture in a bot chat shows it right away, then the full picture loads faster, with a progress bar.
 - A bot chat picture you opened before opens again instantly.
-- Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - Answers to approvals and questions keep trying quietly when your computer is busy or offline, and go through once.
 - Pictures from a bot's files show sooner.
 - When your computer is busy for a moment, the app waits quietly instead of showing an error.

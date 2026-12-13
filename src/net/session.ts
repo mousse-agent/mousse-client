@@ -133,7 +133,6 @@ type Pending = {
 
 export type LeafSessionState = 'connecting' | 'open' | 'closed'
 
-/** What the phone's computer view needs from a session: a LeafSession, or a session that moves between paths. */
 /** A value of a send: its size and digest, and its bytes from an offset, a piece at a time (`RoutedSession`). */
 export interface StagedValue {
   size: number
@@ -141,6 +140,7 @@ export interface StagedValue {
   chunks(from: number): AsyncIterable<Uint8Array>
 }
 
+/** What the phone's computer view needs from a session: a LeafSession, or a session that moves between paths. */
 export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateChange' | 'onClose' | 'rpc' | 'subscribe' | 'snapshot' | 'close'> & {
   /**
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
