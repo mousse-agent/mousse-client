@@ -886,6 +886,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             allBots={lists?.bots ?? []}
             bots={botsApi}
             live={link === 'open'}
+            listsCurrent={linkUp}
             outbox={store.outbox}
             speech={speech}
             computerName={name}

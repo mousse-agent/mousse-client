@@ -1,0 +1,86 @@
+// The typing bubble of a bot chat, as the desktop draws it: it shows while the chat's turn runs, says what the bot says
+// it is doing (one line, "Working…" when it says nothing), joins the bot's group above it, and still shows (and ends)
+// while the lists are saved ones the computer has not replaced yet.
+import { render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { installMatchMedia } from './helpers'
+import { parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { BotChat, TURN_RECHECK_MS } from '../../src/ui/bots/BotChat'
+
+beforeEach(() => installMatchMedia())
+
+const answer: BotChatMessage = { seq: 1, id: 'm1', at: '2026-12-13T12:13:22.000Z', author: 'bot', kind: 'text', text: 'Check the compressor clutch.', chips: [] }
+const asked: BotChatMessage = { seq: 2, id: 'm2', at: '2026-12-13T12:13:40.000Z', author: 'owner', kind: 'text', text: 'It worked on and off', chips: [] }
+const reply: BotChatMessage = { seq: 3, id: 'm3', at: '2026-12-13T12:13:49.000Z', author: 'bot', kind: 'text', text: 'That points to the relay.', chips: [] }
+
+const idle: ListBot = { id: 'b', name: 'Chat', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', work: [], threads: [] }
+const turning = (extra: Partial<ListBot> = {}): ListBot => ({ ...idle, state: 'working', stateText: 'Working…', chat: { activationId: 'a1' }, ...extra })
+
+function botsReading(...pages: BotChatPage[]): ComputerBots & { chat: ReturnType<typeof vi.fn> } {
+  let read = 0
+  return {
+    chat: vi.fn(async () => pages[Math.min(read++, pages.length - 1)]),
+    markRead: vi.fn(async () => undefined),
+  } as unknown as ComputerBots & { chat: ReturnType<typeof vi.fn> }
+}
+
+const bubble = () => document.querySelector('.bot-typing-msg')
+
+describe('the typing bubble', () => {
+  it('says what the bot says it is doing, and "Working…" while it says nothing', async () => {
+    const bots = botsReading({ messages: [answer, asked] })
+    const { rerender } = render(<BotChat bot={turning({ status: 'Looking up AC compressor faults' })} bots={bots} />)
+    await screen.findByText('It worked on and off')
+    expect(bubble()?.querySelector('.bot-typing-status')).toHaveTextContent('Looking up AC compressor faults')
+    expect(bubble()).toHaveAttribute('aria-label', 'Chat: Looking up AC compressor faults')
+    // A moment with nothing to say inside the same turn keeps the last words.
+    rerender(<BotChat bot={turning()} bots={bots} />)
+    expect(bubble()).toHaveTextContent('Looking up AC compressor faults')
+    // A new turn that says nothing yet is "Working…".
+    rerender(<BotChat bot={turning({ chat: { activationId: 'a2' } })} bots={bots} />)
+    expect(bubble()).toHaveTextContent('Working…')
+  })
+
+  it('starts its own group under the owner\'s message, and joins the bot\'s group under the bot\'s', async () => {
+    const owner = render(<BotChat bot={turning()} bots={botsReading({ messages: [answer, asked] })} />)
+    await screen.findByText('It worked on and off')
+    expect(bubble()).toHaveClass('is-group-start')
+    owner.unmount()
+    render(<BotChat bot={turning()} bots={botsReading({ messages: [asked, reply] })} />)
+    await screen.findByText('That points to the relay.')
+    expect(bubble()).not.toHaveClass('is-group-start')
+  })
+
+  it('shows nothing while the computer is out of reach', async () => {
+    render(<BotChat bot={turning()} bots={botsReading({ messages: [answer, asked] })} live={false} />)
+    await screen.findByText('It worked on and off')
+    expect(bubble()).toBeNull()
+  })
+
+  it('shows from the chat page while the lists are saved ones, and goes with the reply once the turn ends', async () => {
+    // Saved lists from before the send: the bot was idle then. The computer's chat page says the turn runs.
+    const bots = botsReading(
+      { messages: [answer, asked], live: { activationId: 'a1', status: 'Reading the AC manual' } },
+      { messages: [answer, asked, reply] },
+    )
+    render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    await waitFor(() => expect(bubble()).toHaveTextContent('Reading the AC manual'))
+    await screen.findByText('That points to the relay.', {}, { timeout: TURN_RECHECK_MS + 2_000 })
+    expect(bubble()).toBeNull()
+  }, 10_000)
+
+  it('ignores a stale turn in saved lists', async () => {
+    render(<BotChat bot={turning()} bots={botsReading({ messages: [answer, asked, reply] })} listsCurrent={false} />)
+    await screen.findByText('That points to the relay.')
+    expect(bubble()).toBeNull()
+  })
+})
+
+describe('the bot\'s status words', () => {
+  it('are read from the lists and from the chat page as one line', () => {
+    expect(parseBot({ id: 'b', name: 'Chat', status: '  Checking\n the  relay ' })?.status).toBe('Checking the relay')
+    expect(parseBot({ id: 'b', name: 'Chat', status: '   ' })).not.toHaveProperty('status')
+    expect(parseBot({ id: 'b', name: 'Chat', status: 7 })).not.toHaveProperty('status')
+    expect(parseChatPage({ messages: [], live: { activationId: 'a1', status: 'Reading' } })?.live).toEqual({ activationId: 'a1', status: 'Reading' })
+  })
+})

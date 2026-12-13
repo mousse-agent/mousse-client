@@ -419,33 +419,62 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-load-state.is-failed button { min-height: 36px; padding: 6px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-loading-older { margin: 4px 0 0; text-align: center; font-size: var(--bot-meta); color: var(--text-secondary); }
 
-/* Typing dots bubble (#1275). */
+/* Typing bubble (#1275), drawn as the desktop's (BotChatView's TypingDots): a bot bubble, its corner beside the bot
+   squared, three dots rising in turn and the bot's words beside them on one line, under a soft shimmer. */
 .bot-typing-bubble {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  padding: 8px 13px;
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
+  max-width: 100%;
+  min-width: 0;
+  padding: 9px 12px 7px;
+  border-radius: 16px 16px 16px 5px;
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent));
   color: var(--text-secondary);
   font-size: var(--bot-meta);
+  line-height: 18px;
 }
-.bot-typing-row { display: inline-flex; align-items: center; gap: 9px; }
-.bot-typing-dots { display: inline-flex; align-items: center; gap: 4px; }
+.bot-typing-msg:not(.is-group-start) .bot-typing-bubble { border-top-left-radius: 6px; }
+.bot-typing-row { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.bot-typing-dots { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 18px; }
 .bot-typing-dots > i {
   display: block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
-  animation: bot-typing-dot 1.2s ease-in-out infinite;
+  background: var(--text-secondary);
+  opacity: 0.35;
+  animation: bot-typing-dot 1.2s infinite;
+  will-change: transform, opacity;
 }
-.bot-typing-dots > i:nth-child(2) { animation-delay: 0.18s; }
-.bot-typing-dots > i:nth-child(3) { animation-delay: 0.36s; }
-.bot-typing-row.is-still .bot-typing-dots > i { animation: none; opacity: 0.7; }
+.bot-typing-dots > i:nth-child(2) { animation-delay: 150ms; }
+.bot-typing-dots > i:nth-child(3) { animation-delay: 300ms; }
+.bot-typing-row.is-still .bot-typing-dots > i { animation: none; opacity: 0.6; }
 @keyframes bot-typing-dot {
-  0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
-  40% { opacity: 1; transform: translateY(-3px); }
+  0% { opacity: 0.35; transform: none; animation-timing-function: ease-in-out; }
+  30% { opacity: 0.9; transform: translateY(-2px); animation-timing-function: ease-in-out; }
+  60%, 100% { opacity: 0.35; transform: none; }
+}
+/* One line, cut with an ellipsis. The shimmer is a brighter band of the same words that crosses them each cycle. */
+.bot-typing-status {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+.bot-typing-row:not(.is-still) .bot-typing-status {
+  color: transparent;
+  background: linear-gradient(90deg, var(--text-secondary) 0 35%, var(--text-primary) 50%, var(--text-secondary) 65% 100%) 0 0 / 300% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: bot-typing-glint 1.2s linear 360ms infinite backwards;
+}
+@keyframes bot-typing-glint {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+@media (forced-colors: active) {
+  .bot-typing-row:not(.is-still) .bot-typing-status { color: inherit; background: none; animation: none; }
 }
 
 /* Worked for / Steps & memory tag. */
@@ -1395,7 +1424,8 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 @media (prefers-reduced-motion: reduce) {
   .bot-msg.is-shown { animation: none; }
   .bot-mascot__body { animation: none; }
-  .bot-typing-dots > i { animation: none; }
+  .bot-typing-dots > i { animation: none; opacity: 0.6; }
+  .bot-typing-row .bot-typing-status { color: var(--text-secondary); background: none; animation: none; }
   .bot-header__status[data-kind='connecting'] > svg { animation: none; }
   .bot-section-chevron, .bot-about-fold__chevron, .bot-worked__chevron, .bot-switch, .bot-switch__thumb { transition: none; }
 }
