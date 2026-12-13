@@ -1373,7 +1373,11 @@ async fn punch(
             }
             continue;
         }
-        let timer = crate::perf::Timer::start("quic", &crate::perf::short(&peer.record.identity));
+        let timer = crate::perf::Timer::start_in(
+            "quic",
+            &crate::perf::short(&peer.record.identity),
+            &peer.record.identity,
+        );
         match punch_once(peer, pin, relayed).await {
             Ok(found) => {
                 if !peer.foreground() || !peer.quic.on() {
@@ -1407,10 +1411,13 @@ async fn punch(
                     PunchMiss::Later(_) => "later",
                     PunchMiss::Stop(_) => "stop",
                 };
-                timer.repeating(kind, &peer.record.identity);
+                timer.repeating(kind);
                 after_miss(schedule, &miss, time::Instant::now());
                 if matches!(miss, PunchMiss::Stop(_)) {
-                    // Nothing to punch for on this connection.
+                    // Nothing to punch for on this connection: end the row now, it
+                    // would otherwise stay open (and kept) while the relay session
+                    // lasts.
+                    drop(timer);
                     return std::future::pending().await;
                 }
             }

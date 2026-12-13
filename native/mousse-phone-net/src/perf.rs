@@ -55,9 +55,12 @@ struct Span {
     marks: Vec<(String, u32)>,
     end: Option<[u64; 3]>,
     note: Option<String>,
-    /// A repeat of the last span with the same action, key, kind and group
+    /// The full id behind the short key, when the span has one (never shown):
+    /// spans fold only within one group.
+    group: Option<String>,
+    /// A repeat of the last span of its group with the same action and kind
     /// folds into it ([`Timer::repeating`]); `None`: never folds.
-    repeat: Option<(&'static str, String)>,
+    repeat: Option<&'static str>,
     /// How many spans this row stands for, and when the first began (Unix ms).
     times: u32,
     first_wall_ms: u64,
@@ -94,6 +97,16 @@ impl Timer {
         Self(begin_ago(action, key, Duration::ZERO))
     }
 
+    /// [`Timer::start`] for one of `group`'s spans: `group` is the full id
+    /// behind the short `key` (never shown), so that spans of two computers
+    /// whose keys look alike never fold together ([`Timer::repeating`]).
+    pub fn start_in(action: &str, key: &str, group: &str) -> Self {
+        let timer = Self::start(action, key);
+        let group = group.to_string();
+        with_span(timer.0, |span| span.group = Some(group));
+        timer
+    }
+
     #[cfg(test)]
     pub fn id(&self) -> u64 {
         self.0
@@ -107,15 +120,13 @@ impl Timer {
         set_note(self.0, note);
     }
 
-    /// Fold this span, when it ends, into the last one with the same action and
-    /// key if that one was marked with the same `kind` and `group` too: a retry
-    /// that keeps failing stays one row with a count instead of filling the log,
-    /// and misses of another kind (a wait, a busy answer) keep their own row.
-    /// `group` is the full id behind the short key (never shown), so two
-    /// computers whose keys look alike are not folded together.
-    pub fn repeating(&self, kind: &'static str, group: &str) {
-        let group = group.to_string();
-        with_span(self.0, |span| span.repeat = Some((kind, group)));
+    /// Fold this span, when it ends, into the last one of its group
+    /// ([`Timer::start_in`]) with the same action, if that one was marked with
+    /// the same `kind` too: a retry that keeps failing stays one row with a
+    /// count instead of filling the log, and misses of another kind (a wait, a
+    /// busy answer) keep their own row. A span without a group never folds.
+    pub fn repeating(&self, kind: &'static str) {
+        with_span(self.0, |span| span.repeat = Some(kind));
     }
 }
 
@@ -153,6 +164,7 @@ fn begin_ago(action: &str, key: &str, ago: Duration) -> u64 {
         marks: Vec::new(),
         end: None,
         note: None,
+        group: None,
         repeat: None,
         times: 1,
         first_wall_ms: wall_ms,
@@ -229,18 +241,18 @@ fn trim(spans: &mut VecDeque<Span>) {
 /// counted in this one, which keeps the newer place in the log (so it is not the
 /// next to go).
 fn fold_repeat(spans: &mut VecDeque<Span>, at: usize) {
-    let Some(repeat) = spans[at].repeat.clone() else {
+    let (Some(kind), Some(group)) = (spans[at].repeat, spans[at].group.clone()) else {
         return;
     };
-    let (action, key) = (spans[at].action.clone(), spans[at].key.clone());
+    let action = spans[at].action.clone();
     let Some(before) = spans
         .iter()
         .take(at)
-        .rposition(|span| span.action == action && span.key == key)
+        .rposition(|span| span.action == action && span.group.as_ref() == Some(&group))
     else {
         return;
     };
-    if spans[before].repeat.as_ref() != Some(&repeat) || spans[before].end.is_none() {
+    if spans[before].repeat != Some(kind) || spans[before].end.is_none() {
         return;
     }
     if let Some(old) = spans.remove(before) {
@@ -430,10 +442,10 @@ mod tests {
     }
 
     fn attempt_of(action: &str, key: &str, group: &str, note: &str, kind: Option<&'static str>) {
-        let timer = Timer::start(action, key);
+        let timer = Timer::start_in(action, key, group);
         timer.note(note);
         if let Some(kind) = kind {
-            timer.repeating(kind, group);
+            timer.repeating(kind);
         }
     }
 
@@ -520,7 +532,8 @@ mod tests {
             marks: Vec::new(),
             end: Some([0; 3]),
             note: None,
-            repeat: repeat.map(|kind| (kind, format!("{key}-full"))),
+            group: Some(format!("{key}-full")),
+            repeat,
             times: 1,
             first_wall_ms: 0,
         }
@@ -564,31 +577,41 @@ mod tests {
         assert_eq!(spans.get(1).map(|s| s.id), Some(2));
     }
 
-    /// Two computers whose short keys are the same keep their own rows.
+    /// Two computers whose short keys are the same keep their own rows and
+    /// their own counts, also when their misses alternate.
     #[test]
     fn computers_with_the_same_short_key_do_not_fold_together() {
-        attempt_of(
-            "quic-twins",
-            "abcd1234",
-            "abcd1234-mac",
-            "unanswered",
-            FAILED,
+        for _ in 0..3 {
+            attempt_of(
+                "quic-twins",
+                "abcd1234",
+                "abcd1234-mac",
+                "unanswered",
+                FAILED,
+            );
+            attempt_of("quic-twins", "abcd1234", "abcd1234-pc", "deadline", FAILED);
+        }
+        let notes: Vec<_> = rows("quic-twins", "abcd1234")
+            .into_iter()
+            .map(|span| span.note.unwrap_or_default())
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "unanswered · ×3 over under a minute",
+                "deadline · ×3 over under a minute"
+            ]
         );
-        attempt_of(
-            "quic-twins",
-            "abcd1234",
-            "abcd1234-pc",
-            "unanswered",
-            FAILED,
-        );
-        attempt_of(
-            "quic-twins",
-            "abcd1234",
-            "abcd1234-mac",
-            "unanswered",
-            FAILED,
-        );
-        assert_eq!(rows("quic-twins", "abcd1234").len(), 3);
+    }
+
+    /// A span without a group never folds.
+    #[test]
+    fn a_span_without_a_group_never_folds() {
+        for _ in 0..2 {
+            let timer = Timer::start("quic-nogroup", "k0000001");
+            timer.repeating("failed");
+        }
+        assert_eq!(rows("quic-nogroup", "k0000001").len(), 2);
     }
 
     /// The count says over how long the repeats ran.
@@ -604,7 +627,8 @@ mod tests {
             marks: Vec::new(),
             end: None,
             note: None,
-            repeat: Some(("failed", "k".into())),
+            group: Some("k".into()),
+            repeat: Some("failed"),
             times: 8,
             first_wall_ms: 60_000,
         };
