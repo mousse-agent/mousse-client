@@ -2732,6 +2732,8 @@ export class SessionBots implements ComputerBots {
       `This file is larger than ${Math.round(MAX_BOT_READ_BYTES / 1024 / 1024)} MB. Open it on the computer.`,
       'This file couldn’t be read. Try again.',
       (mime) => (mime && IMAGE_TYPES.has(mime) ? undefined : 'This file can’t be shown here.'),
+      undefined,
+      { gate: this.pages },
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes, ...(drawn ? { drawn: true as const } : {}) }
   }
