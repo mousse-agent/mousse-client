@@ -11,7 +11,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pictures and files in bot chats open several times faster over a slow connection.
 - Large photos sent from your computer now show as pictures in bot chats, not just their names.
 - Photos you send to a bot go much faster, most of all over the relay.
-- Photos for a bot are made smaller first. Full size sends them as they are.
+- Photos and files go to a bot as they are, without the photo's location.
+- The camera on Android sends the photo exactly as it was taken.
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.
 - The phone tries again on its own to reach your computer directly while the app is open.
