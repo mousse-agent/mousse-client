@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SteerNotReadyError, type ComputerSession, type SessionState } from '../../src/connection/types'
 import { retrySteer, STEER_RETRY_MS, stopSteer, useSteersWaiting } from '../../src/ui/lib/steerRetry'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 
 function sessionWith(state: () => SessionState, steerQueued: () => Promise<void>) {
   return { nodeId: 'node', state, steerQueued: vi.fn(steerQueued) } as unknown as ComputerSession & { steerQueued: ReturnType<typeof vi.fn> }
@@ -32,10 +33,23 @@ describe('retrySteer', () => {
     act(() => retrySteer(session, 't4', 'q4'))
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     expect(session.steerQueued).toHaveBeenCalledTimes(1)
-    act(() => stopSteer('node', 't4', 'q4'))
+    act(() => { void stopSteer('node', 't4', 'q4') })
     expect(result.current.has('q4')).toBe(false)
     await act(async () => { await vi.advanceTimersByTimeAsync(STEER_RETRY_MS) })
     expect(session.steerQueued).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets an older retry that lost the message change nothing for the one that took it over', async () => {
+    const session = sessionWith(() => 'open', async () => { throw new SteerNotReadyError() })
+    const { result } = renderHook(() => useSteersWaiting('node', 't5'))
+    act(() => retrySteer(session, 't5', 'q5'))
+    act(() => { void stopSteer('node', 't5', 'q5') })
+    // Removing failed, and Send now starts a new retry while the old one still sleeps.
+    act(() => retrySteer(session, 't5', 'q5'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(result.current.has('q5')).toBe(true)
+    expect(session.steerQueued).toHaveBeenCalledTimes(1)
+    act(() => { void stopSteer('node', 't5', 'q5') })
   })
 
   it('makes no try once the time is over, even when its timer fires late', async () => {
@@ -63,5 +77,30 @@ describe('steering a queued message that waits for the reply', () => {
     act(() => result.current.steer('q3'))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(steerQueued).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('removing a queued message the phone is moving into the reply', () => {
+  it('lets a promote already on its way decide first, and removes nothing it took into the reply', async () => {
+    resetToasts()
+    const item = { id: 'q6', content: 'Later', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
+    let wentIn: () => void = () => undefined
+    const steerQueued = vi.fn()
+      .mockRejectedValueOnce(new SteerNotReadyError())
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { wentIn = resolve }))
+    const removeQueued = vi.fn(async () => undefined)
+    const session = { nodeId: 'node', state: () => 'open', listQueue: vi.fn(async () => [item]), steerQueued, removeQueued } as unknown as ComputerSession
+    const { result } = renderHook(() => useThreadQueue(session, 't6', true))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    act(() => result.current.steer('q6'))
+    // The retry's promote is on its way when the person removes the message.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(steerQueued).toHaveBeenCalledTimes(2)
+    act(() => result.current.remove('q6'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(removeQueued).not.toHaveBeenCalled()
+    await act(async () => { wentIn(); await vi.advanceTimersByTimeAsync(0) })
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(currentToasts().map((toast) => toast.message)).toEqual(['It had already gone into the reply.'])
   })
 })

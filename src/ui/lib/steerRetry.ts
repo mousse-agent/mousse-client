@@ -11,8 +11,10 @@ export const STEER_RETRY_MS = 45_000
 const RETRY_DELAYS_MS = [1_000, 2_000, 3_000, 5_000]
 
 const waiting = new Map<string, ReadonlySet<string>>()
-/** Messages whose retry was stopped (the person removed them): no further try is sent for them. */
-const stopped = new Set<string>()
+/** Which retry owns each message now (by `node.thread|item`): an older one that lost it changes nothing. */
+const owners = new Map<string, symbol>()
+/** A promote on its way for a message: true once it went into the reply. */
+const inFlight = new Map<string, Promise<boolean>>()
 const listeners = new Set<() => void>()
 const NONE: ReadonlySet<string> = new Set()
 
@@ -36,42 +38,57 @@ function mark(key: string, itemId: string, on: boolean): void {
 export function retrySteer(session: ComputerSession, threadId: string, itemId: string, expectedRunId?: string): void {
   const key = keyOf(session.nodeId, threadId)
   if (waiting.get(key)?.has(itemId)) return
-  const stop = `${key}|${itemId}`
-  stopped.delete(stop)
+  const id = `${key}|${itemId}`
+  const token = Symbol(id)
+  owners.set(id, token)
+  const owns = () => owners.get(id) === token
   mark(key, itemId, true)
   const until = Date.now() + STEER_RETRY_MS
   void (async () => {
     try {
       for (let tries = 0; Date.now() < until; tries += 1) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)]))
-        // Out of time after the wait (a timer the background held back may fire late): it stays queued, to go next.
-        // Removed meanwhile: no try goes for it.
-        if (Date.now() >= until || stopped.has(stop)) return
+        // Out of time after the wait (a timer the background held back may fire late), or removed or taken over
+        // meanwhile: no try goes. It stays queued, to go next.
+        if (Date.now() >= until || !owns()) return
         const state = session.state()
         // A closed session never opens again (the next one is new): the message stays queued, its note goes.
         if (state === 'closed') return
         if (state !== 'open') continue
+        // Resolves once it went into the reply, or once the message left the queue on its own (it started).
+        const sending = session.steerQueued(threadId, itemId, expectedRunId).then(() => true, (error: unknown) => {
+          if (isSteerNotReady(error)) return false
+          throw error
+        })
+        const settled = sending.then((went) => went, () => false)
+        inFlight.set(id, settled)
         try {
-          // Resolves once it went into the reply, or once the message left the queue on its own (it started).
-          await session.steerQueued(threadId, itemId, expectedRunId)
+          if (await sending) return
+        } catch {
           return
-        } catch (error) {
-          if (!isSteerNotReady(error)) return
+        } finally {
+          if (inFlight.get(id) === settled) inFlight.delete(id)
         }
       }
     } finally {
-      stopped.delete(stop)
-      mark(key, itemId, false)
+      if (owns()) {
+        owners.delete(id)
+        mark(key, itemId, false)
+      }
     }
   })()
 }
 
-/** Stops moving `itemId` into the reply (the person removed it): no try is sent for it from now on. */
-export function stopSteer(nodeId: string, threadId: string, itemId: string): void {
+/**
+ * Stops moving `itemId` into the reply (the person removed it): no try is sent for it from now on. Settles with
+ * whether a promote already on its way took it into the reply, so a removal knows if there is still something to remove.
+ */
+export function stopSteer(nodeId: string, threadId: string, itemId: string): Promise<boolean> {
   const key = keyOf(nodeId, threadId)
-  if (!waiting.get(key)?.has(itemId)) return
-  stopped.add(`${key}|${itemId}`)
+  const id = `${key}|${itemId}`
+  owners.delete(id)
   mark(key, itemId, false)
+  return inFlight.get(id) ?? Promise.resolve(false)
 }
 
 /** The queued messages of a thread that wait to be moved into its reply. */

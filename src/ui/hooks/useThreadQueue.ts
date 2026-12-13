@@ -4,6 +4,7 @@ import type { ComputerSession, QueuedMessage } from '../../connection/types'
 import { isSteerNotReady } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
+import { showToast } from '../toast/toastStore'
 
 const QUEUE_POLL_MS = 4_000
 
@@ -172,11 +173,17 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
 
   const remove = (itemId: string) => {
     if (busyIds.has(itemId)) return
-    // A message the phone was moving into the reply: no further try goes for it once its removal starts.
-    stopSteer(session.nodeId, threadId, itemId)
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
-    void run(() => session.removeQueued(threadId, itemId)).then((ok) => {
+    // A message the phone was moving into the reply: no further try goes for it, and one already on its way decides
+    // first. If it took the message into the reply, there is nothing left to remove.
+    void stopSteer(session.nodeId, threadId, itemId).then(async (wentIn) => {
+      if (wentIn) {
+        showToast({ key: `queue-remove:${itemId}`, message: 'It had already gone into the reply.' })
+        if (alive.current) { markBusy(itemId, false); refresh() }
+        return
+      }
+      const ok = await run(() => session.removeQueued(threadId, itemId))
       if (!alive.current) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })

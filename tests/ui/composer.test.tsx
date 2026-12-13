@@ -460,6 +460,24 @@ describe('composer controls', () => {
     await waitFor(() => expect(fake.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']), { timeout: 5_000 })
   }, 15_000)
 
+  it('says nothing about a steer with files when the reply ended while it went up, and keeps it queued', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying('steer'))
+    const fake = session()
+    const promoted = vi.spyOn(fake, 'steerQueued').mockRejectedValue(Object.assign(new Error('That reply has ended.'), { code: 'run_not_active' }))
+    fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' })] } })
+    await screen.findByRole('group', { name: 'notes.pdf' })
+    type('Use these notes')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    await waitFor(() => expect(promoted).toHaveBeenCalled(), { timeout: 5_000 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText(/queued to go next/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  }, 15_000)
+
   it('sends the other way with Ctrl+Enter or Cmd+Enter on a hardware keyboard, whichever way Settings says', async () => {
     installMatchMedia((query) => query.includes('pointer: fine'))
     const { session } = await open('t-voices', { tickMs: 200 })
