@@ -273,7 +273,23 @@ export class EngineClient {
    * Reads a blob whole. It gives up after a minute with no bytes and after ten minutes in all, and refuses one larger
    * than the computer serves or one that sends more bytes than it said it has.
    */
-  async getBlob(stream: string, blob: string, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
+  getBlob(stream: string, blob: string, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
+    return this.readBulk({ t: 'get', stream, blob }, ENGINE_LIMITS.maxBlobBytes, options.signal)
+  }
+
+  /**
+   * A paged routed reply read whole on the bulk lane (`mousse.blob` `{ t: 'reply', id }`), from a computer whose
+   * `net.info` says `replyBlob`: one stream for the bytes `routed.page` carries a page per call. The caller checks them
+   * against the paged reply's length and hash. One the computer no longer holds is refused `stream_unknown`
+   * (`reply_expired`).
+   */
+  getHeldReply(id: string, maxBytes: number, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
+    return this.readBulk({ t: 'reply', id }, maxBytes, options.signal)
+  }
+
+  /** A `mousse.blob` read: `blob` with the size, the bytes, then `done`; at most `maxBytes`, within the blob limits. */
+  private async readBulk(header: EngineMessage['header'], maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
+    const options = { signal }
     const chunks: Uint8Array[] = []
     let size = -1
     let received = 0
@@ -287,7 +303,7 @@ export class EngineClient {
     options.signal?.addEventListener('abort', stop, { once: true })
     if (options.signal?.aborted) budget.abort()
     try {
-      await this.exchange('mousse.blob', { t: 'get', stream, blob }, [], {
+      await this.exchange('mousse.blob', header, [], {
         deadlineMs: ENGINE_LIMITS.blobIdleMs,
         idle: true,
         idleOnBytes: true,
@@ -297,7 +313,7 @@ export class EngineClient {
         onMessage: (message) => {
           if (message.header.t === 'blob') {
             const bytes = Number(message.header.bytes)
-            if (size >= 0 || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > ENGINE_LIMITS.maxBlobBytes) throw new NetError('bad_request')
+            if (size >= 0 || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxBytes) throw new NetError('bad_request')
             size = bytes
           } else if (message.header.t === 'bytes' && message.parts[0]) {
             received += message.parts[0].byteLength

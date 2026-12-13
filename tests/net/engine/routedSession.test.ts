@@ -3,6 +3,7 @@ import { b64url } from '../../../src/net/bytes'
 import { sha256 } from '../../../src/net/crypto'
 import { EngineClient } from '../../../src/net/engine/client'
 import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink, WARM_LEASE_MS } from '../../../src/net/engine/routedSession'
+import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
 
 const make = (handler: Handler) => {
@@ -133,6 +134,89 @@ describe('RoutedSessionLink', () => {
       stream.send({ t: 'result', result: { ok: true, result: { index: 0, data: toB64(whole) } } })
     })
     await expect(link.rpc('threads.list', {})).rejects.toMatchObject({ code: 'bad_request' })
+  })
+
+  describe('a paged reply read whole on the bulk lane', () => {
+    const whole = new TextEncoder().encode(JSON.stringify({ ok: true, result: { big: 'y'.repeat(300) } }))
+    const pageSize = 100
+    const pages = Math.ceil(whole.length / pageSize)
+    /** A computer that answers `threads.list` paged; `blob` answers a whole read, `replyBlob` what its `net.info` says. */
+    const computer = (blob: (stream: ServerStream) => void, replyBlob: number | null = 1, sha = hex(sha256(whole))) => {
+      const calls: string[] = []
+      const made = make((stream, message) => {
+        if (stream.label === 'mousse.blob') {
+          calls.push(`blob:${String(message.header.t)}:${String(message.header.id)}`)
+          return blob(stream)
+        }
+        const method = message.header.method as string
+        calls.push(method)
+        if (method === 'net.info') return stream.send({ t: 'result', result: replyBlob === null ? {} : { replyBlob } })
+        if (method === 'routed.threads.list')
+          return stream.send({ t: 'result', result: { ok: true, paged: { id: 'p1', bytes: whole.length, pages, sha256: sha } } })
+        const { index } = message.header.params as { index: number }
+        stream.send({ t: 'result', result: { ok: true, result: { index, data: toB64(whole.subarray(index * pageSize, (index + 1) * pageSize)) } } })
+      })
+      return { ...made, calls }
+    }
+    const serveWhole = (stream: ServerStream) => {
+      stream.send({ t: 'blob', bytes: whole.length })
+      stream.send({ t: 'bytes' }, [whole.subarray(0, 150)])
+      stream.send({ t: 'bytes' }, [whole.subarray(150)])
+      stream.send({ t: 'done' })
+    }
+
+    it('reads it in one stream from a computer that says replyBlob, asking for no pages', async () => {
+      const { link, connection, calls } = computer(serveWhole)
+      expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(calls).toEqual(['routed.threads.list', 'net.info', 'blob:reply:p1'])
+      expect(connection.opened.find((open) => open.label === 'mousse.blob')!.priority).toBe(PIPE_PRIORITY.BULK)
+    })
+
+    it('reads it in pages from a computer that does not say replyBlob', async () => {
+      const { link, calls } = computer(serveWhole, null)
+      expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(calls.filter((call) => call.startsWith('blob:'))).toEqual([])
+      expect(calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
+    })
+
+    it('falls back to pages when the whole read is refused, held no longer, or cut short', async () => {
+      const failures: Array<(stream: ServerStream) => void> = [
+        (stream) => stream.send({ t: 'error', error: { code: 'bad_request' } }),
+        (stream) => stream.send({ t: 'error', error: { code: 'stream_unknown', reason: 'reply_expired' } }),
+        (stream) => {
+          stream.send({ t: 'blob', bytes: whole.length })
+          stream.send({ t: 'bytes' }, [whole.subarray(0, 50)])
+          stream.reset('peer_offline')
+        },
+        // Fewer bytes than it said.
+        (stream) => {
+          stream.send({ t: 'blob', bytes: whole.length })
+          stream.send({ t: 'bytes' }, [whole.subarray(0, 50)])
+          stream.send({ t: 'done' })
+        },
+      ]
+      for (const fail of failures) {
+        const { link, calls } = computer(fail)
+        expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+        expect(calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
+      }
+    })
+
+    it('refuses more bytes than the reply says, and a whole read that does not match its hash', async () => {
+      const { link } = computer(serveWhole, 1, '0'.repeat(64))
+      await expect(link.rpc('threads.list', {})).rejects.toMatchObject({ code: 'bad_request' })
+      const over = computer((stream) => stream.send({ t: 'blob', bytes: whole.length + 1 }))
+      // Refused unread, then read in pages.
+      expect(await over.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(over.calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
+    })
+
+    it('does not fall back to pages when the read is cancelled', async () => {
+      const controller = new AbortController()
+      const { link, calls } = computer(() => controller.abort())
+      await expect(link.rpc('threads.list', {}, { signal: controller.signal })).rejects.toMatchObject({ code: 'cancelled' })
+      expect(calls.filter((call) => call === 'routed.page')).toHaveLength(0)
+    })
   })
 
   it('reads a large durable result the computer sent as an artifact', async () => {

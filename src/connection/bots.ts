@@ -689,7 +689,8 @@ export interface BotMemoryItem {
 }
 
 /** An image file of a chat message, read from the computer: PNG, JPEG, GIF or WebP. */
-export interface BotAttachmentImage { mimeType: string; bytes: Uint8Array }
+/** `drawn`: the computer drew the picture smaller (`attachmentPicture`), so these are not the file's own bytes. */
+export interface BotAttachmentImage { mimeType: string; bytes: Uint8Array; drawn?: true }
 
 /**
  * Files the phone sends a bot, as the computer takes them (mousse/src/shared/bots/personal/remoteFiles.ts and
@@ -873,6 +874,11 @@ export interface ComputerBots {
   /** The image at `index` of message `messageId`'s files. */
   /** `onProgress` hears the bytes read so far and the picture's size after each part. */
   attachment(botId: string, messageId: string, index: number, onProgress?: (received: number, size: number) => void, options?: BotReadOptions): Promise<BotAttachmentImage>
+  /**
+   * The image at `index` of message `messageId`'s files drawn about `width` device pixels wide by a computer that can
+   * (`bots.chat.attachment` version 2: a WebP of a few parts, `drawn`); whole, as `attachment`, from an older one.
+   */
+  attachmentPicture?(botId: string, messageId: string, index: number, width: number): Promise<BotAttachmentImage>
   /**
    * The file at `path` in the bot's files folder (`bots.chat.file`), whole. `types`: only a file the computer calls one
    * of these types is read; any other is refused after its first page.
@@ -1933,6 +1939,8 @@ export const MAX_BOT_LARGE_READ_BYTES = 50 * 1024 * 1024
 const BOT_LARGE_FILE_VERSION = 3
 /** `bots.chat.file` version 2: `width` reads a picture drawn that wide (the desktop's `BOT_FILE_PICTURES_VERSION`). */
 const BOT_FILE_PICTURES_VERSION = 2
+/** `bots.chat.attachment` version 2: `width` reads the picture drawn that wide (the desktop's `BOT_ATTACHMENT_WIDTH_VERSION`). */
+const BOT_ATTACHMENT_WIDTH_VERSION = 2
 /** The widths, in device pixels, a computer draws a picture at (the desktop's `BOT_FILE_MIN_WIDTH` and `BOT_FILE_MAX_WIDTH`). */
 const BOT_FILE_MIN_WIDTH = 64
 const BOT_FILE_MAX_WIDTH = 4096
@@ -2767,13 +2775,30 @@ export class SessionBots implements ComputerBots {
     return isObject(value) ? parseMemoryEntry(value.entry) : undefined
   }
 
-  async attachment(botId: string, messageId: string, index: number, onProgress?: (received: number, size: number) => void, options: BotReadOptions = {}): Promise<BotAttachmentImage> {
+  attachment(botId: string, messageId: string, index: number, onProgress?: (received: number, size: number) => void, options: BotReadOptions = {}): Promise<BotAttachmentImage> {
+    return this.readAttachment(botId, messageId, index, undefined, onProgress, options)
+  }
+
+  async attachmentPicture(botId: string, messageId: string, index: number, width: number): Promise<BotAttachmentImage> {
+    if ((await this.botVersion('bots.chat.attachment')) < BOT_ATTACHMENT_WIDTH_VERSION) return this.readAttachment(botId, messageId, index)
+    return this.readAttachment(botId, messageId, index, Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH)))
+  }
+
+  /**
+   * An attached picture, in parts; with `width`, drawn that wide when the computer draws it smaller (its parts say
+   * `thumb`). `onProgress` hears the bytes read so far; `options.first` asks for its parts ahead of other reads.
+   */
+  private async readAttachment(botId: string, messageId: string, index: number, width?: number, onProgress?: (received: number, size: number) => void, options: BotReadOptions = {}): Promise<BotAttachmentImage> {
     // Read in parts that each fit one reply: the first names the size and the part length, the rest are asked for
     // several at once.
     const broken = () => new Error('This file can’t be shown here.')
-    const part = (offset: number) => this.call('bots.chat.attachment', { botId, messageId, index, ...(offset ? { offset } : {}) }, false)
-    const first = parseAttachmentPart(await this.pages.run(() => part(0), options.first))
+    const wide = width === undefined ? {} : { width }
+    const part = (offset: number) => this.call('bots.chat.attachment', { botId, messageId, index, ...wide, ...(offset ? { offset } : {}) }, false)
+    const raw = await this.pages.run(() => part(0), options.first)
+    const first = parseAttachmentPart(raw)
     if (!first || first.offset !== 0) throw broken()
+    // A picture already that small comes as the file itself: only a part that says `thumb` is a drawing.
+    const drawn = width !== undefined && isObject(raw) && isObject(raw.thumb)
     const { size: total, mime } = first
     const step = first.bytes.length
     if (!step && total) throw broken()
@@ -2793,7 +2818,7 @@ export class SessionBots implements ComputerBots {
       },
       { atOnce: BOT_PAGES_AT_ONCE, gate: this.pages, ...(options.first ? { first: true } : {}) },
     )
-    return { mimeType: mime, bytes }
+    return { mimeType: mime, bytes, ...(drawn ? { drawn: true as const } : {}) }
   }
 
   /**

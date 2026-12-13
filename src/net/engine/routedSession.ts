@@ -29,6 +29,8 @@ export const THREAD_CLOSE_DEADLINE_MS = 2_000
  * speed, so a large reply (a picture's piece, a long history page) comes about as fast as the link allows.
  */
 export const PAGE_CONCURRENCY = 8
+/** `net.info`'s `replyBlob` from which a paged reply is read whole (`mousse.blob` `{ t: 'reply', id }`). */
+export const REPLY_BLOB_VERSION = 1
 /** Pages fetched at once over every paged reply of one link: well within the calls a computer takes at once. */
 export const PAGES_IN_FLIGHT = 8
 export const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
@@ -193,6 +195,12 @@ export async function reassemblePaged(paged: Paged, fetchPage: (id: string, inde
     whole.set(part, at)
     at += part.byteLength
   }
+  return wholePaged(paged, whole)
+}
+
+/** What a paged reply's bytes hold, read whole or put together from its pages: checked against its length and hash. */
+export function wholePaged(paged: Paged, whole: Uint8Array): unknown {
+  if (whole.byteLength !== paged.bytes) throw new NetError('bad_request', 'A paged reply has the wrong length.')
   const expected = new Uint8Array((paged.sha256.match(/../g) ?? []).map((pair) => parseInt(pair, 16)))
   if (!equalBytes(sha256(whole), expected)) throw new NetError('bad_request', 'A paged reply does not match its hash.')
   try {
@@ -200,6 +208,29 @@ export async function reassemblePaged(paged: Paged, fetchPage: (id: string, inde
   } catch {
     throw new NetError('bad_request', 'A paged reply is not readable.')
   }
+}
+
+/**
+ * A paged reply read whole on the bulk lane when `readWhole` is given (the computer says `replyBlob`), else page by
+ * page. A whole read that fails for any reason but a cancel is read in pages: a computer that turned out not to serve
+ * it, or a stream cut short, still answers, and one no longer held is refused as its pages are (desktop's
+ * `readPagedReply`).
+ */
+export async function readPaged(
+  paged: Paged,
+  fetchPage: (id: string, index: number) => Promise<unknown>,
+  readWhole?: (id: string) => Promise<Uint8Array>,
+): Promise<unknown> {
+  if (readWhole) {
+    let bytes: Uint8Array | undefined
+    try {
+      bytes = await readWhole(paged.id)
+    } catch (error) {
+      if ((error instanceof NetError && error.code === 'cancelled') || (error instanceof Error && error.name === 'AbortError')) throw error
+    }
+    if (bytes) return wholePaged(paged, bytes)
+  }
+  return reassemblePaged(paged, fetchPage)
 }
 
 function fromBase64(data: string): Uint8Array {
@@ -438,6 +469,12 @@ export class RoutedSessionLink implements SessionLink {
     return typeof routed[method] === 'number' && Number.isFinite(routed[method]) ? (routed[method] as number) : 0
   }
 
+  /** Whether the computer reads a paged reply whole on the bulk lane (`net.info`'s `replyBlob`); 0 when it can't say. */
+  private async replyBlobVersion(): Promise<number> {
+    const version = (await this.netInfo().catch(() => ({}) as Record<string, unknown>)).replyBlob
+    return Number.isSafeInteger(version) ? (version as number) : 0
+  }
+
   /** The computer's `net.info`, read once; a failed read is tried again next time. */
   async netInfo(): Promise<Record<string, unknown>> {
     const reading = (this.info ??= this.client.rpc('net.info', {}).then(obj))
@@ -483,12 +520,20 @@ export class RoutedSessionLink implements SessionLink {
     if (value === null || typeof value !== 'object') throw new NetError('bad_request', 'Not a routed reply.')
     const paged = pagedOf(reply)
     if (paged) {
+      // Whole in one stream from a computer that serves that; else, or when that fails, page by page.
+      const whole = (await this.replyBlobVersion()) >= REPLY_BLOB_VERSION
+        ? (id: string) => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {})
+        : undefined
       reply = obj(
-        await reassemblePaged(paged, async (id, index) => {
-          const page = obj(await this.pages.run(() => this.client.rpc('routed.page', { id, index }, { id: newId('rpc'), ...(signal ? { signal } : {}) })))
-          if (page.ok !== true) throw refusal(page.error)
-          return page.result
-        }),
+        await readPaged(
+          paged,
+          async (id, index) => {
+            const page = obj(await this.pages.run(() => this.client.rpc('routed.page', { id, index }, { id: newId('rpc'), ...(signal ? { signal } : {}) })))
+            if (page.ok !== true) throw refusal(page.error)
+            return page.result
+          },
+          whole,
+        ),
       )
     }
     if (reply.ok === true) return reply.result
