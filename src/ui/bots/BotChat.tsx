@@ -304,10 +304,14 @@ function TypingBubble({ bot, offline, status, starts }: { bot: ListBot; offline:
  * What the bot said its turn is doing, held calm: within one turn a moment with nothing to say keeps its last words,
  * so the bubble never drops back to "Working…" between two steps. A new turn starts afresh.
  */
-function useTurnStatus(turn: string | undefined, said: string | undefined): string | undefined {
-  const held = useRef<{ turn?: string; text?: string }>({})
+function useTurnStatus(turn: string | undefined, listed: string | undefined, paged: string | undefined): string | undefined {
+  const held = useRef<{ turn?: string; text?: string; listed?: string; paged?: string }>({})
   if (held.current.turn !== turn) held.current = { turn }
-  if (said) held.current.text = said
+  // Each source's words count when they change: a page read before newer words from the lists never brings back its own.
+  if (listed && listed !== held.current.listed) held.current.text = listed
+  if (paged && paged !== held.current.paged) held.current.text = paged
+  held.current.listed = listed
+  held.current.paged = paged
   return turn ? held.current.text : undefined
 }
 
@@ -1187,6 +1191,7 @@ export function BotChat({
         generation.current += 1
         setLiveFor(undefined)
         setChat(undefined)
+        setPageLive(undefined)
         setLoad('failed')
         return
       }
@@ -1315,6 +1320,7 @@ export function BotChat({
           reads.current += 1
           setLiveFor(undefined)
           setChat(undefined)
+          setPageLive(undefined)
           setLoad('failed')
           return false
         }
@@ -1407,19 +1413,28 @@ export function BotChat({
   // computer slow to send them) from the newest chat page; and none while the computer is out of reach.
   const listed = Boolean(bot.chat) || (legacy && bot.state === 'working')
   const working = live && (listsCurrent ? listed : Boolean(pageLive))
-  const offline = working && (bot.chat ? Boolean(bot.chat.offline) : bot.waiting === 'internet')
+  // Saved lists' flags describe a turn as it was: only live lists say the turn waits for the internet.
+  const offline = working && listsCurrent && (bot.chat ? Boolean(bot.chat.offline) : bot.waiting === 'internet')
   const turn = !working ? undefined : listsCurrent && bot.chat ? bot.chat.activationId : pageLive?.activationId
   const pageStatus = pageLive && pageLive.activationId === turn ? pageLive.status : undefined
-  const turnStatus = useTurnStatus(turn ?? (working ? 'legacy' : undefined), (listsCurrent ? bot.status : undefined) ?? pageStatus)
+  const turnStatus = useTurnStatus(turn ?? (working ? 'legacy' : undefined), listsCurrent ? bot.status : undefined, pageStatus)
   // Saved lists may never say the turn ended: its page is read again until it does, so the reply shows.
   // Only while the chat is on screen: in the background, or once the chat closes, nothing is read.
   const pageVisible = usePageVisible()
   const recheck = pageVisible && live && !listsCurrent && Boolean(pageLive)
+  // Moves once each read settles, failed ones too, so the next read is always set up while the check runs.
+  const [rechecked, setRechecked] = useState(0)
   useEffect(() => {
     if (!recheck) return
-    const timer = setTimeout(() => void loadLatestRef.current?.(), TURN_RECHECK_MS)
-    return () => clearTimeout(timer)
-  }, [recheck, pageLive, chat])
+    let gone = false
+    const timer = setTimeout(() => {
+      void (loadLatestRef.current?.() ?? Promise.resolve()).finally(() => { if (!gone) setRechecked((count) => count + 1) })
+    }, TURN_RECHECK_MS)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
+  }, [recheck, rechecked])
   const work = bot.work ?? NO_WORK
   const watchers = bot.watchers ?? NO_WATCHERS
   const activity = bot.chat ? undefined : bot.activity

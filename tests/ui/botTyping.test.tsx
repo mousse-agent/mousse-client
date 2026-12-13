@@ -4,7 +4,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
-import { parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { BotGoneError, parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { BotChat, TURN_RECHECK_MS } from '../../src/ui/bots/BotChat'
 
 beforeEach(() => installMatchMedia())
@@ -125,4 +125,51 @@ describe('reading a running turn again', () => {
       vi.useRealTimers()
     }
   })
+})
+
+describe('the bubble from the chat page', () => {
+  const running: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1', status: 'Reading the AC manual' } }
+
+  it('goes when the chat is refused', async () => {
+    let read = 0
+    const bots = {
+      chat: vi.fn(async () => { if (read++ === 0) return running; throw new BotGoneError() }),
+      markRead: vi.fn(async () => undefined),
+    } as unknown as ComputerBots
+    render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    await waitFor(() => expect(bubble()).not.toBeNull())
+    await waitFor(() => expect(bubble()).toBeNull(), { timeout: TURN_RECHECK_MS + 2_000 })
+  }, 10_000)
+
+  it('is not marked waiting for internet by saved lists', async () => {
+    render(<BotChat bot={turning({ chat: { activationId: 'old', offline: true } })} bots={botsReading(running)} listsCurrent={false} />)
+    await waitFor(() => expect(bubble()).toHaveTextContent('Reading the AC manual'))
+    expect(bubble()).not.toHaveTextContent('Waiting for internet')
+  })
+
+  it('never brings back the page\'s older words over newer ones from the lists', async () => {
+    const bots = botsReading(running)
+    const { rerender } = render(<BotChat bot={turning({ chat: { activationId: 'a1' } })} bots={bots} />)
+    await waitFor(() => expect(bubble()).toHaveTextContent('Reading the AC manual'))
+    rerender(<BotChat bot={turning({ chat: { activationId: 'a1' }, status: 'Checking the relay' })} bots={bots} />)
+    expect(bubble()).toHaveTextContent('Checking the relay')
+    rerender(<BotChat bot={turning({ chat: { activationId: 'a1' } })} bots={bots} />)
+    expect(bubble()).toHaveTextContent('Checking the relay')
+  })
+
+  it('keeps reading after a read that failed, until the reply comes', async () => {
+    let read = 0
+    const bots = {
+      chat: vi.fn(async () => {
+        read++
+        if (read === 1) return running
+        if (read === 2) throw new Error('The computer could not answer.')
+        return { messages: [answer, asked, reply] }
+      }),
+      markRead: vi.fn(async () => undefined),
+    } as unknown as ComputerBots
+    render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    await screen.findByText('That points to the relay.', {}, { timeout: 2 * TURN_RECHECK_MS + 2_000 })
+    expect(bubble()).toBeNull()
+  }, 15_000)
 })
