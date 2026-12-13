@@ -18,6 +18,7 @@ import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
+import { ShareTarget } from './share/ShareTarget'
 import { ToastHost } from './toast/ToastHost'
 import { LinkMenuHost } from './links/LinkMenu'
 import './theme/fonts.css'
@@ -99,11 +100,11 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
         />
       )
     }
-    return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /></MousseLinksProvider></RouterProvider>
+    return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /></MousseLinksProvider></RouterProvider>
   }
 
   if (account.status !== 'signed-in') return <SignInScreen />
-  return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /></MousseLinksProvider></RouterProvider>
+  return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /></MousseLinksProvider></RouterProvider>
 }
 
 export interface AppProps {

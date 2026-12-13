@@ -1,0 +1,7 @@
+/* The "Share to" picker (ShareTarget.tsx): its rows are the thread list's chat rows. */
+.m-share { display: flex; flex-direction: column; gap: 10px; }
+.m-share__subtitle { margin: -4px 0 0; color: var(--m-text-muted); font-size: 14px; line-height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-share__list { display: flex; flex-direction: column; }
+.m-share__row.m-chat-row { min-height: 60px; padding-top: 8px; padding-bottom: 8px; }
+.m-share__icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 40px; height: 40px; border-radius: 12px; background: var(--ui-fill); color: var(--text-secondary); overflow: hidden; }
+.m-share__empty { margin: 12px 0; color: var(--m-text-muted); font-size: 14px; text-align: center; }

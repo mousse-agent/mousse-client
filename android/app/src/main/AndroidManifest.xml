@@ -43,6 +43,19 @@
                 <data android:scheme="mousse" />
             </intent-filter>
 
+            <!-- Mousse in other apps' share sheets: photos, videos, files, text or links go into a thread or bot
+                 chat's composer (MousseSharePlugin, src/ui/share). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
         </activity>
 
         <!-- Keeps sends with pictures or files going while the app is in the background (MousseUploadService). -->

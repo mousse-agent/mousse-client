@@ -1093,6 +1093,20 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 }
 .m-composer__attachments:has(.m-tile)::-webkit-scrollbar { display: none; }
 .m-composer__attachments:has(.m-tile) > * { flex: none; }
+/* A shared file while the WebView reads it: its tile with a spinner, and "Getting it ready…" across its foot. */
+.m-composer__readying { position: relative; display: inline-flex; }
+.m-composer__readying-text {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 3px 4px;
+  border-radius: 0 0 14px 14px;
+  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
 
 /* A note inside the field: a limit reached, or a file not added or not sent, with × to dismiss it. */
 .m-composer__note {
