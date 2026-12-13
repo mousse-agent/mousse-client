@@ -64,6 +64,9 @@ struct Span {
     /// How many spans this row stands for, and when the first began (Unix ms).
     times: u32,
     first_wall_ms: u64,
+    /// Also written to the platform log when it ends (Android's `MoussePerf`).
+    /// Off for [`record`] rows: those stay in the speed log only.
+    to_log: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -170,6 +173,7 @@ fn begin_ago(action: &str, key: &str, ago: Duration) -> u64 {
         repeat: None,
         times: 1,
         first_wall_ms: wall_ms,
+        to_log: true,
     });
     id
 }
@@ -210,15 +214,17 @@ pub(crate) fn record(
     group: &str,
     note: &str,
     repeat: Option<&'static str>,
-) {
+) -> u64 {
     let id = begin_ago(action, key, Duration::ZERO);
     let (group, note) = (group.to_string(), cut(note, RECORD_NOTE));
     with_span(id, |span| {
         span.group = Some(group);
         span.note = Some(note);
         span.repeat = repeat;
+        span.to_log = false;
     });
     end(id);
+    id
 }
 
 /// The longest note [`record`] keeps.
@@ -237,7 +243,7 @@ pub(crate) fn end(id: u64) {
             if spans[at].end.is_none() {
                 spans[at].end = Some(totals());
                 fold_repeat(&mut spans, at);
-                if let Some(span) = spans.iter().find(|span| span.id == id) {
+                if let Some(span) = spans.iter().find(|span| span.id == id && span.to_log) {
                     line = Some(render(&public(span)));
                 }
                 trim(&mut spans);
@@ -450,7 +456,7 @@ mod tests {
     #[test]
     fn a_record_is_a_finished_row_with_its_whole_note() {
         let note = format!("unanswered; try 2; {}", "x".repeat(300));
-        record(
+        let id = record(
             "quic report",
             "0123456789abcdef0123",
             "g-record",
@@ -468,6 +474,14 @@ mod tests {
         let report = perf_report();
         assert!(report.contains("quic report 0123456789abcdef"), "{report}");
         assert!(report.contains(&note), "{report}");
+        // Kept in the speed log only, never written to the platform log.
+        let logged = SPANS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|span| span.id == id)
+            .map(|span| span.to_log);
+        assert_eq!(logged, Some(false));
     }
 
     #[test]
@@ -597,6 +611,7 @@ mod tests {
             repeat,
             times: 1,
             first_wall_ms: 0,
+            to_log: true,
         }
     }
 
@@ -746,6 +761,7 @@ mod tests {
             repeat: Some("failed"),
             times: 8,
             first_wall_ms: 60_000,
+            to_log: true,
         };
         assert_eq!(repeat_note(&span).as_deref(), Some("×8 over 9 min"));
         span.times = 1;
