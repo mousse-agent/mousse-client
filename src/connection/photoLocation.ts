@@ -39,24 +39,97 @@ const GPS_POINTER = 0x8825
 export function stripJpegLocation(input: Uint8Array, inPlace = false): Uint8Array | undefined {
   if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) return undefined
   let at = 2
-  while (at + 4 <= input.length) {
-    if (input[at] !== 0xff) return undefined
-    // Fill bytes (FF) may come before a marker: skip them, so `at + 1` is the marker's code.
-    while (at + 1 < input.length && input[at + 1] === 0xff) at++
-    if (at + 4 > input.length) return undefined
-    const marker = input[at + 1]!
-    // Start of scan or end of image: no more metadata segments.
-    if (marker === 0xda || marker === 0xd9) return undefined
-    const length = (input[at + 2]! << 8) | input[at + 3]!
-    if (length < 2 || at + 2 + length > input.length) return undefined
-    const start = at + 4
-    if (marker === 0xe1 && length >= 16 && String.fromCharCode(...input.subarray(start, start + 4)) === 'Exif' && input[start + 4] === 0 && input[start + 5] === 0) {
+  for (;;) {
+    const segment = segmentAt(input, at)
+    if (typeof segment === 'string') return undefined
+    if (isExif(input, segment)) {
       const out = inPlace ? input : input.slice()
-      return blankGps(out, start + 6, at + 2 + length) ? out : undefined
+      return blankGps(out, segment.at + 10, segment.end) ? out : undefined
     }
-    at += 2 + length
+    at = segment.end
   }
-  return undefined
+}
+
+/**
+ * How much of a file's metadata is read at once while looking for its EXIF: more than the longest segment (its 2-byte
+ * marker and a length of up to 65535), so a window started at a segment always holds it whole.
+ */
+const SCAN_WINDOW_BYTES = 256 * 1024
+
+/**
+ * Where a JPEG's location is, as the byte ranges of the file to set to zero (`[start, end)`), wherever its EXIF starts:
+ * its metadata segments are read a window at a time, so a large file is never read whole. Empty when there is no
+ * location. A send blanks these ranges in every piece it reads, for its digest and its upload alike.
+ */
+export async function jpegLocationRanges(file: LocatedFile, read: (part: Blob) => Promise<Uint8Array>): Promise<Array<[number, number]>> {
+  if (!isJpegFile(file) || file.size < 4) return []
+  let base = 0
+  let window = await read(file.slice(0, Math.min(file.size, SCAN_WINDOW_BYTES)))
+  if (window[0] !== 0xff || window[1] !== 0xd8) return []
+  let at = 2
+  for (;;) {
+    let segment = segmentAt(window, at - base)
+    if (segment === 'more') {
+      // The segment runs past what was read: read again from its start, unless that is where this window started.
+      if (at === base || base + window.length >= file.size) return []
+      base = at
+      window = await read(file.slice(at, Math.min(file.size, at + SCAN_WINDOW_BYTES)))
+      segment = segmentAt(window, 0)
+    }
+    if (typeof segment === 'string') return []
+    if (isExif(window, segment)) {
+      const original = window.subarray(segment.at, segment.end)
+      const blanked = original.slice()
+      if (!blankGps(blanked, 10, blanked.length)) return []
+      return changedRanges(original, blanked, base + segment.at)
+    }
+    at = base + segment.end
+  }
+}
+
+/** The runs of bytes that differ between `before` and `after`, as ranges offset by `offset`. */
+function changedRanges(before: Uint8Array, after: Uint8Array, offset: number): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  for (let index = 0; index < before.length; index++) {
+    if (before[index] === after[index]) continue
+    const last = ranges.at(-1)
+    if (last && last[1] === offset + index) last[1]++
+    else ranges.push([offset + index, offset + index + 1])
+  }
+  return ranges
+}
+
+interface Segment {
+  marker: number
+  /** Where its marker's FF is, after any fill bytes. */
+  at: number
+  /** Just past its last byte: where the next one starts. */
+  end: number
+}
+
+/**
+ * The metadata segment at `at` in `bytes`: 'stop' at the image data (start of scan, end of image) or bytes that are not
+ * a segment, 'more' when it runs past the end of `bytes`.
+ */
+function segmentAt(bytes: Uint8Array, at: number): Segment | 'stop' | 'more' {
+  if (at + 4 > bytes.length) return 'more'
+  if (bytes[at] !== 0xff) return 'stop'
+  // Fill bytes (FF) may come before a marker: skip them, so `at + 1` is the marker's code.
+  while (at + 1 < bytes.length && bytes[at + 1] === 0xff) at++
+  if (at + 4 > bytes.length) return 'more'
+  const marker = bytes[at + 1]!
+  // Start of scan or end of image: no more metadata segments.
+  if (marker === 0xda || marker === 0xd9) return 'stop'
+  const length = (bytes[at + 2]! << 8) | bytes[at + 3]!
+  if (length < 2) return 'stop'
+  if (at + 2 + length > bytes.length) return 'more'
+  return { marker, at, end: at + 2 + length }
+}
+
+/** Whether a segment is EXIF: APP1 starting `Exif\0\0`, then its TIFF block (10 bytes after the marker). */
+function isExif(bytes: Uint8Array, segment: Segment): boolean {
+  const start = segment.at + 4
+  return segment.marker === 0xe1 && segment.end - segment.at >= 18 && String.fromCharCode(...bytes.subarray(start, start + 4)) === 'Exif' && bytes[start + 4] === 0 && bytes[start + 5] === 0
 }
 
 /** Blanks the GPS directory of the TIFF block at `tiff` (up to `end`) in place; whether there was one. */

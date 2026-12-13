@@ -29,15 +29,16 @@ export interface FilePieceOptions {
   /** The error when the file is no longer what was picked (shorter, gone). */
   changed: () => Error
   /**
-   * Edits the file's first piece in place before it is hashed or sent (a JPEG's location, `stripJpegLocation`): the
-   * same edit on every read, so the digest and the bytes sent always agree.
+   * Byte ranges of the file (`[start, end)`) set to zero in every piece that holds them, before it is hashed or sent (a
+   * JPEG's location, `jpegLocationRanges`): the same edit on every read, so the digest and the bytes sent always agree,
+   * wherever in the file the ranges fall.
    */
-  head?: (bytes: Uint8Array) => void
+  blank?: ReadonlyArray<readonly [number, number]>
 }
 
 /**
- * The file's bytes from `from` on, a piece at a time. Pieces start at whole multiples of `FILE_PIECE_BYTES`, so the first
- * piece (the one `head` edits) is always the same bytes, also when a resumed send starts inside it.
+ * The file's bytes from `from` on, a piece at a time, with the `blank` ranges zeroed in each. Pieces start at whole
+ * multiples of `FILE_PIECE_BYTES`, so a resumed send that starts inside a piece reads that piece whole, as before.
  */
 async function* filePieces(file: PieceSource, from: number, options: FilePieceOptions): AsyncGenerator<Uint8Array> {
   let at = Math.floor(from / FILE_PIECE_BYTES) * FILE_PIECE_BYTES
@@ -50,7 +51,9 @@ async function* filePieces(file: PieceSource, from: number, options: FilePieceOp
       throw options.changed()
     }
     if (bytes.byteLength !== end - at) throw options.changed()
-    if (at === 0) options.head?.(bytes)
+    for (const [start, stop] of options.blank ?? []) {
+      if (start < end && stop > at) bytes.fill(0, Math.max(start, at) - at, Math.min(stop, end) - at)
+    }
     yield at < from ? bytes.subarray(from - at) : bytes
     at = end
   }
@@ -85,7 +88,7 @@ function digestOf(file: object, variant: string, pieces: () => AsyncIterable<Uin
 
 /**
  * A file as one raw value of a send: its size, its digest (read once, a piece at a time) and its bytes from any offset,
- * read from the phone's storage only while they go up. `variant` names the edit `head` makes, for the kept digest.
+ * read from the phone's storage only while they go up. `variant` names the edit `blank` makes, for the kept digest.
  */
 export async function stagedFileOf(file: PieceSource, options: FilePieceOptions & { variant?: string }): Promise<StagedValue> {
   const blob = await digestOf(file, options.variant ?? 'raw', () => filePieces(file, 0, options))

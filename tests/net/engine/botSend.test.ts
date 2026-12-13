@@ -8,7 +8,7 @@ import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
-import { jpegWithGps } from '../../fixtures/jpegWithGps'
+import { jpegWithGps, jpegWithGpsAfter } from '../../fixtures/jpegWithGps'
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 const STAGE = `stg_${'5'.repeat(32)}`
@@ -95,6 +95,24 @@ describe('bot files over an engine pairing', () => {
     expect(sent.length).toBe(bytes.length)
     expect(sent[latitudeAt]).toBe(0)
     // The digest the send opened with is of the bytes that went: without the location.
+    expect((remote.calls[1]!.params.items as Array<{ blob: string }>)[0]!.blob).toBe(`blb_${hex(sha256(sent))}`)
+  })
+
+  it('sends a JPEG without its location when its EXIF starts past the first piece, across a piece boundary', async () => {
+    // APP2 segments first, so the latitude straddles the end of the first 1.5 MiB piece.
+    const { bytes, latitudeAt, orientationAt } = jpegWithGpsAfter([...Array(23).fill(0xffff), 65421])
+    expect(latitudeAt).toBeLessThan(3 * 512 * 1024)
+    expect(latitudeAt + 24).toBeGreaterThan(3 * 512 * 1024)
+    const remote = owner(NEW_DESKTOP)
+    const session = open(remote.handler)
+    await session.bots.send('bot-1', 'Here', undefined, 'req-late-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
+    const sent = new Uint8Array(Buffer.concat(remote.puts[0]!.data))
+    expect(sent.length).toBe(bytes.length)
+    expect([...sent.subarray(latitudeAt, latitudeAt + 24)].every((byte) => byte === 0)).toBe(true)
+    expect(sent[orientationAt]).toBe(6)
+    // Only the location differs, and the digest the send opened with is of the bytes that went.
+    const changed = [...sent].flatMap((byte, index) => (byte === bytes[index] ? [] : [index]))
+    expect(changed.every((index) => index >= latitudeAt - 80)).toBe(true)
     expect((remote.calls[1]!.params.items as Array<{ blob: string }>)[0]!.blob).toBe(`blb_${hex(sha256(sent))}`)
   })
 

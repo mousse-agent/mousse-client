@@ -28,3 +28,22 @@ export function jpegWithGps(): { bytes: Uint8Array<ArrayBuffer>; latitudeAt: num
   const tiffAt = 4 + 2 + 6
   return { bytes, latitudeAt: tiffAt + 68, orientationAt: tiffAt + orientationAt }
 }
+
+/**
+ * `jpegWithGps` with APP2 segments before its EXIF, one per length given (each segment's length field, 2 to 65535), as
+ * an ICC profile or a camera's own blocks can come first: the EXIF and its location then start far into the file.
+ */
+export function jpegWithGpsAfter(lengths: readonly number[]): { bytes: Uint8Array<ArrayBuffer>; latitudeAt: number; orientationAt: number } {
+  const { bytes, latitudeAt, orientationAt } = jpegWithGps()
+  const padding = lengths.reduce((sum, length) => sum + 2 + length, 0)
+  const out = new Uint8Array(bytes.length + padding)
+  out.set([0xff, 0xd8])
+  let at = 2
+  for (const length of lengths) {
+    out.set([0xff, 0xe2, length >> 8, length & 0xff], at)
+    out.fill(0x5a, at + 4, at + 2 + length)
+    at += 2 + length
+  }
+  out.set(bytes.subarray(2), at)
+  return { bytes: out, latitudeAt: latitudeAt + padding, orientationAt: orientationAt + padding }
+}

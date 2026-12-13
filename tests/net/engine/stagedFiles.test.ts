@@ -1,5 +1,5 @@
 // Files as values of a send, read a piece at a time: the older thread form (`files`, base64 in JSON) made as it goes,
-// and a raw file with its first piece edited (a JPEG's location), each the same bytes from any offset.
+// and a raw file with byte ranges blanked (a JPEG's location), each the same bytes from any offset.
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { fromUtf8, utf8 } from '../../../src/net/bytes'
@@ -50,13 +50,14 @@ describe('files read a piece at a time', () => {
       expect(Buffer.compare(await collect(value.chunks(from)), Buffer.from(whole.subarray(from)))).toBe(0)
   })
 
-  it('edits a file’s first piece the same way on every read, also when a resumed send starts inside it', async () => {
-    const bytes = noise(FILE_PIECE_BYTES + 5000, 3)
+  it('blanks the same ranges on every read, also across pieces and when a resumed send starts inside one', async () => {
+    const bytes = noise(FILE_PIECE_BYTES * 2 + 5000, 3)
+    const ranges: Array<[number, number]> = [[10, 20], [FILE_PIECE_BYTES - 7, FILE_PIECE_BYTES + 9], [FILE_PIECE_BYTES * 2 + 100, FILE_PIECE_BYTES * 2 + 101]]
     const edited = bytes.slice()
-    edited.fill(0, 10, 20)
-    const value = await stagedFileOf(new File([bytes], 'photo.jpg'), { changed: () => new Error('changed'), head: (piece) => void piece.fill(0, 10, 20), variant: 'test-edit' })
+    for (const [start, end] of ranges) edited.fill(0, start, end)
+    const value = await stagedFileOf(new File([bytes], 'photo.jpg'), { changed: () => new Error('changed'), blank: ranges, variant: 'test-edit' })
     expect(value.blob).toBe(blobOf(edited))
-    for (const from of [0, 15, 4096, FILE_PIECE_BYTES, FILE_PIECE_BYTES + 4999])
+    for (const from of [0, 15, 4096, FILE_PIECE_BYTES - 3, FILE_PIECE_BYTES, FILE_PIECE_BYTES + 4, FILE_PIECE_BYTES * 2 + 100, FILE_PIECE_BYTES * 2 + 4999])
       expect(Buffer.compare(await collect(value.chunks(from)), Buffer.from(edited.subarray(from)))).toBe(0)
   })
 

@@ -15,7 +15,7 @@ import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 import { sendIdOf, type StagedValue } from '../net/engine/routedSession'
 import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
-import { isJpegFile, stripJpegLocation, withoutLocation } from './photoLocation'
+import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -2501,12 +2501,13 @@ export class SessionBots implements ComputerBots {
     // memory whole, however large.
     const values: StagedValue[] = []
     for (const file of files) {
-      const jpeg = isJpegFile(file)
-      values.push(await stagedFileOf(file, {
-        changed: () => new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`),
-        // A JPEG's location is in its EXIF, at its start: blanked in the first piece, freshly read and ours alone.
-        ...(jpeg ? { head: (bytes: Uint8Array) => void stripJpegLocation(bytes, true), variant: 'jpeg-no-location' } : {}),
-      }))
+      const changed = () => new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`)
+      // A JPEG's location is in its EXIF, found wherever it starts by reading only the metadata, and blanked in every
+      // piece that holds it as the file is read.
+      const blank = await jpegLocationRanges(file, partBytes).catch(() => {
+        throw changed()
+      })
+      values.push(await stagedFileOf(file, { changed, ...(blank.length ? { blank, variant: 'jpeg-no-location' } : {}) }))
     }
     const send = sendIdOf('bots.chat.send', params.clientRequestId)
     const open = async (items: Array<{ size: number; blob: string }>) => {
