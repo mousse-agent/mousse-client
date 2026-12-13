@@ -27,6 +27,7 @@ For changes intended to ship:
 ## Keep shared work recoverable
 
 - Implement and verify the requested outcome. Keep commits focused on this task.
+- For a change people will notice, add one plain, short line under `## Unreleased` in `CHANGELOG.md` (see Changelog in `README.md`).
 - At useful checkpoints, commit and push the task's work. Open or reuse a draft PR when the diff is useful for review or handoff and the local suite passes (see "Finish shared work"). WIP that fails the suite stays on the pushed branch without a PR; record failures and remaining work on the issue or in the handoff. Do not create a separate integration PR merely to test or combine another PR locally.
 - Confirm the push succeeded and the remote branch contains the checkpoint. A local commit or an attempted push is not a remote backup.
 - Record material decisions, blockers, changed scope, and the next action on the issue/PR. Link the branch and PR; avoid routine activity logs and repetitive no-change updates.

@@ -1427,6 +1427,12 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
 .m-set-row__desc { font-size: 13.5px; line-height: 1.45; color: var(--settings-desc); overflow-wrap: anywhere; }
 .m-set-row__control { flex: none; display: inline-flex; align-items: center; }
 .m-set-row__value { font-size: 14px; color: var(--text-secondary); }
+/* A row that opens a page of its own (Changelog): the whole row is the button, with a chevron at its end. */
+.m-set-row--link { width: 100%; margin: 0; padding-left: 0; padding-right: 0; font: inherit; text-align: left; color: inherit; background: none; border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.m-set-rows > .m-set-row--link:first-child { border-top: 0; }
+.m-set-row--link .m-set-row__control { color: var(--text-secondary); }
+.m-set-row--link:active .m-set-row__title { color: var(--accent); }
+.m-set-row--link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
 .m-set-after { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 /* A short list of choices under a setting's title, one per line, the chosen one checked. */
 .m-set-choices { display: flex; flex-direction: column; }

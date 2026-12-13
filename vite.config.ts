@@ -1,8 +1,19 @@
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
+import { buildChangelog } from './scripts/changelog.mjs'
 
-const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+// A release build names its version in MOUSSE_VERSION_NAME too (release.yml); it matches package.json, except for a
+// test build that is not published.
+const version = process.env.MOUSSE_VERSION_NAME || pkg.version
+// The changelog this build bundles, for "What's new" and Settings, offline. Release builds set
+// MOUSSE_CHANGELOG_STRICT=1, so a checkout without the git history and tags fails instead of guessing. Tests bring
+// their own.
+const changelog = process.env.VITEST
+  ? undefined
+  : buildChangelog({ root: fileURLToPath(new URL('.', import.meta.url)), version, strict: process.env.MOUSSE_CHANGELOG_STRICT === '1' })
 
 // .test.ts files that use window, document or localStorage; every .test.tsx renders React.
 const DOM_TESTS = [
@@ -23,7 +34,7 @@ const DOM_TESTS = [
 
 export default defineConfig({
   plugins: [react()],
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(version), __MOUSSE_CHANGELOG__: JSON.stringify(changelog ?? null) },
   // scripts/ holds node:test files that npm test runs with node --test.
   test: {
     environment: 'node',

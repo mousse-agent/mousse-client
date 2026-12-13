@@ -1,7 +1,9 @@
 # Builds the web bundle, a signed Android APK and App Bundle (AAB) and publishes them as a GitHub release.
 #
 # Start a release by pushing a tag (`git tag v0.2.0 && git push origin v0.2.0`) or with
-# "Run workflow" in the Actions tab. The version must match package.json.
+# "Run workflow" in the Actions tab. The version must match package.json. "Run workflow" with publish off builds a
+# test APK on any branch, signed with the release key so it installs over the released app and keeps its data:
+# `gh workflow run release.yml --ref <branch> -f version=0.4.9-rc.3 -f publish=false`.
 name: Release
 
 on:
@@ -17,6 +19,10 @@ on:
         description: Mark the release as a pre-release
         type: boolean
         default: false
+      publish:
+        description: Publish a GitHub release. Off builds a test APK and AAB, signed with the release key, as a workflow artifact only; its version may differ from package.json.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -50,7 +56,10 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      # The changelog files each line under the release tag that first had it, so the build needs the history and tags.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -65,13 +74,14 @@ jobs:
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          TEST_BUILD: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
         run: |
           pkg=$(node -p "require('./package.json').version")
           if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="${INPUT_VERSION:-$pkg}"; v="${v#v}"; fi
           if ! [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::'$v' is not a version like 1.2.3 or 1.2.3-beta.1"; exit 1
           fi
-          if [ "$v" != "$pkg" ]; then
+          if [ "$v" != "$pkg" ] && [ "$TEST_BUILD" != true ]; then
             echo "::error::Releasing $v but package.json says $pkg. Bump package.json first."; exit 1
           fi
           # Android version code (shared by the APK and AAB), distinct and increasing per release:
@@ -126,6 +136,8 @@ jobs:
       - name: Build web bundle
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          MOUSSE_VERSION_NAME: ${{ steps.version.outputs.version }}
+          MOUSSE_CHANGELOG_STRICT: '1'
         run: |
           npm run build
           mkdir -p out
@@ -176,6 +188,7 @@ jobs:
   release:
     name: Publish GitHub release
     needs: build
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write

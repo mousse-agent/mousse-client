@@ -30,6 +30,8 @@ export type Route =
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
   | { name: 'settings' }
+  /** Every version's changes, newest first (Settings, About, and "See all changes" in What's new). */
+  | { name: 'changelog' }
   /** Account-free mousse-net pairing screen (QR, link + CPace, or Pair with IP). */
   | { name: 'pair' }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */

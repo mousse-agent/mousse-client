@@ -12,6 +12,8 @@ import { SignInScreen } from './screens/SignInScreen'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
+import { ChangelogScreen } from './changelog/ChangelogScreen'
+import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -65,6 +67,7 @@ function RouteScreen({ route }: { route: Route }) {
     case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId, ...(route.panel ? { panel: route.panel } : {}) }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />
+    case 'changelog': return <ChangelogScreen />
     case 'pair':
       return isEngineConnection(connection)
         ? <PairComputerScreen connection={connection} onPaired={() => router.reset({ name: 'home' })} onClose={router.pop} />
@@ -95,11 +98,11 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
         />
       )
     }
-    return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /></MousseLinksProvider></RouterProvider>
+    return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /></MousseLinksProvider></RouterProvider>
   }
 
   if (account.status !== 'signed-in') return <SignInScreen />
-  return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /></MousseLinksProvider></RouterProvider>
+  return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /></MousseLinksProvider></RouterProvider>
 }
 
 export interface AppProps {
