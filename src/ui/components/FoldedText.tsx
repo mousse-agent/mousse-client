@@ -84,7 +84,6 @@ export interface FoldedTextProps {
 
 export function FoldedText({ text, shape, children, renderTail, reveal, live, toggleClassName = '' }: FoldedTextProps) {
   const id = useId()
-  const box = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   // A reply read as it came in is left open: folding it once it ends would pull it away under the reader.
@@ -140,7 +139,6 @@ export function FoldedText({ text, shape, children, renderTail, reveal, live, to
   return (
     <>
       <div
-        ref={box}
         id={id}
         className={`m-fold${folded ? ' m-fold--folded' : ''}`}
         style={folded ? { maxHeight: preview } : undefined}
