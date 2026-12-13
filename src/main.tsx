@@ -7,6 +7,7 @@ import { createMousseConnection } from './connection'
 import type { MousseConnection } from './connection/types'
 import { App } from './ui/App'
 import { watchEditingFocus } from './ui/lib/editingFocus'
+import { startWhatsNew } from './ui/lib/changelog'
 import type { Route } from './ui/state/router'
 
 async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[] }> {
@@ -29,6 +30,9 @@ function StartupError({ message }: { message: string }) {
   )
 }
 
+// "What's new" reads the last seen version first, before anything this launch saves, to tell an update from a fresh
+// install.
+startWhatsNew()
 // A selection in a text field keeps Android's own menu (Paste, Cut); picked message words get only the app's bar.
 watchEditingFocus()
 const root = createRoot(document.getElementById('root')!)

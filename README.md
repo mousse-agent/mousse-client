@@ -53,6 +53,17 @@ A version with a suffix such as `0.3.0-beta.1` becomes a pre-release. The APK an
 
 The APK is signed with the release key in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and optionally `ANDROID_KEY_PASSWORD` (defaults to the keystore password). Keep a copy of that key: Android installs updates only when they are signed with the same key. A local `assembleRelease` signs the same way when `MOUSSE_KEYSTORE_FILE` and the other `MOUSSE_KEY*` variables are set.
 
+A test build that installs over the released app and keeps its data: run the Release workflow on a branch with publish off, `gh workflow run release.yml --ref <branch> -f version=0.4.9-rc.3 -f publish=false`. It signs with the release key and the release app ID and uploads the APK and AAB as a workflow artifact, with no GitHub release. Its version may differ from `package.json`.
+
+### Changelog
+
+`CHANGELOG.md` is what people read: Settings, About, Changelog lists every version newest first, and the first launch after an update shows "What's new": up to 8 lines of every version since the one last used on this phone, with "See all changes" opening the full list. Both work offline: the build bundles the list (`scripts/changelog.mjs`, called from `vite.config.ts`).
+
+- **Adding a line.** A pull request with a change people will notice adds one line under `## Unreleased`: plain words, one short line, no jargon, no em dashes. Nobody moves lines at release time.
+- **Which version a line belongs to.** The build files each Unreleased line under the oldest release tag that contains the commit that added it (git blame), or under the version being built when no tag has it yet. A line under a `## <version> (<yyyy-mm-dd>)` heading stays there; use one to fix where a line landed. Rewording or moving an Unreleased line counts as adding it again, so a line already released is first moved under its version heading, then reworded. A release's date is its tagged commit's day. Pre-release builds list every version; stable builds list stable versions only, with the pre-releases' lines folded into the stable version they led to.
+- **Release builds need the history.** The release workflow checks out with `fetch-depth: 0` and sets `MOUSSE_CHANGELOG_STRICT=1`, so a checkout without history or tags fails the build instead of filing every line under the new version.
+- **When "What's new" shows.** Only when this phone runs a newer version than the one whose changes it last showed (`mousse.whatsNew.seen.v1` in the app's saved settings, which an update keeps), and only when some version in between has lines. It never shows on a fresh install, on the same version, or after a downgrade. The first version with this feature has no record yet: when the phone has settings from an earlier version, it shows the changes since the last stable release. Closing it records the version; leaving the app without closing it shows it again next launch. A development build never shows it (`VITE_WHATS_NEW_IN_DEV=1` turns it on to check it).
+
 ## License
 
 [MIT](LICENSE)

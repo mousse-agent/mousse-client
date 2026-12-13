@@ -17,6 +17,7 @@ import { showToast } from '../toast/toastStore'
 import { MEDIA_CACHE_LIMIT, clearMediaCache, mediaCacheBytes, onMediaCacheChange } from '../lib/mediaCache'
 import { clearMediaThumbs, mediaThumbBytes } from '../lib/mediaThumbs'
 import { fileSizeText } from '../lib/replyFiles'
+import { BUNDLED_CHANGELOG } from '../lib/changelog'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -403,6 +404,17 @@ export function SettingsScreen() {
         <SettingsGroup title="About" icon={Info}>
           <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />
           {engineProto && <SettingsRow title="Networking engine" control={<span className="m-set-row__value font-mono">mousse-net {engineProto}</span>} />}
+          {BUNDLED_CHANGELOG.length > 0 && (
+            <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'changelog' })}>
+              <span className="m-set-row__main">
+                <span className="m-set-row__text">
+                  <span className="m-set-row__title">Changelog</span>
+                  <span className="m-set-row__desc">What changed in each version.</span>
+                </span>
+                <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
+              </span>
+            </button>
+          )}
         </SettingsGroup>
 
         <section className="m-set-fold">

@@ -1,0 +1,165 @@
+# Changelog
+
+What changed in each version of the Mousse phone app, newest first. The app shows this list in Settings and, after an update, in "What's new".
+
+Add one line under Unreleased for each change people will notice. Write plain, simple English, one short line per change, with no jargon and no em dashes. Each build files the Unreleased lines under its own version, so nobody moves them at release time. Put the changes people will notice most first: "What's new" shows the first 8 lines of each version.
+
+## Unreleased
+
+- After an update, the app shows what changed since the version you used before.
+- Settings lists what changed in every version.
+- The phone tries again on its own to reach your computer directly while the app is open.
+- Try direct now has moved under Advanced in a computer's connection page.
+- Your computers can see which app version this phone runs.
+
+## 0.4.9-rc.2 (2026-12-13)
+
+- The Usage tab checks each computer itself and groups limits by account, with each account shown once.
+- Reminders on a bot's Now tab are short rows.
+- Very long chat messages fold, with Show more to read the rest.
+- Permission rows in a bot's settings show a short line, and the full text when you tap.
+- Messages from your other bots fold behind one line in a bot chat, as on the computer.
+
+## 0.4.9-rc.1 (2026-12-13)
+
+- Each try at a direct connection to your computer shows its result in the speed log.
+
+## 0.4.8 (2026-12-12)
+
+- Pictures and videos you send show in the chat at once, with a ring that fills as they upload.
+- A send that fails stays in place, with Retry and Delete.
+- Files you sent or opened once open again without downloading.
+- Settings, Storage shows how much room saved files take, with a Clear button.
+- Bot chats show videos, GIFs, PDFs and sounds in place.
+- Your own messages show bold, lists, code and links, and keep your line breaks.
+- New bot has Close on every step and asks before throwing away your changes.
+- Read aloud tries again when part of a reply fails, then skips it with no error.
+- The mascot on the Bots tab is the same size as the other tab icons.
+
+## 0.4.7 (2026-12-11)
+
+- Make a new bot from the phone, step by step, with its computer and models.
+- A bot chat stays on screen when the connection drops, and sends wait until it is back.
+- A bot's running work shows as chips over the chat, and Stop is on its page.
+- The checklist pill counts only open tasks, and finished ones fold under Done.
+- A long new reply shows from its top.
+- The Bots tab shows the Mousse mascot, which wiggles when you pick it.
+
+## 0.4.6 (2026-12-11)
+
+- Read a bot's reply aloud.
+- Share secrets with a bot from the phone.
+- Pick which computer handles speech, with the thread's computer as backup.
+- Queue or Steer is in a thread's list of panels.
+- Tapping a bot file downloads it with progress and opens it in its app.
+- On the web, a bot file opens in a new tab so the chat stays put.
+- Dictation and read aloud now run only on your computer, not on the phone.
+
+## 0.4.5 (2026-12-10)
+
+- Answer a bot's requests from the phone: folders, servers, memory exports, kept commands and held messages.
+- A bot's About shows its instructions, command sandbox and file access.
+- Choose Queue or Steer once in Settings, and the mic stays during a reply.
+- Pictures a bot names in its files folder show in its chat.
+- Stop on the phone only ends the reply you saw, never a newer one.
+- An open thread carries on quietly when the connection switches to a direct one.
+- A busy computer no longer shows an error in an open thread.
+- A swipe opens the list of panels, not the last panel used.
+- The Interrupt by voice setting explains itself in one short line.
+
+## 0.4.4 (2026-12-10)
+
+- Coming back to the app reconnects quietly instead of flashing an error.
+- Dictation keeps listening through pauses and puts the cursor back in the text box.
+
+## 0.4.3 (2026-12-10)
+
+- Run quick actions from a thread's Actions panel, for this project and the whole computer.
+- Send videos and any other file in a thread, each shown as a tile.
+- A run paused by a usage limit says why, when it resets, and offers Try now and Cancel.
+- Short messages show in one stack of pop-ups above the bottom bar or the text box.
+- A computer reached through the relay can switch to a faster direct connection.
+- Subagents show their provider's logo in the chat, the side rail and their notices.
+- Archived threads you pick can be unarchived.
+- Stop works on a reply started on another device.
+- Voice chat marks its messages as spoken.
+- An attached picture shows as a large preview.
+
+## 0.4.3-rc.2 (2026-12-09)
+
+- Quick chat starts a thread with no project on any online computer.
+- A pull request link in a thread opens in its Pull request panel.
+- Back from a panel goes to the list of panels, not the thread.
+- Long threads open faster and load older messages as you scroll up.
+- The chat follows new messages only while you are at the bottom.
+- Dictation and voice chat use your computer's model without asking.
+
+## 0.4.3-rc.1 (2026-12-09)
+
+- Watch the agent's browser live in a thread's Browser panel.
+- Dictation keeps the text in view and shows where the words will go.
+- Light mode looks as polished as dark mode.
+- Work steps and thoughts in a reply look like they do on the computer.
+- Background work notes fold into the reply they belong to.
+- A No project chip sets no project in one tap.
+- Wide tables scroll, and their columns wrap at words.
+- Sending a message takes you to the end of the chat.
+- The live Thinking line shimmers, as on the computer.
+- Bot faces move more, and a long press on a bot message offers reactions.
+- A model you pick stays with the provider you picked it under.
+
+## 0.4.2 (2026-12-09)
+
+- Hidden threads and threads bots started are left out of the lists unless you choose to see them.
+- The thread filter has Show (My threads, Bot threads, All) and a bot picker.
+
+## 0.4.1 (2026-12-09)
+
+- The app is about a third smaller.
+- The connection works on phones that use 16 KB memory pages.
+- Quick switches between apps no longer confuse the connection.
+- Phones whose secure chip fails to make a key use the normal key store instead.
+
+## 0.4.0 (2026-12-09)
+
+- Pair with your computer without an account: on the same network, over Tailscale or through the relay.
+- A new connection engine links the phone to your computer.
+- The app has a new look that follows the computer app.
+- Threads are saved on the phone, so they open quickly.
+
+## 0.3.1 (2026-12-07)
+
+- A bot's status shows as an icon beside its name.
+- The checklist pill floats above the text box.
+- A spinner shows while a picture loads in the image viewer.
+- Action icons no longer cover the text of a bot's next message.
+
+## 0.3.0 (2026-12-07)
+
+- Use a thread's terminals from the phone.
+- Attach from Camera, Photos or Files.
+- Select several messages to copy or share, swipe to reply, and select text.
+- Filter threads, change many at once, and swipe to archive.
+- New threads start by picking a project.
+- Open thread and bot links from messages.
+- Run applets and save shared files in a bot chat.
+- See a bot's models and usage left, and a Usage tab across computers.
+- Dictate with the phone's own speech typing, and control read aloud from a bar.
+- Zoom pictures with a pinch, a double tap or the Zoom button.
+- An emoji picker, and @ mentions for files, skills and bots.
+- React to bot messages.
+- Bot chats open from a saved copy, so they show at once.
+- The phone no longer redials a computer over and over.
+- An empty Bots list says why.
+
+## 0.2.1 (2026-12-07)
+
+- Talk with a thread or bot hands-free with voice chat.
+- Attach files and dictate in a bot chat.
+- The bot chat header floats with no band behind it.
+
+## 0.2.0 (2026-11-24)
+
+- The first public release of Mousse for phones.
+- See and reply to your computer's threads and bots from your phone.
+- Bots show their faces, status, checklists and reminders.
