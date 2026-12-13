@@ -863,6 +863,11 @@ export interface TurnWindow {
   showLatest(): void
   /** Stops keeping the turn the reader saw in place: the view is sent elsewhere (a quote shown). */
   letGo(): void
+  /**
+   * Draws from the turn holding the item `itemId` (and the one before it, for context) in one step, with nothing kept
+   * in place: the view is about to go to that item. Older turns drawn above it go. False when no turn holds it.
+   */
+  showTurnOf(itemId: string): boolean
 }
 
 /**
@@ -1040,7 +1045,17 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     revealing.current = undefined
     setFrom(undefined)
   }, [letGo])
-  useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo }), [showEarlier, showLatest, letGo])
+  const showTurnOf = useCallback((itemId: string): boolean => {
+    const { turns: all } = windowState.current
+    const index = all.findIndex((turn) => turn.user?.id === itemId || turn.replies.some((item) => item.id === itemId))
+    if (index < 0) return false
+    letGo()
+    revealing.current = undefined
+    const next = Math.max(0, index - 1)
+    setFrom({ key: all[next]!.key, count: all.length - next })
+    return true
+  }, [letGo])
+  useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo, showTurnOf }), [showEarlier, showLatest, letGo, showTurnOf])
   useLayoutEffect(() => {
     const held = revealing.current
     revealing.current = undefined
@@ -1118,6 +1133,16 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
  * reply streams. Mounted while the thread has messages so it fades both ways; hidden and inert while the
  * view follows the end of the thread.
  */
+/** Takes the reader back to where they were before a quote sent them to the message it quoted. */
+export function BackToSpot({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="m-tl-jump m-tl-jump--back" data-testid="back-to-spot" onClick={onClick}>
+      <ChevronRight size={14} className="m-tl-jump__icon" aria-hidden />
+      <span>Back to where you were</span>
+    </button>
+  )
+}
+
 export function JumpToLatest({ live, shown, onClick }: { live: boolean; shown: boolean; onClick: () => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   // React 18 has no `inert` prop; set the attribute so a hidden pill takes no taps or focus.

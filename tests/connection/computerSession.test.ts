@@ -207,8 +207,9 @@ describe('computer session', () => {
     expect(seen.at(-1)!.items[0]!.text).toBe('5 earlier messages')
 
     // The last page leaves nothing on the computer: the note goes.
-    const last = session.loadEarlier('t1')
-    expect((await remote.answer('thread.messages', { messages: all.slice(0, 5) })).params).toEqual({ threadId: 't1', before: 'm5' })
+    // Finding a quoted message asks for a bigger page; a plain read asks for none.
+    const last = session.loadEarlier('t1', { limit: 500 })
+    expect((await remote.answer('thread.messages', { messages: all.slice(0, 5) })).params).toEqual({ threadId: 't1', before: 'm5', limit: 500 })
     await last
     expect(shown()).toEqual(all.map((entry) => entry.id))
     expect(seen.at(-1)!.state?.earlier).toBeUndefined()

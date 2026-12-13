@@ -834,16 +834,17 @@ class ThreadWatch {
 
   /**
    * Reads the page of messages before the oldest one the phone has, and puts it in front. One read at a time; a page
-   * that arrives after a new snapshot moved the start is dropped. Resolves once the page is shown.
+   * that arrives after a new snapshot moved the start is dropped. Resolves once the page is shown. `limit` asks for a
+   * bigger page (finding a quoted message far back); without it the computer sends its default.
    */
-  loadEarlier(): Promise<void> {
+  loadEarlier(options: { limit?: number } = {}): Promise<void> {
     if (this.loadingEarlier) return this.loadingEarlier
     const before = this.projection.earlierBefore
     if (!before || this.closed) return Promise.resolve()
     const loading = (async () => {
       let page: unknown
       try {
-        page = await wholeReply(this.leaf, 'thread.messages', await this.leaf.rpc('thread.messages', { threadId: this.threadId, before }))
+        page = await wholeReply(this.leaf, 'thread.messages', await this.leaf.rpc('thread.messages', { threadId: this.threadId, before, ...(options.limit ? { limit: options.limit } : {}) }))
       } catch (error) {
         // A computer that predates paged reads refuses the method: say where the messages are.
         if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
@@ -1239,8 +1240,8 @@ export class RealComputerSession implements ComputerSession {
     ]).finally(() => clearTimeout(timer))
   }
 
-  async loadEarlier(threadId: string): Promise<void> {
-    await this.watches.get(threadId)?.watch.loadEarlier()
+  async loadEarlier(threadId: string, options?: { limit?: number }): Promise<void> {
+    await this.watches.get(threadId)?.watch.loadEarlier(options)
   }
 
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
