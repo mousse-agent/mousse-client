@@ -5,7 +5,7 @@ import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { Timeline } from '../../src/ui/timeline/Timeline'
-import { escapeKeyRuns } from '../../src/ui/timeline/PersonText'
+import { escapeKeyRuns, PersonMarkdown } from '../../src/ui/timeline/PersonText'
 
 const unit = `sk-live_9xA--b...c"d'e+f/g=h~i*j_k`
 const KEY = unit.repeat(Math.ceil(200 / unit.length))
@@ -85,5 +85,24 @@ describe('a pasted key', () => {
     expect(escapeKeyRuns('```\nx_y_z_x_y_z_x_y_z_x_y_z\n```')).toBe('```\nx_y_z_x_y_z_x_y_z_x_y_z\n```')
     expect(escapeKeyRuns('https://example.com/a_b_c_d_e_f')).toBe('https://example.com/a_b_c_d_e_f')
     expect(escapeKeyRuns('**a-very-important-word**')).toBe('**a-very-important-word**')
+  })
+
+  it.each(['abc\\defghijklmnopqrstuv', 'C:\\Users\\name\\project\\file.txt', 'xx\\/yyyyyyyyyyyyyyyyyyyyyy'])('keeps a backslash before a letter or a slash as one: %s', (typed) => {
+    const { container } = render(<PersonMarkdown text={typed} />)
+    expect(container.textContent).toBe(typed)
+  })
+
+  it('keeps a Markdown link with no :// a link', () => {
+    const { container } = render(<PersonMarkdown text="see [email](mailto:some_long_address@example.com) ok" />)
+    const link = container.querySelector('a')
+    expect(link?.textContent).toBe('email')
+    expect(link?.getAttribute('href')).toBe('mailto:some_long_address@example.com')
+  })
+
+  it('reads a four-backtick block with a three-backtick line in it as one code block, untouched', () => {
+    const typed = '````\n```\nab_cd_ef_gh_ij_kl_mn_op\n````'
+    expect(escapeKeyRuns(typed)).toBe(typed)
+    const { container } = render(<PersonMarkdown text={typed} />)
+    expect(container.querySelector('pre')?.textContent).toContain('```\nab_cd_ef_gh_ij_kl_mn_op')
   })
 })

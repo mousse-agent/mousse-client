@@ -87,29 +87,74 @@ export function escapeCasualMarkdown(text: string): string {
 
 /** A run with no spaces at least this long reads as a pasted key or token, not words. */
 const KEY_RUN = 20
-/** Characters Markdown may read as styling or an escape inside a run: emphasis, strike, a link, an entity, a backslash. */
-const KEY_MARKS = /[\\*_~[\]&]/g
+/** Characters Markdown may read as styling inside a run: emphasis, strike, a link, an entity. */
+const KEY_MARKS = /[*_~[\]&]/
+/**
+ * A complete Markdown link (`[words](target)`, any target) or an autolink (`<…>`), left as written. It starts a word
+ * (after a space, an opening mark or the line's start), so `…&amp;[x](y)…` inside a key stays part of the key.
+ */
+const LINK = /(?<=^|[\s(>*_~"'])!?\[[^\]\n]*\]\([^)\s]*(?:\s+"[^"]*")?\)|(?<=^|[\s(])<[^<>\s]+>/g
+/** Characters after a backslash that the backslash pass (keepLiteralBackslashes) keeps as typed. */
+const KEPT_AFTER_BACKSLASH = /["'/\\]/
+/** ASCII punctuation: what Markdown lets a backslash escape. */
+const PUNCTUATION = /[!-/:-@[-`{-~]/
+
+/** A key run with each character Markdown would read escaped. */
+function escapeRun(run: string): string {
+  let out = ''
+  for (let i = 0; i < run.length; i++) {
+    const char = run[i]!
+    const next = run[i + 1]
+    if (char === '\\') {
+      // Before a letter, a digit or `/ " ' \` the backslash already shows as typed (see keepLiteralBackslashes), so
+      // escaping it would double it. Before other punctuation Markdown would read it as an escape: escape both.
+      if (next !== undefined && PUNCTUATION.test(next) && !KEPT_AFTER_BACKSLASH.test(next)) {
+        out += `\\\\\\${next}`
+        i++
+      } else out += char
+      continue
+    }
+    out += KEY_MARKS.test(char) ? `\\${char}` : char
+  }
+  return out
+}
+
+/** The runs of a line outside links, escaped when long enough to read as a key. */
+function escapeLineRuns(text: string): string {
+  return text.replace(/\S+/g, (run) => {
+    if (run.length < KEY_RUN || run.includes('`') || /:\/\/|^www\./i.test(run) || /^([*_~]+)[^*_~]+\1[.,;:!?]?$/.test(run)) return run
+    return escapeRun(run)
+  })
+}
 
 /**
  * A long run with no spaces (a pasted key or token) escaped so Markdown shows every character of it as typed: `*`,
- * `_` and `~` in a key must not become italics or strike, and a backslash or entity must not be read. Code (fenced,
+ * `_` and `~` in a key must not become italics or strike, and an entity or escape must not be read. Code (fenced,
  * indented or a span), links and one word in emphasis (`**word**`) are left as they are.
  */
 export function escapeKeyRuns(text: string): string {
   if (!/[\\*_~[\]&]/.test(text)) return text
-  let fence: string | undefined
+  let fence: { char: string; length: number } | undefined
   return text.split('\n').map((line) => {
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-    if (open) {
-      if (!fence) fence = open[1]![0]
-      else if (open[1]![0] === fence) fence = undefined
+    if (fence) {
+      // CommonMark: the same character, at least as many, and nothing after but spaces.
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = undefined
       return line
     }
-    if (fence || /^(?: {4}|\t)/.test(line)) return line
-    return line.replace(/\S+/g, (run) => {
-      if (run.length < KEY_RUN || run.includes('`') || /:\/\/|^<|^www\./i.test(run) || /^([*_~]+)[^*_~]+\1[.,;:!?]?$/.test(run)) return run
-      return run.replace(KEY_MARKS, '\\$&')
-    })
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (open && !(open[1]![0] === '`' && line.slice(open[0].length).includes('`'))) {
+      fence = { char: open[1]![0]!, length: open[1]!.length }
+      return line
+    }
+    if (/^(?: {4}|\t)/.test(line)) return line
+    let out = ''
+    let from = 0
+    for (const link of line.matchAll(LINK)) {
+      out += escapeLineRuns(line.slice(from, link.index)) + link[0]
+      from = link.index + link[0].length
+    }
+    return out + escapeLineRuns(line.slice(from))
   }).join('\n')
 }
 
