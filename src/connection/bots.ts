@@ -13,7 +13,7 @@ import type { StreamSnapshot } from '../net/session'
 import { SnapshotAssembler } from './lists'
 import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
-import { sendIdOf, stagedBytesOf, type StagedValue } from '../net/engine/routedSession'
+import { blobIdOf, sendIdOf, type StagedValue } from '../net/engine/routedSession'
 import { withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
@@ -2389,11 +2389,17 @@ export class SessionBots implements ComputerBots {
     files: readonly BotOutgoingFile[],
     onProgress: (sent: number, total: number) => void,
   ): Promise<unknown> {
+    // Each file is read once for its digest, one at a time, and again only while it goes up: a message's files are
+    // never all in memory at once.
     const values: StagedValue[] = []
     for (const file of files) {
-      const bytes = await partBytes(file.slice(0, file.size))
-      if (bytes.length !== file.size) throw new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`)
-      values.push(stagedBytesOf(bytes))
+      const changed = () => new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`)
+      const read = async () => {
+        const bytes = await partBytes(file.slice(0, file.size))
+        if (bytes.length !== file.size) throw changed()
+        return bytes
+      }
+      values.push({ size: file.size, blob: blobIdOf(await read()), read })
     }
     const send = sendIdOf('bots.chat.send', params.clientRequestId)
     const open = async (items: Array<{ size: number; blob: string }>) => {

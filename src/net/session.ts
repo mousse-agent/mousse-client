@@ -139,7 +139,7 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * stage id (`RoutedSession.sendStaged`). Absent on a link without the bulk lane.
    */
   sendStaged?(
-    values: ReadonlyArray<{ bytes: Uint8Array; size: number; blob: string }>,
+    values: ReadonlyArray<{ size: number; blob: string; read(): Promise<Uint8Array> }>,
     open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
     one: string,
     onProgress?: (sent: number, total: number) => void,
