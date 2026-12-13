@@ -1,0 +1,38 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SteerNotReadyError, type ComputerSession, type SessionState } from '../../src/connection/types'
+import { retrySteer, STEER_RETRY_MS, useSteersWaiting } from '../../src/ui/lib/steerRetry'
+
+function sessionWith(state: () => SessionState, steerQueued: () => Promise<void>) {
+  return { nodeId: 'node', state, steerQueued: vi.fn(steerQueued) } as unknown as ComputerSession & { steerQueued: ReturnType<typeof vi.fn> }
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('retrySteer', () => {
+  it('stops at once when its session closes, and the note goes', async () => {
+    let state: SessionState = 'open'
+    const session = sessionWith(() => state, async () => { throw new SteerNotReadyError() })
+    const { result } = renderHook(() => useSteersWaiting('node', 't1'))
+    act(() => retrySteer(session, 't1', 'q1'))
+    expect(result.current.has('q1')).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(session.steerQueued).toHaveBeenCalledTimes(1)
+    state = 'closed'
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(result.current.has('q1')).toBe(false)
+    expect(session.steerQueued).toHaveBeenCalledTimes(1)
+  })
+
+  it('makes no try once the time is over, even when its timer fires late', async () => {
+    const session = sessionWith(() => 'open', async () => { throw new SteerNotReadyError() })
+    const { result } = renderHook(() => useSteersWaiting('node', 't2'))
+    act(() => retrySteer(session, 't2', 'q2'))
+    // The app was in the background: the clock moved past the limit before the first timer ran.
+    vi.setSystemTime(Date.now() + STEER_RETRY_MS + 1_000)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(session.steerQueued).not.toHaveBeenCalled()
+    expect(result.current.has('q2')).toBe(false)
+  })
+})

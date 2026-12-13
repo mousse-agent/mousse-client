@@ -40,7 +40,12 @@ export function retrySteer(session: ComputerSession, threadId: string, itemId: s
     try {
       for (let tries = 0; Date.now() < until; tries += 1) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)]))
-        if (session.state() !== 'open') continue
+        // Out of time after the wait (a timer the background held back may fire late): it stays queued, to go next.
+        if (Date.now() >= until) return
+        const state = session.state()
+        // A closed session never opens again (the next one is new): the message stays queued, its note goes.
+        if (state === 'closed') return
+        if (state !== 'open') continue
         try {
           // Resolves once it went into the reply, or once the message left the queue on its own (it started).
           await session.steerQueued(threadId, itemId, expectedRunId)
