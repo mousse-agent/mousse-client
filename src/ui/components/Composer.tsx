@@ -1519,7 +1519,8 @@ function ActionButton({ label, hasContent, active, canSend, onStop, voice, onVoi
     )
   }
   return (
-    <button type="submit" className="m-composer__action" aria-label={label} disabled={!canSend} data-ready={canSend || undefined}>
+    // Pressing it keeps focus in the box, so the keyboard stays up for the next message (as in WhatsApp).
+    <button type="submit" className="m-composer__action" aria-label={label} disabled={!canSend} data-ready={canSend || undefined} onPointerDown={(event) => event.preventDefault()}>
       <ArrowUp size={19} />
     </button>
   )

@@ -53,6 +53,24 @@ function type(text: string) {
 }
 
 describe('composer controls', () => {
+  it('keeps the keyboard up: pressing Send, Queue or Steer leaves focus in the box', async () => {
+    await open('t-voices', { tickMs: 200 })
+    const box = screen.getByLabelText('Message')
+    type('Long job')
+    box.focus()
+    // A press that took focus would close the soft keyboard: the button keeps it in the box.
+    expect(fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(document.activeElement).toBe(box)
+    await screen.findByRole('button', { name: 'Stop' })
+    type('Later')
+    expect(fireEvent.pointerDown(screen.getByRole('button', { name: 'Queue message' }))).toBe(false)
+    act(() => setSendModeWhileReplying('steer'))
+    expect(fireEvent.pointerDown(await screen.findByRole('button', { name: 'Steer message' }))).toBe(false)
+    expect(document.activeElement).toBe(box)
+  })
+
   it('shows the model and its level on one button, and stores a picked model on the thread', async () => {
     const { session } = await open()
     // As the desktop's model button: the short name, then the reasoning level. No mode or effort pills.
