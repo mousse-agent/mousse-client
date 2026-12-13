@@ -99,6 +99,15 @@ describe('a pasted key', () => {
     expect(link?.getAttribute('href')).toBe('mailto:some_long_address@example.com')
   })
 
+  it('keeps a link-shaped part inside a key as part of the key, and a link wrapped in emphasis a link', () => {
+    const key = 'prefix_prefix_prefix_[x](y)_suffix'
+    const { container } = render(<PersonMarkdown text={key} />)
+    expect(container.textContent).toBe(key)
+    expect(container.querySelector('a')).toBeNull()
+    const wrapped = render(<PersonMarkdown text="see *[docs](mailto:some_long_address@example.com)* ok" />)
+    expect(wrapped.container.querySelector('a')?.getAttribute('href')).toBe('mailto:some_long_address@example.com')
+  })
+
   it('reads a four-backtick block with a three-backtick line in it as one code block, untouched', () => {
     const typed = '````\n```\nab_cd_ef_gh_ij_kl_mn_op\n````'
     expect(escapeKeyRuns(typed)).toBe(typed)

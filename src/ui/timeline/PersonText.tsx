@@ -90,10 +90,11 @@ const KEY_RUN = 20
 /** Characters Markdown may read as styling inside a run: emphasis, strike, a link, an entity. */
 const KEY_MARKS = /[*_~[\]&]/
 /**
- * A complete Markdown link (`[words](target)`, any target) or an autolink (`<…>`), left as written. It starts a word
- * (after a space, an opening mark or the line's start), so `…&amp;[x](y)…` inside a key stays part of the key.
+ * A complete Markdown link (`[words](target)`, any target) or an autolink (`<…>`), left as written. It starts a word:
+ * after a space, an opening bracket or quote, or the line's start, with at most a few emphasis marks between
+ * (`*[docs](…)*`). So `…_[x](y)_…` or `…&amp;[x](y)…` inside a key stays part of the key.
  */
-const LINK = /(?<=^|[\s(>*_~"'])!?\[[^\]\n]*\]\([^)\s]*(?:\s+"[^"]*")?\)|(?<=^|[\s(])<[^<>\s]+>/g
+const LINK = /(?<=(?:^|[\s(>"'])[*_~]{0,3})!?\[[^\]\n]*\]\([^)\s]*(?:\s+"[^"]*")?\)|(?<=^|[\s(])<[^<>\s]+>/g
 /** Characters after a backslash that the backslash pass (keepLiteralBackslashes) keeps as typed. */
 const KEPT_AFTER_BACKSLASH = /["'/\\]/
 /** ASCII punctuation: what Markdown lets a backslash escape. */
