@@ -172,6 +172,23 @@ describe('what a try is told', () => {
     expect(signals[1]!.aborted).toBe(true)
   })
 
+  it('aborts the signal of a try still waiting when the time to keep trying is over', async () => {
+    let signal: AbortSignal | undefined
+    const sender = new AnswerSender({
+      attempt: (_answer, _key, attempt) => {
+        signal = attempt.signal
+        // Waits for a path that comes back only after the limit, and stops when told to.
+        return new Promise((_resolve, reject) => attempt.signal.addEventListener('abort', () => reject(new NetError('cancelled'))))
+      },
+    })
+    const outcome = sender.send(answer)
+    await vi.advanceTimersByTimeAsync(ANSWER_KEEP_TRYING_MS)
+    expect(signal?.aborted).toBe(true)
+    expect(await outcome).toEqual({ ok: false, reason: 'not_sent', retrying: true, delay: 'slow' })
+    expect(sender.snapshot().r1?.outcome).toEqual({ ok: false, reason: 'not_sent', delay: 'slow' })
+    expect(sender.pending()).toBe(0)
+  })
+
   it('updates why it has not gone yet: offline, then busy once the computer is back but full', async () => {
     let busy = false
     const sender = new AnswerSender({ attempt: async () => { throw busy ? new NetError('rate_limited') : new LinkDownError() } })

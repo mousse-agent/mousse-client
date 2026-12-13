@@ -60,8 +60,8 @@ export interface AnswerTry {
   /** Whether the answer is still wanted: a try that waited for the link checks it before it sends anything. */
   wanted(): boolean
   /**
-   * Aborted once the answer is withdrawn (dismissed, answered differently, a message sent to the thread): passed to the
-   * call, so one still waiting for the path to recover is not sent then either.
+   * Aborted once the answer is withdrawn (dismissed, answered differently, a message sent to the thread) or the time to
+   * keep trying is over: passed to the call, so one still waiting for the path to recover is not sent then either.
    */
   signal: AbortSignal
 }
@@ -225,7 +225,10 @@ export class AnswerSender {
     const startedAt = Date.now()
     /** Past the time to keep trying: also checked before each try, as a phone that slept may wake long after. */
     const expired = (): boolean => Date.now() - startedAt >= this.keepTryingMs
+    // Out of time, a call still waiting for its path (or for its answer) stops too: nothing goes after the promised time.
+    const deadline = setTimeout(() => entry.withdrawn.abort(), this.keepTryingMs)
     const done = (outcome: QuestionAnswerOutcome): void => {
+      clearTimeout(deadline)
       if (this.sending.get(answer.requestId) === entry) {
         this.sending.delete(answer.requestId)
         // A request that still waits keeps saying why its answer did not go; one that was taken or closed has nothing.
