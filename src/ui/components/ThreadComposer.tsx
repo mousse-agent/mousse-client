@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { ComputerSession, SendOptions } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { NetError } from '../../net/errors'
+import { holdUpload } from '../../connection/uploadKeepAlive'
+import { sendQuietly } from '../lib/sendQuietly'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
 import { addOutgoing, removeOutgoing, setThreadRows, setThreadSender, settleOutgoing, threadRows, threadSender, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
 import { isVideoName } from './AttachmentTile'
@@ -113,7 +115,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     if ((active || queue.items.length > 0) && options) {
       setError(undefined)
       const queued = await queue.enqueue(text, async () => {
-        const itemId = await session.enqueue(threadId, text, sendOptions)
+        const itemId = await enqueueQuietly(session, threadId, text, sendOptions)
         if (steerRun && typeof itemId === 'string')
           await session.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (!runEnded(cause)) setError(errorMessage(cause)) })
       }, handled)
@@ -141,12 +143,23 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       uncertain = false
       let failure: unknown
       const onProgress = (done: number, total: number) => { if (total > 0) updateOutgoing(scope, id, { percent: Math.min(100, Math.floor((done / total) * 100)) }) }
-      // A Retry goes through the thread's send as it is when pressed: the link may have changed since the first try.
-      const send = (again && threadSender(scope)) || thread.send
-      const done = await send(text, { ...sendOptions, accepted: takenAs, onProgress }, (cause) => {
-        failure = cause
-        return true
-      })
+      // Every attempt carries the message's own key, so one tried again goes on from the bytes the computer already
+      // holds and is never taken twice. A dropped link is tried again quietly, through the thread's send as it is
+      // then (the link may have changed); the app keeps going meanwhile, also in the background.
+      const release = holdUpload(id)
+      let done: boolean
+      try {
+        done = await sendQuietly((first) => {
+          failure = undefined
+          const send = ((again || !first) && threadSender(scope)) || thread.send
+          return send(text, { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id }, (cause) => {
+            failure = cause
+            return true
+          }).then((sent) => (sent ? true : { failure }))
+        })
+      } finally {
+        release()
+      }
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
         settleOutgoing(scope, items.current)
@@ -257,4 +270,27 @@ function tilesOf(sent: Pick<SendExtras, 'images' | 'files'>, details: SendExtras
 
 function runEnded(cause: unknown): boolean {
   return cause instanceof NetError && ['run_not_active', 'run_paused', 'queue_item_not_found'].includes(cause.code)
+}
+
+/**
+ * Queues a message on the computer. One with pictures or files keeps one key on every attempt and is tried again
+ * quietly while the link drops (`sendQuietly`), going on from the bytes the computer holds; the app keeps going
+ * meanwhile, also in the background.
+ */
+async function enqueueQuietly(session: ComputerSession, threadId: string, text: string, options: SendOptions): Promise<string | void> {
+  if (!options.images?.length && !options.files?.length) return session.enqueue(threadId, text, options)
+  const key = crypto.randomUUID()
+  let itemId: string | void = undefined
+  let failure: unknown
+  const release = holdUpload(key)
+  try {
+    const sent = await sendQuietly(() => session.enqueue(threadId, text, { ...options, clientRequestId: key }).then(
+      (id) => { itemId = id; return true as const },
+      (cause: unknown) => { failure = cause; return { failure: cause ?? new Error('Not sent.') } },
+    ))
+    if (!sent) throw failure
+    return itemId
+  } finally {
+    release()
+  }
 }

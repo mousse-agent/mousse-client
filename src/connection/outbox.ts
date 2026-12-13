@@ -34,10 +34,13 @@ export interface OutboxOptions {
   retryDelaysMs?: number[]
   /** How long one item keeps trying after it was queued before its failure shows. */
   giveUpAfterMs?: number
+  /** An attempt that ran this long before it failed was getting through: the give-up window starts again. */
+  longAttemptMs?: number
 }
 
 export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
+export const OUTBOX_LONG_ATTEMPT_MS = 5_000
 /** How many answers of items that went are kept for `answer`. */
 const OUTBOX_ANSWERS_KEPT = 64
 
@@ -181,15 +184,24 @@ export class Outbox {
 
   private async attempt(entry: Entry): Promise<unknown> {
     const delays = this.options.retryDelaysMs ?? OUTBOX_RETRY_DELAYS_MS
-    const until = entry.item.queuedAt + (this.options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS)
+    const window = this.options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS
+    let until = entry.item.queuedAt + window
     for (let tries = 0; ; tries++) {
       this.mark(entry, 'waiting')
       // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is.
       await this.gate.whenOpen(tries === 0)
       this.mark(entry, 'sending')
+      const started = Date.now()
       try {
         return await entry.run(entry.item.key)
       } catch (error) {
+        // An attempt that went on for a while was getting through (a message with files going up, or the app held in
+        // the background): its drop is a new one, so the quiet window starts again from it, and the next attempt goes
+        // on from what the computer holds.
+        if (Date.now() - started >= (this.options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS)) {
+          until = Date.now() + window
+          tries = 0
+        }
         // Only a failure to reach the computer is tried again, with the same key; a refusal is the answer.
         const wait = delays[Math.min(tries, delays.length - 1)] ?? 0
         if (!isUnreachable(error) || Date.now() + wait > until) throw error

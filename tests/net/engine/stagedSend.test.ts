@@ -136,6 +136,35 @@ describe('staged image sends over an engine pairing', () => {
     session.close()
   })
 
+  it('keeps the message’s own key on every attempt, so a retry goes on as the same send', async () => {
+    const remote = owner({ held: [40_000] })
+    const { session } = open(remote.handler)
+    await session.send('t1', 'Look', { images: [IMAGE], clientRequestId: 'msg-1' })
+    const openCall = remote.calls.find((call) => call.method === 'routed.send.open')!
+    const sent = remote.calls.find((call) => call.method === 'routed.orchestrator.send')!
+    expect(sent.idem).toBe('msg-1')
+    expect(openCall.params.send).toBe(sendIdOf('orchestrator.send', 'msg-1'))
+    // What the computer held from the attempt before is not sent again.
+    expect(remote.puts).toEqual([expect.objectContaining({ offset: 40_000, bytes: stagedValueOf([IMAGE]).size - 40_000 })])
+    session.close()
+  })
+
+  it('reports a thread message’s bytes by its key while they go up, so the app keeps going in the background', async () => {
+    const { subscribeUploads, uploadsNow } = await import('../../../src/connection/uploadProgress')
+    const remote = owner()
+    const { session } = open(remote.handler)
+    const seen: Array<number | undefined> = []
+    const off = subscribeUploads(() => seen.push(uploadsNow().get('msg-2')?.sent))
+    await session.send('t1', 'Look', { images: [IMAGE], clientRequestId: 'msg-2' })
+    off()
+    expect(seen[0]).toBe(0)
+    expect(seen).toContain(stagedValueOf([IMAGE]).size)
+    // Done: nothing of it is going up any more.
+    expect(seen.at(-1)).toBeUndefined()
+    expect(uploadsNow().has('msg-2')).toBe(false)
+    session.close()
+  })
+
   it('sends only the bytes the computer does not hold yet', async () => {
     const remote = owner({ held: [1000] })
     const { session } = open(remote.handler)

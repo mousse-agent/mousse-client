@@ -6,6 +6,7 @@ import { isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { Outbox } from './outbox'
+import { holdUpload } from './uploadKeepAlive'
 import { liveApi } from './liveApi'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
@@ -250,6 +251,11 @@ export interface ComputerStoreOptions {
   network?: NetworkSignals
 }
 
+/** Whether an outbox item carries pictures or files (a bot message with files). */
+function carriesFiles(meta: unknown): boolean {
+  return typeof meta === 'object' && meta !== null && Array.isArray((meta as { files?: unknown }).files) && (meta as { files: unknown[] }).files.length > 0
+}
+
 export class ComputerStore {
   private current: ComputerView
   private readonly listeners = new Set<() => void>()
@@ -284,8 +290,21 @@ export class ComputerStore {
   /** Messages and actions sent while the link is down, sent in order once it is back. */
   readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
 
+  /** Releases the hold that keeps the app going while sends with files wait in the outbox (`holdUpload`). */
+  private releaseUploads?: () => void
+  private readonly offOutbox: () => void
+
   constructor(private readonly options: ComputerStoreOptions) {
     this.offNetwork = options.network?.onChange(() => this.resume())
+    // A send with files that waits for the link, or goes, keeps the app going in the background until it is done.
+    this.offOutbox = this.outbox.subscribe(() => {
+      const busy = this.outbox.items().some((item) => item.state !== 'failed' && carriesFiles(item.meta))
+      if (busy) this.releaseUploads ??= holdUpload(`outbox:${options.nodeId}`)
+      else {
+        this.releaseUploads?.()
+        this.releaseUploads = undefined
+      }
+    })
     const saved = options.cache.read(options.accountId, options.nodeId)
     this.current = { nodeId: options.nodeId, link: 'idle', listsState: saved ? 'saved' : 'none', ...(saved ? { lists: saved } : {}) }
   }
@@ -435,6 +454,9 @@ export class ComputerStore {
   dispose(): void {
     this.disposed = true
     this.offNetwork?.()
+    this.offOutbox()
+    this.releaseUploads?.()
+    this.releaseUploads = undefined
     clearTimeout(this.retryTimer)
     clearTimeout(this.stableTimer)
     clearTimeout(this.hintTimer)
