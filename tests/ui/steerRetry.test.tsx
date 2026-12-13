@@ -104,3 +104,48 @@ describe('removing a queued message the phone is moving into the reply', () => {
     expect(currentToasts().map((toast) => toast.message)).toEqual(['It had already gone into the reply.'])
   })
 })
+
+describe('removing a waiting message, then opening another thread', () => {
+  function setup() {
+    const itemA = { id: 'qa', content: 'From A', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
+    const itemB = { id: 'qb', content: 'From B', imageCount: 0, enqueuedAt: 2, intent: 'normal', state: 'pending' }
+    let settle: { resolve: () => void, reject: (cause: unknown) => void } = { resolve: () => undefined, reject: () => undefined }
+    const steerQueued = vi.fn()
+      .mockRejectedValueOnce(new SteerNotReadyError())
+      .mockImplementationOnce(() => new Promise<void>((resolve, reject) => { settle = { resolve, reject } }))
+    const removeQueued = vi.fn(async () => undefined)
+    const listQueue = vi.fn(async (threadId: string) => (threadId === 'ta' ? [itemA] : [itemB]))
+    const session = { nodeId: 'node', state: () => 'open', listQueue, steerQueued, removeQueued } as unknown as ComputerSession
+    const hook = renderHook(({ threadId }) => useThreadQueue(session, threadId, true), { initialProps: { threadId: 'ta' } })
+    return { hook, removeQueued, settle: () => settle }
+  }
+
+  async function removeThenSwitch({ hook }: ReturnType<typeof setup>) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    act(() => hook.result.current.steer('qa'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    act(() => hook.result.current.remove('qa'))
+    hook.rerender({ threadId: 'tb' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(hook.result.current.items.map((item) => item.id)).toEqual(['qb'])
+  }
+
+  it('still removes it from the first thread, and the second keeps its own queue', async () => {
+    const setupResult = setup()
+    await removeThenSwitch(setupResult)
+    await act(async () => { setupResult.settle().reject(new SteerNotReadyError()); await vi.advanceTimersByTimeAsync(0) })
+    expect(setupResult.removeQueued).toHaveBeenCalledWith('ta', 'qa')
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(setupResult.hook.result.current.items.map((item) => item.id)).toEqual(['qb'])
+  })
+
+  it('keeps the second thread\'s queue when the message had already gone into the first reply', async () => {
+    resetToasts()
+    const setupResult = setup()
+    await removeThenSwitch(setupResult)
+    await act(async () => { setupResult.settle().resolve(); await vi.advanceTimersByTimeAsync(0) })
+    expect(setupResult.removeQueued).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(setupResult.hook.result.current.items.map((item) => item.id)).toEqual(['qb'])
+  })
+})

@@ -124,17 +124,21 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     return next
   })
 
-  const run = async (work: () => Promise<unknown>, handled?: (cause: unknown) => boolean): Promise<boolean> => {
-    setError(undefined)
+  // Whether the thread an action started on is still the one shown: another thread's screen keeps this hook, so a late
+  // outcome of the first must not touch (or refresh into) the second.
+  const shown = (asked: number) => alive.current && asked === generation.current
+
+  const run = async (work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, asked = generation.current): Promise<boolean> => {
+    if (shown(asked)) setError(undefined)
     try {
       await work()
       return true
     } catch (cause) {
       // The caller's handler hears of the failure even once this thread's screen is gone (a refused file keeps its mark).
-      if (!handled?.(cause) && alive.current) setError(plainErrorMessage(cause))
+      if (!handled?.(cause) && shown(asked)) setError(plainErrorMessage(cause))
       return false
     } finally {
-      if (alive.current) refresh()
+      if (shown(asked)) refresh()
     }
   }
 
@@ -163,9 +167,10 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     // A reply that has not started its turn yet takes the message once it runs: it stays in the list, saying so, and
     // is moved in quietly then, never shown as an error.
     let notReady = false
-    void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause))).then((ok) => {
+    const asked = generation.current
+    void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause)), asked).then((ok) => {
       if (notReady) retrySteer(session, threadId, itemId)
-      if (!alive.current) return
+      if (!shown(asked)) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
     })
@@ -176,15 +181,17 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
     // A message the phone was moving into the reply: no further try goes for it, and one already on its way decides
-    // first. If it took the message into the reply, there is nothing left to remove.
+    // first. If it took the message into the reply, there is nothing left to remove. The removal still goes if the
+    // person opened another thread meanwhile, but only this thread's screen hears how it went.
+    const asked = generation.current
     void stopSteer(session.nodeId, threadId, itemId).then(async (wentIn) => {
       if (wentIn) {
         showToast({ key: `queue-remove:${itemId}`, message: 'It had already gone into the reply.' })
-        if (alive.current) { markBusy(itemId, false); refresh() }
+        if (shown(asked)) { markBusy(itemId, false); refresh() }
         return
       }
-      const ok = await run(() => session.removeQueued(threadId, itemId))
-      if (!alive.current) return
+      const ok = await run(() => session.removeQueued(threadId, itemId), undefined, asked)
+      if (!shown(asked)) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
     })
