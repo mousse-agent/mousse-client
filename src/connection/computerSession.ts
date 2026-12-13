@@ -968,6 +968,17 @@ export class RealComputerSession implements ComputerSession {
   readonly usageLimits: UsageLimitsApi
   readonly background: ThreadBackgroundApi
   private readonly leaf: SessionLink
+  /** Follows an open thread's stream notes; returns the stop. */
+  private followNotes(threadId: string, listener: (note: ThreadNote) => void): () => void {
+    let listeners = this.noteListeners.get(threadId)
+    if (!listeners) this.noteListeners.set(threadId, (listeners = new Set()))
+    listeners.add(listener)
+    return () => {
+      listeners!.delete(listener)
+      if (!listeners!.size && this.noteListeners.get(threadId) === listeners) this.noteListeners.delete(threadId)
+    }
+  }
+
   /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
   private readonly noteListeners = new Map<string, Set<(note: ThreadNote) => void>>()
   private readonly watches = new Map<string, WatchEntry>()
@@ -1015,6 +1026,7 @@ export class RealComputerSession implements ComputerSession {
     this.secretRequests = new SessionSecretRequests(
       (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
       this.leaf.rpcResult ? (id, method) => this.leaf.rpcResult!(id, method) : undefined,
+      (threadId, listener) => this.followNotes(threadId, listener),
     )
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)
@@ -1028,15 +1040,7 @@ export class RealComputerSession implements ComputerSession {
     )
     this.background = new SessionBackground(this.leaf, {
       live: options.privateThreadStreams === true,
-      notes: (threadId, listener) => {
-        let listeners = this.noteListeners.get(threadId)
-        if (!listeners) this.noteListeners.set(threadId, (listeners = new Set()))
-        listeners.add(listener)
-        return () => {
-          listeners!.delete(listener)
-          if (!listeners!.size && this.noteListeners.get(threadId) === listeners) this.noteListeners.delete(threadId)
-        }
-      },
+      notes: (threadId, listener) => this.followNotes(threadId, listener),
     })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'

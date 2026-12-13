@@ -248,4 +248,55 @@ describe('secret request card', () => {
       expect(vi.getTimerCount()).toBe(0)
     })
   })
+
+  describe('live changes from the computer', () => {
+    function live() {
+      let open: SecretRequestView[] = []
+      const watchers = new Map<string, Set<() => void>>()
+      const api: SecretRequestsApi = {
+        support: async () => ({ offered: true, useSaved: false }),
+        list: async (threadId) => open.filter((entry) => entry.threadId === threadId),
+        send: async () => ({ ok: true }),
+        watch: (threadId, listener) => {
+          const set = watchers.get(threadId) ?? new Set()
+          watchers.set(threadId, set.add(listener))
+          return () => { set.delete(listener) }
+        },
+      }
+      const sender = new SecretAnswerSender({ attempt: (answer, attempt) => api.send(answer, attempt) })
+      render(<Harness session={{ nodeId: 'n', secretRequests: api } as unknown as ComputerSession} sender={sender} />)
+      return {
+        set(next: SecretRequestView[]) { open = next },
+        change(threadId: string) { act(() => { for (const listener of watchers.get(threadId) ?? []) listener() }) },
+      }
+    }
+
+    it('opens a card when the computer says a request opened, with no change in the transcript', async () => {
+      const computer = live()
+      await act(async () => { await Promise.resolve() })
+      expect(screen.queryByTestId('secret-request-card')).toBeNull()
+      computer.set([request({ detached: true })])
+      computer.change(THREAD)
+      expect(await screen.findByTestId('secret-request-card')).toBeTruthy()
+    })
+
+    it('removes the card once the request was answered on another device', async () => {
+      const computer = live()
+      computer.set([request()])
+      computer.change(THREAD)
+      await screen.findByTestId('secret-request-card')
+      computer.set([])
+      computer.change(THREAD)
+      await waitFor(() => expect(screen.queryByTestId('secret-request-card')).toBeNull())
+    })
+
+    it('ignores a change in another thread', async () => {
+      const computer = live()
+      await act(async () => { await Promise.resolve() })
+      computer.set([request()])
+      computer.change('t-other')
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+      expect(screen.queryByTestId('secret-request-card')).toBeNull()
+    })
+  })
 })

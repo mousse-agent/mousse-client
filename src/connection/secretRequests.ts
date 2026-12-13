@@ -301,7 +301,15 @@ export interface SecretRequestsApi {
    * or its outcome is unknown.
    */
   send(answer: SecretAnswer, attempt: SecretTry): Promise<SecretReply>
+  /**
+   * Calls `listener` whenever the computer says the thread's requests changed (the stream delta
+   * `secrets.requests.changed`: one opened, or ended on any device). Only while the thread is open. Returns the stop.
+   */
+  watch?(threadId: string, listener: () => void): () => void
 }
+
+/** The thread stream delta a computer sends when a thread's secret requests open or end. */
+export const SECRET_REQUESTS_CHANGED = 'secrets.requests.changed'
 
 const methodOf = (choice: SecretChoice): string =>
   choice.kind === 'value' ? SECRET_REQUEST_METHODS.answer : choice.kind === 'use_saved' ? SECRET_REQUEST_METHODS.useSaved : SECRET_REQUEST_METHODS.decline
@@ -310,7 +318,16 @@ const methodOf = (choice: SecretChoice): string =>
 export class SessionSecretRequests implements SecretRequestsApi {
   private supported?: Promise<SecretRequestSupport | undefined>
 
-  constructor(private readonly rpc: Rpc, private readonly rpcResult?: RpcResult) {}
+  constructor(
+    private readonly rpc: Rpc,
+    private readonly rpcResult?: RpcResult,
+    private readonly notes?: (threadId: string, listener: (note: { type: string }) => void) => () => void,
+  ) {}
+
+  watch(threadId: string, listener: () => void): () => void {
+    if (!this.notes) return () => undefined
+    return this.notes(threadId, (note) => { if (note.type === SECRET_REQUESTS_CHANGED) listener() })
+  }
 
   support(): Promise<SecretRequestSupport | undefined> {
     this.supported ??= this.rpc('net.info', {}).then(

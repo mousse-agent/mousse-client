@@ -99,6 +99,9 @@ export function useSecretRequests(session: ComputerSession | undefined, threadId
 
   useEffect(() => { setRequests([]) }, [threadId, api])
 
+  // The computer says the thread's requests changed (opened, or answered on any device): read them again.
+  useEffect(() => api?.watch?.(threadId, () => setReads((count) => count + 1)), [api, threadId])
+
   useEffect(() => sender?.onSettled((settled) => {
     if (settled.threadId === threadId) setReads((count) => count + 1)
   }), [sender, threadId])

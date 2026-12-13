@@ -74,3 +74,21 @@ describe('the secret demo thread, answered', () => {
     expect(session.sent.some((entry) => entry.kind === 'send' && entry.text === 'Then deploy it.')).toBe(true)
   })
 })
+
+describe('SessionSecretRequests.watch', () => {
+  it('follows only the secrets.requests.changed note of its thread', async () => {
+    const { SessionSecretRequests } = await import('../../src/connection/secretRequests')
+    let note: ((n: { type: string }) => void) | undefined
+    const watched: string[] = []
+    const api = new SessionSecretRequests(async () => ({}), undefined, (threadId, listener) => { watched.push(threadId); note = listener; return () => { note = undefined } })
+    const seen = vi.fn()
+    const stop = api.watch('t1', seen)
+    note!({ type: 'questions.updated' })
+    note!({ type: 'something.new' })
+    note!({ type: 'secrets.requests.changed' })
+    expect(watched).toEqual(['t1'])
+    expect(seen).toHaveBeenCalledTimes(1)
+    stop()
+    expect(note).toBeUndefined()
+  })
+})
