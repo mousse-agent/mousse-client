@@ -744,6 +744,33 @@ describe('an attached picture too large to hand over as the message’s file', (
     expect(file).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a full picture only once the viewer has drawn it', async () => {
+    const path = 'attachments/2026-12-13/photo.jpg'
+    const { bots, file } = folderBots({ [path]: { mime: 'image/jpeg', text: 'jpeg' } }, { attachment: vi.fn(async () => { throw tooLarge() }) })
+    Object.assign(bots, { filePicture: vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const })) })
+    render(<BotImageFiles files={[{ name: 'photo.jpg', mime: 'image/jpeg', image: true, path }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    const openAndClose = async (draw: boolean) => {
+      fireEvent.click(tile)
+      const full = await waitFor(() => {
+        const element = screen.getByRole('dialog').querySelector('.m-tl-lightbox > img')
+        expect(element).toBeTruthy()
+        return element!
+      })
+      if (draw) fireEvent.load(full)
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+    // Read but never drawn: read again on the next open.
+    await openAndClose(false)
+    await openAndClose(true)
+    expect(file).toHaveBeenCalledTimes(2)
+    // Drawn: the next open reads nothing.
+    await openAndClose(false)
+    expect(file).toHaveBeenCalledTimes(2)
+  })
+
   it('lets go of a kept full picture the phone cannot draw, so the next open reads it again', async () => {
     const path = 'attachments/2026-12-13/photo.jpg'
     const { bots, file } = folderBots({ [path]: { mime: 'image/jpeg', text: 'not really a jpeg' } }, { attachment: vi.fn(async () => { throw tooLarge() }) })

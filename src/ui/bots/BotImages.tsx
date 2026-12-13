@@ -122,6 +122,15 @@ function dropFull(key: string, only?: Blob): void {
 function supersedeFull(key: string): void {
   dropFull(key)
   fullReads.delete(key)
+  fullVersions.set(key, (fullVersions.get(key) ?? 0) + 1)
+}
+
+/** How many times each key's picture was read again for its thumbnail (`supersedeFull`): a read from before is out of date. */
+const fullVersions = new Map<string, number>()
+
+/** A viewer drew `blob`, read while the picture under `key` was at `version`: kept, unless out of date meanwhile. */
+function drawnFull(key: string, version: number, blob: Blob): void {
+  if ((fullVersions.get(key) ?? 0) === version) keepFull(key, blob)
 }
 
 /** The kept full-size picture under `key`, now the most recently used. */
@@ -140,8 +149,8 @@ function readFullImage(key: string, read: FullRead, onProgress: (received: numbe
       made.progress = [received, size]
       for (const listener of made.listeners) listener(received, size)
     }).then(
-      // Kept only while still the current read: one outdated meanwhile (`supersedeFull`) puts nothing back.
-      (blob) => { if (fullReads.get(key) === made) { fullReads.delete(key); keepFull(key, blob) } return blob },
+      // Kept only once a viewer has drawn it (`drawnFull`): bytes nobody saw drawn may not be a picture at all.
+      (blob) => { if (fullReads.get(key) === made) fullReads.delete(key); return blob },
       (error: unknown) => { if (fullReads.get(key) === made) fullReads.delete(key); throw error },
     )
     fullReads.set(key, made)
@@ -407,6 +416,7 @@ export function resetBotFileImages(): void {
   fullImages.clear()
   fullBytes = 0
   fullReads.clear()
+  fullVersions.clear()
   tooLargeAttachments.clear()
 }
 
@@ -421,6 +431,8 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
   const [progress, setProgress] = useState<number>()
   /** The bytes shown: let go of if the webview can't draw them, so the next open reads the picture again. */
   const shown = useRef<Blob | undefined>(undefined)
+  /** The picture's version when its read began: a result out of date by the time it is drawn is not kept. */
+  const version = useRef(0)
   useEffect(() => {
     let live = true
     let made: string | undefined
@@ -431,6 +443,7 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
     }
     setFailed(false)
     setProgress(undefined)
+    version.current = fullVersions.get(cacheKey) ?? 0
     const kept = keptFull(cacheKey)
     let stop: (() => void) | undefined
     if (kept) show(kept)
@@ -447,7 +460,8 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
     }
   }, [cacheKey, read])
   const unreadable = useCallback(() => { if (shown.current) dropFull(cacheKey, shown.current) }, [cacheKey])
-  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} onUnreadable={unreadable} />
+  const drawn = useCallback(() => { if (shown.current) drawnFull(cacheKey, version.current, shown.current) }, [cacheKey])
+  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} onUnreadable={unreadable} onDrawn={drawn} />
 }
 
 /** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */

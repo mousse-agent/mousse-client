@@ -173,9 +173,10 @@ describe('bot images', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(urls).toBe(before)
 
-    // The read went on and its picture was kept: opened again, it shows at once, and its address is let go once.
+    // Nobody saw it drawn, so it was not kept: opened again, it is read again, and its address is let go once.
     open()
-    expect(reads).toHaveLength(1)
+    await waitFor(() => expect(reads).toHaveLength(2))
+    reads[1](full)
     const shown = await waitFor(() => {
       const src = screen.getByRole('dialog', { name: 'big.png' }).querySelector('.m-tl-lightbox > img')?.getAttribute('src')
       expect(src).toMatch(/^blob:/)

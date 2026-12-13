@@ -64,9 +64,10 @@ export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
  * `src` is undefined while the caller still fetches the picture (a bot's full-size file), and `failed` says that
  * fetch failed: the viewer opens at once and shows the spinner, then the picture or the error, in place. `preview`: a
  * small copy shown meanwhile, in the spinner's place, until the picture is decoded; `progress` (0 to 1): how far the
- * fetch got, shown as a bar. `onUnreadable`: `src` came but can't be drawn (the caller lets go of any copy it kept).
+ * fetch got, shown as a bar. `onUnreadable`: `src` came but can't be drawn (the caller lets go of any copy it kept); `onDrawn`: it was decoded and
+ * drawn (the caller may keep it).
  */
-export function ImageLightbox({ src, name, onClose, failed = false, preview, progress, onUnreadable }: {
+export function ImageLightbox({ src, name, onClose, failed = false, preview, progress, onUnreadable, onDrawn }: {
   src: string | undefined
   name: string
   onClose: () => void
@@ -74,6 +75,7 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
   preview?: string
   progress?: number
   onUnreadable?: () => void
+  onDrawn?: () => void
 }) {
   useBackLayer(true, onClose)
   const close = useRef<HTMLButtonElement>(null)
@@ -117,8 +119,12 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
   const previewShown = !!preview && status !== 'loaded' && start === -1 && index === 0
   /** A loaded picture shows once decoded, so it never appears half drawn; a decode that fails still shows what loaded. */
   const loaded = (element: HTMLImageElement, at: number) => {
-    if (typeof element.decode !== 'function') return settle(at, 'loaded')
-    void element.decode().catch(() => undefined).then(() => settle(at, 'loaded'))
+    const ownSrc = current.src === src
+    if (typeof element.decode !== 'function') {
+      if (ownSrc) onDrawn?.()
+      return settle(at, 'loaded')
+    }
+    void element.decode().then(() => { if (ownSrc) onDrawn?.() }, () => undefined).then(() => settle(at, 'loaded'))
   }
   // A picture already in the cache may be complete before its load event is heard: it shows at once, never stuck.
   useLayoutEffect(() => {
