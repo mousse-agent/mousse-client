@@ -122,9 +122,11 @@ impl Timer {
 
     /// Fold this span, when it ends, into the last one of its group
     /// ([`Timer::start_in`]) if that one has the same action and was marked with
-    /// the same `kind` too (any other row of the group in between ends the run): a retry that keeps failing stays one row with a
-    /// count instead of filling the log, and misses of another kind (a wait, a
-    /// busy answer) keep their own row. A span without a group never folds.
+    /// the same `kind` too. Any other finished row of the group in between
+    /// that is not itself a repeat ends the run; rows still open do not. A
+    /// retry that keeps failing stays one row with a count instead of filling
+    /// the log, and misses of another kind (a wait, a busy answer) keep their
+    /// own row. A span without a group never folds.
     pub fn repeating(&self, kind: &'static str) {
         with_span(self.0, |span| span.repeat = Some(kind));
     }
@@ -221,7 +223,7 @@ pub(crate) fn record(
 
 /// The longest note [`record`] keeps.
 #[cfg_attr(not(feature = "quic"), allow(dead_code))]
-const RECORD_NOTE: usize = 400;
+const RECORD_NOTE: usize = 640;
 
 fn set_note(id: u64, note: &str) {
     with_span(id, |span| span.note = Some(cut(note, 48)));
