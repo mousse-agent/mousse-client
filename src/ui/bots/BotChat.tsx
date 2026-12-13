@@ -976,6 +976,8 @@ export function BotChat({
   const [liveFor, setLiveFor] = useState<string>()
   /** The chat turn the newest page read said runs, and what it said it is doing. */
   const [pageLive, setPageLive] = useState<BotChatPage['live']>()
+  /** Whether that page was read since the link last dropped: one read before says nothing about the turn now. */
+  const [pageFresh, setPageFresh] = useState(true)
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
@@ -1175,6 +1177,7 @@ export function BotChat({
       if (replace) generation.current += 1
       put(reactionJournal.guard(bot.id, page.messages, readAt), { replace, hasMore: replace ? page.messages.length > 0 : undefined })
       setPageLive(page.live)
+      setPageFresh(true)
       // The chat says how each lost or confirmed reaction ended.
       reactionJournal.settleFromChat(bot.id, page.messages, readAt)
       if (page.messages.length === 0) setLiveFor(undefined)
@@ -1221,8 +1224,9 @@ export function BotChat({
   useEffect(() => {
     const back = live && !wasLive.current
     wasLive.current = live
-    // A page read before the link dropped says nothing about the turn now: Stop and the bubble wait for a fresh read.
-    if (!live) setPageLive(undefined)
+    // A page read before the link dropped says nothing about the turn now: Stop and the bubble wait for a fresh read,
+    // while its turn still keeps the reads going until one succeeds.
+    if (!live) setPageFresh(false)
     if (back) {
       quietReads.current = 0
       void loadLatestRef.current?.()
@@ -1414,11 +1418,12 @@ export function BotChat({
   // The chat's turn, as the desktop shows it: from the live lists; while they are saved ones (just reconnected, or the
   // computer slow to send them) from the newest chat page; and none while the computer is out of reach.
   const listed = Boolean(bot.chat) || (legacy && bot.state === 'working')
-  const working = live && (listsCurrent ? listed : Boolean(pageLive))
+  const shownPage = pageFresh ? pageLive : undefined
+  const working = live && (listsCurrent ? listed : Boolean(shownPage))
   // Saved lists' flags describe a turn as it was: only live lists say the turn waits for the internet.
   const offline = working && listsCurrent && (bot.chat ? Boolean(bot.chat.offline) : bot.waiting === 'internet')
-  const turn = !working ? undefined : listsCurrent && bot.chat ? bot.chat.activationId : pageLive?.activationId
-  const pageStatus = pageLive && pageLive.activationId === turn ? pageLive.status : undefined
+  const turn = !working ? undefined : listsCurrent && bot.chat ? bot.chat.activationId : shownPage?.activationId
+  const pageStatus = shownPage && shownPage.activationId === turn ? shownPage.status : undefined
   const turnStatus = useTurnStatus(turn ?? (working ? 'legacy' : undefined), listsCurrent ? bot.status : undefined, pageStatus)
   // Saved lists may never say the turn ended: its page is read again until it does, so the reply shows.
   // Only while the chat is on screen: in the background, or once the chat closes, nothing is read.

@@ -204,3 +204,27 @@ describe('the lists the phone keeps', () => {
     expect(withoutLiveStatus({ ...lists, bots: [idle] } as ComputerLists).bots[0]).toBe(idle)
   })
 })
+
+describe('back on the link', () => {
+  it('keeps reading after the first read fails, and shows the turn only once a read succeeds', async () => {
+    const running: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1', status: 'Reading the AC manual' } }
+    let read = 0
+    let fail = false
+    const bots = {
+      chat: vi.fn(async () => {
+        read++
+        if (fail) { fail = false; throw new Error('The computer could not answer.') }
+        return read < 4 ? running : { messages: [answer, asked, reply] }
+      }),
+      markRead: vi.fn(async () => undefined),
+    } as unknown as ComputerBots
+    const { rerender } = render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    await waitFor(() => expect(bubble()).not.toBeNull())
+    rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} live={false} />)
+    fail = true
+    rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    await waitFor(() => expect(bots.chat).toHaveBeenCalledTimes(2))
+    expect(bubble()).toBeNull()
+    await screen.findByText('That points to the relay.', {}, { timeout: 3 * TURN_RECHECK_MS + 2_000 })
+  }, 20_000)
+})
