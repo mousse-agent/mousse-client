@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import type { EngineConnectionInfo, EnginePerfSpan, EngineReach } from '../../net/engine/contract'
 import type { EngineMousseConnection, JsPerfSpan } from '../../connection/engineConnection'
 import { threadOpenReport } from '../../perf/threadOpen'
 import { errorMessage } from '../hooks/useAsync'
 import { Button, IconButton, Notice, SectionHeading, TopBar } from '../components/primitives'
-import { ChevronLeft, Copy, Trash2, Zap } from '../components/icons'
+import { ChevronLeft, ChevronRight, Copy, Trash2, Zap } from '../components/icons'
+import { Collapse } from '../components/Collapse'
 import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
 
@@ -85,6 +86,8 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
   const [forgetting, setForgetting] = useState(false)
+  const [advanced, setAdvanced] = useState(false)
+  const advancedId = useId()
 
   async function onForget() {
     setForgetting(true)
@@ -161,10 +164,6 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
           {lines.slice(1).map((line) => <p key={line} className="m-conn__line">{line}</p>)}
         </section>
 
-        {info?.path !== 'direct' && (
-          <Button variant="primary" block icon={<Zap size={18} />} busy={probing} onClick={() => void onProbe()}>Try direct now</Button>
-        )}
-
         <section aria-label="Saved reaches">
           <SectionHeading>Saved reaches</SectionHeading>
           {reaches.length ? (
@@ -176,10 +175,24 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
           ) : <p className="m-conn__line">None saved yet.</p>}
         </section>
 
-        <section aria-label="Speed log">
-          <SectionHeading action={<Button variant="ghost" icon={<Copy size={16} />} onClick={() => void onCopy()}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>}>Speed log</SectionHeading>
-          <pre className="m-conn__report" data-testid="speed-report">{report || 'No timings yet.'}</pre>
-        </section>
+        {/* The phone looks for a direct path by itself; asking at once and the raw timings are for diagnosing. */}
+        <div className="m-set-fold m-conn__fold">
+          <button type="button" className="m-set-fold__toggle" aria-expanded={advanced} aria-controls={advancedId} onClick={() => setAdvanced((value) => !value)}>
+            <span>Advanced diagnostics</span>
+            <ChevronRight size={16} className="m-set-fold__chevron" aria-hidden="true" />
+          </button>
+          <Collapse open={advanced}>
+            <div id={advancedId} className="m-conn__advanced">
+              {info?.path !== 'direct' && (
+                <Button variant="secondary" block icon={<Zap size={18} />} busy={probing} onClick={() => void onProbe()}>Try direct now</Button>
+              )}
+              <section aria-label="Speed log">
+                <SectionHeading action={<Button variant="ghost" icon={<Copy size={16} />} onClick={() => void onCopy()}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>}>Speed log</SectionHeading>
+                <pre className="m-conn__report" data-testid="speed-report">{report || 'No timings yet.'}</pre>
+              </section>
+            </div>
+          </Collapse>
+        </div>
 
         {info?.kind === 'removed' && <Notice>Removed by this computer — forget it here, then pair again.</Notice>}
 

@@ -37,6 +37,9 @@
 /* One raised surface per section, edged by light rather than a border (as Settings). */
 .m-conn > section { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--ui-raised, var(--bg-secondary)); box-shadow: var(--ui-specular); }
 .m-conn__path { font-size: 17px; font-weight: 600; color: var(--text-primary); }
+.m-conn__fold { margin-top: 0; }
+.m-conn__advanced { display: flex; flex-direction: column; gap: 16px; }
+.m-conn__advanced > section { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: 14px; background: var(--ui-raised, var(--bg-secondary)); box-shadow: var(--ui-specular); }
 .m-conn__line { color: var(--text-secondary); font-size: 14px; }
 .m-conn__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .m-conn__list li { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--text-secondary); }
