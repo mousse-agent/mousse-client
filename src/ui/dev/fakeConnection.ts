@@ -282,6 +282,8 @@ export class FakeSession implements ComputerSession {
     const list = this.itemsFor(threadId)
     for (const item of list) if (item.tool?.rawName === 'secret_request' && item.status === 'streaming') item.status = 'done'
     this.emit(threadId)
+    // A message queued while the request waited goes on now.
+    this.drain(threadId)
   })
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []

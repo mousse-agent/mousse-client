@@ -61,3 +61,16 @@ describe('the secret demo thread', () => {
     expect(last.at(-1)?.id).toBe('sq-c1')
   })
 })
+
+describe('the secret demo thread, answered', () => {
+  it('sends a message queued while the request waited', async () => {
+    vi.useRealTimers()
+    const { createFakeConnection } = await import('../../src/ui/dev/fakeConnection')
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
+    const session = await connection.openComputer('node-studio') as unknown as { enqueue(t: string, x: string): Promise<string>; sent: Array<{ kind: string; text: string }>; secretRequests: { send(a: SecretAnswer, t: { key: string; sentBefore: boolean }): Promise<unknown> } }
+    await session.enqueue('t-secret', 'Then deploy it.')
+    await session.secretRequests.send({ threadId: 't-secret', requestId: 'sr-demo-1', choice: { kind: 'decline' } }, { key: 'k1', sentBefore: false })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(session.sent.some((entry) => entry.kind === 'send' && entry.text === 'Then deploy it.')).toBe(true)
+  })
+})

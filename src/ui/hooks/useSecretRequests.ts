@@ -1,7 +1,7 @@
 // A thread's open requests for a secret (`secret_request`), for its cards. The list is read when the thread opens,
 // whenever a `secret_request` call starts or ends in the transcript, and after an answer settles. A computer that does
 // not offer the calls gets no list: the cards then say to answer it on the computer. Nothing here ever holds a value.
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComputerSession, ChatItem } from '../../connection/types'
 import {
   waitingSecretCalls,
@@ -11,6 +11,7 @@ import {
   type SecretRequestElsewhere,
   type SecretRequestSupport,
   type SecretRequestView,
+  type SecretRequestsApi,
 } from '../../connection/secretRequests'
 
 export interface SecretRequestsState {
@@ -24,6 +25,9 @@ export interface SecretRequestsState {
   /** Answers a request in its own thread (`request.threadId`), never the one on screen now. */
   answer(request: Pick<SecretRequestView, 'requestId' | 'threadId'>, choice: SecretChoice): Promise<void>
 }
+
+/** The quiet waits before reading support or the list again after a failure. */
+export const SECRET_READ_RETRY_MS = [2_000, 5_000, 15_000, 30_000] as const
 
 const noStatus: Readonly<Record<string, SecretAnswerStatus>> = Object.freeze({})
 const noSubscribe = () => () => undefined
@@ -39,27 +43,59 @@ export function useSecretRequests(session: ComputerSession | undefined, threadId
   const calls = elsewhere.map((call) => call.id).join(',')
   const status = useSyncExternalStore(sender?.subscribe ?? noSubscribe, sender?.snapshot ?? noSnapshot, sender?.snapshot ?? noSnapshot)
 
-  useEffect(() => {
-    let live = true
-    setSupport(undefined)
-    if (!api) {
-      setSupport(session ? { offered: false, useSaved: false } : undefined)
-      return
-    }
-    void api.support().then((found) => { if (live) setSupport(found) })
-    return () => { live = false }
-  }, [api, session])
+  // Whether the computer offers the calls, by session: undefined until a read of it succeeded.
+  const supportRef = useRef<{ api?: SecretRequestsApi; found?: SecretRequestSupport }>({})
+  const [tick, setTick] = useState(0)
+  const failures = useRef(0)
 
   useEffect(() => {
-    if (!api || !support?.offered) return
+    supportRef.current = { api }
+    failures.current = 0
+    setSupport(api ? undefined : session ? { offered: false, useSaved: false } : undefined)
+  }, [api, session])
+
+  useEffect(() => { failures.current = 0 }, [threadId])
+
+  // Reads support (while unknown) and the list. A read that fails is tried again quietly after 2, 5, 15 and 30 s, then
+  // only on the next reason (a call starts or ends, an answer settles, the thread opens). What is shown stays meanwhile.
+  useEffect(() => {
+    if (!api) return
     let live = true
-    api.list(threadId).then(
-      (found) => { if (live) setRequests(found.filter((request) => request.threadId === threadId)) },
-      // A list that can't be read keeps what is on screen; the next change reads it again.
-      () => undefined,
-    )
-    return () => { live = false }
-  }, [api, support, threadId, calls, reads])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const failed = () => {
+      if (!live) return
+      const wait = SECRET_READ_RETRY_MS[failures.current]
+      if (wait === undefined) return
+      failures.current += 1
+      timer = setTimeout(() => setTick((count) => count + 1), wait)
+    }
+    void (async () => {
+      let found = supportRef.current.api === api ? supportRef.current.found : undefined
+      if (!found) {
+        found = await api.support().catch(() => undefined)
+        if (!live) return
+        if (!found) return failed()
+        supportRef.current = { api, found }
+        setSupport(found)
+      }
+      if (!found.offered) {
+        failures.current = 0
+        return
+      }
+      try {
+        const listed = await api.list(threadId)
+        if (!live) return
+        failures.current = 0
+        setRequests(listed.filter((request) => request.threadId === threadId))
+      } catch {
+        failed()
+      }
+    })()
+    return () => {
+      live = false
+      if (timer) clearTimeout(timer)
+    }
+  }, [api, threadId, calls, reads, tick])
 
   useEffect(() => { setRequests([]) }, [threadId, api])
 

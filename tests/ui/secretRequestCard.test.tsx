@@ -41,10 +41,10 @@ function Harness({ session, sender, threadId = THREAD }: { session: ComputerSess
   return <ThreadSecretRequests {...state} computerName="studio" scope={`n:${threadId}`} threadId={threadId} onAnswer={(request, choice) => { void state.answer(request, choice) }} />
 }
 
-function setup(options: { send?: (answer: SecretAnswer, attempt: SecretTry) => Promise<SecretReply>; offered?: boolean; quietMs?: number; list?: (threadId: string) => SecretRequestView[] } = {}) {
+function setup(options: { send?: (answer: SecretAnswer, attempt: SecretTry) => Promise<SecretReply>; offered?: boolean; quietMs?: number; list?: (threadId: string) => SecretRequestView[]; support?: () => Promise<{ offered: boolean; useSaved: boolean } | undefined> } = {}) {
   const sends: Array<{ key: string; kind: string; threadId?: string; value?: string }> = []
   const api: SecretRequestsApi = {
-    support: async () => ({ offered: options.offered ?? true, useSaved: true }),
+    support: options.support ?? (async () => ({ offered: options.offered ?? true, useSaved: true })),
     list: vi.fn(async (threadId: string) => (options.list ? options.list(threadId) : [request()])),
     send: async (answer, attempt) => {
       sends.push({ key: attempt.key, kind: answer.choice.kind, ...(options.list ? { threadId: answer.threadId } : {}) })
@@ -211,5 +211,41 @@ describe('secret request card', () => {
   it('shows a request whose agent stopped waiting', async () => {
     setup({ list: () => [request({ detached: true })] })
     expect(await screen.findByText('Waiting for your secret: Resend API key')).toBeTruthy()
+  })
+
+  describe('when support or the list cannot be read', () => {
+    afterEach(() => { vi.useRealTimers() })
+
+    it('asks for support again quietly and shows the card without reopening', async () => {
+      vi.useFakeTimers()
+      let asks = 0
+      setup({ support: async () => (++asks === 1 ? undefined : { offered: true, useSaved: true }) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.queryByTestId('secret-request-card')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(screen.getByTestId('secret-request-card')).toBeTruthy()
+      expect(asks).toBe(2)
+    })
+
+    it('reads the list again quietly after it failed', async () => {
+      vi.useFakeTimers()
+      let reads = 0
+      setup({ list: () => { if (++reads === 1) throw new Error('timed out'); return [request()] } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.queryByTestId('secret-request-card')).toBeNull()
+      expect(screen.queryByRole('alert')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(screen.getByTestId('secret-request-card')).toBeTruthy()
+    })
+
+    it('stops after 4 quiet tries and leaves no timer after unmount', async () => {
+      vi.useFakeTimers()
+      let asks = 0
+      const { view } = setup({ support: async () => { asks += 1; return undefined } })
+      for (const wait of [0, 2_000, 5_000, 15_000, 30_000, 60_000]) await act(async () => { await vi.advanceTimersByTimeAsync(wait) })
+      expect(asks).toBe(5)
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 })
