@@ -36,6 +36,15 @@ class Session {
   watchLists(_handlers: ListsHandlers) { return () => undefined }
   close(reason: SessionEndReason) { this.reason = reason; this.current = 'closed'; for (const listener of [...this.listeners]) listener('closed') }
   readonly answered: Array<{ requestId: string; key?: string }> = []
+  readonly secretAnswers: Array<{ requestId: string; key: string }> = []
+  readonly secretRequests = {
+    support: async () => ({ offered: true, useSaved: false }),
+    list: async () => [],
+    send: async (answer: { requestId: string }, attempt: { key: string }) => {
+      this.secretAnswers.push({ requestId: answer.requestId, key: attempt.key })
+      return { ok: true as const, name: 'KEY' }
+    },
+  }
   answerQuestions = vi.fn(async (_threadId: string, requestId: string, _answers: unknown, options?: { key?: string }) => {
     this.answered.push({ requestId, key: options?.key })
     return { ok: true }
@@ -361,6 +370,34 @@ describe('answers to approvals and questions', () => {
     await vi.advanceTimersByTimeAsync(2 * 60_000)
     expect(sessions.flatMap((session) => session.answered)).toHaveLength(1)
     expect(store.answers.pending()).toBe(0)
+    store.dispose()
+  })
+
+  it('keeps reconnecting for a secret answer still being sent while no screen follows the link', async () => {
+    let reachable = true
+    const sessions: Session[] = []
+    const store = new ComputerStore({
+      nodeId: 'node',
+      accountId: 'acct',
+      cache: memoryListsCache(),
+      drop: () => undefined,
+      open: async () => {
+        if (!reachable) throw offline()
+        sessions.push(new Session())
+        return sessions.at(-1)! as unknown as ComputerSession
+      },
+    })
+    const leave = store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    leave()
+    reachable = false
+    sessions[0]!.close('lost')
+    void store.secrets.send({ threadId: 't1', requestId: 'r1', choice: { kind: 'value', value: 'dummy-value', keep: 'day' } })
+    await vi.advanceTimersByTimeAsync(3 * 60_000)
+    reachable = true
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(sessions.flatMap((session) => session.secretAnswers)).toHaveLength(1)
+    expect(store.secrets.pending()).toBe(0)
     store.dispose()
   })
 

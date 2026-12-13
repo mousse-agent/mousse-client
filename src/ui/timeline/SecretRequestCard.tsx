@@ -72,6 +72,14 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
   const done = settled(status)
   const line = secretStatusLine(request, status, computerName)
   const canReveal = revealAllowed()
+  // Each clear (Save, Decline, leaving the app) starts a new paste generation: a clipboard read still running then is
+  // dropped when it finishes, so it can't put the secret back.
+  const pasteGeneration = useRef(0)
+  const clear = (): void => {
+    pasteGeneration.current += 1
+    setValue('')
+    setShown(false)
+  }
 
   const save = (): void => {
     const why = secretValueProblem(value)
@@ -81,18 +89,21 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     }
     const given = value
     // The box empties and masks again before anything is sent.
-    setValue('')
-    setShown(false)
+    clear()
     setProblem(undefined)
     onAnswer({ kind: 'value', value: given, keep })
   }
 
   const paste = async (): Promise<void> => {
+    const generation = pasteGeneration.current
     try {
       const text = await navigator.clipboard.readText()
-      if (text) setValue(text.trim())
+      if (generation !== pasteGeneration.current) return
+      // Kept exactly as copied, as a typed value is (the desktop's rule): the computer checks it.
+      if (text) setValue(text)
       setProblem(undefined)
     } catch {
+      if (generation !== pasteGeneration.current) return
       setProblem('Mousse can’t read the clipboard. Press and hold the box to paste.')
     }
   }
@@ -101,7 +112,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     <section className="m-tl-question m-secret-card" aria-labelledby={`${ids}-title`} aria-describedby={`${ids}-reason`} data-testid="secret-request-card">
       <header className="m-tl-question__header">
         <Lock size={14} aria-hidden />
-        <span className="m-tl-question__title" id={`${ids}-title`}>{request.label}</span>
+        <span className="m-tl-question__title" id={`${ids}-title`}>{request.detached ? `Waiting for your secret: ${request.label}` : request.label}</span>
       </header>
       <p className="m-secret-card__name">Kept as {request.name}</p>
       {request.reason && <p className="m-secret-card__reason" id={`${ids}-reason`}>{request.reason}</p>}
@@ -127,7 +138,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
             onToggle={() => setShown((current) => !current)}
             onPaste={() => void paste()}
             onSubmit={save}
-            onLeave={() => { setValue(''); setShown(false) }}
+            onLeave={clear}
           />
           <div className="m-secret-card__keep" role="radiogroup" aria-label="Keep it for">
             {SECRET_KEEPS.map((option) => (
@@ -142,12 +153,12 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
           <p className="m-secret-card__note">{secretKeepLine(keep, computerName)}</p>
           {problem && <p className="m-tl-question__notice m-tl-question__notice--alert" role="alert">{problem}</p>}
           {request.savedExists && useSaved && (
-            <button type="button" className="m-tl-question__back m-secret-card__use-saved" disabled={sending} onClick={() => { setValue(''); onAnswer({ kind: 'use_saved' }) }}>
+            <button type="button" className="m-tl-question__back m-secret-card__use-saved" disabled={sending} onClick={() => { clear(); onAnswer({ kind: 'use_saved' }) }}>
               Use saved {request.name}
             </button>
           )}
           <div className="m-tl-question__nav">
-            <button type="button" className="m-tl-question__back" disabled={sending} onClick={() => { setValue(''); onAnswer({ kind: 'decline' }) }}>
+            <button type="button" className="m-tl-question__back" disabled={sending} onClick={() => { clear(); onAnswer({ kind: 'decline' }) }}>
               Decline
             </button>
             <button type="button" className="m-tl-question__submit" disabled={sending || value.length === 0} onClick={save}>
@@ -214,13 +225,20 @@ export interface ThreadSecretRequestsProps {
   /** Waiting `secret_request` calls of the newest turn, shown as "Answer it on …" where the computer can't take one. */
   elsewhere: readonly { id: string; label: string }[]
   computerName?: string
-  onAnswer(requestId: string, choice: SecretChoice): void
+  /** The computer and thread shown (`nodeId:threadId`): cards from another one are never kept or shown. */
+  scope: string
+  threadId: string
+  /** Answers a request, with the request's own thread. */
+  onAnswer(request: SecretRequestView, choice: SecretChoice): void
 }
 
 /** The thread's secret cards: one per open request, kept after it settles so its last line stays readable. */
-export function ThreadSecretRequests({ requests, status, support, elsewhere, computerName, onAnswer }: ThreadSecretRequestsProps) {
-  const seen = useRef(new Map<string, SecretRequestView>())
-  for (const request of requests) seen.current.set(request.requestId, request)
+export function ThreadSecretRequests({ requests, status, support, elsewhere, computerName, scope, threadId, onAnswer }: ThreadSecretRequestsProps) {
+  // The cards seen in this thread of this computer, kept after they settle: started over when the thread changes.
+  const seen = useRef<{ scope: string; cards: Map<string, SecretRequestView> }>({ scope, cards: new Map() })
+  if (seen.current.scope !== scope) seen.current = { scope, cards: new Map() }
+  const own = requests.filter((request) => request.threadId === threadId)
+  for (const request of own) seen.current.cards.set(request.requestId, request)
   if (support && !support.offered) {
     return (
       <>
@@ -233,13 +251,13 @@ export function ThreadSecretRequests({ requests, status, support, elsewhere, com
       </>
     )
   }
-  const open = new Set(requests.map((request) => request.requestId))
-  const shown = [...seen.current.values()].filter((request) => open.has(request.requestId) || status[request.requestId]?.outcome || status[request.requestId]?.sending)
+  const open = new Set(own.map((request) => request.requestId))
+  const shown = [...seen.current.cards.values()].filter((request) => request.threadId === threadId).filter((request) => open.has(request.requestId) || status[request.requestId]?.outcome || status[request.requestId]?.sending)
   return (
     <>
       {shown.map((request) => (
         <SecretRequestCard key={request.requestId} request={request} status={status[request.requestId]} useSaved={support?.useSaved} computerName={computerName}
-          onAnswer={(choice) => onAnswer(request.requestId, choice)}
+          onAnswer={(choice) => onAnswer(request, choice)}
         />
       ))}
     </>

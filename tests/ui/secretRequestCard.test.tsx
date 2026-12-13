@@ -36,18 +36,18 @@ const call: ChatItem = {
   tool: { name: 'Mcp', rawName: 'secret_request', server: 'mousse', title: 'secret_request', summary: '', details: [], input: { label: 'Resend API key' } },
 }
 
-function Harness({ session, sender }: { session: ComputerSession; sender: SecretAnswerSender }) {
-  const state = useSecretRequests(session, THREAD, [call], sender)
-  return <ThreadSecretRequests {...state} computerName="studio" onAnswer={(id, choice) => { void state.answer(id, choice) }} />
+function Harness({ session, sender, threadId = THREAD }: { session: ComputerSession; sender: SecretAnswerSender; threadId?: string }) {
+  const state = useSecretRequests(session, threadId, [call], sender)
+  return <ThreadSecretRequests {...state} computerName="studio" scope={`n:${threadId}`} threadId={threadId} onAnswer={(request, choice) => { void state.answer(request, choice) }} />
 }
 
-function setup(options: { send?: (answer: SecretAnswer, attempt: SecretTry) => Promise<SecretReply>; offered?: boolean; quietMs?: number } = {}) {
-  const sends: Array<{ key: string; kind: string }> = []
+function setup(options: { send?: (answer: SecretAnswer, attempt: SecretTry) => Promise<SecretReply>; offered?: boolean; quietMs?: number; list?: (threadId: string) => SecretRequestView[] } = {}) {
+  const sends: Array<{ key: string; kind: string; threadId?: string; value?: string }> = []
   const api: SecretRequestsApi = {
     support: async () => ({ offered: options.offered ?? true, useSaved: true }),
-    list: vi.fn(async () => [request()]),
+    list: vi.fn(async (threadId: string) => (options.list ? options.list(threadId) : [request()])),
     send: async (answer, attempt) => {
-      sends.push({ key: attempt.key, kind: answer.choice.kind })
+      sends.push({ key: attempt.key, kind: answer.choice.kind, ...(options.list ? { threadId: answer.threadId } : {}) })
       return options.send ? options.send(answer, attempt) : { ok: true, name: 'RESEND_API_KEY' }
     },
   }
@@ -55,7 +55,7 @@ function setup(options: { send?: (answer: SecretAnswer, attempt: SecretTry) => P
   const sender = new SecretAnswerSender({ attempt: (answer, attempt) => api.send(answer, attempt), firstWaitMs: 5, maxWaitMs: 10, quietMs: options.quietMs ?? 45_000, newKey: () => `key-${++keys}` })
   const session = { nodeId: 'n', secretRequests: api } as unknown as ComputerSession
   const view = render(<Harness session={session} sender={sender} />)
-  return { sends, sender, view }
+  return { sends, sender, view, session }
 }
 
 const box = () => screen.getByPlaceholderText('Paste or type the secret') as HTMLInputElement
@@ -170,5 +170,46 @@ describe('secret request card', () => {
     act(() => { first.view.unmount() })
     expect(counter.holds()).toBe(0)
     expect(calls).toEqual([true, false])
+  })
+
+  it('keeps a pasted value exactly as copied, as a typed one', async () => {
+    const readText = vi.fn(async () => '  re_dummy-with-spaces  ')
+    Object.defineProperty(navigator, 'clipboard', { value: { readText }, configurable: true })
+    setup()
+    await screen.findByTestId('secret-request-card')
+    fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
+    await waitFor(() => expect(box().value).toBe('  re_dummy-with-spaces  '))
+  })
+
+  it('drops a clipboard read that finishes after the app was left', async () => {
+    let finish: (text: string) => void = () => undefined
+    Object.defineProperty(navigator, 'clipboard', { value: { readText: () => new Promise<string>((resolve) => { finish = resolve }) }, configurable: true })
+    setup()
+    await screen.findByTestId('secret-request-card')
+    fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    await act(async () => { finish(VALUE) })
+    expect(box().value).toBe('')
+  })
+
+  it('keeps a card in its own thread: never shown in another, never answered with its thread id', async () => {
+    const { sends, sender, session, view } = setup({ list: (threadId) => (threadId === THREAD ? [request()] : [request({ requestId: 'r-b', threadId: 't-2', label: 'GitHub token', name: 'GH_TOKEN' })]) })
+    await screen.findByText('Resend API key', { selector: '.m-tl-question__title' })
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    await screen.findByText('Declined. Nothing was stored.')
+    view.rerender(<Harness session={session} sender={sender} threadId="t-2" />)
+    await screen.findByText('GitHub token', { selector: '.m-tl-question__title' })
+    expect(screen.queryByText('Resend API key', { selector: '.m-tl-question__title' })).toBeNull()
+    expect(screen.queryByText('Declined. Nothing was stored.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    await screen.findByText('Declined. Nothing was stored.')
+    expect(sends.map((entry) => entry.threadId)).toEqual([THREAD, 't-2'])
+  })
+
+  it('shows a request whose agent stopped waiting', async () => {
+    setup({ list: () => [request({ detached: true })] })
+    expect(await screen.findByText('Waiting for your secret: Resend API key')).toBeTruthy()
   })
 })

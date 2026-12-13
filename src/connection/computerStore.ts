@@ -321,8 +321,10 @@ export class ComputerStore {
       const session = await this.whenOpen(attempt.urgent)
       if (attempt.signal?.aborted) throw Object.assign(new Error('The answer was withdrawn.'), { code: 'cancelled' })
       if (!session.secretRequests) return { ok: false, code: 'unknown_method' }
+      attempt.onSent?.()
       return session.secretRequests.send(answer, attempt)
     },
+    delayNow: () => (this.current.link === 'open' ? undefined : 'offline'),
   })
 
   /**
@@ -706,7 +708,7 @@ export class ComputerStore {
   private nextDelay(): number | undefined {
     const delays = this.options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS
     // A screen that follows the link, or an answer still being sent (its background tries wait for these reconnects).
-    if (this.disposed || (!this.listeners.size && !this.answers.pending()) || !delays.length) return undefined
+    if (this.disposed || (!this.listeners.size && !this.answers.pending() && !this.secrets.pending()) || !delays.length) return undefined
     return delays[Math.min(this.attempts, delays.length - 1)]
   }
 
@@ -720,7 +722,7 @@ export class ComputerStore {
     const forAnswers = !this.listeners.size
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined
-      if (forAnswers && !this.listeners.size && !this.answers.pending()) return
+      if (forAnswers && !this.listeners.size && !this.answers.pending() && !this.secrets.pending()) return
       this.connect()
     }, delay)
   }

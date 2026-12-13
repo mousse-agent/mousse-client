@@ -66,6 +66,8 @@ export interface SecretRequestView {
   name: string
   /** A saved secret already has this name: the card offers to use it instead. */
   savedExists: boolean
+  /** The agent stopped waiting for it (its turn ended); the computer still takes an answer. */
+  detached?: true
   binding?: SecretBindingView
   createdAt?: string
 }
@@ -187,6 +189,7 @@ export function parseSecretRequest(value: unknown, threadId: string): SecretRequ
     ...(text(value.format) ? { format: text(value.format)! } : {}),
     name,
     savedExists: value.savedExists === true,
+    ...(value.detached === true ? { detached: true as const } : {}),
     ...(binding ? { binding } : {}),
     ...(text(value.createdAt) ? { createdAt: text(value.createdAt)! } : {}),
   }
@@ -281,6 +284,8 @@ export interface SecretTry {
   key: string
   /** An earlier try may have got there: ask for its result by the key before sending the value again. */
   sentBefore: boolean
+  /** Called once the try is about to go to the computer: a try stopped after this may have got there. */
+  onSent?(): void
   signal?: AbortSignal
   notAfter?: number
 }
@@ -384,6 +389,8 @@ export interface SecretAnswerSenderOptions {
   windowMs?: number
   /** How long the card only says "Sending…". */
   quietMs?: number
+  /** Why an answer cannot go right now whatever its last try said, such as `offline` while the link is down. */
+  delayNow?(): 'offline' | 'busy' | 'slow' | undefined
   firstWaitMs?: number
   maxWaitMs?: number
   /** A fresh key for a new answer. */
@@ -471,7 +478,10 @@ export class SecretAnswerSender {
     let failedOnce = false
     let quiet = true
     const tellDelay = () => {
-      if (!quiet && failedOnce && this.sending.get(answer.requestId) === entry) this.setStatus(answer.requestId, { sending: true, delay })
+      if (quiet || this.sending.get(answer.requestId) !== entry) return
+      const now = this.options.delayNow?.()
+      if (now) delay = now
+      if (failedOnce || now) this.setStatus(answer.requestId, { sending: true, delay })
     }
     const quietTimer = setTimeout(() => {
       quiet = false
@@ -487,7 +497,7 @@ export class SecretAnswerSender {
       for (let tries = 0; !outcome; tries += 1) {
         if (entry.withdrawn.signal.aborted || Date.now() >= notAfter) break
         try {
-          const reply = await this.options.attempt(answer, { key, sentBefore, urgent: tries === 0, signal: entry.withdrawn.signal, notAfter })
+          const reply = await this.options.attempt(answer, { key, sentBefore, urgent: tries === 0, signal: entry.withdrawn.signal, notAfter, onSent: () => { sentBefore = true } })
           outcome = secretOutcomeOf(reply, answer.choice)
           break
         } catch (error) {

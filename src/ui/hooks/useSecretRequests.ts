@@ -21,7 +21,8 @@ export interface SecretRequestsState {
   /** `secret_request` calls still waiting in the newest turn, for a computer that takes no answer from a phone. */
   elsewhere: SecretRequestElsewhere[]
   status: Readonly<Record<string, SecretAnswerStatus>>
-  answer(requestId: string, choice: SecretChoice): Promise<void>
+  /** Answers a request in its own thread (`request.threadId`), never the one on screen now. */
+  answer(request: Pick<SecretRequestView, 'requestId' | 'threadId'>, choice: SecretChoice): Promise<void>
 }
 
 const noStatus: Readonly<Record<string, SecretAnswerStatus>> = Object.freeze({})
@@ -53,23 +54,23 @@ export function useSecretRequests(session: ComputerSession | undefined, threadId
     if (!api || !support?.offered) return
     let live = true
     api.list(threadId).then(
-      (found) => { if (live) setRequests(found) },
+      (found) => { if (live) setRequests(found.filter((request) => request.threadId === threadId)) },
       // A list that can't be read keeps what is on screen; the next change reads it again.
       () => undefined,
     )
     return () => { live = false }
   }, [api, support, threadId, calls, reads])
 
-  useEffect(() => { setRequests([]) }, [threadId])
+  useEffect(() => { setRequests([]) }, [threadId, api])
 
   useEffect(() => sender?.onSettled((settled) => {
     if (settled.threadId === threadId) setReads((count) => count + 1)
   }), [sender, threadId])
 
-  const answer = useCallback(async (requestId: string, choice: SecretChoice): Promise<void> => {
+  const answer = useCallback(async (request: Pick<SecretRequestView, 'requestId' | 'threadId'>, choice: SecretChoice): Promise<void> => {
     if (!sender) return
-    await sender.send({ threadId, requestId, choice })
-  }, [sender, threadId])
+    await sender.send({ threadId: request.threadId, requestId: request.requestId, choice })
+  }, [sender])
 
   return { requests, support, elsewhere, status, answer }
 }
