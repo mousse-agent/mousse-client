@@ -203,7 +203,8 @@ export interface BotProgressCard {
 export interface BotRemoteGalleryCard {
   type: 'gallery'
   title?: string
-  files: Array<{ name: string; caption?: string; index?: number }>
+  /** `path`: its place in the bot's files folder, where a picture too large for `index` is read. */
+  files: Array<{ name: string; caption?: string; index?: number; path?: string }>
 }
 
 export interface BotAutomationCard {
@@ -455,7 +456,8 @@ export interface BotChatFile { name: string; mime?: string; image?: true; path?:
 export interface BotAppletRef { appletId: string; revisionId: string; sourceHash: string; title: string; description: string }
 
 /** A file read from a bot's files folder. */
-export interface BotFile { mime: string; bytes: Uint8Array }
+/** `drawn`: the computer drew the picture smaller (`filePicture`), so these are not the file's own bytes. */
+export interface BotFile { mime: string; bytes: Uint8Array; drawn?: true }
 
 /** A file of a bot's files folder as its first page tells it: how large it is and the type the computer names. */
 export interface BotFileInfo {
@@ -876,6 +878,11 @@ export interface ComputerBots {
    * names. A chip shows the size, and a preview decides whether to read the file, without reading it whole.
    */
   fileInfo?(botId: string, path: string): Promise<BotFileInfo>
+  /**
+   * The picture at `path` in the bot's files folder, drawn about `width` device pixels wide by a computer that can
+   * (`bots.chat.file` version 2: a WebP of a few pages); whole from an older one. Only a PNG, JPEG, GIF or WebP.
+   */
+  filePicture?(botId: string, path: string, width: number): Promise<BotFile>
   /**
    * The file at `path`, page by page into `sink`, never held whole (a video played from the phone's disk). Up to
    * `MAX_BOT_LARGE_READ_BYTES` from a computer whose `bots.chat.file` takes larger files, else `MAX_BOT_READ_BYTES`.
@@ -1421,6 +1428,7 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
           name: file.name as string,
           ...(str(file.caption) ? { caption: file.caption as string } : {}),
           ...(typeof file.index === 'number' && Number.isSafeInteger(file.index) && file.index >= 0 ? { index: file.index } : {}),
+          ...(isBotFileRef(file.path) ? { path: file.path } : {}),
         }
         : undefined)
     return files.length ? { type: 'gallery', ...(title ? { title } : {}), files } : undefined
@@ -1895,6 +1903,11 @@ async function readPages(
 export const MAX_BOT_LARGE_READ_BYTES = 50 * 1024 * 1024
 /** `bots.chat.file` version that gives files up to `MAX_BOT_LARGE_READ_BYTES` (the desktop's `BOT_LARGE_FILE_VERSION`). */
 const BOT_LARGE_FILE_VERSION = 3
+/** `bots.chat.file` version 2: `width` reads a picture drawn that wide (the desktop's `BOT_FILE_PICTURES_VERSION`). */
+const BOT_FILE_PICTURES_VERSION = 2
+/** The widths, in device pixels, a computer draws a picture at (the desktop's `BOT_FILE_MIN_WIDTH` and `BOT_FILE_MAX_WIDTH`). */
+const BOT_FILE_MIN_WIDTH = 64
+const BOT_FILE_MAX_WIDTH = 4096
 
 /** Like `readPages`, but each page goes to `sink` as it comes, as base64, and nothing is kept. */
 async function streamPages(
@@ -2670,6 +2683,26 @@ export class SessionBots implements ComputerBots {
       onProgress,
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
+  }
+
+  async filePicture(botId: string, path: string, width: number): Promise<BotFile> {
+    if ((await this.botVersion('bots.chat.file')) < BOT_FILE_PICTURES_VERSION) return this.file(botId, path, IMAGE_TYPES)
+    if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
+    const wide = Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH))
+    // A picture already that small comes as the file itself: only a page that says `thumb` is a drawing.
+    let drawn = false
+    const read = await readPages(
+      async (offset) => {
+        const page = await this.call('bots.chat.file', { botId, path, width: wide, ...(offset ? { offset } : {}) }, false)
+        if (!offset && isObject(page) && isObject(page.thumb)) drawn = true
+        return page
+      },
+      MAX_BOT_READ_BYTES,
+      `This file is larger than ${Math.round(MAX_BOT_READ_BYTES / 1024 / 1024)} MB. Open it on the computer.`,
+      'This file couldn’t be read. Try again.',
+      (mime) => (mime && IMAGE_TYPES.has(mime) ? undefined : 'This file can’t be shown here.'),
+    )
+    return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes, ...(drawn ? { drawn: true as const } : {}) }
   }
 
   async fileInfo(botId: string, path: string): Promise<BotFileInfo> {

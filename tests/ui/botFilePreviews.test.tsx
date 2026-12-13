@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
-import { MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { BotsUnsupportedError, MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotFilesComputer, BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
@@ -181,6 +181,7 @@ describe('reading bot files', () => {
   it('waits for the link while it comes back to tell or read a file, as other reads do', () => {
     expect(isBotRead('fileInfo', [])).toBe(true)
     expect(isBotRead('filePieces', [])).toBe(true)
+    expect(isBotRead('filePicture', [])).toBe(true)
   })
 
   it('reads what a file is again when its chat opens, as it may have been written again at its place', async () => {
@@ -587,3 +588,59 @@ describe('one preview per file in a bot chat', () => {
     expect(document.querySelector('[data-message-id="m1"]')).toHaveClass('is-selected')
   })
 })
+
+describe('an attached picture too large to hand over as the message’s file', () => {
+  const tooLarge = () => Object.assign(new Error('too large'), { code: 'too_large' })
+
+  it('shows it drawn small from the files folder, and reads it whole to view full screen', async () => {
+    const { bots, file } = folderBots({ 'attachments/2026-12-13/image-1 (2).png': { mime: 'image/png', text: 'whole png' } }, {
+      attachment: vi.fn(async () => { throw tooLarge() }),
+    })
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
+    Object.assign(bots, { filePicture })
+    render(<BotImageFiles files={[{ name: 'image-1.png', mime: 'image/png', image: true, path: 'attachments/2026-12-13/image-1 (2).png' }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: 'Open image: image-1.png' })
+    expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x')
+    expect(filePicture).toHaveBeenCalledWith('bot-1', 'attachments/2026-12-13/image-1 (2).png', expect.any(Number))
+    expect(file).not.toHaveBeenCalled()
+    fireEvent.click(tile)
+    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'attachments/2026-12-13/image-1 (2).png', expect.any(Set)))
+  })
+
+  it('asks a computer that draws pictures smaller for one that wide, and an older one for the whole file', async () => {
+    const calls: Array<[string, Record<string, unknown>]> = []
+    const serve = (version: number) => new SessionBots(async (method, params) => {
+      calls.push([method, params])
+      if (method === 'net.info') return { bots: { 'bots.chat.file': version } }
+      return { size: 4, offset: 0, mime: version >= 2 ? 'image/webp' : 'image/png', dataB64: b64('pict'), ...(version >= 2 ? { thumb: { width: 480, height: 320, of: 'h' } } : {}) }
+    })
+    expect(await serve(4).filePicture('bot-1', 'shot.png', 480)).toMatchObject({ mime: 'image/webp', drawn: true })
+    expect(calls.at(-1)).toEqual(['bots.chat.file', { botId: 'bot-1', path: 'shot.png', width: 480 }])
+    expect(await serve(1).filePicture('bot-1', 'shot.png', 480)).not.toHaveProperty('drawn')
+    expect(calls.at(-1)).toEqual(['bots.chat.file', { botId: 'bot-1', path: 'shot.png' }])
+  })
+
+  it('reads a gallery’s too-large picture from its place too', async () => {
+    const parsed = parseBotMessage({ id: 'm1', seq: 1, at: '2026-12-13T10:00:00Z', author: 'bot', kind: 'text', text: '', chips: [],
+      cards: [{ type: 'gallery', files: [{ name: 'shot.png', index: 0, path: 'out/shot.png' }] }] })
+    expect(parsed?.cards?.[0]).toEqual({ type: 'gallery', files: [{ name: 'shot.png', index: 0, path: 'out/shot.png' }] })
+    const { bots } = folderBots({}, { attachment: vi.fn(async () => { throw tooLarge() }) })
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp') }))
+    Object.assign(bots, { filePicture })
+    render(<BotImageFiles indexedFiles={[{ name: 'shot.png', index: 0, path: 'out/shot.png' }]} bots={bots} botId="bot-1" messageId="m1" />)
+    await screen.findByRole('button', { name: 'Open image: shot.png' })
+    expect(filePicture).toHaveBeenCalledWith('bot-1', 'out/shot.png', expect.any(Number))
+  })
+
+  it('shows only that picture by name when the computer doesn’t hand over its files folder', async () => {
+    const { bots, file } = folderBots({}, { attachment: vi.fn(async (_botId: string, _messageId: string, index: number) => {
+      if (index === 0) throw tooLarge()
+      return { mimeType: 'image/png', bytes: new Uint8Array([1]) }
+    }) })
+    file.mockRejectedValue(new BotsUnsupportedError())
+    render(<BotImageFiles files={[{ name: 'big.png', image: true, path: 'big.png' }, { name: 'small.png', image: true }]} bots={bots} botId="bot-1" messageId="m1" />)
+    await screen.findByRole('img', { name: 'big.png (can\'t be shown)' })
+    await screen.findByRole('button', { name: 'Open image: small.png' })
+  })
+})
+

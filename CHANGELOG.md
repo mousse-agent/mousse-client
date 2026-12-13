@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Large photos sent from your computer now show as pictures in bot chats, not just their names.
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.
 - The phone tries again on its own to reach your computer directly while the app is open.

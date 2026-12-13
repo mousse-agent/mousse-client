@@ -84,6 +84,8 @@ const DEMO_APPLET_REF: BotAppletRef = { appletId: 'nightly-times', revisionId: '
 const DEMO_FILES: Record<string, BotFile> = {
   'inbox/statement.pdf': { mime: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4\n% Demo statement\n') },
   'charts/spending.png': { mime: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) },
+  // A full-size photo: larger than the computer hands over as a message's file (`bots.chat.attachment`).
+  'inbox/receipt.png': { mime: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) },
 }
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
@@ -114,7 +116,7 @@ function initialBots(): FakeBot[] {
       messages: [
         { seq: 1, id: 'm1', at: minutesAgo(60 * 24 * 3), author: 'bot', kind: 'text', text: "Hi! I'm **Pip**. Each morning at 8 I'll sort your inbox and tell you what needs you.", chips: [{ icon: 'name', text: 'Picked a name', highlight: 'Pip' }] },
         { seq: 2, id: 'm1b', at: minutesAgo(60 * 24 * 3 - 1), author: 'bot', kind: 'text', text: 'Tell me what matters most, and I’ll remember it.', chips: [] },
-        { seq: 3, id: 'm1c', at: minutesAgo(60 * 24 * 2), author: 'owner', kind: 'text', text: 'Here’s the receipt from the bank, keep an eye out for more like it.', chips: [], attachments: [{ name: 'receipt.png', mime: 'image/png', image: true }, { name: 'statement.pdf', mime: 'application/pdf', path: 'inbox/statement.pdf' }] },
+        { seq: 3, id: 'm1c', at: minutesAgo(60 * 24 * 2), author: 'owner', kind: 'text', text: 'Here’s the receipt from the bank, keep an eye out for more like it.', chips: [], attachments: [{ name: 'receipt.png', mime: 'image/png', image: true, path: 'inbox/receipt.png' }, { name: 'statement.pdf', mime: 'application/pdf', path: 'inbox/statement.pdf' }] },
         { seq: 4, id: 'm1d', at: minutesAgo(60 * 24 * 2 - 2), author: 'bot', kind: 'text', text: `Got it. This week so far:\n\n![Mail this week](data:image/png;base64,${PICTURE})\n\nSpending by week, from my files folder:\n\n![Spending by week](/Users/me/.mousse/profiles/demo/bots/files/bot-inbox/charts/spending.png)\n\nMore on [the bank’s site](https://example.com/statements).`, chips: [{ icon: 'memory', text: 'Remembered', highlight: 'bank receipts' }] },
         { seq: 5, id: 'bm_rem_0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: 'Reminder: water the plants.', chips: [], reminder: { expiresAt: minutesAgo(-120) } },
         // A long message from another of the owner's bots: the chat folds it behind one quiet line.
@@ -592,6 +594,8 @@ export class FakeBots implements ComputerBots {
   async attachment(botId: string, messageId: string, index: number): Promise<BotAttachmentImage> {
     const message = this.find(botId).messages.find((candidate) => candidate.id === messageId)
     if (!message?.attachments?.[index]?.image) throw new Error('This picture is gone.')
+    // As a computer refuses a picture over 1.5 MB as a message's file: it is read from the files folder instead.
+    if (message.attachments[index]!.path === 'inbox/receipt.png') throw Object.assign(new Error('This picture is too large to show here.'), { code: 'too_large' })
     return { mimeType: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) }
   }
 
@@ -601,6 +605,10 @@ export class FakeBots implements ComputerBots {
     if (!file) throw new Error('This file is gone.')
     onProgress?.(file.bytes.length, file.bytes.length)
     return file
+  }
+
+  async filePicture(botId: string, path: string): Promise<BotFile> {
+    return { ...(await this.file(botId, path)), drawn: true }
   }
 
   async fileInfo(botId: string, path: string): Promise<BotFileInfo> {
