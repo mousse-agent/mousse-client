@@ -104,7 +104,55 @@ internal object MousseNetEngine {
      * connections when the background grace ends.
      */
     fun lifecycle(engine: MousseNetBackend, method: String, done: (Result<String?>) -> Unit = {}) {
-        lifecycle.trySend(Step(engine, method, done))
+        synchronized(this) {
+            if (method == "onBackground" && held) {
+                // Sends with files are on their way (MousseUploadService): connections stay as in the foreground,
+                // and the app goes to the background only once they are done.
+                deferredBackground = engine
+                done(Result.success(null))
+                return
+            }
+            if (method == "onForeground") deferredBackground = null
+            lastSent = method
+            lastEngine = engine
+            lifecycle.trySend(Step(engine, method, done))
+        }
+    }
+
+    /** The last lifecycle call sent to the engine, and the engine it went to. */
+    private var lastSent = "onForeground"
+    private var lastEngine: MousseNetBackend? = null
+
+    /** Whether MousseUploadService holds the engine in the foreground. */
+    private var held = false
+
+    /** The background the app went to while held, sent once the hold ends. */
+    private var deferredBackground: MousseNetBackend? = null
+
+    /**
+     * While sends with files go up in the background, the engine keeps its connections and direct path as in the
+     * foreground: its background grace would otherwise close them midway (after three minutes). A background that
+     * arrived meanwhile is sent when the hold ends.
+     */
+    @Synchronized
+    fun holdForeground(hold: Boolean) {
+        if (held == hold) return
+        held = hold
+        if (hold) {
+            // The app went to the background just before the hold began: bring the engine back to the foreground
+            // now, so its grace does not close the send's connections, and go to the background once the hold ends.
+            val engine = lastEngine
+            if (lastSent == "onBackground" && engine != null) {
+                deferredBackground = engine
+                lastSent = "onForeground"
+                lifecycle.trySend(Step(engine, "onForeground") {})
+            }
+            return
+        }
+        val engine = deferredBackground ?: return
+        deferredBackground = null
+        lastSent = "onBackground"
+        lifecycle.trySend(Step(engine, "onBackground") {})
     }
 
     /** start(): the pre-warmed result when there is one, otherwise a fresh start. */

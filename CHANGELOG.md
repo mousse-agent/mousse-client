@@ -13,6 +13,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Large photos sent from your computer now show as pictures in bot chats, not just their names.
 - Photos you send to a bot go much faster, most of all over the relay.
 - Photos and files go to a bot as they are, without the photo's location.
+- Photos and files keep sending when you leave the app, with a Sending notification.
+- A send cut off by a dropped connection goes on from where it stopped, not from the start.
 - The camera on Android sends its own photo, at full quality.
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.

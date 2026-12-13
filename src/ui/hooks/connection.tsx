@@ -268,6 +268,11 @@ export function useConnectionContext(): ConnectionContextValue {
   return value
 }
 
+/** The computers' stores, by node id; undefined outside a `ConnectionProvider` (a screen drawn alone in a test). */
+export function useComputerStores(): ((nodeId: string) => ComputerStore) | undefined {
+  return useContext(ConnectionContext)?.computer
+}
+
 export function useConnection(): MousseConnection {
   return useConnectionContext().connection
 }

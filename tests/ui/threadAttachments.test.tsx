@@ -287,9 +287,9 @@ describe('a thread’s attachments', () => {
     expect(screen.queryByText(/not the thread’s active run|not the thread's active run/)).not.toBeInTheDocument()
   })
 
-  it('keeps a message whose upload is cut off by a reconnect, and puts it back in the composer that opens next, saying it may have been sent', async () => {
+  it('goes on with a message whose upload is cut off by a reconnect, with the same key, through the screen that opens next', async () => {
     const upload = deferred<void>()
-    vi.spyOn(FakeSession.prototype, 'send').mockReturnValue(upload.promise)
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockReturnValueOnce(upload.promise).mockResolvedValue(undefined)
     const first = await open()
     pick(pdf())
     await screen.findByRole('group', { name: 'Q4 report.pdf' })
@@ -298,15 +298,31 @@ describe('a thread’s attachments', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
     // The connection drops: the thread's screen goes, and a new one opens while the upload is still on its way.
     first.unmount()
-    // The saved draft is still the message as sent.
-    expect(localStorage.getItem(DRAFT)).toBe('Keep me')
     await open()
+    upload.reject(new NetError('peer_offline', 'The computer went offline.'))
+    // Tried again quietly, as the same send: the computer goes on from the bytes it holds.
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    const keys = send.mock.calls.map((call) => call[2]?.clientRequestId)
+    expect(keys[0]).toEqual(expect.any(String))
+    expect(keys[1]).toBe(keys[0])
+    await waitFor(() => expect(localStorage.getItem(DRAFT)).toBeNull())
     expect(screen.getByLabelText('Message')).toHaveValue('')
-    upload.reject(sendFailure(new NetError('peer_offline', 'The computer went offline.')))
-    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Keep me'))
-    expect(screen.getByRole('group', { name: 'Q4 report.pdf' })).toBeInTheDocument()
-    expect(screen.getByRole('status', { name: '' })).toHaveTextContent('This message may have been sent. Check the chat before you send it again.')
-    expect(localStorage.getItem(DRAFT)).toBe('Keep me')
+    expect(screen.queryByText(/may have been sent/)).toBeNull()
+  })
+
+  it('goes on with a cut-off upload through the computer’s session open now after the person left the thread', async () => {
+    const upload = deferred<void>()
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockReturnValueOnce(upload.promise).mockResolvedValue(undefined)
+    const first = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Keep going')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    first.unmount()
+    upload.reject(new NetError('peer_offline', 'The computer went offline.'))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(send.mock.calls[1]![2]?.clientRequestId).toBe(send.mock.calls[0]![2]?.clientRequestId)
   })
 
   it('forgets a message once the computer took it, even when its composer went meanwhile', async () => {
@@ -400,8 +416,8 @@ describe('a thread’s attachments', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Q4 report.pdf wasn’t sent. Q4 report.pdf doesn’t hold what its name says.')
   })
 
-  it('says a message may have been sent when the connection dropped before the computer answered, and never sends it again by itself', async () => {
-    const dropped = () => sendFailure(new NetError('peer_offline', 'The computer went offline.'))
+  it('says a message may have been sent when the computer cannot tell whether it took it, and never sends it again by itself', async () => {
+    const dropped = () => sendFailure(new NetError('outcome_uncertain', 'The computer went offline.'))
     const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(dropped())
     await open()
     pick(pdf())

@@ -8,6 +8,7 @@ import type { MousseConnection } from './connection/types'
 import { App } from './ui/App'
 import { watchEditingFocus } from './ui/lib/editingFocus'
 import { startWhatsNew } from './ui/lib/changelog'
+import { startUploadKeepAlive } from './connection/uploadKeepAlive'
 import type { Route } from './ui/state/router'
 
 async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[] }> {
@@ -35,6 +36,8 @@ function StartupError({ message }: { message: string }) {
 startWhatsNew()
 // A selection in a text field keeps Android's own menu (Paste, Cut); picked message words get only the app's bar.
 watchEditingFocus()
+// A send with pictures or files keeps going while the app is in the background (Android: a "Sending" notification).
+startUploadKeepAlive()
 const root = createRoot(document.getElementById('root')!)
 loadConnection().then(
   ({ connection, routes }) => root.render(<StrictMode><App connection={connection} initialRoutes={routes} /></StrictMode>),

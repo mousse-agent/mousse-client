@@ -33,6 +33,11 @@ export function uploadProgress(key: string): UploadProgress | undefined {
 }
 
 /** How far it has come as a whole percent, or undefined before anything is known. */
+/** Every send going up now, by its key. */
+export function uploadsNow(): ReadonlyMap<string, UploadProgress> {
+  return progress
+}
+
 export function uploadPercent(value: UploadProgress | undefined): number | undefined {
   if (!value || !value.total) return undefined
   return Math.min(100, Math.floor((value.sent / value.total) * 100))
