@@ -432,6 +432,8 @@ button.m-tl-card__header:active { background: var(--ui-pressed); }
 /* Links are not underlined at rest; on a light surface the accent is darkened toward the text. */
 .m-md-link { color: var(--m-md-link, var(--accent-text)); text-decoration: none; text-underline-offset: 2px; }
 .m-md-link:active, .m-md-link:focus-visible { text-decoration: underline; }
+/* A held link opens its own menu (links/LinkMenu.tsx), not the phone's link drag or callout. */
+@media (pointer: coarse) { .m-md-link { -webkit-touch-callout: none; -webkit-user-drag: none; } }
 /* Quotes stay upright in the prose colour, with a 2px bar in that colour. */
 .m-md-quote { margin-inline: 0; padding-left: 12px; border-left: 2px solid color-mix(in srgb, currentColor 35%, transparent); font-style: normal; }
 .m-md-hr { border: 0; border-top: 1px solid var(--an-border-color); }

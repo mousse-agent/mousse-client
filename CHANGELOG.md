@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pictures from a bot's files show sooner.
 - When your computer is busy for a moment, the app waits quietly instead of showing an error.
 - Pictures and files in bot chats open several times faster over a slow connection.
+- Press and hold a link in a chat to copy, open or share it.
 - Large photos sent from your computer now show as pictures in bot chats, not just their names.
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.

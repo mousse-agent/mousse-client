@@ -80,11 +80,11 @@ export interface LongPressOptions {
 
 /**
  * Press and hold on a row: `onHold` runs after `ms` unless the finger moved (a scroll) or lifted first. The tap that
- * ends a hold does not also activate the row. A right-click, the context-menu key and Shift+F10 run `onMenu` (or the
+ * ends a hold does not also activate the row, unless `onHold` returns `false` to decline the hold. A right-click, the context-menu key and Shift+F10 run `onMenu` (or the
  * same `onHold`), and the system's own long-press menu (text selection, link preview) never shows. Without `onHold`
  * the handlers do nothing, so a row can spread them unconditionally.
  */
-export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS_MS, onMenu, ownLift = false }: LongPressOptions = {}): LongPressHandlers {
+export function useLongPress(onHold: (() => void | boolean) | undefined, { ms = LONG_PRESS_MS, onMenu, ownLift = false }: LongPressOptions = {}): LongPressHandlers {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const start = useRef<{ x: number; y: number }>(undefined)
   /** This press already ran its hold. */
@@ -121,10 +121,11 @@ export function useLongPress(onHold: (() => void) | undefined, { ms = LONG_PRESS
     cancel()
     if (!hold.current) return
     held.current = true
+    // Declined (the press belongs to something else by now): no tick, and the lift's click does what a tap would.
+    if (hold.current() === false) return
     if (pressing && ownLift) dropClick.current = true
     else if (pressing) swallowLiftClick()
     tick()
-    hold.current()
   }, [cancel, ownLift])
 
   return {

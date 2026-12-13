@@ -14,6 +14,7 @@ import { lexMarkdown, lexRaw } from './markdownLexer'
 
 export { keepLiteralBackslashes } from './markdownLexer'
 import { MousseLinkChip } from '../links/MousseLinks'
+import { useLinkHold } from '../links/LinkMenu'
 import { BoundedCache } from '../lib/boundedCache'
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
@@ -159,17 +160,25 @@ function LocalLink({ href, title, children }: { href: string; title?: string; ch
   )
 }
 
-/** A web link: opened by the view's `MarkdownWebLinkOpener` where it takes it, else in the phone's browser. */
+/**
+ * A web link: opened by the view's `MarkdownWebLinkOpener` where it takes it, else in the phone's browser. A long press
+ * opens its menu (Copy link, Open, Share: links/LinkMenu.tsx).
+ */
 function WebLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
   const opener = useContext(MarkdownWebLinkOpener)
+  const open = () => {
+    if (!opener?.(href)) void openLink(href)
+  }
+  const hold = useLinkHold(href, open)
   return (
     <a
       className="m-md-link"
       href={href}
       title={title}
+      {...hold}
       onClick={(event) => {
         event.preventDefault()
-        if (!opener?.(href)) openLink(href)
+        open()
       }}
     >
       {children}
