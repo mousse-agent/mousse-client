@@ -179,9 +179,13 @@ describe('a held link in a message', () => {
     fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
     act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
     fireEvent.pointerUp(link)
+    // The lift's click is a tap in selection mode: it selects the held message, and opens nothing.
+    fireEvent.click(link, { detail: 1 })
     vi.useRealTimers()
     expect(menu()).toBeNull()
     expect(screen.getByRole('toolbar', { name: 'Selected messages' })).toBeInTheDocument()
+    expect(row('a1')).toHaveClass('is-selected')
+    expect(opened).not.toHaveBeenCalled()
   })
 
   it('offers the same menu in a bot chat', async () => {

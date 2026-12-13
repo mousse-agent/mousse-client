@@ -103,8 +103,9 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
     const { href: now, open: opener } = latest.current
     // Not a link the finger chose: the hold ends with nothing opened.
     if (pressed.current !== undefined && pressed.current !== now) return
-    // Messages selected, or words picked, while the finger rested: the press is theirs by now.
-    if (node.current && standsAside(node.current)) return
+    // Messages selected, or words picked, while the finger rested: the press is theirs by now, and its lift taps the
+    // message (selecting it) as a press that started then would.
+    if (node.current && standsAside(node.current)) return false
     openLinkMenu({ href: now, open: opener, owner: self })
   })
   return {
