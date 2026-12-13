@@ -76,6 +76,7 @@ describe('RoutedSessionLink', () => {
     let peak = 0
     let active = 0
     const { link } = make((stream: ServerStream, message) => {
+      if (message.header.method === 'net.info') return stream.send({ t: 'result', result: {} })
       if (message.header.method === 'routed.threads.list')
         return stream.send({ t: 'result', result: { ok: true, paged: { id: 'p1', bytes: whole.length, pages, sha256: hex(sha256(whole)) } } })
       const { index } = message.header.params as { index: number }
@@ -105,6 +106,7 @@ describe('RoutedSessionLink', () => {
     let peak = 0
     let active = 0
     const { link } = make((stream: ServerStream, message) => {
+      if (message.header.method === 'net.info') return stream.send({ t: 'result', result: {} })
       if (message.header.method === 'routed.threads.list')
         return stream.send({ t: 'result', result: { ok: true, paged: { id: `p-${(message.header.params as { n: number }).n}`, bytes: whole.length, pages, sha256: hex(sha256(whole)) } } })
       const { index } = message.header.params as { index: number }
@@ -158,6 +160,12 @@ describe('RoutedSessionLink', () => {
       })
       return { ...made, calls }
     }
+    /** `computer`, with its `net.info` already answered, as it is once anything has asked. */
+    const answered = async (...args: Parameters<typeof computer>) => {
+      const made = computer(...args)
+      await made.link.netInfo()
+      return made
+    }
     const serveWhole = (stream: ServerStream) => {
       stream.send({ t: 'blob', bytes: whole.length })
       stream.send({ t: 'bytes' }, [whole.subarray(0, 150)])
@@ -166,14 +174,14 @@ describe('RoutedSessionLink', () => {
     }
 
     it('reads it in one stream from a computer that says replyBlob, asking for no pages', async () => {
-      const { link, connection, calls } = computer(serveWhole)
+      const { link, connection, calls } = await answered(serveWhole)
       expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
-      expect(calls).toEqual(['routed.threads.list', 'net.info', 'blob:reply:p1'])
+      expect(calls).toEqual(['net.info', 'routed.threads.list', 'blob:reply:p1'])
       expect(connection.opened.find((open) => open.label === 'mousse.blob')!.priority).toBe(PIPE_PRIORITY.BULK)
     })
 
     it('reads it in pages from a computer that does not say replyBlob', async () => {
-      const { link, calls } = computer(serveWhole, null)
+      const { link, calls } = await answered(serveWhole, null)
       expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
       expect(calls.filter((call) => call.startsWith('blob:'))).toEqual([])
       expect(calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
@@ -196,17 +204,17 @@ describe('RoutedSessionLink', () => {
         },
       ]
       for (const fail of failures) {
-        const { link, calls } = computer(fail)
+        const { link, calls } = await answered(fail)
         expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
         expect(calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
       }
     })
 
     it('reads in pages when the whole read does not match the reply, and refuses a reply whose hash nothing matches', async () => {
-      const { link } = computer(serveWhole, 1, '0'.repeat(64))
+      const { link } = await answered(serveWhole, 1, '0'.repeat(64))
       await expect(link.rpc('threads.list', {})).rejects.toMatchObject({ code: 'bad_request' })
       // Damaged bytes on the bulk lane, right ones in pages.
-      const damaged = computer((stream) => {
+      const damaged = await answered((stream) => {
         const bad = whole.slice()
         bad[10] ^= 1
         stream.send({ t: 'blob', bytes: bad.length })
@@ -215,29 +223,33 @@ describe('RoutedSessionLink', () => {
       })
       expect(await damaged.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
       expect(damaged.calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
-      const over = computer((stream) => stream.send({ t: 'blob', bytes: whole.length + 1 }))
+      const over = await answered((stream) => stream.send({ t: 'blob', bytes: whole.length + 1 }))
       // Refused unread, then read in pages.
       expect(await over.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
       expect(over.calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
     })
 
-    it('stops at once when cancelled while the computer has not said what it serves yet', async () => {
-      const controller = new AbortController()
-      const asked = { info: false }
+    it('is not held up while the computer has not said what it serves: it reads in pages and asks once', async () => {
+      const asked: string[] = []
       const quiet = make((stream, message) => {
+        if (stream.label === 'mousse.blob') { asked.push('blob'); return }
         const method = message.header.method as string
-        if (method === 'net.info') { asked.info = true; return }
-        stream.send({ t: 'result', result: { ok: true, paged: { id: 'p1', bytes: whole.length, pages, sha256: hex(sha256(whole)) } } })
+        asked.push(method)
+        if (method === 'net.info') return // never answers
+        if (method === 'routed.threads.list')
+          return stream.send({ t: 'result', result: { ok: true, paged: { id: 'p1', bytes: whole.length, pages, sha256: hex(sha256(whole)) } } })
+        const { index } = message.header.params as { index: number }
+        stream.send({ t: 'result', result: { ok: true, result: { index, data: toB64(whole.subarray(index * pageSize, (index + 1) * pageSize)) } } })
       })
-      const call = quiet.link.rpc('threads.list', {}, { signal: controller.signal })
-      await vi.waitFor(() => expect(asked.info).toBe(true))
-      controller.abort()
-      await expect(call).rejects.toMatchObject({ code: 'cancelled' })
+      expect(await quiet.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(await quiet.link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(asked.filter((call) => call === 'net.info')).toHaveLength(1)
+      expect(asked).not.toContain('blob')
     })
 
     it('does not fall back to pages when the read is cancelled', async () => {
       const controller = new AbortController()
-      const { link, calls } = computer(() => controller.abort())
+      const { link, calls } = await answered(() => controller.abort())
       await expect(link.rpc('threads.list', {}, { signal: controller.signal })).rejects.toMatchObject({ code: 'cancelled' })
       expect(calls.filter((call) => call === 'routed.page')).toHaveLength(0)
     })

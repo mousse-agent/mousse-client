@@ -2273,6 +2273,8 @@ export function plainBotError(method: string, error: unknown): unknown {
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
   private versions?: Promise<Record<string, unknown>>
+  /** `versions` once it has answered. */
+  private versionsKnown?: Record<string, unknown>
   /** Pages of files and pictures asked for at once from this computer, over every read. */
   private readonly pages = new Gate(BOT_PAGES_IN_FLIGHT)
   /** Each file's first page, as read last (`firstPage`), by bot and place. */
@@ -2299,7 +2301,7 @@ export class SessionBots implements ComputerBots {
    */
   private botVersions(): Promise<Record<string, unknown>> {
     if (this.versions) return this.versions
-    const probe = this.rpc('net.info', {}).then((value) => (isObject(value) && isObject(value.bots) ? value.bots : {}))
+    const probe = this.rpc('net.info', {}).then((value) => (this.versionsKnown = isObject(value) && isObject(value.bots) ? value.bots : {}))
     this.versions = probe
     probe.catch(() => { if (this.versions === probe) this.versions = undefined })
     return probe
@@ -2342,6 +2344,8 @@ export class SessionBots implements ComputerBots {
   }
 
   async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
+    // Asked alongside, so it is usually in by the time the page's pictures are (`attachmentPicture`).
+    if (!this.versionsKnown) void this.botVersions().catch(() => undefined)
     const value = parseChatPage(await this.call('bots.chat.list', { botId, ...page }, false))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.chat.list.')
     return value
@@ -2780,7 +2784,10 @@ export class SessionBots implements ComputerBots {
   }
 
   async attachmentPicture(botId: string, messageId: string, index: number, width: number): Promise<BotAttachmentImage> {
-    if ((await this.botVersion('bots.chat.attachment')) < BOT_ATTACHMENT_WIDTH_VERSION) return this.readAttachment(botId, messageId, index)
+    // Only from an answer already in: a picture is never held up for the check, and is read whole until it is in.
+    const known = this.versionsKnown?.['bots.chat.attachment']
+    if (!this.versionsKnown) void this.botVersions().catch(() => undefined)
+    if (typeof known !== 'number' || known < BOT_ATTACHMENT_WIDTH_VERSION) return this.readAttachment(botId, messageId, index)
     return this.readAttachment(botId, messageId, index, Math.round(Math.min(Math.max(width, BOT_FILE_MIN_WIDTH), BOT_FILE_MAX_WIDTH)))
   }
 

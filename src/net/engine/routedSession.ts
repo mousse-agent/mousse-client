@@ -276,6 +276,8 @@ export class RoutedSessionLink implements SessionLink {
   private readonly warmLeaseMs: number
   /** The computer's `net.info`, read once for the routed versions a call's keys need. */
   private info?: Promise<Record<string, unknown>>
+  /** `info` once it has answered. */
+  private infoKnown?: Record<string, unknown>
   private readonly held?: HeldThreads
   private detachHeld?: () => void
   /** Pages of paged replies being fetched, over every reply. */
@@ -468,21 +470,16 @@ export class RoutedSessionLink implements SessionLink {
     return typeof routed[method] === 'number' && Number.isFinite(routed[method]) ? (routed[method] as number) : 0
   }
 
-  /** Whether the computer reads a paged reply whole on the bulk lane (`net.info`'s `replyBlob`); 0 when it can't say. */
-  private async replyBlobVersion(signal?: AbortSignal): Promise<number> {
-    const info = this.netInfo().catch(() => ({}) as Record<string, unknown>)
-    // A call stopped while `net.info` is still on its way stops at once, not when that answers.
-    const stopped = signal
-      ? new Promise<never>((_, reject) => {
-          const stop = () => reject(new NetError('cancelled'))
-          if (signal.aborted) stop()
-          else {
-            signal.addEventListener('abort', stop, { once: true })
-            void info.finally(() => signal.removeEventListener('abort', stop))
-          }
-        })
-      : undefined
-    const version = (await (stopped ? Promise.race([info, stopped]) : info)).replyBlob
+  /**
+   * Whether the computer reads a paged reply whole on the bulk lane (`net.info`'s `replyBlob`), from an answer already
+   * in: a reply is never held up for the check. Until it is in (it is asked for here) the reply is read in pages.
+   */
+  private replyBlobVersion(): number {
+    if (!this.infoKnown) {
+      void this.netInfo().catch(() => undefined)
+      return 0
+    }
+    const version = this.infoKnown.replyBlob
     return Number.isSafeInteger(version) ? (version as number) : 0
   }
 
@@ -490,7 +487,7 @@ export class RoutedSessionLink implements SessionLink {
   async netInfo(): Promise<Record<string, unknown>> {
     const reading = (this.info ??= this.client.rpc('net.info', {}).then(obj))
     try {
-      return await reading
+      return (this.infoKnown = await reading)
     } catch (error) {
       if (this.info === reading) this.info = undefined
       throw error
@@ -532,7 +529,7 @@ export class RoutedSessionLink implements SessionLink {
     const paged = pagedOf(reply)
     if (paged) {
       // Whole in one stream from a computer that serves that; else, or when that fails, page by page.
-      const whole = (await this.replyBlobVersion(signal)) >= REPLY_BLOB_VERSION
+      const whole = this.replyBlobVersion() >= REPLY_BLOB_VERSION
         ? (id: string) => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {})
         : undefined
       reply = obj(
