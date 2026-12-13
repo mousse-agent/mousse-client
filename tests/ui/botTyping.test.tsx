@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { BotGoneError, parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { BotChat, TURN_RECHECK_MS } from '../../src/ui/bots/BotChat'
+import { withoutLiveStatus } from '../../src/connection/computerStore'
+import type { ComputerLists } from '../../src/connection/types'
 
 beforeEach(() => installMatchMedia())
 
@@ -172,4 +174,33 @@ describe('the bubble from the chat page', () => {
     await screen.findByText('That points to the relay.', {}, { timeout: 2 * TURN_RECHECK_MS + 2_000 })
     expect(bubble()).toBeNull()
   }, 15_000)
+})
+
+describe('after the link drops', () => {
+  it('waits for a fresh read before the page\'s turn shows again', async () => {
+    const running: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1' } }
+    let read = 0
+    const bots = {
+      chat: vi.fn(() => (read++ === 0 ? Promise.resolve(running) : new Promise<BotChatPage>(() => undefined))),
+      markRead: vi.fn(async () => undefined),
+    } as unknown as ComputerBots
+    const { rerender } = render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    await waitFor(() => expect(bubble()).not.toBeNull())
+    rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} live={false} />)
+    expect(bubble()).toBeNull()
+    // Back on the link: the read made then is still on its way, so nothing says a turn runs yet.
+    rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+    expect(bubble()).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  })
+})
+
+describe('the lists the phone keeps', () => {
+  it('never hold a bot\'s live status words', () => {
+    const lists = { projects: [], threads: [], chats: [], status: {}, bots: [turning({ status: 'Reading the private notes' }), idle] } as unknown as ComputerLists
+    const kept = withoutLiveStatus(lists)
+    expect(kept.bots[0]).not.toHaveProperty('status')
+    expect(kept.bots[0]).toMatchObject({ id: 'b', chat: { activationId: 'a1' } })
+    expect(withoutLiveStatus({ ...lists, bots: [idle] } as ComputerLists).bots[0]).toBe(idle)
+  })
 })

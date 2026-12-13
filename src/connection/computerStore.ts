@@ -673,7 +673,7 @@ export class ComputerStore {
     // What the computer sent, never a change shown before it confirmed it (which it may refuse).
     if (!this.confirmed) return
     this.lastSaveAt = Date.now()
-    this.options.cache.write(this.options.accountId, this.options.nodeId, this.confirmed)
+    this.options.cache.write(this.options.accountId, this.options.nodeId, withoutLiveStatus(this.confirmed))
   }
 
   /** Writes a waiting save now; the app is going to the background and may be stopped there. */
@@ -706,4 +706,13 @@ export class ComputerStore {
     for (const listener of [...this.listeners, ...this.watchers]) listener()
     this.settleWaiters()
   }
+}
+
+/**
+ * The lists as the phone keeps them: without each bot's live status words. They say what a running turn does now, mean
+ * nothing once it ends, and are the bot's own words, so they are shown while live and never written to storage.
+ */
+export function withoutLiveStatus(lists: ComputerLists): ComputerLists {
+  if (!lists.bots.some((bot) => bot.status !== undefined)) return lists
+  return { ...lists, bots: lists.bots.map(({ status: _status, ...bot }) => bot) }
 }

@@ -1221,6 +1221,8 @@ export function BotChat({
   useEffect(() => {
     const back = live && !wasLive.current
     wasLive.current = live
+    // A page read before the link dropped says nothing about the turn now: Stop and the bubble wait for a fresh read.
+    if (!live) setPageLive(undefined)
     if (back) {
       quietReads.current = 0
       void loadLatestRef.current?.()
