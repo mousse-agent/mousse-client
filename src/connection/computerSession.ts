@@ -200,6 +200,16 @@ function refusal(value: unknown): void {
   throw new Error(plainRefusal(value.error))
 }
 
+/** Refusals that say the reply ended or paused, or the message already left the queue: callers stay quiet on them. */
+const REPLY_GONE = new Set(['run_not_active', 'run_paused', 'queue_item_not_found'])
+
+/** A promote's refusal, keeping the computer's code when it says the reply is gone (an envelope's `code`). */
+function withReplyGoneCode(error: unknown, answer: unknown): unknown {
+  const code = isObject(answer) && typeof answer.code === 'string' ? answer.code : undefined
+  if (!code || !REPLY_GONE.has(code) || !(error instanceof Error) || 'code' in error) return error
+  return Object.assign(error, { code })
+}
+
 /** A refusal's words for a person: the computer's own, unless they name its internal ids (a run, an ordinal). */
 function plainRefusal(text: unknown): string {
   if (typeof text !== 'string' || !text.trim() || /\brun:|:ordinal:\d/.test(text)) return 'The computer refused the request.'
@@ -1543,7 +1553,7 @@ export class RealComputerSession implements ComputerSession {
       // The computer may have started the message on its own before the promote reached it (or it left the queue
       // otherwise): it was delivered, and sending it again would send it twice. Only a message still waiting there
       // was refused; when the queue cannot be read, the refusal stands.
-      if (await this.stillQueued(threadId, itemId, answer).catch(() => true)) throw error
+      if (await this.stillQueued(threadId, itemId, answer).catch(() => true)) throw withReplyGoneCode(error, answer)
     }
   }
 

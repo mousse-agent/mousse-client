@@ -3,7 +3,7 @@ import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ComputerSession, QueuedMessage } from '../../connection/types'
 import { isSteerNotReady } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
-import { retrySteer, useSteersWaiting } from '../lib/steerRetry'
+import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
 
 const QUEUE_POLL_MS = 4_000
 
@@ -172,6 +172,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
 
   const remove = (itemId: string) => {
     if (busyIds.has(itemId)) return
+    // A message the phone was moving into the reply: no further try goes for it once its removal starts.
+    stopSteer(session.nodeId, threadId, itemId)
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
     void run(() => session.removeQueued(threadId, itemId)).then((ok) => {

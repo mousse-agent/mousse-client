@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SteerNotReadyError, type ComputerSession, type SessionState } from '../../src/connection/types'
-import { retrySteer, STEER_RETRY_MS, useSteersWaiting } from '../../src/ui/lib/steerRetry'
+import { retrySteer, STEER_RETRY_MS, stopSteer, useSteersWaiting } from '../../src/ui/lib/steerRetry'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
 function sessionWith(state: () => SessionState, steerQueued: () => Promise<void>) {
@@ -23,6 +23,18 @@ describe('retrySteer', () => {
     state = 'closed'
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
     expect(result.current.has('q1')).toBe(false)
+    expect(session.steerQueued).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends no further try once the message is removed', async () => {
+    const session = sessionWith(() => 'open', async () => { throw new SteerNotReadyError() })
+    const { result } = renderHook(() => useSteersWaiting('node', 't4'))
+    act(() => retrySteer(session, 't4', 'q4'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(session.steerQueued).toHaveBeenCalledTimes(1)
+    act(() => stopSteer('node', 't4', 'q4'))
+    expect(result.current.has('q4')).toBe(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(STEER_RETRY_MS) })
     expect(session.steerQueued).toHaveBeenCalledTimes(1)
   })
 

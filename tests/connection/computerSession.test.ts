@@ -935,6 +935,11 @@ describe('composer controls', () => {
     await remote.answer('queue.promoteToSteer', { ok: false, reason: 'steer_target_not_ready', error: 'Run run:thread:x:ordinal:3 has not started its turn yet.', items: [{ id: 'q14', content: 'When will it be ready?', state: 'pending' }] })
     await expect(promote).rejects.toThrow(SteerNotReadyError)
 
+    // A reply that ended keeps its code, so the composer stays quiet about the steer.
+    const ended = session.steerQueued('t1', 'q14')
+    await remote.answer('queue.promoteToSteer', { ok: false, code: 'run_not_active', error: 'That reply has ended.', items: [{ id: 'q14', content: 'When will it be ready?', state: 'pending' }] })
+    await expect(ended).rejects.toMatchObject({ code: 'run_not_active' })
+
     // Any other refusal that names a run is said without it.
     const other = session.removeQueued('t1', 'q14')
     await remote.answer('queue.remove', { ok: false, error: 'Run run:thread:x:ordinal:3 holds this message.' })

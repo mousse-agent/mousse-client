@@ -11,6 +11,8 @@ export const STEER_RETRY_MS = 45_000
 const RETRY_DELAYS_MS = [1_000, 2_000, 3_000, 5_000]
 
 const waiting = new Map<string, ReadonlySet<string>>()
+/** Messages whose retry was stopped (the person removed them): no further try is sent for them. */
+const stopped = new Set<string>()
 const listeners = new Set<() => void>()
 const NONE: ReadonlySet<string> = new Set()
 
@@ -34,6 +36,8 @@ function mark(key: string, itemId: string, on: boolean): void {
 export function retrySteer(session: ComputerSession, threadId: string, itemId: string, expectedRunId?: string): void {
   const key = keyOf(session.nodeId, threadId)
   if (waiting.get(key)?.has(itemId)) return
+  const stop = `${key}|${itemId}`
+  stopped.delete(stop)
   mark(key, itemId, true)
   const until = Date.now() + STEER_RETRY_MS
   void (async () => {
@@ -41,7 +45,8 @@ export function retrySteer(session: ComputerSession, threadId: string, itemId: s
       for (let tries = 0; Date.now() < until; tries += 1) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)]))
         // Out of time after the wait (a timer the background held back may fire late): it stays queued, to go next.
-        if (Date.now() >= until) return
+        // Removed meanwhile: no try goes for it.
+        if (Date.now() >= until || stopped.has(stop)) return
         const state = session.state()
         // A closed session never opens again (the next one is new): the message stays queued, its note goes.
         if (state === 'closed') return
@@ -55,9 +60,18 @@ export function retrySteer(session: ComputerSession, threadId: string, itemId: s
         }
       }
     } finally {
+      stopped.delete(stop)
       mark(key, itemId, false)
     }
   })()
+}
+
+/** Stops moving `itemId` into the reply (the person removed it): no try is sent for it from now on. */
+export function stopSteer(nodeId: string, threadId: string, itemId: string): void {
+  const key = keyOf(nodeId, threadId)
+  if (!waiting.get(key)?.has(itemId)) return
+  stopped.add(`${key}|${itemId}`)
+  mark(key, itemId, false)
 }
 
 /** The queued messages of a thread that wait to be moved into its reply. */
