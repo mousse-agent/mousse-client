@@ -3,6 +3,7 @@
 // both are the system's own (the camera through a file input), which hand over the original file.
 // In a browser these return undefined and the composer uses its file inputs instead.
 import { Capacitor } from '@capacitor/core'
+import { isJpegFile, stripJpegLocation } from '../../connection/photoLocation'
 
 /**
  * Which sources open natively here. `videoChoice`: the app's camera records either a photo or a video only when asked
@@ -65,14 +66,21 @@ const CAPTURE_FOLDER = 'Pictures'
 /** A capture file older than this is left over (a camera closed without a photo, or the app gone meanwhile). */
 const LEFT_OVER_MS = 60 * 60_000
 
+/** A photo larger than this is refused by every composer anyway: it is passed on as it is, never copied. */
+const KEEP_AT_MOST_BYTES = 25 * 1024 * 1024
+
 /**
- * A photo the system camera took, as the draft keeps it: its bytes read into memory, then the camera's own file for it
- * deleted. No other capture is touched, so one still being taken or read is safe.
+ * A photo the system camera took, as the draft keeps it: its bytes read into memory, with a JPEG's location blanked in
+ * that copy (its EXIF's GPS entries; nothing else changes), so neither a saved draft nor a send carries it. The camera's
+ * own file is left to `releaseCameraFiles`, which deletes only files over an hour old: a file is never picked by name,
+ * so no other photo can be deleted by mistake.
  */
 export async function keepCapturedPhoto(file: File): Promise<File> {
-  const copy = new File([await file.arrayBuffer()], file.name, { type: file.type, lastModified: file.lastModified })
-  if (CAPTURE_FILE.test(file.name)) void deleteCaptureFiles((name) => name === file.name)
-  return copy
+  if (file.size > KEEP_AT_MOST_BYTES) return file
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (isJpegFile(file)) stripJpegLocation(bytes, true)
+  void releaseCameraFiles()
+  return new File([bytes], file.name, { type: file.type, lastModified: file.lastModified })
 }
 
 /**
