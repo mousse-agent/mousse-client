@@ -92,3 +92,12 @@ describe('SessionSecretRequests.watch', () => {
     expect(note).toBeUndefined()
   })
 })
+
+describe('the answer key', () => {
+  it('is a wire rpc id, since it is also the call id', async () => {
+    const keys: string[] = []
+    const sender = new SecretAnswerSender({ attempt: async (_answer, attempt) => { keys.push(attempt.key); return { ok: true } } })
+    await sender.send(ANSWER)
+    expect(keys[0]).toMatch(/^rpc_[0-9a-hjkmnp-tv-z]{26}$/)
+  })
+})
