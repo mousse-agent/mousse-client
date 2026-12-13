@@ -47,6 +47,37 @@ describe('a thread message tried again while the link drops', () => {
     expect(sent).toBe(true)
   })
 
+  it('waits for the link before each later try without counting the wait as the try', async () => {
+    const time = clock()
+    const through: Array<string | undefined> = []
+    let gates = 0
+    const sent = await sendQuietly<string>(async (_first, opened) => {
+      through.push(opened)
+      return { failure: new NetError('peer_offline') }
+    }, {
+      ...time,
+      giveUpAfterMs: 20_000,
+      // Each wait for the link takes 8 s: longer than a long attempt, but it must not start the window again.
+      gate: async () => { gates++; time.pass(8_000); return `session-${gates}` },
+    })
+    expect(sent).toBe(false)
+    expect(through[0]).toBeUndefined()
+    expect(through[1]).toBe('session-1')
+    expect(time.now()).toBeLessThan(40_000)
+  })
+
+  it('tries again when the wait for the link fails, until the window is over', async () => {
+    const time = clock()
+    let tries = 0
+    const sent = await sendQuietly(async () => { tries++; return { failure: new NetError('peer_offline') } }, {
+      ...time,
+      giveUpAfterMs: 10_000,
+      gate: async () => { throw new NetError('peer_offline') },
+    })
+    expect(sent).toBe(false)
+    expect(tries).toBe(1)
+  })
+
   it('knows a dropped link from a refusal', () => {
     expect(triesAgain(undefined)).toBe(true)
     expect(triesAgain(unreachable(new Error('x')))).toBe(true)

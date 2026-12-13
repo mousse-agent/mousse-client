@@ -37,7 +37,11 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const scope = `${session.nodeId}.${threadId}`
   // The computer's session open now, waiting while its link comes back: a try after a drop goes through it.
   const computers = useComputerStores()
-  const linkOpen = () => (computers ? computers(session.nodeId).whenOpen(false) : Promise.resolve(session))
+  const link: QuietLink = {
+    open: () => (computers ? computers(session.nodeId).whenOpen(false) : Promise.resolve(session)),
+    // A listener keeps the computer's link reconnecting while a send is tried again, also after the screen went.
+    keep: () => (computers ? computers(session.nodeId).subscribe(() => undefined) : () => undefined),
+  }
   const speech = useSpeech(session.speech, session.nodeId)
   useEffect(() => {
     if (addition) setPrefill({ ...addition, append: true })
@@ -118,9 +122,10 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     if ((active || queue.items.length > 0) && options) {
       setError(undefined)
       const queued = await queue.enqueue(text, async () => {
-        const itemId = await enqueueQuietly(session, linkOpen, threadId, text, sendOptions)
+        const { itemId, through } = await enqueueQuietly(session, link, threadId, text, sendOptions)
+        // Moved into the run through the session that queued it: a try after a drop may have used a newer one.
         if (steerRun && typeof itemId === 'string')
-          await session.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (!runEnded(cause)) setError(errorMessage(cause)) })
+          await through.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (!runEnded(cause)) setError(errorMessage(cause)) })
       }, handled)
       return result(queued)
     }
@@ -150,32 +155,31 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       // holds and is never taken twice. A dropped link is tried again quietly, through the thread's send as it is
       // then (the link may have changed); the app keeps going meanwhile, also in the background.
       const release = holdUpload(id)
+      const unkeep = link.keep()
       let done: boolean
       try {
-        done = await sendQuietly(async (first) => {
+        done = await sendQuietly<ComputerSession>(async (first, current) => {
           failure = undefined
           const options: SendOptions = { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id }
-          // A try after a drop waits for the computer's link, then goes through the thread's screen as it is now, or
-          // straight through the session open now when the person left the thread.
-          let current: ComputerSession | undefined
-          if (!first) {
-            try {
-              current = await linkOpen()
-            } catch (cause) {
-              return { failure: cause }
-            }
-          }
+          // A try after a drop waited for the computer's link (`gate`), and goes through the thread's screen as it is
+          // now, or straight through the session open now when the person left the thread.
           const send = (again || !first ? threadSender(scope) : undefined) ?? (first ? thread.send : undefined)
           if (send) return send(text, options, (cause) => {
             failure = cause
             return true
           }).then((sent) => (sent ? true : { failure }))
-          return current!.send(threadId, text, options).then(() => true as const, (cause: unknown) => {
+          return (current ?? session).send(threadId, text, options).then(() => true as const, (cause: unknown) => {
             failure = cause
             return { failure: cause }
           })
+        }, {
+          gate: () => link.open().catch((cause: unknown) => {
+            failure = cause
+            throw cause
+          }),
         })
       } finally {
+        unkeep()
         release()
       }
       if (done) {
@@ -295,32 +299,38 @@ function runEnded(cause: unknown): boolean {
  * quietly while the link drops (`sendQuietly`), going on from the bytes the computer holds; the app keeps going
  * meanwhile, also in the background.
  */
-async function enqueueQuietly(session: ComputerSession, linkOpen: () => Promise<ComputerSession>, threadId: string, text: string, options: SendOptions): Promise<string | void> {
-  if (!options.images?.length && !options.files?.length) return session.enqueue(threadId, text, options)
+async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadId: string, text: string, options: SendOptions): Promise<{ itemId: string | void; through: ComputerSession }> {
+  if (!options.images?.length && !options.files?.length) return { itemId: await session.enqueue(threadId, text, options), through: session }
   const key = crypto.randomUUID()
   let itemId: string | void = undefined
+  let through = session
   let failure: unknown
   const release = holdUpload(key)
+  const unkeep = link.keep()
   try {
-    const sent = await sendQuietly(async (first) => {
-      let current = session
-      // A try after a drop goes through the session open now: the one this screen started with may have closed.
-      if (!first) {
-        try {
-          current = await linkOpen()
-        } catch (cause) {
-          failure = cause
-          return { failure: cause }
-        }
-      }
-      return current.enqueue(threadId, text, { ...options, clientRequestId: key }).then(
-        (id) => { itemId = id; return true as const },
+    // A try after a drop goes through the session open now: the one this screen started with may have closed.
+    const sent = await sendQuietly<ComputerSession>(async (_first, current) => {
+      const target = current ?? session
+      return target.enqueue(threadId, text, { ...options, clientRequestId: key }).then(
+        (id) => { itemId = id; through = target; return true as const },
         (cause: unknown) => { failure = cause; return { failure: cause ?? new Error('Not sent.') } },
       )
+    }, {
+      gate: () => link.open().catch((cause: unknown) => {
+        failure = cause
+        throw cause
+      }),
     })
     if (!sent) throw failure
-    return itemId
+    return { itemId, through }
   } finally {
+    unkeep()
     release()
   }
+}
+
+/** The computer's link as a send tried again needs it: the session open now, and a hold that keeps it reconnecting. */
+interface QuietLink {
+  open(): Promise<ComputerSession>
+  keep(): () => void
 }
