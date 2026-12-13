@@ -525,6 +525,44 @@ export interface SteerOptions {
   spoken?: boolean
 }
 
+/**
+ * A steer the computer queued but could not move into the reply yet: the message waits in the thread's queue as
+ * `itemId`. `notReady`: the reply has not started its turn yet (it is starting, or between a watch's wake-ups), so the
+ * phone tries again quietly; otherwise it simply goes after the reply.
+ */
+export interface SteerQueued {
+  itemId: string
+  notReady: boolean
+}
+
+/** Codes a computer gives for a steer that came before the reply's turn started: worth trying again in a moment. */
+const STEER_NOT_READY = new Set(['run_not_ready', 'steer_target_not_ready', 'turn_not_started'])
+
+/**
+ * The reply a steer was for has not started its turn yet (it is queued or starting): the message stays queued and is
+ * moved into the reply once it runs. Never shown as an error.
+ */
+export class SteerNotReadyError extends Error {
+  readonly code = 'run_not_ready'
+  constructor() {
+    super('The reply has not started yet. The message waits in the queue.')
+    this.name = 'SteerNotReadyError'
+  }
+}
+
+export function isSteerNotReady(error: unknown): boolean {
+  return error instanceof SteerNotReadyError
+}
+
+/**
+ * Whether a computer's refusal says the reply has not started its turn yet: by its code (a computer that names one),
+ * or by the words an older computer uses.
+ */
+export function refusesNotReady(code: unknown, text: unknown): boolean {
+  if (typeof code === 'string' && STEER_NOT_READY.has(code)) return true
+  return typeof text === 'string' && /has not started its turn yet/i.test(text)
+}
+
 /** A message waiting in the thread's queue on the computer. */
 export interface QueuedMessage {
   id: string
@@ -655,7 +693,8 @@ export interface ComputerSession {
   /** Stores the thread's permission mode on the computer; absent where this phone cannot change it. */
   setThreadPermissionMode?(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
-  steer(threadId: string, text: string, options?: SteerOptions): Promise<void>
+  /** Steers the running reply; when the message could only be queued, says so (`SteerQueued`) instead of failing. */
+  steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued>
   /** Queues a message to run after the current turn; answers the queued message's id when the computer gives it. */
   enqueue(threadId: string, text: string, options?: SendOptions): Promise<string | void>
   listQueue(threadId: string): Promise<QueuedMessage[]>

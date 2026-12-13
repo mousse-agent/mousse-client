@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ComputerSession, SendOptions } from '../../connection/types'
+import type { ComputerSession, SendOptions, SteerOptions } from '../../connection/types'
+import { isSteerNotReady } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
-import { NetError } from '../../net/errors'
 import { holdUpload } from '../../connection/uploadKeepAlive'
 import { sendQuietly } from '../lib/sendQuietly'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
@@ -10,8 +10,10 @@ import { isVideoName } from './AttachmentTile'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
-import { errorMessage } from '../hooks/useAsync'
 import { useComputerStores, useSpeech } from '../hooks/connection'
+import { plainErrorMessage } from '../lib/plainError'
+import { retrySteer } from '../lib/steerRetry'
+import { showToast } from '../toast/toastStore'
 import { useRouter } from '../state/router'
 import { sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
@@ -65,12 +67,22 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       await work()
       return true
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError(plainErrorMessage(cause))
       return false
     } finally {
       queue.refresh()
     }
   }
+  /**
+   * Steers the running reply. A steer the computer could only queue (the reply has not started its turn yet) is sent:
+   * the message waits in the queue, saying so, while the phone moves it into the reply quietly once it runs.
+   */
+  const steerNow = (text: string, options?: SteerOptions) => attempt(async () => {
+    const queued = await session.steer(threadId, text, options)
+    if (queued?.notReady) retrySteer(session, threadId, queued.itemId)
+    // The reply takes no steer now: the message is queued, and goes after it.
+    else if (queued) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
+  })
 
   // The chat shows a file this phone sent with its poster, length and size: matched with the message once it is back.
   useEffect(() => bindSentAttachments(scope, thread.items), [scope, thread.items])
@@ -131,7 +143,13 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         const { itemId, through } = await enqueueQuietly(session, link, threadId, text, sendOptions)
         // Moved into the run through the session that queued it: a try after a drop may have used a newer one.
         if (steerRun && typeof itemId === 'string')
-          await through.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (!runEnded(cause)) setError(errorMessage(cause)) })
+          // The message is queued either way: a reply not started yet takes it once it runs (tried again quietly), and
+          // after any other refusal it goes after the reply. Never failed back to the composer, nor shown as an error.
+          await through.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => {
+            if (isSteerNotReady(cause)) retrySteer(through, threadId, itemId, steerRun)
+            // The reply refused it while it still waits in the queue (not one that ended or already took it): say so.
+            else if (!replyGone(cause)) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
+          })
       }, handled)
       return result(queued)
     }
@@ -206,7 +224,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         updateOutgoing(scope, id, { state: 'failed', error: why, retry: undefined })
         return true
       }
-      updateOutgoing(scope, id, { state: 'failed', error: errorMessage(failure), retry: () => { onSend?.(); void go(true) } })
+      updateOutgoing(scope, id, { state: 'failed', error: plainErrorMessage(failure), retry: () => { onSend?.(); void go(true) } })
       return true
     }
     // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
@@ -220,7 +238,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const sendTyped = (text: string): Promise<boolean> => {
     if (active && options && sendMode === 'steer') {
       movedOn()
-      return attempt(() => session.steer(threadId, text))
+      return steerNow(text)
     }
     return send(text, {}).then((sent) => sent === true)
   }
@@ -238,7 +256,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     steering: active && !!options && sendMode === 'steer',
     steer: (words, steerOptions) => {
       movedOn()
-      return attempt(() => session.steer(threadId, words, steerOptions))
+      return steerNow(words, steerOptions)
     },
     send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
   })
@@ -271,7 +289,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         onStop={() => void thread.stop()}
         onSteer={(text) => {
           movedOn()
-          return attempt(() => session.steer(threadId, text))
+          return steerNow(text)
         }}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
@@ -294,10 +312,6 @@ function tilesOf(sent: Pick<SendExtras, 'images' | 'files'>, details: SendExtras
   })
   // The sent message shows its videos before its other files (SentFiles.tsx): the same order here.
   return [...pictures, ...files.filter((tile) => tile.kind === 'video'), ...files.filter((tile) => tile.kind !== 'video')]
-}
-
-function runEnded(cause: unknown): boolean {
-  return cause instanceof NetError && ['run_not_active', 'run_paused', 'queue_item_not_found'].includes(cause.code)
 }
 
 /**
@@ -339,4 +353,13 @@ async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadI
 interface QuietLink {
   open(): Promise<ComputerSession>
   keep(): () => void
+}
+
+/** A steer the reply refused while the message waits in the queue: it goes after the reply instead. */
+const STEER_QUEUED_INSTEAD = 'The reply couldn’t take it now, so your message is queued to go next.'
+
+/** The reply ended or paused, or the message already left the queue: nothing to say about the steer. */
+function replyGone(cause: unknown): boolean {
+  const code = (cause as { code?: unknown } | undefined)?.code
+  return code === 'run_not_active' || code === 'run_paused' || code === 'queue_item_not_found'
 }

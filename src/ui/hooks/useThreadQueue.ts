@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ComputerSession, QueuedMessage } from '../../connection/types'
-import { errorMessage } from './useAsync'
+import { isSteerNotReady } from '../../connection/types'
+import { plainErrorMessage } from '../lib/plainError'
+import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
+import { showToast } from '../toast/toastStore'
 
 const QUEUE_POLL_MS = 4_000
 
@@ -22,6 +25,8 @@ export interface ThreadQueue {
   /** The messages waiting, in order; one still on its way to the computer shows last, busy. */
   items: QueuedMessage[]
   busyIds: ReadonlySet<string>
+  /** Messages waiting to be moved into the reply once it has started its turn: they say "Will steer when the thread starts". */
+  steersWaiting?: ReadonlySet<string>
   error?: string
   clearError(): void
   hold: QueueHold | null
@@ -68,6 +73,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const [error, setError] = useState<string>()
   const [editDraft, setEditDraft] = useState<QueueEditDraft | undefined>(() => openEdits.get(editKey))
   const alive = useRef(true)
+  const steersWaiting = useSteersWaiting(session.nodeId, threadId)
   const generation = useRef(0)
 
   useEffect(() => {
@@ -118,17 +124,21 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     return next
   })
 
-  const run = async (work: () => Promise<unknown>, handled?: (cause: unknown) => boolean): Promise<boolean> => {
-    setError(undefined)
+  // Whether the thread an action started on is still the one shown: another thread's screen keeps this hook, so a late
+  // outcome of the first must not touch (or refresh into) the second.
+  const shown = (asked: number) => alive.current && asked === generation.current
+
+  const run = async (work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, asked = generation.current): Promise<boolean> => {
+    if (shown(asked)) setError(undefined)
     try {
       await work()
       return true
     } catch (cause) {
       // The caller's handler hears of the failure even once this thread's screen is gone (a refused file keeps its mark).
-      if (!handled?.(cause) && alive.current) setError(errorMessage(cause))
+      if (!handled?.(cause) && shown(asked)) setError(plainErrorMessage(cause))
       return false
     } finally {
-      if (alive.current) refresh()
+      if (shown(asked)) refresh()
     }
   }
 
@@ -149,12 +159,18 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   }
 
   const steer = (itemId: string) => {
-    // A second tap while the first is on its way sends nothing more.
-    if (busyIds.has(itemId)) return
+    // A second tap while the first is on its way sends nothing more, nor one (from the list or its menu) while the
+    // phone already moves it in once the reply runs.
+    if (busyIds.has(itemId) || steersWaiting.has(itemId)) return
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
-    void run(() => session.steerQueued(threadId, itemId)).then((ok) => {
-      if (!alive.current) return
+    // A reply that has not started its turn yet takes the message once it runs: it stays in the list, saying so, and
+    // is moved in quietly then, never shown as an error.
+    let notReady = false
+    const asked = generation.current
+    void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause)), asked).then((ok) => {
+      if (notReady) retrySteer(session, threadId, itemId)
+      if (!shown(asked)) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
     })
@@ -164,8 +180,18 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     if (busyIds.has(itemId)) return
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
-    void run(() => session.removeQueued(threadId, itemId)).then((ok) => {
-      if (!alive.current) return
+    // A message the phone was moving into the reply: no further try goes for it, and one already on its way decides
+    // first. If it took the message into the reply, there is nothing left to remove. The removal still goes if the
+    // person opened another thread meanwhile, but only this thread's screen hears how it went.
+    const asked = generation.current
+    void stopSteer(session.nodeId, threadId, itemId).then(async (wentIn) => {
+      if (wentIn) {
+        showToast({ key: `queue-remove:${itemId}`, message: 'It had already gone into the reply.' })
+        if (shown(asked)) { markBusy(itemId, false); refresh() }
+        return
+      }
+      const ok = await run(() => session.removeQueued(threadId, itemId), undefined, asked)
+      if (!shown(asked)) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
     })
@@ -200,17 +226,20 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       refresh()
     }, (cause) => {
       if (!alive.current) return
-      setError(errorMessage(cause))
+      setError(plainErrorMessage(cause))
       setEdit({ ...draft, saving: false })
       refresh()
     })
   }
 
   const items = useMemo(() => [...listed.filter((item) => !hidden.has(item.id)), ...optimistic], [listed, hidden, optimistic])
+  // A message that was moved into the reply (or left the queue) leaves the list as soon as the phone knows.
+  useEffect(() => { refresh() }, [steersWaiting, refresh])
 
   return {
     items,
     busyIds,
+    steersWaiting,
     error,
     clearError: () => setError(undefined),
     hold,

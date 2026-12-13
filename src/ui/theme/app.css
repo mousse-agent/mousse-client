@@ -1263,6 +1263,7 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
 .m-queued { display: flex; flex-direction: column; margin-top: 10px; }
 .m-queued__item { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .m-queued__bubble { opacity: 0.6; transition: opacity 150ms ease; -webkit-touch-callout: none; }
+.m-queued__note { margin: 2px 4px 0; color: var(--an-foreground-muted); font-size: 12.5px; }
 .m-queued__item[data-busy] .m-queued__bubble { opacity: 0.4; }
 .m-queued__images { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; font-size: 12px; color: var(--text-secondary); vertical-align: middle; }
 .m-queued__line {

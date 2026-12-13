@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import { SteerNotReadyError } from '../../src/connection/types'
 import { isId, newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
@@ -895,18 +896,54 @@ describe('composer controls', () => {
     await remote.answer('queue.list', { items: [{ id: 'q1', content: 'Other', state: 'pending' }, { id: 'q10', content: 'Use the other API', state: 'running' }] })
     await expect(gone).resolves.toBeUndefined()
 
-    // Still waiting in the queue: the computer truly refused the steer, and the phone says so.
+    // Still waiting in the queue: the computer refused the steer, so the message goes after the reply. It is queued,
+    // never also failed back to the composer.
     const refused = session.steer('t1', 'Use the other API')
     await remote.answer('queue.enqueue', { ok: true, item: { id: 'q11' } })
     await remote.answer('queue.promoteToSteer', { ok: false, error: 'This turn takes no steer.', items: [{ id: 'q11', content: 'Use the other API', state: 'pending' }] })
-    await expect(refused).rejects.toThrow('This turn takes no steer.')
+    await expect(refused).resolves.toEqual({ itemId: 'q11', notReady: false })
 
-    // The queue cannot be read: the refusal stands rather than guessing it went through.
+    // The queue cannot be read: it is not counted as delivered, and stays the queue's.
     const unknown = session.steer('t1', 'Use the other API')
     await remote.answer('queue.enqueue', { ok: true, item: { id: 'q12' } })
     await remote.answer('queue.promoteToSteer', { ok: false, error: 'Busy.' })
     await remote.answer('queue.list', { nope: true })
-    await expect(unknown).rejects.toThrow('Busy.')
+    await expect(unknown).resolves.toEqual({ itemId: 'q12', notReady: false })
+    session.close()
+  })
+
+  it('tells a steer that came before the reply started its turn apart, by its code or an older computer’s words', async () => {
+    const { session, remote } = await setup()
+    // An older computer's words, naming the run: the phone tries again quietly and never shows them.
+    const early = session.steer('t1', 'When will it be ready?')
+    await remote.answer('queue.enqueue', { ok: true, item: { id: 'q13' } })
+    await remote.answer('queue.promoteToSteer', {
+      ok: false,
+      error: 'Run run:thread:9530dcd2-e248-4436-8991-32f78be289cc:ordinal:254 has not started its turn yet, so its mode is not known; try again once it is running.',
+      items: [{ id: 'q13', content: 'When will it be ready?', state: 'pending' }],
+    })
+    await expect(early).resolves.toEqual({ itemId: 'q13', notReady: true })
+
+    // A computer that names the reason.
+    const typed = session.steer('t1', 'When will it be ready?')
+    await remote.answer('queue.enqueue', { ok: true, item: { id: 'q14' } })
+    await remote.answer('queue.promoteToSteer', { ok: false, code: 'run_not_ready', error: 'The reply has not started yet.', items: [{ id: 'q14', content: 'When will it be ready?', state: 'pending' }] })
+    await expect(typed).resolves.toEqual({ itemId: 'q14', notReady: true })
+
+    // Send now on a queued message gets the same typed error, without the run's id.
+    const promote = session.steerQueued('t1', 'q14')
+    await remote.answer('queue.promoteToSteer', { ok: false, reason: 'steer_target_not_ready', error: 'Run run:thread:x:ordinal:3 has not started its turn yet.', items: [{ id: 'q14', content: 'When will it be ready?', state: 'pending' }] })
+    await expect(promote).rejects.toThrow(SteerNotReadyError)
+
+    // A reply that ended keeps its code, so the composer stays quiet about the steer.
+    const ended = session.steerQueued('t1', 'q14')
+    await remote.answer('queue.promoteToSteer', { ok: false, code: 'run_not_active', error: 'That reply has ended.', items: [{ id: 'q14', content: 'When will it be ready?', state: 'pending' }] })
+    await expect(ended).rejects.toMatchObject({ code: 'run_not_active' })
+
+    // Any other refusal that names a run is said without it.
+    const other = session.removeQueued('t1', 'q14')
+    await remote.answer('queue.remove', { ok: false, error: 'Run run:thread:x:ordinal:3 holds this message.' })
+    await expect(other).rejects.toThrow('The computer refused the request.')
     session.close()
   })
 
