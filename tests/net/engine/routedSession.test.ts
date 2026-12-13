@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { b64url } from '../../../src/net/bytes'
 import { sha256 } from '../../../src/net/crypto'
 import { EngineClient } from '../../../src/net/engine/client'
-import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink, WARM_LEASE_MS, WHOLE_REPLIES_IN_FLIGHT } from '../../../src/net/engine/routedSession'
+import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink, WARM_LEASE_MS } from '../../../src/net/engine/routedSession'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
 
@@ -229,20 +229,24 @@ describe('RoutedSessionLink', () => {
       expect(over.calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
     })
 
-    it('reads at most two whole at once, as the computer allows per caller', async () => {
+    it('reads at most two whole at once, as the computer allows per caller, and a third in pages', async () => {
       const held: ServerStream[] = []
-      let peak = 0
-      const { link } = await answered((stream) => {
-        held.push(stream)
-        peak = Math.max(peak, held.length)
-      })
-      const reads = [1, 2, 3].map(() => link.rpc('threads.list', {}))
-      for (let served = 0; served < 3; served++) {
-        await vi.waitFor(() => expect(held.length).toBeGreaterThan(0))
-        serveWhole(held.shift()!)
-      }
-      expect(await Promise.all(reads)).toEqual([1, 2, 3].map(() => ({ big: 'y'.repeat(300) })))
-      expect(peak).toBe(WHOLE_REPLIES_IN_FLIGHT)
+      const { link, calls } = await answered((stream) => { held.push(stream) })
+      const reads = [1, 2].map(() => link.rpc('threads.list', {}))
+      await vi.waitFor(() => expect(held).toHaveLength(2))
+      // Both places taken: the third is read in pages at once, not held behind them.
+      expect(await link.rpc('threads.list', {})).toEqual({ big: 'y'.repeat(300) })
+      expect(held).toHaveLength(2)
+      expect(calls.filter((call) => call === 'routed.page')).toHaveLength(pages)
+      held.forEach(serveWhole)
+      expect(await Promise.all(reads)).toEqual([1, 2].map(() => ({ big: 'y'.repeat(300) })))
+      // A place freed is used again.
+      const after = calls.length
+      const next = link.rpc('threads.list', {})
+      await vi.waitFor(() => expect(held).toHaveLength(3))
+      serveWhole(held[2]!)
+      expect(await next).toEqual({ big: 'y'.repeat(300) })
+      expect(calls.slice(after)).toEqual(['routed.threads.list', 'blob:reply:p1'])
     })
 
     it('is not held up while the computer has not said what it serves: it reads in pages and asks once', async () => {

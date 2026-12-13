@@ -8,10 +8,22 @@ export class Gate {
   private inARow = 0
   constructor(readonly limit: number) {}
 
+  /** `work` now if a place is free, else undefined: nothing waits. */
+  tryRun<T>(work: () => Promise<T>): Promise<T> | undefined {
+    if (this.running >= this.limit) return undefined
+    this.running++
+    return this.release(work)
+  }
+
   /** `first`: waits ahead of calls queued without it (a picture someone tapped, ahead of thumbnails), within `FIRST_IN_A_ROW`. */
   async run<T>(work: () => Promise<T>, first = false): Promise<T> {
     if (this.running >= this.limit) await new Promise<void>((go) => (first ? this.firsts : this.others).push(go))
     else this.running++
+    return this.release(work)
+  }
+
+  /** Runs `work` in a place already taken, then passes the place on. */
+  private async release<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work()
     } finally {

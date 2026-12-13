@@ -284,7 +284,7 @@ export class RoutedSessionLink implements SessionLink {
   private detachHeld?: () => void
   /** Pages of paged replies being fetched, over every reply. */
   private readonly pages = new Gate(PAGES_IN_FLIGHT)
-  /** Paged replies being read whole; a third waits its turn instead of being refused for room. */
+  /** Paged replies being read whole; a third, rather than wait behind them or be refused for room, is read in pages. */
   private readonly wholeReads = new Gate(WHOLE_REPLIES_IN_FLIGHT)
 
   constructor(
@@ -534,7 +534,9 @@ export class RoutedSessionLink implements SessionLink {
     if (paged) {
       // Whole in one stream from a computer that serves that; else, or when that fails, page by page.
       const whole = this.replyBlobVersion() >= REPLY_BLOB_VERSION
-        ? (id: string) => this.wholeReads.run(() => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {}))
+        ? (id: string) =>
+            this.wholeReads.tryRun(() => this.client.getHeldReply(id, paged.bytes, signal ? { signal } : {})) ??
+            Promise.reject(new NetError('rate_limited'))
         : undefined
       reply = obj(
         await readPaged(
