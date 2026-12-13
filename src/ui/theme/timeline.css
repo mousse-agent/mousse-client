@@ -922,3 +922,21 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-paused__detail { color: var(--text-secondary); overflow-wrap: anywhere; }
 .m-paused__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .m-paused__error { color: var(--danger); }
+
+/* A secret request's card (SecretRequestCard): the question card's frame, a masked box, and how long it is kept. */
+.m-secret-card__name { margin: -4px 0 0; color: var(--an-foreground-muted); font-size: 12.5px; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-secret-card__reason { margin: 0; color: var(--text-primary); font-size: 15px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.m-secret-card__meta { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--an-foreground-muted); font-size: 13px; }
+.m-secret-card__meta a { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); text-decoration: none; }
+.m-secret-card__field { display: flex; gap: 6px; align-items: stretch; }
+.m-secret-card__input { flex: 1; min-width: 0; font-family: var(--font-mono); }
+.m-secret-card__icon, .m-secret-card__paste { flex: none; min-height: var(--touch-target); min-width: var(--touch-target); padding: 0 10px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--ui-inset); color: var(--text-secondary); font: inherit; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; }
+.m-secret-card__keep { display: flex; gap: 6px; flex-wrap: wrap; }
+.m-secret-card__keep-option { flex: 1 1 auto; min-height: 36px; padding: 0 10px; border: 1px solid var(--ui-line-strong); border-radius: 999px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; }
+.m-secret-card__keep-option--on { border-color: var(--accent); background: var(--accent-tint); color: var(--text-primary); }
+.m-secret-card__note { margin: 0; color: var(--an-foreground-muted); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.m-secret-card__input::placeholder { font-family: var(--font-sans, inherit); font-size: 14px; }
+.m-secret-card .m-tl-question__nav { justify-content: flex-start; }
+.m-secret-card .m-tl-question__nav > :last-child { margin-left: auto; }
+.m-secret-card .m-tl-question__nav > button { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-secret-card__use-saved { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -28,6 +28,9 @@ import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagen
 import { showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
 import type { AnswerSender } from '../../connection/answerSender'
+import type { SecretAnswerSender, SecretChoice, SecretRequestView } from '../../connection/secretRequests'
+import { useSecretRequests } from '../hooks/useSecretRequests'
+import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 
 export interface ThreadViewProps {
   session: ComputerSession
@@ -42,6 +45,8 @@ export interface ThreadViewProps {
   onOpenThread?(threadId: string): void
   /** The computer's answer sender (`ComputerStore.answers`): an answer keeps going while this view is closed. */
   answers?: AnswerSender
+  /** The computer's secret answer sender (`ComputerStore.secrets`). */
+  secrets?: SecretAnswerSender
 }
 
 /** The first message the reader sees, and where its row is on screen. */
@@ -62,8 +67,11 @@ const EARLIER_AHEAD = 1.5
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
-export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread, answers }: ThreadViewProps) {
+export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets }: ThreadViewProps) {
   const thread = useThread(session, threadId, answers)
+  const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
+  const secretAnswer = secretRequests.answer
+  const answerSecret = useCallback((request: SecretRequestView, choice: SecretChoice) => { void secretAnswer(request, choice) }, [secretAnswer])
   const speech = useSpeech(session.speech, session.nodeId)
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
@@ -307,6 +315,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               answerStatus={thread.answerStatus}
               computerName={computerName}
               selectionKey={threadId}
+              secretWaiting={secretRequests.requests.length > 0 || secretRequests.elsewhere.length > 0}
+              secretCards={
+                <ThreadSecretRequests requests={secretRequests.requests} status={secretRequests.status} support={secretRequests.support}
+                  elsewhere={secretRequests.elsewhere} computerName={computerName} scope={`${session.nodeId}:${threadId}`} threadId={threadId} onAnswer={answerSecret}
+                />
+              }
               windowRef={turnWindow}
             />
             </ThreadPicturesProvider>

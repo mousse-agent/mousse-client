@@ -1,0 +1,106 @@
+// The secret answer sender's timing and the list parser.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NetError } from '../../src/net/errors'
+import { SecretAnswerSender, parseSecretRequest, type SecretAnswer } from '../../src/connection/secretRequests'
+
+const ANSWER: SecretAnswer = { threadId: 't1', requestId: 'r1', choice: { kind: 'value', value: 'dummy-value', keep: 'day' } }
+
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers() })
+
+describe('SecretAnswerSender', () => {
+  it('says it is offline when the quiet window ends, even before any try failed', async () => {
+    // The first try is still waiting for the link (it never settles) when the 45 s are over.
+    const sender = new SecretAnswerSender({ attempt: () => new Promise(() => undefined), quietMs: 45_000, delayNow: () => 'offline' })
+    void sender.send(ANSWER)
+    expect(sender.snapshot().r1).toEqual({ sending: true })
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(sender.snapshot().r1).toEqual({ sending: true, delay: 'offline' })
+  })
+
+  it('ends as uncertain when the time runs out after a try was sent', async () => {
+    const sender = new SecretAnswerSender({
+      windowMs: 60_000,
+      attempt: (_answer, attempt) => {
+        attempt.onSent?.()
+        return new Promise((_resolve, reject) => attempt.signal?.addEventListener('abort', () => reject(new NetError('cancelled'))))
+      },
+    })
+    const outcome = sender.send(ANSWER)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(await outcome).toEqual({ ok: false, reason: 'uncertain' })
+  })
+
+  it('ends as not sent when the time runs out before anything was sent', async () => {
+    const sender = new SecretAnswerSender({
+      windowMs: 60_000,
+      attempt: (_answer, attempt) => new Promise((_resolve, reject) => attempt.signal?.addEventListener('abort', () => reject(new NetError('cancelled')))),
+    })
+    const outcome = sender.send(ANSWER)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(await outcome).toMatchObject({ ok: false, reason: 'not_sent' })
+  })
+})
+
+describe('parseSecretRequest', () => {
+  it('keeps a request whose agent stopped waiting, marked detached', () => {
+    expect(parseSecretRequest({ requestId: 'r1', name: 'KEY', label: 'Key', detached: true }, 't1')).toMatchObject({ requestId: 'r1', detached: true })
+  })
+})
+
+describe('the secret demo thread', () => {
+  it('keeps its request waiting until it is answered', async () => {
+    vi.useRealTimers()
+    const { createFakeConnection } = await import('../../src/ui/dev/fakeConnection')
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
+    const session = await connection.openComputer('node-studio')
+    let last: Array<{ id: string; status?: string }> = []
+    session.openThread('t-secret', (items) => { last = items })
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(last.find((item) => item.id === 'sq-c1')?.status).toBe('streaming')
+    expect(last.at(-1)?.id).toBe('sq-c1')
+  })
+})
+
+describe('the secret demo thread, answered', () => {
+  it('sends a message queued while the request waited', async () => {
+    vi.useRealTimers()
+    const { createFakeConnection } = await import('../../src/ui/dev/fakeConnection')
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
+    const session = await connection.openComputer('node-studio') as unknown as { enqueue(t: string, x: string): Promise<string>; sent: Array<{ kind: string; text: string }>; secretRequests: { send(a: SecretAnswer, t: { key: string; sentBefore: boolean }): Promise<unknown> } }
+    await session.enqueue('t-secret', 'Then deploy it.')
+    await session.secretRequests.send({ threadId: 't-secret', requestId: 'sr-demo-1', choice: { kind: 'decline' } }, { key: 'k1', sentBefore: false })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(session.sent.some((entry) => entry.kind === 'send' && entry.text === 'Then deploy it.')).toBe(true)
+  })
+})
+
+describe('SessionSecretRequests.watch', () => {
+  it('follows only the secrets.requests.changed note of its thread', async () => {
+    const { SessionSecretRequests } = await import('../../src/connection/secretRequests')
+    let note: ((n: { type: string }) => void) | undefined
+    const watched: string[] = []
+    const api = new SessionSecretRequests(async () => ({}), undefined, (threadId, listener) => { watched.push(threadId); note = listener; return () => { note = undefined } })
+    const seen = vi.fn()
+    const stop = api.watch('t1', seen)
+    note!({ type: 'questions.updated' })
+    note!({ type: 'something.new' })
+    note!({ type: 'secrets.requests.changed' })
+    expect(watched).toEqual(['t1'])
+    expect(seen).toHaveBeenCalledTimes(1)
+    // The stream followed again after a lost path: a change that came only as a live delta meanwhile is read again.
+    note!({ type: 'stream.opened' })
+    expect(seen).toHaveBeenCalledTimes(2)
+    stop()
+    expect(note).toBeUndefined()
+  })
+})
+
+describe('the answer key', () => {
+  it('is a wire rpc id, since it is also the call id', async () => {
+    const keys: string[] = []
+    const sender = new SecretAnswerSender({ attempt: async (_answer, attempt) => { keys.push(attempt.key); return { ok: true } } })
+    await sender.send(ANSWER)
+    expect(keys[0]).toMatch(/^rpc_[0-9a-hjkmnp-tv-z]{26}$/)
+  })
+})

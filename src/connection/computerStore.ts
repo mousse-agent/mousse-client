@@ -8,6 +8,7 @@ import { parseBots, type ComputerBots } from './bots'
 import { Outbox } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
+import { SecretAnswerSender } from './secretRequests'
 import { liveApi } from './liveApi'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
@@ -311,6 +312,22 @@ export class ComputerStore {
   })
 
   /**
+   * Answers to a thread's requests for a secret, sent again quietly with one key while the computer is busy, offline or
+   * slow. Like `answers`, each try waits for the link. The value lives only in the try until it settles.
+   */
+  readonly secrets: SecretAnswerSender = new SecretAnswerSender({
+    attempt: async (answer, attempt) => {
+      if (this.disposed || this.current.link === 'removed') throw new Error(this.downError().message)
+      const session = await this.whenOpen(attempt.urgent)
+      if (attempt.signal?.aborted) throw Object.assign(new Error('The answer was withdrawn.'), { code: 'cancelled' })
+      if (!session.secretRequests) return { ok: false, code: 'unknown_method' }
+      attempt.onSent?.()
+      return session.secretRequests.send(answer, attempt)
+    },
+    delayNow: () => (this.current.link === 'open' ? undefined : 'offline'),
+  })
+
+  /**
    * The holds that keep the app going while sends with files wait in the outbox or go (`holdUpload`), by each item's
    * key: the same key its bytes are reported by, so one message counts once.
    */
@@ -486,6 +503,7 @@ export class ComputerStore {
     this.flushSave()
     this.detach()
     this.answers.cancelAll()
+    this.secrets.cancelAll()
     this.listeners.clear()
     this.watchers.clear()
     this.settleWaiters()
@@ -642,6 +660,7 @@ export class ComputerStore {
       // Nothing queued for this computer can reach it any more, nor be shown: its messages leave the phone's memory.
       this.outbox.clear(new LinkDownError('This computer removed this phone.'))
       this.answers.cancelAll()
+      this.secrets.cancelAll()
       this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
       return
     }
@@ -689,7 +708,7 @@ export class ComputerStore {
   private nextDelay(): number | undefined {
     const delays = this.options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS
     // A screen that follows the link, or an answer still being sent (its background tries wait for these reconnects).
-    if (this.disposed || (!this.listeners.size && !this.answers.pending()) || !delays.length) return undefined
+    if (this.disposed || (!this.listeners.size && !this.answers.pending() && !this.secrets.pending()) || !delays.length) return undefined
     return delays[Math.min(this.attempts, delays.length - 1)]
   }
 
@@ -703,7 +722,7 @@ export class ComputerStore {
     const forAnswers = !this.listeners.size
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined
-      if (forAnswers && !this.listeners.size && !this.answers.pending()) return
+      if (forAnswers && !this.listeners.size && !this.answers.pending() && !this.secrets.pending()) return
       this.connect()
     }, delay)
   }

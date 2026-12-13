@@ -2,7 +2,7 @@
 // of a user message and its replies, consecutive tool activity collapsed into groups, a
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
 import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
@@ -844,6 +844,10 @@ export interface TimelineProps {
   computerName?: string
   /** Which conversation this is: message selection starts over when it changes. */
   selectionKey?: string
+  /** The thread's secret request cards, drawn after its questions. */
+  secretCards?: ReactNode
+  /** A secret card waits: the "Waiting for your input on the computer" line is left out. */
+  secretWaiting?: boolean
   /** Lets the thread draw older turns as the reader scrolls up, and drop them again at the latest. */
   windowRef?: Ref<TurnWindow>
 }
@@ -953,7 +957,7 @@ function scrollerOf(element: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, windowRef }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef }: TimelineProps) {
   const turns = useStableTurns(items)
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1090,7 +1094,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
             <span className="m-tl-connection__detail">{display.connectionFailed} Retry from the computer, or send again.</span>
           </div>
         )}
-        {waiting && display.questions.length === 0 && (
+        {waiting && display.questions.length === 0 && !secretWaiting && (
           <div className="m-tl-waiting" data-testid="awaiting-input">
             <span className="m-tl-waiting__dot" aria-hidden /> Waiting for your input on the computer
           </div>
@@ -1098,6 +1102,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
         {display.questions.map((pending) => (
           <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} status={answerStatus?.[pending.requestId]} computerName={computerName} />
         ))}
+        {secretCards}
       </div>
       <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}
         canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
