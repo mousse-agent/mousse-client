@@ -160,6 +160,18 @@ describe('what a try is told', () => {
     expect(sent).toEqual(['reject'])
   })
 
+  it('aborts the signal of a try in flight when its answer is withdrawn, and only then', async () => {
+    const signals: AbortSignal[] = []
+    const sender = new AnswerSender({ attempt: (_answer, _key, attempt) => { signals.push(attempt.signal); return new Promise(() => undefined) } })
+    void sender.send(answer)
+    void sender.send({ ...answer, requestId: 'r2', threadId: 't2' })
+    await vi.advanceTimersByTimeAsync(0)
+    sender.cancel('r1')
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false])
+    sender.cancelThread('t2')
+    expect(signals[1]!.aborted).toBe(true)
+  })
+
   it('updates why it has not gone yet: offline, then busy once the computer is back but full', async () => {
     let busy = false
     const sender = new AnswerSender({ attempt: async () => { throw busy ? new NetError('rate_limited') : new LinkDownError() } })

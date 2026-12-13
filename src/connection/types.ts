@@ -622,9 +622,10 @@ export interface ComputerSession {
   loadEarlier?(threadId: string): Promise<void>
   /**
    * Answers questions the computer is waiting on, with `key` as the call's idempotency key: every try of one answer
-   * passes the same key, so the computer takes it once (`answerSender.ts`).
+   * passes the same key, so the computer takes it once (`answerSender.ts`). An aborted `signal` (the answer was
+   * withdrawn) stops a call not sent yet, also one waiting for the path to recover.
    */
-  answerQuestions?(threadId: string, requestId: string, answers: QuestionAnswers, key?: string): Promise<QuestionAnswerOutcome>
+  answerQuestions?(threadId: string, requestId: string, answers: QuestionAnswers, key?: string, signal?: AbortSignal): Promise<QuestionAnswerOutcome>
   /** Dismisses questions the computer is waiting on. False when they are no longer pending. */
   dismissQuestions?(threadId: string, requestId: string): Promise<boolean>
   send(threadId: string, text: string, options?: SendOptions): Promise<void>

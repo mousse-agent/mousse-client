@@ -59,6 +59,11 @@ export interface AnswerTry {
   urgent: boolean
   /** Whether the answer is still wanted: a try that waited for the link checks it before it sends anything. */
   wanted(): boolean
+  /**
+   * Aborted once the answer is withdrawn (dismissed, answered differently, a message sent to the thread): passed to the
+   * call, so one still waiting for the path to recover is not sent then either.
+   */
+  signal: AbortSignal
 }
 
 export interface AnswerSenderOptions {
@@ -94,6 +99,8 @@ interface Sending {
   wake?: () => void
   /** A tap asked for the next try: it may wake a link shown as failed. */
   urgent: boolean
+  /** Aborted when the answer is withdrawn. */
+  withdrawn: AbortController
   /** Each tap waiting for its outcome, told `not_sent` after `quietMs` from its own tap, or the outcome at the end. */
   waiting: Set<(outcome: QuestionAnswerOutcome) => void>
   last?: AnswerDelay
@@ -160,11 +167,8 @@ export class AnswerSender {
     }
     // A different answer to the same request: the one before stops trying. If it got through meanwhile, this one is
     // told the request was already answered, and with what.
-    if (current) {
-      current.replaced = true
-      current.wake?.()
-    }
-    const entry: Sending = { same, threadId: answer.threadId, replaced: false, urgent: true, waiting: new Set() }
+    if (current) this.withdraw(current)
+    const entry: Sending = { same, threadId: answer.threadId, replaced: false, urgent: true, withdrawn: new AbortController(), waiting: new Set() }
     this.sending.set(answer.requestId, entry)
     const shown = this.wait(answer.requestId, entry)
     void this.run(answer, this.options.newKey?.() ?? crypto.randomUUID(), entry)
@@ -175,9 +179,8 @@ export class AnswerSender {
   cancel(requestId: string): void {
     const current = this.sending.get(requestId)
     if (current) {
-      current.replaced = true
       this.sending.delete(requestId)
-      current.wake?.()
+      this.withdraw(current)
     }
     this.setStatus(requestId, undefined)
   }
@@ -241,7 +244,7 @@ export class AnswerSender {
       const urgent = entry.urgent
       entry.urgent = false
       try {
-        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced && !expired() })
+        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced && !expired(), signal: entry.withdrawn.signal })
         // Taken, or refused by the computer: a bare refusal means the request no longer waits there.
         return done(outcome.ok || outcome.reason ? outcome : { ...outcome, reason: 'expired' })
       } catch (error) {
@@ -270,6 +273,13 @@ export class AnswerSender {
       })
       entry.wake = undefined
     }
+  }
+
+  /** Stops an answer: its loop ends at its next step, and a call still waiting to be sent is not sent. */
+  private withdraw(entry: Sending): void {
+    entry.replaced = true
+    entry.withdrawn.abort()
+    entry.wake?.()
   }
 
   /** A card that already says "Not sent yet" follows why: offline, then busy once the computer is back but full. */

@@ -1349,8 +1349,8 @@ export class RealComputerSession implements ComputerSession {
       throw new Error(seen ? 'That reply ended, and another one started before the Stop arrived. Tap Stop again to stop it.' : 'A reply is still running in this thread. Stop it in Mousse on the computer.')
   }
 
-  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers, key?: string): Promise<QuestionAnswerOutcome> {
-    const value = await this.leaf.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, { idem: key ?? crypto.randomUUID() })
+  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers, key?: string, signal?: AbortSignal): Promise<QuestionAnswerOutcome> {
+    const value = await this.leaf.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, { idem: key ?? crypto.randomUUID(), ...(signal ? { signal } : {}) })
     if (!isObject(value) || typeof value.ok !== 'boolean') return badAnswer('orchestrator.answerQuestions')
     await this.settleQuestions(threadId, requestId)
     return answerOutcomeOf(value)

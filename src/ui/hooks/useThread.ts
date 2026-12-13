@@ -101,7 +101,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const ownAnswers = useMemo(() => {
     const answer = session?.answerQuestions?.bind(session)
     if (answers || !answer) return undefined
-    return new AnswerSender({ attempt: ({ threadId: thread, requestId, answers: values }, key) => answer(thread, requestId, values, key) })
+    return new AnswerSender({ attempt: ({ threadId: thread, requestId, answers: values }, key, { signal }) => answer(thread, requestId, values, key, signal) })
   }, [answers, session])
   useEffect(() => () => ownAnswers?.cancelAll(), [ownAnswers])
   const sender = session?.answerQuestions ? answers ?? ownAnswers : undefined

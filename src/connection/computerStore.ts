@@ -296,14 +296,14 @@ export class ComputerStore {
    * when its thread was closed meanwhile.
    */
   readonly answers: AnswerSender = new AnswerSender({
-    attempt: async (answer, key, { urgent, wanted }) => {
+    attempt: async (answer, key, { urgent, wanted, signal }) => {
       if (this.disposed || this.current.link === 'removed') throw new Error(this.downError().message)
       // Only a try the person is waiting on wakes a link shown as failed; the background ones wait for the store's own
       // reconnects, so a pending answer never dials more often than the link would by itself.
       const session = await this.whenOpen(urgent)
       if (!wanted()) throw new Error('The answer was withdrawn.')
       if (!session.answerQuestions) throw Object.assign(new Error('This computer does not take answers from the phone yet.'), { code: 'unknown_method' })
-      return session.answerQuestions(answer.threadId, answer.requestId, answer.answers, key)
+      return session.answerQuestions(answer.threadId, answer.requestId, answer.answers, key, signal)
     },
     // A try may still be waiting for the link when the card is told: say why it waits.
     delayNow: () => (this.current.link === 'open' ? undefined : 'offline'),
