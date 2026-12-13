@@ -1,5 +1,6 @@
-// Native photo sources for the composer's Attach sheet. In the app, the camera and (on iOS) the photo library open
-// through @capacitor/camera, so each row goes straight to its source and the camera file does not stay on the phone.
+// Native photo sources for the composer's Attach sheet. On iOS the camera and the photo library open through
+// @capacitor/camera, so each row goes straight to its source and the camera file does not stay on the phone. On Android
+// both are the system's own (the camera through a file input), which hand over the original file.
 // In a browser these return undefined and the composer uses its file inputs instead.
 import { Capacitor } from '@capacitor/core'
 
@@ -11,7 +12,9 @@ import { Capacitor } from '@capacitor/core'
 export function nativePhotoSources(): { camera: boolean; library: boolean; videoChoice?: boolean } {
   const native = Capacitor.isNativePlatform()
   const platform = Capacitor.getPlatform()
-  return { camera: native, library: native && platform === 'ios', videoChoice: native && platform === 'android' }
+  // On Android the camera is the system camera through a file input: it hands over the camera app's own JPEG, as
+  // taken (full size, with its EXIF). The camera plugin would decode it and save it again at quality 90 without EXIF.
+  return { camera: native && platform === 'ios', library: native && platform === 'ios', videoChoice: native && platform === 'android' }
 }
 
 /** A dismissed camera or picker is not an error. */
