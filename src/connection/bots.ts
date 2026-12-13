@@ -13,7 +13,8 @@ import type { StreamSnapshot } from '../net/session'
 import { SnapshotAssembler } from './lists'
 import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
-import { blobIdOf, sendIdOf, type StagedValue } from '../net/engine/routedSession'
+import { sendIdOf, type StagedValue } from '../net/engine/routedSession'
+import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
 import { isJpegFile, stripJpegLocation, withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
@@ -694,11 +695,16 @@ export interface BotAttachmentImage { mimeType: string; bytes: Uint8Array; drawn
 
 /**
  * Files the phone sends a bot, as the computer takes them (mousse/src/shared/bots/personal/remoteFiles.ts and
- * `MAX_BOT_CHAT_ATTACHMENTS`): each goes up ahead of the message in parts (`bots.stage`), and the message names them.
+ * `MAX_BOT_CHAT_ATTACHMENTS`): with the message as one send (`bots.send.open`), or on an older computer ahead of it in
+ * parts (`bots.stage`), and the message names them.
  */
 export const MAX_BOT_FILES = 10
-/** The largest file the computer takes from a phone. */
+/** The largest file a computer from before `BOT_LARGE_SEND_VERSION` takes from a phone. */
 export const MAX_BOT_FILE_BYTES = 25 * 1024 * 1024
+/** The largest file a computer at `BOT_LARGE_SEND_VERSION` takes, when it does not say (desktop `REMOTE_BOT_LARGE_FILE_BYTES`). */
+export const MAX_BOT_LARGE_FILE_BYTES = 50 * 1024 * 1024
+/** `bots.send.open` and `bots.stage` version 2: files up to `MAX_BOT_LARGE_FILE_BYTES`. */
+export const BOT_LARGE_SEND_VERSION = 2
 /** One part of `bots.stage`: under 44 KiB as base64, so a part and its keys fit one bot call. */
 export const BOT_STAGE_PART_BYTES = 32 * 1024
 const STAGE_ID = /^bst_[0-9a-f]{32}$/
@@ -713,26 +719,28 @@ export interface BotOutgoingFile {
 }
 
 /** A part's bytes; `FileReader` where a WebView's `Blob` has no `arrayBuffer` (older Android and iOS). */
-async function partBytes(part: Blob): Promise<Uint8Array> {
-  if (typeof part.arrayBuffer === 'function') return new Uint8Array(await part.arrayBuffer())
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-    reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'))
-    reader.readAsArrayBuffer(part)
-  })
-}
+const partBytes = blobBytes
 
 /** Whether a file's name says SVG: a computer on an older Mousse refuses those from another device. */
 export function isSvgName(name: string): boolean {
   return /\.svgz?$/.test(name.trim().replace(/[\s.]+$/, '').toLowerCase())
 }
 
-/** Why the computer would refuse this file from a phone, in plain words, or undefined when it takes it. */
-export function botFileRefusal(file: { name: string; size: number }): string | undefined {
+/** A size as people read it: `25 MB`, `1.5 GB` (powers of 1024, as the computer counts). */
+export function botSizeText(bytes: number): string {
+  const gb = bytes / 1024 / 1024 / 1024
+  if (gb >= 1) return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`
+  return `${Math.round(bytes / 1024 / 1024)} MB`
+}
+
+/**
+ * Why the computer would refuse this file from a phone, in plain words, or undefined when it takes it. `limit` is the
+ * largest file it takes (`ComputerBots.fileLimit`); an older computer's when not known.
+ */
+export function botFileRefusal(file: { name: string; size: number }, limit = MAX_BOT_FILE_BYTES): string | undefined {
   const name = file.name || 'This file'
   if (file.size <= 0) return `${name} is empty.`
-  if (file.size > MAX_BOT_FILE_BYTES) return `${name} is larger than ${MAX_BOT_FILE_BYTES / 1024 / 1024} MB.`
+  if (file.size > limit) return `${name} is larger than ${botSizeText(limit)}, the most this computer takes in one file.`
   return undefined
 }
 
@@ -796,6 +804,11 @@ export interface ComputerBots {
    * no second message. `files` go up first (`bots.stage`); with files the text may be empty.
    */
   send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files?: readonly BotOutgoingFile[]): Promise<BotChatMessage>
+  /**
+   * The largest file this computer takes in a bot message from this phone: what it says (`net.info.botFiles`'s
+   * `maxFileBytes`), else what its version of the send takes.
+   */
+  fileLimit?(): Promise<number>
   stop(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
@@ -2284,7 +2297,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     return new Error((typeof reason === 'string' ? BOT_SAVE_FOLDER_REFUSALS[reason] : undefined) ?? 'Its computer can’t save the memory in that folder. Pick another one.')
   // A file on its way: the computer holds too many from this phone, or takes none from other devices.
   if (method === 'bots.stage' && code === 'conflict') return new Error('The computer couldn’t take this file now. Send it again in a moment.')
-  if (method === 'bots.stage' && code === 'too_large') return new Error(`A file is larger than ${MAX_BOT_FILE_BYTES / 1024 / 1024} MB.`)
+  if ((method === 'bots.stage' || method === 'bots.send.open') && code === 'too_large') return new Error('A file is larger than this computer takes.')
   if (code === 'conflict') return new Error(method === 'bots.chat.attachment' ? 'This file can’t be shown here.' : 'The computer couldn’t do this now. It may have changed meanwhile.')
   if (code === 'bad_request') return new Error('The computer didn’t accept this request.')
   return error
@@ -2292,8 +2305,8 @@ export function plainBotError(method: string, error: unknown): unknown {
 
 /** `bots.*` over a computer session. */
 export class SessionBots implements ComputerBots {
-  private versions?: Promise<Record<string, unknown>>
-  /** `versions` once it has answered. */
+  private info?: Promise<Record<string, unknown>>
+  /** `net.info`'s `bots` once it has answered. */
   private versionsKnown?: Record<string, unknown>
   /** Pages of files and pictures asked for at once from this computer, over every read. */
   private readonly pages = new Gate(BOT_PAGES_IN_FLIGHT)
@@ -2330,14 +2343,43 @@ export class SessionBots implements ComputerBots {
    * none. A failed probe is not cached, so the next call asks again.
    */
   private botVersions(): Promise<Record<string, unknown>> {
-    if (this.versions) return this.versions
-    const probe = this.rpc('net.info', {}).then((value) => {
-      this.netInfoKnown = isObject(value) ? value : {}
-      return (this.versionsKnown = isObject(value) && isObject(value.bots) ? value.bots : {})
-    })
-    this.versions = probe
-    probe.catch(() => { if (this.versions === probe) this.versions = undefined })
+    return this.netInfo().then((value) => (this.versionsKnown = isObject(value.bots) ? value.bots : {}))
+  }
+
+  /** The computer's `net.info`, read once; a failed read is not kept, so the next call asks again. */
+  private netInfo(): Promise<Record<string, unknown>> {
+    if (this.info) return this.info
+    const probe = this.rpc('net.info', {}).then((value) => (this.netInfoKnown = isObject(value) ? value : {}))
+    this.info = probe
+    probe.catch(() => { if (this.info === probe) this.info = undefined })
     return probe
+  }
+
+  async fileLimit(): Promise<number> {
+    return (await this.fileLimits()).file
+  }
+
+  /**
+   * The largest file, and the most bytes of one message's files, this computer takes from this phone. A computer that
+   * streams a bot's files to disk says both (`net.info.botFiles`: `{ v: 1, maxFileBytes, maxBytes }`); otherwise its
+   * version of the send says the largest file. A computer from before `net.info` refuses it: an older one, which
+   * takes the smallest. Any other failure (the link) is the caller's, so a send in the outbox is tried again.
+   */
+  private async fileLimits(): Promise<{ file: number; message?: number }> {
+    const info = await this.netInfo().catch((error: unknown) => {
+      if (error instanceof NetError && error.code === 'forbidden') return {} as Record<string, unknown>
+      throw error
+    })
+    const versions = isObject(info.bots) ? info.bots : {}
+    const version = (method: string) => (typeof versions[method] === 'number' && Number.isFinite(versions[method]) ? (versions[method] as number) : 0)
+    const bytes = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined)
+    if (this.sendStaged && version('bots.send.open') >= 1 && version('bots.chat.send') >= 2) {
+      const said = isObject(info.botFiles) ? info.botFiles : undefined
+      const file = bytes(said?.maxFileBytes)
+      if (file) return { file, ...(bytes(said?.maxBytes) ? { message: bytes(said?.maxBytes)! } : {}) }
+      return { file: version('bots.send.open') >= BOT_LARGE_SEND_VERSION ? MAX_BOT_LARGE_FILE_BYTES : MAX_BOT_FILE_BYTES }
+    }
+    return { file: version('bots.stage') >= BOT_LARGE_SEND_VERSION ? MAX_BOT_LARGE_FILE_BYTES : MAX_BOT_FILE_BYTES }
   }
 
   /** The version of `method` this computer takes from a device: 0 when it names none, or can't be asked. */
@@ -2389,8 +2431,19 @@ export class SessionBots implements ComputerBots {
     if (!content && !picked.length) throw new Error('Write a message first.')
     if (picked.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
     for (const file of picked) {
-      const refusal = botFileRefusal(file)
+      const refusal = botFileRefusal(file, Number.MAX_SAFE_INTEGER)
       if (refusal) throw new Error(refusal)
+    }
+    // Every computer takes files up to `MAX_BOT_FILE_BYTES`; larger ones are checked against what this one takes.
+    // Asking fails only with the link, which the outbox tries again.
+    const sum = picked.reduce((total, file) => total + file.size, 0)
+    if (sum > MAX_BOT_FILE_BYTES) {
+      const limits = await this.fileLimits()
+      for (const file of picked) {
+        const refusal = botFileRefusal(file, limits.file)
+        if (refusal) throw new Error(refusal)
+      }
+      if (limits.message && sum > limits.message) throw new Error(`A message takes up to ${botSizeText(limits.message)} of files.`)
     }
     // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked in place, so its size and
     // everything else stay the same). That happens as each file is read to go up, one at a time.
@@ -2444,19 +2497,16 @@ export class SessionBots implements ComputerBots {
     files: readonly BotOutgoingFile[],
     onProgress: (sent: number, total: number) => void,
   ): Promise<unknown> {
-    // Each file is read once for its digest, one at a time, and again only while it goes up: a message's files are
-    // never all in memory at once.
+    // Each file is read a piece at a time, once for its digest and again only while it goes up: no file is ever in
+    // memory whole, however large.
     const values: StagedValue[] = []
     for (const file of files) {
-      const changed = () => new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`)
-      const read = async () => {
-        const bytes = await partBytes(file.slice(0, file.size))
-        if (bytes.length !== file.size) throw changed()
-        // Freshly read and ours alone: the location is blanked in these bytes, with no copy.
-        if (isJpegFile(file)) stripJpegLocation(bytes, true)
-        return bytes
-      }
-      values.push({ size: file.size, blob: blobIdOf(await read()), read })
+      const jpeg = isJpegFile(file)
+      values.push(await stagedFileOf(file, {
+        changed: () => new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`),
+        // A JPEG's location is in its EXIF, at its start: blanked in the first piece, freshly read and ours alone.
+        ...(jpeg ? { head: (bytes: Uint8Array) => void stripJpegLocation(bytes, true), variant: 'jpeg-no-location' } : {}),
+      }))
     }
     const send = sendIdOf('bots.chat.send', params.clientRequestId)
     const open = async (items: Array<{ size: number; blob: string }>) => {

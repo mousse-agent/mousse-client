@@ -134,18 +134,31 @@ type Pending = {
 export type LeafSessionState = 'connecting' | 'open' | 'closed'
 
 /** What the phone's computer view needs from a session: a LeafSession, or a session that moves between paths. */
+/** A value of a send: its size and digest, and its bytes from an offset, a piece at a time (`RoutedSession`). */
+export interface StagedValue {
+  size: number
+  blob: string
+  chunks(from: number): AsyncIterable<Uint8Array>
+}
+
 export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateChange' | 'onClose' | 'rpc' | 'subscribe' | 'snapshot' | 'close'> & {
   /**
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
-  stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>>
+  stageValues?(
+    method: string,
+    values: Record<string, unknown>,
+    idem: string,
+    onProgress?: (sent: number, total: number) => void,
+    files?: ReadonlyArray<StagedValue>,
+  ): Promise<Record<string, string> & { files?: string[] }>
   /**
    * Sends raw values (a bot's files) as one send that `open` opens, the bytes on the bulk lane, and answers each one's
    * stage id (`RoutedSession.sendStaged`). Absent on a link without the bulk lane.
    */
   sendStaged?(
-    values: ReadonlyArray<{ size: number; blob: string; read(): Promise<Uint8Array> }>,
+    values: ReadonlyArray<StagedValue>,
     open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
     one: string,
     onProgress?: (sent: number, total: number) => void,

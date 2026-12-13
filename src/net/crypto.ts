@@ -15,6 +15,11 @@ export function sha256(bytes: Uint8Array): Uint8Array {
   return nobleSha256(bytes)
 }
 
+/** A SHA-256 fed a piece at a time: the digest of a large file without holding it whole. */
+export function sha256Hasher(): { update(bytes: Uint8Array): unknown; digest(): Uint8Array } {
+  return nobleSha256.create()
+}
+
 export function hmacSha256(key: Uint8Array, ...parts: Uint8Array[]): Uint8Array {
   const mac = hmac.create(nobleSha256, key)
   for (const part of parts) mac.update(part)

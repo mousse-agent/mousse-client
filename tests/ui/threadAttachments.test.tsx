@@ -94,11 +94,32 @@ describe('a thread’s attachments', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     for (let index = 1; index <= 9; index++) fireEvent.click(screen.getByRole('button', { name: `Remove page-${index}.pdf` }))
 
-    // Sizes count only near the limit; a file that does not fit is left out with its size.
+    // Sizes count only near the limit; a file that does not fit is left out with its size, calmly, and the computer's
+    // own limit (an older one: an update takes larger files).
     pick(sized(mp4('walkthrough.mp4'), 15 * MB), sized(mp4('site-tour-4k.mov'), 64 * MB))
-    expect(await screen.findByRole('alert')).toHaveTextContent('site-tour-4k.mov wasn’t added. It’s 64 MB, and a message takes up to 18 MB of files.')
+    expect(await screen.findByRole('status', { name: '' })).toHaveTextContent(
+      'site-tour-4k.mov wasn’t added. It’s 64 MB, and Studio Mac takes up to 18 MB of files in a message. Update Mousse there to send larger ones.',
+    )
     expect(screen.getByText('15.0 of 18 MB')).toBeInTheDocument()
     expect(screen.getByText('2 files')).toBeInTheDocument()
+  })
+
+  it('takes videos up to what a computer that streams files says, and says its limit calmly beyond that', async () => {
+    takes({ sentFiles: true, maxBytes: 2 * 1024 * MB, maxFileBytes: 2 * 1024 * MB })
+    const { session } = await open()
+    // A 500 MB video goes in like any file: no note, and no size shown so far from the limit.
+    pick(sized(mp4('holiday.mp4'), 500 * MB))
+    expect(await screen.findByRole('group', { name: 'holiday.mp4, video' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('status', { name: '' })).toBeNull()
+    // One over the computer's limit for a file is left out with that limit, and no update to suggest.
+    pick(sized(mp4('whole-day.mov'), 3 * 1024 * MB))
+    const note = await screen.findByRole('status', { name: '' })
+    expect(note).toHaveTextContent('whole-day.mov wasn’t added. It’s 3 GB, and Studio Mac takes up to 2 GB in one file.')
+    expect(note).not.toHaveTextContent('Update Mousse')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    expect(optionsOf(session().sent[0])?.files?.map((file) => [file.name, file.size])).toEqual([['holiday.mp4', 500 * MB]])
   })
 
   it('says a computer too old for videos or files can’t receive them, and to update Mousse there', async () => {

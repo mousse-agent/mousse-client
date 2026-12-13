@@ -10,6 +10,7 @@ import type {
   SessionLink,
   StreamHead,
   StreamRecord,
+  StagedValue,
   StreamSnapshot,
   SubscriptionHandlers,
 } from '../session'
@@ -64,18 +65,28 @@ export function stagedValueOf(value: unknown): StagedValue & { bytes: Uint8Array
 }
 
 /**
- * One value of a send: its size and digest as the computer checks them, and how to read its bytes. A file's bytes are
- * read only while it goes up, so a message's files are never all in memory at once.
+ * One value of a send: its size and digest as the computer checks them, and its bytes from an offset, a piece at a
+ * time. A file's bytes are read from the phone's storage only while they go up (`stagedFileOf`), so no file is ever
+ * in memory whole, however large.
  */
-export interface StagedValue {
-  size: number
-  blob: string
-  read(): Promise<Uint8Array>
-}
+export type { StagedValue }
 
 /** Bytes already in memory as a value of a send. */
 export function stagedBytesOf(bytes: Uint8Array): StagedValue & { bytes: Uint8Array } {
-  return { bytes, size: bytes.byteLength, blob: `blb_${hexOf(sha256(bytes))}`, read: () => Promise.resolve(bytes) }
+  return {
+    bytes,
+    size: bytes.byteLength,
+    blob: `blb_${hexOf(sha256(bytes))}`,
+    chunks: async function* (from) {
+      yield bytes.subarray(from)
+    },
+  }
+}
+
+/** Whether a value of `stageValues` is a value of a send already (a file), rather than JSON to send as its text. */
+export function isStagedValue(value: unknown): value is StagedValue {
+  const staged = value as Partial<StagedValue> | null
+  return typeof staged === 'object' && staged !== null && typeof staged.chunks === 'function' && typeof staged.blob === 'string' && Number.isSafeInteger(staged.size)
 }
 
 /** The digest the computer checks a value's bytes against (`blb_` and their SHA-256). */
@@ -391,26 +402,42 @@ export class RoutedSessionLink implements SessionLink {
    * Sends `values` ahead of a call to `method` as one send, the way desktop's routed client does: `routed.send.open`
    * with each value's size and digest, the bytes of what the computer does not hold yet on the bulk lane
    * (`stage.put` on `mousse.put`), then answers the ids the call names in `stagedValues`. `idem` is the call's own, so
-   * a retry of the same request finds the bytes already there.
+   * a retry of the same request finds the bytes already there. A value is sent as its JSON text, or as it is when it
+   * is a value of a send already (`isStagedValue`: a file's value, read a piece at a time). `files` are more values
+   * of the same send, each sent as it is (a thread message's files as raw bytes); their ids come back under `files`.
    */
-  async stageValues(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>> {
+  async stageValues(
+    method: string,
+    values: Record<string, unknown>,
+    idem: string,
+    onProgress?: (sent: number, total: number) => void,
+    files: readonly StagedValue[] = [],
+  ): Promise<Record<string, string> & { files?: string[] }> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     const keys = Object.keys(values)
-    if (!keys.length || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
+    if ((!keys.length && !files.length) || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
     await this.requireStaging(method)
-    const staged = keys.map((key) => stagedValueOf(values[key]))
     // Pictures alone keep their own words; a message with files says attachments.
-    const what = keys.includes('files') ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
-    if (staged.some((value) => value.size > ROUTED_STAGE_ITEM_BYTES))
-      throw new NetError('too_large', `These ${what.all} are larger together than one message may carry.`)
+    const what = keys.includes('files') || files.length ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
+    const staged = keys.map((key) => {
+      const value = values[key]
+      if (isStagedValue(value)) return value
+      // A value made here as JSON (pictures) is in memory: it keeps to what one value may hold everywhere. A file's
+      // value was checked against what this computer takes, which says so for itself.
+      const json = stagedValueOf(value)
+      if (json.size > ROUTED_STAGE_ITEM_BYTES) throw new NetError('too_large', `These ${what.all} are larger together than one message may carry.`)
+      return json
+    })
     const send = sendIdOf(method, idem)
     const stages = await this.sendStaged(
-      staged,
+      [...staged, ...files],
       (items) => this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}` }).then((value) => this.unwrap(value)),
       what.one,
       onProgress,
     )
-    return Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
+    const named: Record<string, string> & { files?: string[] } = Object.fromEntries(keys.map((key, index) => [key, stages[index]!]))
+    if (files.length) named.files = stages.slice(keys.length)
+    return named
   }
 
   /**
@@ -454,9 +481,8 @@ export class RoutedSessionLink implements SessionLink {
           for (const [index, value] of values.entries()) {
             const from = answered[index]!.received as number
             if (from >= value.size) continue
-            const bytes = await value.read()
-            if (bytes.byteLength !== value.size) throw new NetError('bad_request', `The ${one} changed while it was sent. Send it again.`)
-            const held = await this.client.putStaged(stages[index]!, from, bytes.subarray(from), {
+            // The bytes from where the computer stands, read a piece at a time as they go: never the whole value.
+            const held = await this.client.putStaged(stages[index]!, from, { byteLength: value.size - from, chunks: () => value.chunks(from) }, {
               // Only what the computer says it holds counts: bytes written out of this phone may still be on their way.
               // A resumed value starts from what the computer already had (`from`).
               onHeld: (received) => { holds[index] = Math.max(from, Math.min(value.size, received)); report() },

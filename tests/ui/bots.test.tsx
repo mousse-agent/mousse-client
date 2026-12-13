@@ -385,6 +385,19 @@ describe('bots', () => {
       await waitFor(() => expect([...document.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(expect.arrayContaining(['notes.pdf', 'logo.svg'])))
     })
 
+    it('leaves out a file over the computer’s limit in the bot composer, with that limit, and takes a large video below it', async () => {
+      Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:thumb'), revokeObjectURL: vi.fn() })
+      const { FakeBots } = await import('../../src/ui/dev/fakeBots')
+      vi.spyOn(FakeBots.prototype, 'fileLimit').mockResolvedValue(50 * 1024 * 1024)
+      renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+      await screen.findByPlaceholderText('Message Juno')
+      const sized = (name: string, size: number) => Object.defineProperty(new File([new Uint8Array(8)], name, { type: 'video/mp4' }), 'size', { value: size })
+      fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [sized('short.mp4', 40 * 1024 * 1024), sized('long.mp4', 120 * 1024 * 1024)] } })
+      expect(await screen.findByRole('button', { name: 'Remove short.mp4' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Remove long.mp4' })).not.toBeInTheDocument()
+      expect(await screen.findByText('long.mp4 is larger than 50 MB, the most this computer takes in one file.')).toBeInTheDocument()
+    })
+
     it('answers an ask from the chat', async () => {
       renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
       const ask = await screen.findByRole('group', { name: 'Pip wants to read your Gmail' })

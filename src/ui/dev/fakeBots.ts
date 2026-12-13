@@ -659,6 +659,11 @@ export class FakeBots implements ComputerBots {
     return this.get(botId)
   }
 
+  /** The demo computer streams a bot's files to disk: up to about 2 GB each. */
+  async fileLimit(): Promise<number> {
+    return 2 * 1024 * 1024 * 1024
+  }
+
   async canReact(): Promise<boolean> {
     return true
   }

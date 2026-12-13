@@ -1,8 +1,14 @@
-// Files sent with a thread message, beside its pictures: documents, archives, code, short videos. The computer takes
-// them as the routed send's `files` value (`orchestrator.send` version 11, `queue.enqueue` version 4; videos from
-// versions 12 and 5), each `{ name, data }` with its bytes as base64, staged ahead of the call like pictures. It checks
-// each file's type by its name and its first bytes, writes it to the thread's attachment folder and names it in the
-// message's `[Attached files: …]` line (desktop `src/shared/bridge/threadFiles.ts`). `net.info` says what it takes.
+// Files sent with a thread message, beside its pictures: documents, archives, code, videos. The computer takes them
+// with the routed send (`orchestrator.send` version 11, `queue.enqueue` version 4; videos from versions 12 and 5),
+// staged ahead of the call like pictures. It checks each file's type by its name and its first bytes, writes it to the
+// thread's attachment folder and names it in the message's `[Attached files: …]` line (desktop
+// `src/shared/bridge/threadFiles.ts`). `net.info` says what it takes.
+//
+// Two forms. A computer whose `net.info.threadFiles` has `sentFiles` (`{ maxFileBytes, maxBytes }`) takes each file as
+// raw bytes, one value of the send each, named in the call's `sentFiles` (`[{ name, stage }]`, as a bot message names
+// its files in `sent`): files up to what that says, streamed from the phone's storage. An older one takes them as the
+// `files` value (`[{ name, data }]`, base64 in its JSON text, up to `threadFiles.maxBytes`, 18 MiB), which the phone
+// makes a piece at a time too.
 import { NetError } from '../net/errors'
 
 /** The row versions that added `files`. */
@@ -11,8 +17,12 @@ export const THREAD_FILES_SINCE = { 'orchestrator.send': 11, 'queue.enqueue': 4 
 export const THREAD_VIDEO_FILES_SINCE = { 'orchestrator.send': 12, 'queue.enqueue': 5 } as const
 /** Files in one message, when the computer does not say. */
 export const THREAD_FILES_MAX = 10
-/** Bytes of all of one message's files together, when the computer does not say. */
+/** Bytes of all of one message's files together, when the computer does not say: what older computers take. */
 export const THREAD_FILES_MAX_BYTES = 18 * 1024 * 1024
+/** One message's files sent as raw bytes (`sentFiles`) together, when the computer does not say: 2 GiB. */
+export const THREAD_SENT_FILES_MAX_BYTES = 2 * 1024 * 1024 * 1024
+/** The key of the call that names a message's files sent as raw bytes: `[{ name, stage }]`. */
+export const THREAD_SENT_FILES_KEY = 'sentFiles'
 /** The longest file name the computer takes. */
 export const THREAD_FILE_NAME_MAX = 255
 /** Extensions the computer takes as videos. */
@@ -28,6 +38,10 @@ export interface ThreadFilesSupport {
   maxFiles: number
   /** Bytes of one message's files together. */
   maxBytes: number
+  /** Bytes of one file, when the computer says so apart from `maxBytes`. */
+  maxFileBytes?: number
+  /** The computer takes each file as raw bytes, one value of the send each (`sentFiles`), never as base64. */
+  sentFiles?: boolean
   /** The extensions taken, lower case and without the dot; undefined when the computer did not say, or takes any. */
   extensions?: ReadonlySet<string>
 }
@@ -53,13 +67,25 @@ export function threadFilesSupportOf(info: unknown, canStage: boolean): ThreadFi
     : undefined
   // `*` among them: any type (a computer that takes any file as a plain attachment).
   const extensions = listed?.has('*') ? undefined : listed
+  // Files as raw bytes, with their own limits: `threadFiles.maxBytes` stays the older form's, for older phones.
+  const sent = isObject(said.sentFiles) ? said.sentFiles : undefined
+  const maxFileBytes = sent ? count(sent.maxFileBytes, 0) : 0
   return {
     files: true,
     videos: from(THREAD_VIDEO_FILES_SINCE),
     maxFiles: count(said.maxFiles, THREAD_FILES_MAX),
-    maxBytes: count(said.maxBytes, THREAD_FILES_MAX_BYTES),
+    maxBytes: sent ? count(sent.maxBytes, THREAD_SENT_FILES_MAX_BYTES) : count(said.maxBytes, THREAD_FILES_MAX_BYTES),
+    ...(maxFileBytes ? { maxFileBytes } : {}),
+    ...(sent ? { sentFiles: true } : {}),
     ...(extensions?.size ? { extensions } : {}),
   }
+}
+
+/** A size as people read it: `18 MB`, `1.5 GB` (powers of 1024, as the computer counts). */
+export function sizeText(bytes: number): string {
+  const gb = bytes / 1024 / 1024 / 1024
+  if (gb >= 1) return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`
+  return `${Math.round(bytes / 1024 / 1024)} MB`
 }
 
 /** A file name's extension, lower case, or '' when it has none (as the computer reads it). */
@@ -71,50 +97,9 @@ export function isThreadVideoName(name: string): boolean {
   return THREAD_VIDEO_EXTENSIONS.has(threadFileExtension(name))
 }
 
-/** A file as the routed send carries it. */
-export interface ThreadFileValue {
-  name: string
-  data: string
-}
-
-/** A file's bytes as base64: the platform's reader where there is one, else in pieces. */
-async function readBase64(file: Blob): Promise<string> {
-  if (typeof FileReader !== 'undefined') {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const url = String(reader.result)
-        const comma = url.indexOf(',')
-        resolve(comma < 0 ? '' : url.slice(comma + 1))
-      }
-      reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'))
-      reader.readAsDataURL(file)
-    })
-  }
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  // A multiple of 3, so each piece's base64 joins the next without padding in between.
-  const PIECE = 0x3000 * 3
-  const parts: string[] = []
-  for (let at = 0; at < bytes.length; at += PIECE) {
-    parts.push(btoa(String.fromCharCode(...bytes.subarray(at, at + PIECE))))
-  }
-  return parts.join('')
-}
-
-/** The files as the routed send's `files` value, each read whole. */
-export async function threadFileValues(files: readonly File[]): Promise<ThreadFileValue[]> {
-  const values: ThreadFileValue[] = []
-  for (const file of files) {
-    const name = (file.name || 'file').slice(-THREAD_FILE_NAME_MAX)
-    let data: string
-    try {
-      data = await readBase64(file)
-    } catch {
-      throw new Error(`${name} could not be read on this phone.`)
-    }
-    values.push({ name, data })
-  }
-  return values
+/** The name a file goes with: its own, cut to what the computer takes. */
+export function threadFileName(file: { name: string }): string {
+  return (file.name || 'file').slice(-THREAD_FILE_NAME_MAX)
 }
 
 /**
@@ -127,8 +112,10 @@ export function checkThreadFiles(files: readonly File[], support: ThreadFilesSup
   if (!support.videos && files.some((file) => isThreadVideoName(file.name)))
     throw new NetError('upgrade_required', 'Update Mousse on this computer to send videos from the phone.')
   if (files.length > support.maxFiles) throw new Error(`Up to ${support.maxFiles} files per message.`)
+  const large = support.maxFileBytes ? files.find((file) => file.size > support.maxFileBytes!) : undefined
+  if (large) throw new Error(`${threadFileName(large)} is larger than ${sizeText(support.maxFileBytes!)}, the most this computer takes in one file.`)
   const total = files.reduce((sum, file) => sum + file.size, 0)
-  if (total > support.maxBytes) throw new Error(`A message takes up to ${Math.round(support.maxBytes / 1024 / 1024)} MB of files.`)
+  if (total > support.maxBytes) throw new Error(`A message takes up to ${sizeText(support.maxBytes)} of files.`)
 }
 
 /** A file the computer refused: which one, and why in its words. */
