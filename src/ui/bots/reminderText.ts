@@ -14,8 +14,11 @@ const READ_MAX = 400
  * practice), so a long run of letters and dashes is scanned once, not again from each of its characters.
  */
 const LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s)>\]]+/gi
-/** A Markdown link, `[words](destination)`, bounded so a run of brackets is scanned in linear time. */
-const MARKDOWN_LINK = /\[([^\[\]\n]{1,300})\]\([^()\s]{0,4000}\)/g
+/**
+ * A Markdown link, `[words](destination)`, with a destination of any length. Its words are bounded, and a destination
+ * holds no bracket, so each try stops at the next one and the whole line is scanned in linear time.
+ */
+const MARKDOWN_LINK = /\[([^\[\]\n]{1,300})\]\([^()\s]*\)/g
 /**
  * Identifiers a person does not read: UUIDs, ULIDs, long hex (a commit or request id), runs of 8 or more digits, and
  * a word with an underscore and digits (`dlg_7Hq2kLm9Pz`, `job_01HZ…`).

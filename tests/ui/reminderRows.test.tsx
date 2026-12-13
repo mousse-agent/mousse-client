@@ -35,7 +35,12 @@ describe('a reminder’s title', () => {
     const url = `https://example.com/${'x'.repeat(450)}`
     expect(reminderTitle({ text: `${url} Check the report.` })).toBe('Check the report')
     expect(reminderTitle({ text: `[Check the report](${url}) before noon.` })).toBe('Check the report before noon')
+    expect(reminderTitle({ text: `[Check the report](${'x'.repeat(20000)}) before noon.` })).toBe('Check the report before noon')
     expect(reminderTitle({ text: '['.repeat(20000) })).toBe(`${'['.repeat(REMINDER_TITLE_MAX - 1)}…`)
+    const started = performance.now()
+    reminderTitle({ text: `${'[a](x'.repeat(20000)} end` })
+    reminderTitle({ text: `${'[a]('.repeat(20000)} end` })
+    expect(performance.now() - started).toBeLessThan(100)
   })
 
   it('reads a long first line quickly, however it is made', () => {
