@@ -1,5 +1,5 @@
 // The Usage tab read from each computer itself (`usage.limits`), by account. Synthetic accounts only (example.com).
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import type { BotTalkUsage, ComputerBots } from '../../src/connection/bots'
 import { parseDeviceUsage, SessionUsageLimits, UsageLimitsRefusedError, type DeviceUsage, type UsageLimitsApi } from '../../src/connection/usageLimits'
@@ -9,13 +9,19 @@ import { ConnectionProvider } from '../../src/ui/hooks/connection'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
 import { deviceSources, providerName, USAGE_FRESH_MS, USAGE_STALE_MS, usageView, UsageStore, type UsageComputer } from '../../src/ui/usage/usage'
 
+const NOW_AT = Date.parse('2026-12-13T10:00:00.000Z')
+
+// The readings are dated from NOW: the clock is held there, so ages read the same whenever the tests run.
+beforeEach(() => { vi.useFakeTimers({ now: NOW_AT, toFake: ['Date'] }) })
+
 afterEach(() => {
+  vi.useRealTimers()
   vi.useRealTimers()
   cleanup()
   forgetUsage()
 })
 
-const NOW = Date.parse('2026-12-13T10:00:00.000Z')
+const NOW = NOW_AT
 const iso = (ms: number) => new Date(NOW + ms).toISOString()
 const H = 3_600_000
 const KEY_SAM = `a1.${'S'.repeat(32)}`
@@ -186,7 +192,7 @@ describe('Usage tab by account', () => {
     expect(sam).toMatchObject({ offline: true, stale: true, devices: [{ name: 'Studio Mac', offline: true }] })
     // Offline computers are not "silent": nothing was asked of them.
     expect(view.silent).toEqual([])
-    vi.useFakeTimers({ now, toFake: ['Date'] })
+    vi.setSystemTime(now)
     render(<UsageTabWith view={view} />)
     const agy = await screen.findByRole('article', { name: 'Antigravity' })
     // Its daily window reset an hour after it was read: the share now is not known.
@@ -236,7 +242,7 @@ describe('Usage tab by account', () => {
     expect(within(card).getByText('Example Research Labs')).toBeInTheDocument()
     expect(within(card).getByText('Max')).toBeInTheDocument()
     expect(within(card).getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuenow', '70')
-    expect(card.querySelector('.usage-devices')).toHaveTextContent(/^Build server, Studio Mac · read (just now|\d+m ago)$/)
+    expect(card.querySelector('.usage-devices')).toHaveTextContent(/^Build server, Studio Mac \(read 4m ago\) · read 1m ago$/)
     expect(screen.queryByText(/Nothing from/)).toBeNull()
   })
 })
@@ -436,8 +442,47 @@ describe('Usage tab: reads that overlap, late refusals and the passing of time',
     expect(waited.cards).toHaveLength(1)
     refuse()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(changed).toHaveBeenCalledTimes(1)
+    expect(changed).toHaveBeenCalled()
     expect(store.peek([computer('a', 'A', { limits, key: 's2' })])?.cards ?? []).toEqual([])
+  })
+
+  it('lets no read answered from what is kept cancel a refusal still on its way', async () => {
+    let refuse: () => void = () => undefined
+    const limits = limitsApi((call) => (call === 1 ? answer([claude(1, 70)]) : new Promise((_, reject) => { refuse = () => reject(new UsageLimitsRefusedError()) })))
+    const store = new UsageStore(20)
+    const a = () => [computer('a', 'A', { limits })]
+    await store.read(a(), { now: () => NOW })
+    await store.read(a(), { force: true, now: () => NOW + 1_000 })
+    // The tab opens again while the reading is fresh: answered from what is kept, nothing asked.
+    await store.read(a(), { now: () => NOW + 2_000 })
+    expect(limits.read).toHaveBeenCalledTimes(2)
+    refuse()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.peek(a())?.cards ?? []).toEqual([])
+  })
+
+  it('asks a computer’s bots once its late refusal took its own reading away', async () => {
+    let refuse: () => void = () => undefined
+    const limits = limitsApi((call) => (call === 1 ? answer([claude(1, 70)]) : new Promise((_, reject) => { refuse = () => reject(new UsageLimitsRefusedError()) })))
+    const { api, talkUsage } = botApi({ state: 'shown', provider: 'claude', readAt: NOW, limits: [{ label: 'Weekly', left: 33 }] })
+    const a = () => [computer('a', 'A', { limits, api, bots: [{ id: 'b0', name: 'Pip' }] })]
+    const store = new UsageStore(20)
+    await store.read(a(), { now: () => NOW })
+    await store.read(a(), { force: true, now: () => NOW + 1_000 })
+    expect(talkUsage).not.toHaveBeenCalled()
+    const changed = vi.fn()
+    store.subscribe(changed)
+    refuse()
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2))
+    const view = store.peek(a())!
+    expect(view.cards.map((card) => [card.email, card.devices.map((device) => device.via)])).toEqual([[undefined, ['Pip']]])
+  })
+
+  it('keeps entries apart when a reply repeats a provider id', () => {
+    const base = parseDeviceUsage(answer([claude(1, 70, {}), claude(1, 20, {})]), NOW)!
+    expect(base.providers.map((provider) => provider.id)).toEqual(['claude-subscription', 'claude-subscription'])
+    const view = usageView(deviceSources('a', 'A', base, NOW), new Map(), NOW)
+    expect(view.cards.map((card) => card.limits.find((limit) => limit.label === '5-hour')?.left).sort()).toEqual([20, 70])
   })
 
   it('keeps two identities apart even when joining their fields would read the same', () => {

@@ -171,10 +171,11 @@ export function botSource(reading: UsageReading): LimitSource | undefined {
 
 /** A computer's own reading as sources: one per account of each provider (or one per provider with none). */
 export function deviceSources(nodeId: string, computer: string, usage: DeviceUsage, fetchedAt: number, offline?: boolean): LimitSource[] {
-  return usage.providers.flatMap((provider) => {
+  // The entry's place is part of its slot: a reply that repeats an id never puts two entries' accounts together.
+  return usage.providers.flatMap((provider, place) => {
     const accounts = provider.accounts.length ? provider.accounts : [{ limits: [] }]
     return accounts.map((account, index): LimitSource => ({
-      nodeId, computer, slot: `${provider.id}#${index}`, provider: provider.provider, label: provider.label,
+      nodeId, computer, slot: `${place}:${provider.id}#${index}`, provider: provider.provider, label: provider.label,
       state: account.problem === 'signed_out' ? 'signed_out' : provider.state,
       account,
       ...(provider.budgetLeft !== undefined && index === 0 ? { budgetLeft: provider.budgetLeft } : {}),
@@ -324,36 +325,64 @@ export class UsageStore {
     return ids
   }
 
-  /** Called when something kept changes outside a read: a refusal that came after the read stopped waiting. */
+  /** Called when something kept changes outside a read's own answer: a refusal, which shows at once. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
 
-  /** A refusal that comes after the deadline still takes away what that computer told, then says so. */
-  private onLateRefusal(promise: Promise<unknown>, current: () => boolean, drop: () => boolean): void {
+  private emit(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  /**
+   * A new request to a computer. Only a request takes a turn, never a read answered from what is kept, so an older
+   * request that answers after a newer one changes nothing the newer one kept.
+   */
+  private begin(nodeId: string, kept: KeptComputer): () => boolean {
+    const token = (this.reads.get(nodeId) ?? 0) + 1
+    this.reads.set(nodeId, token)
+    return () => this.reads.get(nodeId) === token && this.kept.get(nodeId) === kept
+  }
+
+  /**
+   * A refusal that comes after the deadline still takes away the reading it refused, unless a newer answer replaced
+   * it meanwhile (`drop` checks), then says so and runs `after`.
+   */
+  private onLateRefusal(promise: Promise<unknown>, drop: () => boolean, after?: () => Promise<unknown>): void {
     promise.catch((error) => {
-      if (!(error instanceof BotUsageRefusedError || error instanceof UsageLimitsRefusedError) || !current()) return
-      if (drop()) for (const listener of [...this.listeners]) listener()
+      if (!(error instanceof BotUsageRefusedError || error instanceof UsageLimitsRefusedError) || !drop()) return
+      this.emit()
+      void after?.().then(() => this.emit())
     })
   }
 
   /** Reads the computer itself. True when it told its limits (or its earlier reading stands); false: read its bots. */
-  private async readDevice(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, current: () => boolean): Promise<boolean> {
+  private async readDevice(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, begin: () => () => boolean): Promise<boolean> {
     const session = computer.session!
     const before = kept.device
     const reading = before?.usage.providers.some((provider) => provider.state === 'reading')
     if (!force && before?.session === session.key && !reading && now() - before.fetchedAt < USAGE_FRESH_MS) return true
+    const current = begin()
     const asked = session.limits!.read()
     const usage = await withDeadline(asked, this.deadlineMs)
-    // A newer read of this computer started meanwhile: what it keeps stands.
+    // A newer request to this computer started meanwhile: what it keeps stands.
     if (!current()) return true
     if (usage === REFUSED || usage === undefined) {
+      const had = !!kept.device
       delete kept.device
+      // Refused: off the screen now, not when every other computer has answered.
+      if (usage === REFUSED && had) this.emit()
       return false
     }
     if (usage === LATE) {
-      this.onLateRefusal(asked, current, () => (kept.device === before && before !== undefined ? (delete kept.device, true) : false))
+      const { nodeId } = computer
+      this.onLateRefusal(
+        asked,
+        () => (before !== undefined && this.kept.get(nodeId) === kept && kept.device === before ? (delete kept.device, true) : false),
+        // Its bots may still tell what the computer refused.
+        () => Promise.all(this.readBots(computer, kept, false, now)),
+      )
       return !!before
     }
     kept.device = { usage, fetchedAt: now(), session: session.key }
@@ -361,23 +390,27 @@ export class UsageStore {
     return true
   }
 
-  private readBots(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, current: () => boolean): Array<Promise<void>> {
+  private readBots(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, started?: () => boolean): Array<Promise<void>> {
     const session = computer.session!
     const ids = this.pick(computer)
     for (const id of kept.bots.keys()) if (!ids.includes(id)) kept.bots.delete(id)
     const read = session.api?.talkUsage?.bind(session.api)
     if (!read) return []
+    let current = started
     return ids.flatMap((id) => {
       const before = kept.bots.get(id)
       const fresh = before?.session === session.key && before.usage.state !== 'reading' && now() - before.fetchedAt < USAGE_FRESH_MS
       if (fresh && !force) return []
+      const live = (current ??= this.begin(computer.nodeId, kept))
       const bot = computer.bots.find((row) => row.id === id)?.name ?? id
       const asked = read(id)
       return [withDeadline(asked, this.deadlineMs).then((usage) => {
-        if (!current()) return
-        if (usage === LATE) this.onLateRefusal(asked, current, () => kept.bots.delete(id))
-        if (usage === REFUSED) kept.bots.delete(id)
-        else if (usage && usage !== LATE) kept.bots.set(id, { nodeId: computer.nodeId, computer: computer.name, bot, botId: id, usage, fetchedAt: now(), session: session.key })
+        if (!live()) return
+        if (usage === LATE) {
+          this.onLateRefusal(asked, () => (before !== undefined && this.kept.get(computer.nodeId) === kept && kept.bots.get(id) === before ? kept.bots.delete(id) : false))
+        } else if (usage === REFUSED) {
+          if (kept.bots.delete(id)) this.emit()
+        } else if (usage) kept.bots.set(id, { nodeId: computer.nodeId, computer: computer.name, bot, botId: id, usage, fetchedAt: now(), session: session.key })
         // Nothing within the deadline: an earlier reading stays, shown with its age.
       })]
     })
@@ -409,13 +442,12 @@ export class UsageStore {
       const kept: KeptComputer = this.kept.get(computer.nodeId) ?? { name: computer.name, bots: new Map() }
       kept.name = computer.name
       this.kept.set(computer.nodeId, kept)
-      const token = (this.reads.get(computer.nodeId) ?? 0) + 1
-      this.reads.set(computer.nodeId, token)
-      // Still the newest read of this computer, and the computer still kept as it was.
-      const current = () => this.reads.get(computer.nodeId) === token && this.kept.get(computer.nodeId) === kept
+      // Set once this read sends a request; still the newest request to the computer while it holds.
+      let current: (() => boolean) | undefined
+      const begin = () => (current = this.begin(computer.nodeId, kept))
       // A computer without `usage.limits` is read through its bots at once.
-      if (computer.session.limits && await this.readDevice(computer, kept, force, now, current)) return
-      if (!current()) return
+      if (computer.session.limits && await this.readDevice(computer, kept, force, now, begin)) return
+      if (current && !current()) return
       if (!computer.session.limits) delete kept.device
       await Promise.all(this.readBots(computer, kept, force, now, current))
     }))
