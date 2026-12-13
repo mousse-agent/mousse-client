@@ -767,7 +767,7 @@ const TurnView = memo(function TurnView({
   }
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
-      <div className="m-tl-turn" data-settled={live ? undefined : true}>
+      <div className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} />}
         {turn.user && (
           <WorkStatus

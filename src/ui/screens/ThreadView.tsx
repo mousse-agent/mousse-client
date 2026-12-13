@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
+import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
@@ -66,7 +67,20 @@ const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[da
 const EARLIER_AHEAD = 1.5
 
 /** Where the reader was before a quote sent them to the message it quoted: following the latest, or a row and its top. */
-type BackSpot = { following: boolean; id?: string; at?: number }
+type BackSpot = { following: boolean; id?: string; at?: number; turns?: string[]; turnAt?: number }
+
+/**
+ * The turn of the reader's top row, where its top was, and the turns drawn after it, nearest first: where to go back to
+ * if the row is gone.
+ */
+function turnsFrom(scroller: HTMLElement, id: string | undefined): { turns?: string[]; turnAt?: number } {
+  const own = id ? rowOf(scroller, id)?.closest<HTMLElement>('.m-tl-turn[data-turn-key]') : null
+  if (!own) return {}
+  const turns = Array.from(scroller.querySelectorAll<HTMLElement>('.m-tl-turn[data-turn-key]'))
+  const first = turns.indexOf(own)
+  return { turns: turns.slice(first, first + 20).map((turn) => turn.dataset.turnKey!), turnAt: own.getBoundingClientRect().top }
+}
+
 /** A search for a quoted message shorter than this shows nothing. */
 export const FINDING_HINT_MS = 300
 /** The jump itself moves the view: "Back to where you were" stays at least this long. */
@@ -247,30 +261,46 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   latest.current = thread
   const [back, setBack] = useState<BackSpot>()
   const backArmed = useRef(0)
-  const seeking = useRef(false)
-  useEffect(() => { setBack(undefined) }, [threadId])
+  /**
+   * Each quote search's owner: the token changes with the thread or session, on a send and when the view closes. A
+   * search whose token is no longer current reads no further page and shows nothing.
+   */
+  const searchToken = useRef(0)
+  /** The token of the search running now; a tap waits only for a search of the thread on screen. */
+  const seeking = useRef<number>()
+  useEffect(() => {
+    searchToken.current += 1
+    setBack(undefined)
+    return () => { searchToken.current += 1 }
+  }, [threadId, session])
   const showQuoted = useCallback(async (id: string) => {
     const element0 = scroller.current
-    if (!element0 || seeking.current) return
-    seeking.current = true
-    const spot: BackSpot = { following: following.current === true, ...topRow(element0) }
+    if (!element0 || seeking.current === searchToken.current) return
+    const token = searchToken.current
+    const current = () => searchToken.current === token
+    seeking.current = token
+    const top = topRow(element0)
+    const spot: BackSpot = { following: following.current === true, ...top, ...turnsFrom(element0, top?.id) }
     let finding: number | undefined
-    const timer = window.setTimeout(() => { finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, FINDING_HINT_MS)
+    const timer = window.setTimeout(() => { if (current()) finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, FINDING_HINT_MS)
     let element: HTMLElement | null = null
+    let result: SeekResult = 'stale'
     try {
-      const result = await latest.current.seekEarlier(id)
+      result = await latest.current.seekEarlier(id, current)
       if (result === 'found') {
         // The items are held; the turn holding the message is drawn once the timeline has them.
-        for (let frame = 0; frame < 20 && !turnWindow.current?.showTurnOf(id); frame += 1) await nextFrame()
-        for (let frame = 0; frame < 20 && !(element = rowOf(element0, id) as HTMLElement | null); frame += 1) await nextFrame()
+        for (let frame = 0; frame < 20 && current() && !turnWindow.current?.showTurnOf(id); frame += 1) await nextFrame()
+        for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, id) as HTMLElement | null); frame += 1) await nextFrame()
       }
     } finally {
-      seeking.current = false
+      if (seeking.current === token) seeking.current = undefined
       window.clearTimeout(timer)
       if (finding !== undefined) dismissToast(finding)
     }
+    if (!current()) return
     if (!element) {
-      showToast({ key: 'quote-seek', message: "Couldn't find that message. It may be too far back or deleted." })
+      // A read that failed is the thread's error, which shows already; not finding it is something else.
+      if (result !== 'failed') showToast({ key: 'quote-seek', message: "Couldn't find that message. It may be too far back or deleted." })
       return
     }
     letGo.current?.()
@@ -290,12 +320,17 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const element = scroller.current
     if (!spot || !element) return
     if (spot.following || !spot.id) return toEnd()
-    if (!turnWindow.current?.showTurnOf(spot.id)) return toEnd()
+    if (!turnWindow.current?.showTurnOf(spot.id) && !spot.turns?.some((key) => turnWindow.current?.showTurnOf(key))) return toEnd()
     for (let frame = 0; frame < 20; frame += 1) {
       await nextFrame()
+      // The row may be folded away now (its turn drawn anew with Worked closed): its turn, or the next one drawn, instead.
       const row = rowOf(element, spot.id)
-      if (row) {
-        element.scrollTop += row.getBoundingClientRect().top - (spot.at ?? 0)
+      const turnIndex = row ? -1 : (spot.turns ?? []).findIndex((key) => element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(key)}"]`))
+      const turn = turnIndex >= 0 ? element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(spot.turns![turnIndex]!)}"]`) : null
+      // Its own turn goes back where it was; a later one, where the row was.
+      const at = turnIndex === 0 ? spot.turnAt ?? spot.at ?? 0 : spot.at ?? 0
+      if (row || turn) {
+        element.scrollTop += (row ?? turn)!.getBoundingClientRect().top - (row ? spot.at ?? 0 : at)
         return
       }
     }
@@ -311,7 +346,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const row = rowOf(element, back.id)
     if (row && Math.abs(row.getBoundingClientRect().top - (back.at ?? 0)) < NEAR_BACK_PX) setBack(undefined)
   }, [back])
-  const onSend = useCallback(() => { setBack(undefined); toEnd() }, [toEnd])
+  const onSend = useCallback(() => {
+    searchToken.current += 1
+    setBack(undefined)
+    toEnd()
+  }, [toEnd])
   const onShowQuoted = useCallback((id: string) => { void showQuoted(id) }, [showQuoted])
 
   return (

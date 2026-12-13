@@ -43,7 +43,7 @@ export interface ThreadState {
    * Reads older pages back to back, in big pages, until the message `id` is among `items` (a quote tapped on an old
    * reply). Resolves without waiting for anything to be drawn.
    */
-  seekEarlier(id: string): Promise<SeekResult>
+  seekEarlier(id: string, current?: () => boolean): Promise<SeekResult>
   /** True while a page of older messages is on its way. */
   loadingEarlier: boolean
   /** Why the thread could not be opened, when nothing of it could be shown; `retry` opens it again. */
@@ -269,14 +269,20 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     return read
   }, [session, threadId])
 
-  const seek = useCallback(async (id: string): Promise<SeekResult> => {
+  const seek = useCallback(async (id: string, current: () => boolean = () => true): Promise<SeekResult> => {
     const load = session?.loadEarlier?.bind(session)
     await earlierRead.current
+    const owned = () => alive.current && shownThread.current === threadId && current()
     return seekEarlier({
       has: () => held.current.items.some((item) => item.id === id),
       loadable: () => !!load && held.current.display.earlier?.loadable === true,
       progress: () => `${held.current.display.earlier?.count ?? 0}\n${held.current.items.find((item) => item.id !== 'local-earlier')?.id ?? ''}`,
-      load: (limit) => load!(threadId, { limit }),
+      // A read that failed is the thread's error, as a plain read's is (an older computer says where the messages are).
+      load: (limit) => load!(threadId, limit ? { limit } : undefined).catch((cause: unknown) => {
+        if (owned()) setError(errorMessage(cause))
+        throw cause
+      }),
+      current: owned,
     })
   }, [session, threadId])
 

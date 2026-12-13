@@ -1,6 +1,6 @@
 import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { installMatchMedia } from './helpers'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
@@ -28,11 +28,12 @@ describe('finding older pages for a quote', () => {
         has: () => pages >= found,
         loadable: () => pages < left,
         progress: () => String(pages),
-        load: async (limit) => { reads.push(limit); pages += 1 },
+        load: async (limit) => { reads.push(limit ?? 0); pages += 1 },
       })
       return { result, reads }
     }
-    expect(await run(3, 99)).toEqual({ result: 'found', reads: [SEEK_PAGE_LIMIT, SEEK_PAGE_LIMIT, SEEK_PAGE_LIMIT] })
+    // The first page at the computer's default size, then big ones.
+    expect(await run(3, 99)).toEqual({ result: 'found', reads: [0, SEEK_PAGE_LIMIT, SEEK_PAGE_LIMIT] })
     expect(await run(0, 99)).toEqual({ result: 'found', reads: [] })
     expect((await run(99, 2)).result).toBe('end')
     expect((await run(99, 2)).reads).toHaveLength(2)
@@ -44,6 +45,15 @@ describe('finding older pages for a quote', () => {
   it('stops when a read brings nothing new, and when it fails', async () => {
     expect(await seekEarlier({ has: () => false, loadable: () => true, progress: () => 'same', load: async () => undefined })).toBe('end')
     expect(await seekEarlier({ has: () => false, loadable: () => true, progress: () => 'x', load: async () => { throw new Error('down') } })).toBe('failed')
+  })
+
+  it('reads no further page once the search is no longer current', async () => {
+    let owned = true
+    let reads = 0
+    let pages = 0
+    const result = await seekEarlier({ has: () => false, loadable: () => true, progress: () => String(pages), load: async () => { reads += 1; pages += 1; owned = false }, current: () => owned })
+    expect(result).toBe('stale')
+    expect(reads).toBe(1)
   })
 })
 
@@ -70,7 +80,7 @@ describe('a quote tapped on an old reply', () => {
    * The phone holds turns `first`..59 and a message quoting `quoted`; each read brings `step` turns before what it holds,
    * down to turn `floor`. Rows are 100 tall, one under another, in a view 500 tall.
    */
-  async function open({ first, quoted, step = 4, floor = 0 }: { first: number; quoted: string; step?: number; floor?: number }) {
+  async function open({ first, quoted, step = 4, floor = 0, hold = false, fail }: { first: number; quoted: string; step?: number; floor?: number; hold?: boolean; fail?: string }) {
     registerQuote({ text: 'That answer', sourceId: quoted })
     const scrolledTo: string[] = []
     Element.prototype.scrollIntoView = vi.fn(function (this: Element) { scrolledTo.push(this.getAttribute('data-item-id') ?? '') })
@@ -93,8 +103,13 @@ describe('a quote tapped on an old reply', () => {
     const raf = window.requestAnimationFrame.bind(window)
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => raf((time) => { frames += 1; callback(time) }))
     const reads: Array<{ limit: number | undefined; frames: number }> = []
+    const held: Array<() => void> = []
+    // Reads before the tap (the view filling itself) are not held.
+    let quiet = Number.POSITIVE_INFINITY
     session.loadEarlier = async (_threadId, options) => {
       reads.push({ limit: options?.limit, frames })
+      if (fail) throw new Error(fail)
+      if (hold && reads.length === 1 + quiet) await new Promise<void>((done) => held.push(done))
       first = Math.max(floor, first - step)
       publish()
     }
@@ -107,7 +122,8 @@ describe('a quote tapped on an old reply', () => {
     const box = (y: number, size: number) => ({ top: y, bottom: y + size, left: 0, right: 390, width: 390, height: size, x: 0, y }) as DOMRect
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       if (this === scroller()) return box(0, VIEW)
-      const index = rows().indexOf(this)
+      const target = rows().includes(this) ? this : this.querySelector('[data-item-id]')
+      const index = target ? rows().indexOf(target) : -1
       return index >= 0 ? box(index * ROW - top, ROW) : box(0, 0)
     })
     const original = HTMLElement.prototype.setAttribute
@@ -123,6 +139,7 @@ describe('a quote tapped on an old reply', () => {
     loadable = true
     await act(async () => publish())
     const tap = async () => {
+      if (quiet === Number.POSITIVE_INFINITY) quiet = reads.length
       const pill = host!.querySelector<HTMLElement>('button[aria-label="Replying to: That answer. Show the quoted message"]')!
       await act(async () => { fireEvent.click(pill) })
     }
@@ -135,14 +152,20 @@ describe('a quote tapped on an old reply', () => {
         fireEvent.scroll(scroller())
       })
     }
-    return { reads, tap, shown, back, scroller, scrolledTo, scrollBy, rowTop: (id: string) => host!.querySelector(`[data-item-id="${id}"]`)!.getBoundingClientRect().top }
+    const release = async () => { await act(async () => { for (const done of held.splice(0)) done() }) }
+    const show = async (threadId: string) => { await act(async () => root!.render(<RouterProvider><ThreadView session={session} threadId={threadId} /></RouterProvider>)) }
+    const rename = async (from: string, to: string) => {
+      const inner = notify!
+      notify = (items, state) => inner(items.map((item) => (item.id === from ? { ...item, id: to } : item)), state)
+      await act(async () => publish())
+    }
+    return { release, show, rename, reads, tap, shown, back, scroller, scrolledTo, scrollBy, rowTop: (id: string) => host!.querySelector(`[data-item-id="${id}"]`)!.getBoundingClientRect().top }
   }
 
   it('reads big pages back to back, without waiting for a frame, then draws the message and flashes it', async () => {
     const view = await open({ first: 40, quoted: 'a29' })
     await view.tap()
     await waitFor(() => expect(view.scrolledTo).toContain('a29'))
-    expect(view.reads.map((read) => read.limit)).toEqual([500, 500, 500])
     expect(new Set(view.reads.map((read) => read.frames)).size).toBe(1)
     expect(view.shown('a29')).toBe(true)
     expect(document.querySelector('[data-item-id="a29"]')!.classList.contains('is-shown')).toBe(true)
@@ -168,9 +191,10 @@ describe('a quote tapped on an old reply', () => {
     root = undefined
     resetToasts()
     const capped = await open({ first: 59, step: 1, quoted: 'gone' })
+    const before = capped.reads.length
     await capped.tap()
     await waitFor(() => expect(currentToasts()[0]?.message).toMatch(/Couldn't find that message/))
-    expect(capped.reads.filter((read) => read.limit === 500)).toHaveLength(10)
+    expect(capped.reads.length - before).toBe(10)
   })
 
   it('goes back to the latest when the reader was following it', async () => {
@@ -194,5 +218,62 @@ describe('a quote tapped on an old reply', () => {
     await act(async () => { fireEvent.click(view.back()!) })
     await waitFor(() => expect(view.rowTop(topId)).toBe(at))
     expect(view.back()).toBeNull()
+  })
+
+  it('reads big pages only after a first page at the default size', async () => {
+    const view = await open({ first: 40, quoted: 'a29' })
+    await view.tap()
+    await waitFor(() => expect(view.scrolledTo).toContain('a29'))
+    expect(view.reads.map((read) => read.limit)).toEqual([undefined, 500, 500])
+  })
+
+  it("gives up a search when another thread opens: the new thread's quote works and the old search says nothing", async () => {
+    // The first read (thread A's) hangs; thread B's reads go on.
+    const view = await open({ first: 40, quoted: 'a5', hold: true })
+    await view.tap()
+    await view.show('t-other')
+    await view.tap()
+    await waitFor(() => expect(view.scrolledTo).toContain('a5'))
+    await view.release()
+    await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+    expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
+  })
+
+  it('gives up a search when a message is sent: no Back, and the view stays at the latest', async () => {
+    const view = await open({ first: 40, quoted: 'a29', hold: true })
+    await view.tap()
+    const reads = view.reads.length
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Next step' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    })
+    await view.release()
+    await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+    expect(view.reads.length).toBe(reads)
+    expect(view.back()).toBeNull()
+    expect(view.scrolledTo).not.toContain('a29')
+  })
+
+  it('shows a failed read as the error it is, not as not found', async () => {
+    const view = await open({ first: 40, quoted: 'a29', fail: 'This computer cannot send older messages to the phone yet.' })
+    await view.tap()
+    await waitFor(() => expect(currentToasts()[0]?.message).toBe('This computer cannot send older messages to the phone yet.'))
+    expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
+  })
+
+  it("goes back to the saved row's turn when the row itself is no longer drawn", async () => {
+    const view = await open({ first: 0, quoted: 'a5' })
+    await view.scrollBy(view.scroller().scrollHeight - VIEW - 1250)
+    const topId = Array.from(document.querySelectorAll('[data-item-id]')).find((row) => row.getBoundingClientRect().bottom > 0)!.getAttribute('data-item-id')!
+    expect(topId.startsWith('a')).toBe(true)
+    const question = topId.replace('a', 'q')
+    const at = view.rowTop(question)
+    await view.tap()
+    await waitFor(() => expect(view.back()).not.toBeNull())
+    // Its row goes (as when its turn is drawn anew with its work folded); the turn stays.
+    await view.rename(topId, `${topId}-gone`)
+    await act(async () => { fireEvent.click(view.back()!) })
+    // Its turn's top goes where the row was.
+    await waitFor(() => expect(view.rowTop(question)).toBe(at))
   })
 })
