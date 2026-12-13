@@ -499,6 +499,9 @@ describe('composer controls', () => {
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(await within(queue).findByText('Will steer when the thread starts')).toBeInTheDocument()
     expect(within(queue).getByText('When will it look decent')).toBeInTheDocument()
+    // Only there: it is not drawn at the end of the reply as well while it waits.
+    expect(screen.getAllByText('When will it look decent')).toHaveLength(1)
+    expect(document.querySelector('[data-steering]')).toBeNull()
     expect(screen.queryByText(/has not started its turn|ordinal/)).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
@@ -523,6 +526,8 @@ describe('composer controls', () => {
     // Back in the list (it left it at the tap), saying it goes once the reply runs.
     expect(await screen.findByText('Will steer when the thread starts')).toBeInTheDocument()
     expect(within(screen.getByRole('region', { name: 'Queued messages' })).getByText('Later')).toBeInTheDocument()
+    expect(screen.getAllByText('Later')).toHaveLength(1)
+    expect(document.querySelector('[data-steering]')).toBeNull()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     await waitFor(() => expect(fake.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']), { timeout: 5_000 })
   }, 15_000)
