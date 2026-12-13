@@ -5,8 +5,8 @@ use crate::{
     },
     pairing::{hello, runtime},
     quic::{
-        punch_schedule, punches_for, DirectQuic, PunchMiss, PunchSchedule, PUNCH_SWITCH_MARGIN,
-        PUNCH_WITHIN,
+        after_miss, punch_schedule, punches_for, DirectQuic, PunchMiss, PunchSchedule,
+        PUNCH_SWITCH_MARGIN, PUNCH_WITHIN,
     },
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
@@ -17,7 +17,7 @@ use mousse_net_io::{
     pipe::{AddrPolicy, LocalRoute, Route, RouteKind},
     relay::ObserveToken,
     store::PeerRecord,
-    upgrade::{self, direct_wins, round_trip},
+    upgrade::{direct_wins, round_trip},
     CloseReason, Connection, Limits, NetError, Reached, RouteClass, SystemClock,
 };
 use std::{
@@ -1359,7 +1359,7 @@ async fn punch(
             (due, _) => due,
         };
         if !may || at.is_none_or(|at| at > now) {
-            // Off, in the background, used up or not due: a kick (the switch, the
+            // Off, in the background or not due: a kick (the switch, the
             // foreground, the person asking) looks again and starts over.
             tokio::select! {
                 changed = kick.changed() => {
@@ -1388,31 +1388,26 @@ async fn punch(
                 schedule.moved();
                 return found;
             }
-            Err(PunchMiss::Busy(secs)) => {
-                timer.note(&format!("busy {secs} s"));
-                schedule.busy(time::Instant::now(), secs);
-            }
-            Err(PunchMiss::Later(why)) => {
-                // Nothing went out: look again soon (off or in the background, the
-                // loop then waits for a kick).
-                timer.note(&why);
-                schedule.later(time::Instant::now(), upgrade::jitter(LATER));
-            }
-            Err(PunchMiss::Failed(why)) => {
-                timer.note(&why);
-                schedule.failed(time::Instant::now());
-            }
-            Err(PunchMiss::Stop(why)) => {
-                // Nothing to punch for on this connection.
-                timer.note(&why);
-                return std::future::pending().await;
+            Err(miss) => {
+                // Busy: the computer still holds an earlier attempt; wait as it asks,
+                // uncounted. Later: nothing went out; look again soon (off or in the
+                // background, the loop then waits for a kick). Failed: counted, the
+                // next wait doubles up to a minute.
+                match &miss {
+                    PunchMiss::Busy(secs) => timer.note(&format!("busy {secs} s")),
+                    PunchMiss::Later(why) | PunchMiss::Failed(why) | PunchMiss::Stop(why) => {
+                        timer.note(why)
+                    }
+                }
+                after_miss(schedule, &miss, time::Instant::now());
+                if matches!(miss, PunchMiss::Stop(_)) {
+                    // Nothing to punch for on this connection.
+                    return std::future::pending().await;
+                }
             }
         }
     }
 }
-
-/// How long a punch that could not go waits before looking again.
-const LATER: Duration = Duration::from_millis(500);
 
 /// One punch over `relayed`, then the app hello and the round-trip comparison on
 /// the QUIC path. UDP that is blocked ends inside the punch's own deadline; the
