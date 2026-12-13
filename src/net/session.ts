@@ -1,3 +1,4 @@
+import type { BotFileReadOptions } from './engine/client'
 // The phone's side of a Net session with one of the user's computers, over an established TLS
 // channel. Mirrors the desktop `sync/session.ts` handshake (hello, helloAck), liveness (ping),
 // roster updates, RPC and stream subscriptions. The phone never serves streams or RPC.
@@ -177,6 +178,11 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * for the call (never received, or still running).
    */
   rpcResult?(id: string, method: string): Promise<unknown>
+  /**
+   * A bot's file read whole in one stream on the bulk lane (`mousse.blob` `botFile`), from a computer whose `net.info`
+   * says `botFileBlob`. Refused `rate_limited` while two such reads already run; `too_large` past `maxBytes`.
+   */
+  readBotFile?(botId: string, path: string, maxBytes: number, options?: BotFileReadOptions): Promise<{ bytes: Uint8Array; mime: string; name: string }>
 }
 
 export class LeafSession {

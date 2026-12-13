@@ -153,6 +153,18 @@ export interface StagedBytes {
   chunks(): AsyncIterable<Uint8Array>
 }
 
+interface BlobHead {
+  size: number
+  mime: string
+  name: string
+}
+
+export interface BotFileReadOptions {
+  signal?: AbortSignal
+  onProgress?: (received: number, size: number) => void
+  accept?: (mime: string) => boolean
+}
+
 interface ExchangeOptions {
   deadlineMs: number
   signal?: AbortSignal
@@ -274,7 +286,7 @@ export class EngineClient {
    * than the computer serves or one that sends more bytes than it said it has.
    */
   getBlob(stream: string, blob: string, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
-    return this.readBulk({ t: 'get', stream, blob }, ENGINE_LIMITS.maxBlobBytes, options.signal)
+    return this.readBulk({ t: 'get', stream, blob }, ENGINE_LIMITS.maxBlobBytes, options.signal).then((read) => read.bytes)
   }
 
   /**
@@ -284,12 +296,44 @@ export class EngineClient {
    * (`reply_expired`).
    */
   getHeldReply(id: string, maxBytes: number, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
-    return this.readBulk({ t: 'reply', id }, maxBytes, options.signal)
+    return this.readBulk({ t: 'reply', id }, maxBytes, options.signal).then((read) => read.bytes)
+  }
+
+  /**
+   * A bot's file read whole on the bulk lane (`mousse.blob` `{ t: 'botFile', botId, path }`), from a computer whose
+   * `net.info` says `botFileBlob`. One larger than `maxBytes` is refused `too_large` at the header; `accept` checks the
+   * type there too. Neither reads on.
+   */
+  async getBotFile(
+    botId: string,
+    path: string,
+    maxBytes: number,
+    options: BotFileReadOptions = {},
+  ): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
+    const read = await this.readBulk({ t: 'botFile', botId, path }, maxBytes, options.signal, {
+      tooLarge: true,
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(options.accept
+        ? {
+            check: (head: BlobHead) => {
+              if (!options.accept!(head.mime)) throw new Error('This file can’t be shown here.')
+            },
+          }
+        : {}),
+    })
+    return { bytes: read.bytes, mime: read.mime, name: read.name }
   }
 
   /** A `mousse.blob` read: `blob` with the size, the bytes, then `done`; at most `maxBytes`, within the blob limits. */
-  private async readBulk(header: EngineMessage['header'], maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
+  private async readBulk(
+    header: EngineMessage['header'],
+    maxBytes: number,
+    signal?: AbortSignal,
+    extra: { onProgress?: (received: number, size: number) => void; check?: (head: BlobHead) => void; tooLarge?: boolean } = {},
+  ): Promise<BlobHead & { bytes: Uint8Array }> {
     const options = { signal }
+    let mime = ''
+    let name = ''
     const chunks: Uint8Array[] = []
     let size = -1
     let received = 0
@@ -313,12 +357,21 @@ export class EngineClient {
         onMessage: (message) => {
           if (message.header.t === 'blob') {
             const bytes = Number(message.header.bytes)
-            if (size >= 0 || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxBytes) throw new NetError('bad_request')
+            if (size >= 0 || !Number.isSafeInteger(bytes) || bytes < 0) throw new NetError('bad_request')
+            if (bytes > maxBytes) throw new NetError(extra.tooLarge ? 'too_large' : 'bad_request')
             size = bytes
+            mime = typeof message.header.mime === 'string' ? message.header.mime : ''
+            name = typeof message.header.name === 'string' ? message.header.name : ''
+            extra.check?.({ size, mime, name })
           } else if (message.header.t === 'bytes' && message.parts[0]) {
             received += message.parts[0].byteLength
             if (size < 0 || received > size) throw new NetError('bad_request')
             chunks.push(message.parts[0])
+            try {
+              extra.onProgress?.(received, size)
+            } catch {
+              /* A progress listener does not end the read. */
+            }
           }
         },
       })
@@ -335,7 +388,7 @@ export class EngineClient {
       out.set(chunk, at)
       at += chunk.byteLength
     }
-    return out
+    return { bytes: out, size: received, mime, name }
   }
 
   /**

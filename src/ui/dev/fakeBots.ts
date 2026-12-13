@@ -18,6 +18,7 @@ import type {
   BotLaunchAnswer,
   BotOpenedServer,
   BotFile,
+  BotReadOptions,
   BotAttachmentImage,
   BotChatMessage,
   BotChatPage,
@@ -599,10 +600,22 @@ export class FakeBots implements ComputerBots {
     return { mimeType: 'image/png', bytes: Uint8Array.from(atob(PICTURE), (char) => char.charCodeAt(0)) }
   }
 
-  async file(botId: string, path: string, _types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void): Promise<BotFile> {
+  /** The demo computer hands a bot's file over in one stream (`net.info.botFileBlob`), as a current desktop does. */
+  readonly streamsFiles = true
+  /** Reads for the person served in one stream, for tests. */
+  streamReads = 0
+
+  async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, _limit?: number, options: BotReadOptions = {}): Promise<BotFile> {
     this.find(botId)
     const file = DEMO_FILES[path]
     if (!file) throw new Error('This file is gone.')
+    if (options.first) {
+      // One stream, as `mousse.blob` `botFile` serves it: the type is checked at the header, then the bytes in pieces.
+      this.streamReads++
+      if (types && !types.has(file.mime)) throw new Error('This file can’t be shown here.')
+      const piece = 256 * 1024
+      for (let at = piece; at < file.bytes.length; at += piece) onProgress?.(at, file.bytes.length)
+    }
     onProgress?.(file.bytes.length, file.bytes.length)
     return file
   }

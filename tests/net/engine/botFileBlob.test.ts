@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest'
+import { EngineClient } from '../../../src/net/engine/client'
+import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
+import { FakeConnection, type Handler } from './harness'
+
+const make = (handler: Handler) => {
+  const connection = new FakeConnection(handler)
+  return { connection, client: new EngineClient(connection) }
+}
+
+describe('EngineClient.getBotFile', () => {
+  it('asks for the file by bot and place on the bulk lane, and puts its bytes together in order with progress', async () => {
+    const { connection, client } = make((stream) => {
+      stream.send({ t: 'blob', bytes: 5, mime: 'image/png', name: 'shot.png' })
+      stream.send({ t: 'bytes' }, [new Uint8Array([1, 2])])
+      stream.send({ t: 'bytes' }, [new Uint8Array([3, 4, 5])])
+      stream.send({ t: 'done' })
+    })
+    const progress: Array<[number, number]> = []
+    const file = await client.getBotFile('bot-1', 'out/shot.png', 100, { onProgress: (received, size) => progress.push([received, size]) })
+    expect([...file.bytes]).toEqual([1, 2, 3, 4, 5])
+    expect(file).toMatchObject({ mime: 'image/png', name: 'shot.png' })
+    expect(progress).toEqual([[2, 5], [5, 5]])
+    const opened = connection.opened[0]!
+    expect(opened.label).toBe('mousse.blob')
+    expect(opened.priority).toBe(PIPE_PRIORITY.BULK)
+    expect(opened.server.received[0]!.header).toEqual({ t: 'botFile', botId: 'bot-1', path: 'out/shot.png' })
+  })
+
+  it('refuses a file larger than asked for as too large, at the header, without reading on', async () => {
+    const { connection, client } = make((stream) => {
+      stream.send({ t: 'blob', bytes: 101, mime: 'image/png', name: 'a.png' })
+    })
+    await expect(client.getBotFile('bot-1', 'a.png', 100)).rejects.toMatchObject({ code: 'too_large' })
+    expect(connection.opened[0]!.server.resetReason).toBeDefined()
+  })
+
+  it('refuses a type it can’t show at the header, without reading on', async () => {
+    const { connection, client } = make((stream) => {
+      stream.send({ t: 'blob', bytes: 3, mime: 'application/zip', name: 'a.zip' })
+    })
+    await expect(client.getBotFile('bot-1', 'a.zip', 100, { accept: (mime) => mime === 'image/png' })).rejects.toThrow('This file can’t be shown here.')
+    expect(connection.opened[0]!.server.resetReason).toBeDefined()
+  })
+})
