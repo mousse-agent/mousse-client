@@ -108,6 +108,12 @@ describe('a held link in a message', () => {
     view.rerender(<><Timeline items={live('See https://example.com/another')} display={idle} active={false} selectionKey="t2" /><LinkMenuHost /></>)
     // The same link, now with the longer address.
     expect(link).toHaveAttribute('href', 'https://example.com/another')
+    // Neither a second finger nor a key other than the menu key makes it the held one.
+    // jsdom has no PointerEvent, so the second finger's fields are set on the event itself.
+    const second = createEvent.pointerDown(link)
+    Object.defineProperties(second, { isPrimary: { value: false }, pointerType: { value: 'touch' } })
+    fireEvent(link, second)
+    fireEvent.keyDown(link, { key: 'Shift', shiftKey: true })
     act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
     vi.useRealTimers()
     expect(menu()).toBeNull()

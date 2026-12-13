@@ -104,7 +104,8 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
   return {
     ...press,
     onPointerDown(event: PointerEvent<HTMLElement>) {
-      pressed.current = href
+      // A second finger is no press of its own (the hold ignores it), so it keeps the first one's address.
+      if (event.isPrimary !== false) pressed.current = href
       if (!standsAside(event.currentTarget)) press.onPointerDown(event)
     },
     onContextMenu(event: MouseEvent<HTMLElement>) {
@@ -112,8 +113,8 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
       if (!standsAside(event.currentTarget)) press.onContextMenu(event)
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
-      // The menu key acts on the link as it is now.
-      pressed.current = undefined
+      // The menu key acts on the link as it is now; any other key leaves a held finger's address as it was.
+      if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) pressed.current = undefined
       if (!standsAside(event.currentTarget)) press.onKeyDown(event)
     },
   }
