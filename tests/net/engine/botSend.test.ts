@@ -1,11 +1,11 @@
 // A bot message's files over an engine pairing: one send (`bots.send.open`, each file's bytes as one stream on
 // `mousse.put`, then `bots.chat.send` naming them as `sent`), as a Mousse window sends them; a computer without it gets
 // the older parts (`bots.stage`).
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../../src/connection/computerSession'
 import { sha256 } from '../../../src/net/crypto'
 import { EngineClient, fromEngineError } from '../../../src/net/engine/client'
-import { plainBotError } from '../../../src/connection/bots'
+import { MAX_BOT_FILE_BYTES, plainBotError, SessionBots } from '../../../src/connection/bots'
 import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
@@ -172,5 +172,20 @@ describe('a bot message’s files the computer refuses', () => {
     expect(said({ code: 'too_large', reason: 'stage_too_large' })).toBe('A file is larger than this computer takes.')
     expect(said({ code: 'too_large', reason: 'stage_too_large', details: { limitBytes: 2 * 1024 ** 3 } })).toBe('A file is larger than the 2 GB this computer takes.')
     expect(said({ code: 'conflict', reason: 'stage_full' })).toBe('The computer is taking as many files as it can right now. Send this again once the others are through.')
+  })
+})
+
+describe('the largest file a bot chat takes', () => {
+  it('is read from the computer again each time the chat asks, so a computer updated while the link recovered counts', async () => {
+    let info: Record<string, unknown> = { bots: { 'bots.send.open': 1, 'bots.chat.send': 2 } }
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'net.info') return info
+      throw new Error(`unexpected ${method}`)
+    })
+    const bots = new SessionBots(rpc as never, undefined, undefined, undefined, vi.fn() as never)
+    expect(await bots.fileLimit()).toBe(MAX_BOT_FILE_BYTES)
+    info = { bots: { 'bots.send.open': 2, 'bots.chat.send': 5 }, botFiles: { v: 1, maxFileBytes: 2 * 1024 ** 3, maxBytes: 4 * 1024 ** 3 } }
+    expect(await bots.fileLimit()).toBe(2 * 1024 ** 3)
+    expect(rpc).toHaveBeenCalledTimes(2)
   })
 })

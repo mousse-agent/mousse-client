@@ -2376,6 +2376,9 @@ export class SessionBots implements ComputerBots {
   }
 
   async fileLimit(): Promise<number> {
+    // The chat asks each time the link comes back: `net.info` is read afresh, since a link that recovered may reach a
+    // computer updated meanwhile. Sends go on using what this read keeps.
+    this.info = undefined
     return (await this.fileLimits()).file
   }
 
