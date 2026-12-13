@@ -193,6 +193,10 @@ export class PathSession implements SessionLink {
     let lost: Error | undefined
     for (let attempt = 1; ; attempt++) {
       const path = await this.current()
+      // Withdrawn while it waited for a replacement path (the person moved on), or past the time it may be sent: it is
+      // not sent, nor sent again.
+      if (options.signal?.aborted || (options.notAfter !== undefined && Date.now() >= options.notAfter))
+        throw new NetError('cancelled', 'The request was withdrawn before it was sent.')
       path.busy++
       try {
         return await path.leaf.rpc(method, params, { ...options, id })

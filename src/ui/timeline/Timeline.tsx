@@ -53,6 +53,7 @@ import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
+import type { AnswerStatus } from '../../connection/answerSender'
 import { WithSentQuotes } from '../components/SentQuotes'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { composerFor } from '../components/SelectionReplyButton'
@@ -797,6 +798,10 @@ export interface TimelineProps {
   onAddToDraft?: (text: string) => void
   onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   onDismiss?: (requestId: string) => Promise<void>
+  /** Answers on their way, or that did not go through, by request id (`useThread`). */
+  answerStatus?: Readonly<Record<string, AnswerStatus>>
+  /** The computer's name, for what a card says of an answer that has not gone yet. */
+  computerName?: string
   /** Which conversation this is: message selection starts over when it changes. */
   selectionKey?: string
   /** Lets the thread draw older turns as the reader scrolls up, and drop them again at the latest. */
@@ -908,7 +913,7 @@ function scrollerOf(element: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, selectionKey, windowRef }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, windowRef }: TimelineProps) {
   const turns = useStableTurns(items)
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1051,7 +1056,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
           </div>
         )}
         {display.questions.map((pending) => (
-          <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} />
+          <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} status={answerStatus?.[pending.requestId]} computerName={computerName} />
         ))}
       </div>
       <MessageSelectionBar selection={selection} picked={picked} onReply={(message) => quoteWholeMessage(message.id, message.text, timelineRef.current)}

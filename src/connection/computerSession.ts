@@ -41,6 +41,8 @@ import type {
   OpenProjectResult,
   PermissionMode,
   Project,
+  AnswerCallOptions,
+  QuestionAnswerOutcome,
   QuestionAnswers,
   QueuedMessage,
   QueueEditResult,
@@ -96,6 +98,20 @@ function shortMessage(error?: Error): string | undefined {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** What the computer said of an answer: taken, or why not (`already_answered`, with what and from where). */
+function answerOutcomeOf(value: Record<string, unknown>): QuestionAnswerOutcome {
+  if (value.ok === true) return { ok: true }
+  const reason = value.reason === 'already_answered' || value.reason === 'cancelled' || value.reason === 'expired' ? value.reason : undefined
+  const by = isObject(value.answeredBy) ? value.answeredBy : undefined
+  return {
+    ok: false,
+    ...(reason ? { reason } : {}),
+    ...(value.decision === 'allow' || value.decision === 'reject' ? { decision: value.decision } : {}),
+    ...(by?.kind === 'agent' ? { answeredBy: { kind: 'agent' as const } } : {}),
+    ...(by?.kind === 'user' ? { answeredBy: { kind: 'user' as const, ...(typeof by.via === 'string' ? { via: by.via } : {}) } } : {}),
+  }
+}
 
 function badAnswer(method: string): never {
   throw new NetError('bad_request', `The computer sent an unexpected answer to ${method}.`)
@@ -1334,11 +1350,16 @@ export class RealComputerSession implements ComputerSession {
       throw new Error(seen ? 'That reply ended, and another one started before the Stop arrived. Tap Stop again to stop it.' : 'A reply is still running in this thread. Stop it in Mousse on the computer.')
   }
 
-  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean> {
-    const value = await this.leaf.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, { idem: crypto.randomUUID() })
+  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers, options: AnswerCallOptions = {}): Promise<QuestionAnswerOutcome> {
+    const { key, signal, notAfter } = options
+    const value = await this.leaf.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, {
+      idem: key ?? crypto.randomUUID(),
+      ...(signal ? { signal } : {}),
+      ...(notAfter !== undefined ? { notAfter } : {}),
+    })
     if (!isObject(value) || typeof value.ok !== 'boolean') return badAnswer('orchestrator.answerQuestions')
     await this.settleQuestions(threadId, requestId)
-    return value.ok
+    return answerOutcomeOf(value)
   }
 
   async dismissQuestions(threadId: string, requestId: string): Promise<boolean> {

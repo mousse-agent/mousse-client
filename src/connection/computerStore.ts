@@ -7,6 +7,7 @@ import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { Outbox } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
+import { AnswerSender, answerRefusal } from './answerSender'
 import { liveApi } from './liveApi'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
@@ -289,6 +290,25 @@ export class ComputerStore {
   private botsApi?: ComputerBots
   /** Messages and actions sent while the link is down, sent in order once it is back. */
   readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
+  /**
+   * Answers to the computer's approvals and questions, sent again quietly with one key while it is busy, offline or
+   * slow, for up to half an hour. Each try waits for the link, so an answer goes as soon as the computer is back, even
+   * when its thread was closed meanwhile.
+   */
+  readonly answers: AnswerSender = new AnswerSender({
+    attempt: async (answer, key, { urgent, wanted, signal, notAfter }) => {
+      if (this.disposed || this.current.link === 'removed') throw new Error(this.downError().message)
+      // Only a try the person is waiting on wakes a link shown as failed; the background ones wait for the store's own
+      // reconnects, so a pending answer never dials more often than the link would by itself.
+      const session = await this.whenOpen(urgent)
+      if (!wanted()) throw new Error('The answer was withdrawn.')
+      if (!session.answerQuestions) throw Object.assign(new Error('This computer does not take answers from the phone yet.'), { code: 'unknown_method' })
+      return session.answerQuestions(answer.threadId, answer.requestId, answer.answers, { key, signal, notAfter })
+    },
+    // A try may still be waiting for the link when the card is told: say why it waits.
+    delayNow: () => (this.current.link === 'open' ? undefined : 'offline'),
+    describe: answerRefusal,
+  })
 
   /**
    * The holds that keep the app going while sends with files wait in the outbox or go (`holdUpload`), by each item's
@@ -465,6 +485,7 @@ export class ComputerStore {
     clearTimeout(this.hintTimer)
     this.flushSave()
     this.detach()
+    this.answers.cancelAll()
     this.listeners.clear()
     this.watchers.clear()
     this.settleWaiters()
@@ -620,6 +641,7 @@ export class ComputerStore {
       this.lastSession = undefined
       // Nothing queued for this computer can reach it any more, nor be shown: its messages leave the phone's memory.
       this.outbox.clear(new LinkDownError('This computer removed this phone.'))
+      this.answers.cancelAll()
       this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
       return
     }
@@ -666,7 +688,8 @@ export class ComputerStore {
 
   private nextDelay(): number | undefined {
     const delays = this.options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS
-    if (this.disposed || !this.listeners.size || !delays.length) return undefined
+    // A screen that follows the link, or an answer still being sent (its background tries wait for these reconnects).
+    if (this.disposed || (!this.listeners.size && !this.answers.pending()) || !delays.length) return undefined
     return delays[Math.min(this.attempts, delays.length - 1)]
   }
 
@@ -676,8 +699,11 @@ export class ComputerStore {
     const delay = Math.max(Math.min(next, atMostMs), atLeastMs)
     this.attempts++
     clearTimeout(this.retryTimer)
+    // Kept only for an answer still being sent (no screen follows the link): gone by then, the dial is not made.
+    const forAnswers = !this.listeners.size
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined
+      if (forAnswers && !this.listeners.size && !this.answers.pending()) return
       this.connect()
     }, delay)
   }

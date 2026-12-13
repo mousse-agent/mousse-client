@@ -3,6 +3,8 @@
 // Back / Next / Submit, and dismiss. Answers use option ids, or the typed text.
 import { useEffect, useRef, useState } from 'react'
 import type { PendingQuestion, PendingQuestions, QuestionAnswers } from '../../connection/types'
+import type { AnswerStatus } from '../../connection/answerSender'
+import { answerNoticeTone, describeAnswerOutcome } from '../lib/answerOutcome'
 import { Check, MessageQuestion, X } from './icons'
 import { Spinner } from './ToolCards'
 
@@ -44,16 +46,24 @@ export interface QuestionPromptProps {
   pending: PendingQuestions
   onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   onDismiss?: (requestId: string) => Promise<void>
+  /** The answer on its way, or why it did not go through: the request still waits then (`AnswerSender`). */
+  status?: AnswerStatus
+  /** The computer's name, for "Not sent yet: <computer> is offline". */
+  computerName?: string
 }
 
-export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptProps) {
+export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerName }: QuestionPromptProps) {
   const total = pending.questions.length
   const [step, setStep] = useState(0)
   const [answers, setAnswers] = useState<QuestionAnswers>(() => initial(pending.questions))
   const [customs, setCustoms] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState(false)
-  /** Set at once on a tap, before `busy` draws, so a quick second tap sends nothing. */
+  const [tapped, setTapped] = useState(false)
+  /** Set at once on a tap, before `tapped` draws, so a quick second tap sends nothing. */
   const sending = useRef(false)
+  // On its way: from this card's tap, or from one before this card was drawn again (the thread was opened again).
+  const busy = tapped || !!status?.sending
+  const notice = !busy && status?.outcome ? describeAnswerOutcome(status.outcome, computerName) : null
+  const tone = status?.outcome ? answerNoticeTone(status.outcome) : 'status'
 
   useEffect(() => {
     setStep(0)
@@ -69,14 +79,14 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
   const canAnswer = !!onAnswer
 
   const submit = async (values: QuestionAnswers) => {
-    if (!onAnswer || sending.current) return
+    if (!onAnswer || sending.current || status?.sending) return
     sending.current = true
-    setBusy(true)
+    setTapped(true)
     try {
       await onAnswer(pending.requestId, values)
     } finally {
       sending.current = false
-      setBusy(false)
+      setTapped(false)
     }
   }
 
@@ -119,7 +129,7 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
           </span>
         )}
         {onDismiss && (
-          <button type="button" className="m-tl-question__close" aria-label="Dismiss" disabled={busy} onClick={() => void onDismiss(pending.requestId)}>
+          <button type="button" className="m-tl-question__close" aria-label="Dismiss" onClick={() => void onDismiss(pending.requestId)}>
             <X size={16} />
           </button>
         )}
@@ -186,7 +196,7 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
                 onClick={() => void submit(resolveAnswers(pending.questions, answers, customs))}
               >
                 {busy && <Spinner />}
-                Send
+                {busy ? 'Sending…' : 'Send'}
               </button>
             ) : (
               <button type="button" className="m-tl-question__submit" disabled={busy} onClick={() => setStep(index + 1)}>
@@ -196,6 +206,8 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss }: QuestionPromptP
           </div>
         </>
       )}
+      {isApproval && busy && <p className="m-tl-question__note" role="status">Sending…</p>}
+      {notice && <p className={`m-tl-question__notice m-tl-question__notice--${tone}`} role={tone}>{notice}</p>}
       {!canAnswer && <p className="m-tl-question__note">Answer this on the computer.</p>}
     </section>
   )

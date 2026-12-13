@@ -26,6 +26,7 @@ import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
 import { showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
+import type { AnswerSender } from '../../connection/answerSender'
 
 export interface ThreadViewProps {
   session: ComputerSession
@@ -38,6 +39,8 @@ export interface ThreadViewProps {
   header?: ThreadHeader
   /** Opens another thread of this computer: a subagent's, from the background work above the composer. */
   onOpenThread?(threadId: string): void
+  /** The computer's answer sender (`ComputerStore.answers`): an answer keeps going while this view is closed. */
+  answers?: AnswerSender
 }
 
 /** The first message the reader sees, and where its row is on screen. */
@@ -58,8 +61,8 @@ const EARLIER_AHEAD = 1.5
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
-export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread }: ThreadViewProps) {
-  const thread = useThread(session, threadId)
+export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread, answers }: ThreadViewProps) {
+  const thread = useThread(session, threadId, answers)
   const speech = useSpeech(session.speech, session.nodeId)
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
@@ -295,6 +298,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               onAddToDraft={addToDraft}
               onAnswer={thread.answer}
               onDismiss={thread.dismiss}
+              answerStatus={thread.answerStatus}
+              computerName={computerName}
               selectionKey={threadId}
               windowRef={turnWindow}
             />

@@ -35,6 +35,11 @@ class Session {
   endReason() { return this.current === 'closed' ? this.reason : undefined }
   watchLists(_handlers: ListsHandlers) { return () => undefined }
   close(reason: SessionEndReason) { this.reason = reason; this.current = 'closed'; for (const listener of [...this.listeners]) listener('closed') }
+  readonly answered: Array<{ requestId: string; key?: string }> = []
+  answerQuestions = vi.fn(async (_threadId: string, requestId: string, _answers: unknown, options?: { key?: string }) => {
+    this.answered.push({ requestId, key: options?.key })
+    return { ok: true }
+  })
 }
 
 const offline = () => unreachable(new NetError('peer_offline', 'The other computer stopped answering.'))
@@ -287,5 +292,114 @@ describe('offline sends', () => {
     expect(sessions[1]!.bots.send.mock.calls.map((call) => call[3])).toEqual(['key-1', 'key-1'])
     expect(sessions[1]!.sent).toHaveLength(1)
     store.dispose()
+  })
+})
+
+describe('answers to approvals and questions', () => {
+  it('keeps an answer going while the computer is out of reach, and sends it once, with one key, when it is back', async () => {
+    let reachable = true
+    const { store, sessions } = setup(() => reachable)
+    await vi.advanceTimersByTimeAsync(0)
+    reachable = false
+    sessions[0]!.close('lost')
+    const shown = store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS)
+    // Its thread may close now: the answer belongs to the computer's store, not to the screen.
+    await expect(shown).resolves.toEqual({ ok: false, reason: 'not_sent', retrying: true, delay: 'offline' })
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(store.answers.pending()).toBe(1)
+    reachable = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    const answered = sessions.flatMap((session) => session.answered)
+    expect(answered).toHaveLength(1)
+    expect(answered[0]).toMatchObject({ requestId: 'r1', key: expect.any(String) })
+    expect(store.answers.pending()).toBe(0)
+    expect(store.answers.snapshot()).toEqual({})
+    store.dispose()
+  })
+
+  it('never dials the computer more often while an answer waits than the link would by itself', async () => {
+    const dials = async (answering: boolean) => {
+      let opens = 0
+      let up = true
+      const { store, sessions } = setup(() => { opens += 1; return up })
+      await vi.advanceTimersByTimeAsync(0)
+      up = false
+      sessions[0]!.close('lost')
+      if (answering) void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+      store.dispose()
+      return opens
+    }
+    const alone = await dials(false)
+    expect(await dials(true)).toBeLessThanOrEqual(alone + 1)
+  })
+
+  it('keeps reconnecting for an answer still being sent while no screen follows the link', async () => {
+    let reachable = true
+    const sessions: Session[] = []
+    const store = new ComputerStore({
+      nodeId: 'node',
+      accountId: 'acct',
+      cache: memoryListsCache(),
+      drop: () => undefined,
+      open: async () => {
+        if (!reachable) throw offline()
+        sessions.push(new Session())
+        return sessions.at(-1)! as unknown as ComputerSession
+      },
+    })
+    // A screen opened the link, then went (Settings opened), and the computer went away meanwhile.
+    const leave = store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    leave()
+    reachable = false
+    sessions[0]!.close('lost')
+    void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    await vi.advanceTimersByTimeAsync(3 * 60_000)
+    reachable = true
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(sessions.flatMap((session) => session.answered)).toHaveLength(1)
+    expect(store.answers.pending()).toBe(0)
+    store.dispose()
+  })
+
+  it('makes no dial kept only for an answer once that answer is gone', async () => {
+    let opens = 0
+    const sessions: Session[] = []
+    const store = new ComputerStore({
+      nodeId: 'node',
+      accountId: 'acct',
+      cache: memoryListsCache(),
+      drop: () => undefined,
+      open: async () => {
+        opens += 1
+        if (opens > 1) throw offline()
+        sessions.push(new Session())
+        return sessions.at(-1)! as unknown as ComputerSession
+      },
+    })
+    const leave = store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    leave()
+    sessions[0]!.close('lost')
+    void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS + 5_000)
+    // The person dismisses it: the reconnect waiting for it is not made.
+    store.answers.cancel('r1')
+    const before = opens
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(opens).toBe(before)
+    store.dispose()
+  })
+
+  it('stops an answer still being sent when the computer removes this phone', async () => {
+    const { store, sessions } = setup(() => false)
+    await vi.advanceTimersByTimeAsync(0)
+    void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    store.dispose()
+    expect(store.answers.pending()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sessions.flatMap((session) => session.answered)).toEqual([])
   })
 })

@@ -30,6 +30,7 @@ import type {
   Project,
   SessionEndReason,
   PendingQuestions,
+  QuestionAnswerOutcome,
   QuestionAnswers,
   SessionState,
   ThreadDisplayState,
@@ -588,13 +589,13 @@ export class FakeSession implements ComputerSession {
     }
   }
 
-  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean> {
+  async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<QuestionAnswerOutcome> {
     await sleep(this.opts.latencyMs)
-    if (!this.takeQuestions(threadId, requestId)) return false
+    if (!this.takeQuestions(threadId, requestId)) return { ok: false, reason: 'expired' }
     const text = Object.entries(answers).map(([id, value]) => `${id}: ${Array.isArray(value) ? value.join(', ') : value}`).join('\n')
     this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, createdAt: Date.now(), status: 'done' })
     this.emit(threadId)
-    return true
+    return { ok: true }
   }
 
   async dismissQuestions(threadId: string, requestId: string): Promise<boolean> {

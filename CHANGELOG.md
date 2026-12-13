@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Answers to approvals and questions keep trying quietly when your computer is busy or offline, and go through once.
 - Pictures from a bot's files show sooner.
 - When your computer is busy for a moment, the app waits quietly instead of showing an error.
 - Pictures and files in bot chats open several times faster over a slow connection.

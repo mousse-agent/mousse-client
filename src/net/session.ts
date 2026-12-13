@@ -89,6 +89,11 @@ export interface RpcOptions {
   idem?: string
   deadlineMs?: number
   signal?: AbortSignal
+  /**
+   * The time (ms since the epoch) after which the call is not sent, nor sent again on another path (`PathSession`): a
+   * call that waited for a path past it fails `cancelled`, also when the phone slept through it.
+   */
+  notAfter?: number
   onProgress?: (data: unknown) => void
   /** Reuse an id, for example to collect a result after reconnecting. */
   id?: string
