@@ -1731,6 +1731,10 @@ export class RealComputerSession implements ComputerSession {
       reportUpload(idem, sent, total)
       options.onProgress?.(sent, total)
     }
+    // Counted from the start: a large file is read once for its digest before its first byte goes up, and the app
+    // keeps running meanwhile too.
+    const files = (options.files ?? []).reduce((sum, file) => sum + file.size, 0)
+    reportUpload(idem, 0, files + (options.images ?? []).reduce((sum, image) => sum + image.data.length, 0))
     try {
       return await this.chatExtrasOf({ ...options, onProgress }, method, idem)
     } finally {

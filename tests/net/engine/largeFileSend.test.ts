@@ -238,6 +238,25 @@ describe('large videos from the phone', () => {
     }, 120_000)
   }
 
+  it('keeps the app running from the start of a large send, while the file is still read for its digest', async () => {
+    const { uploadsNow } = await import('../../../src/connection/uploadProgress')
+    const remote = computer({ info: STREAMING })
+    const phone = session(remote)
+    const video = new DiskVideo('clip.mp4', 20 * MB)
+    const slice = video.slice.bind(video)
+    const during: boolean[] = []
+    // Each piece read before the send opens is the digest pass: the send counts as going up already.
+    video.slice = (start, end) => {
+      if (!remote.calls.some((call) => call.method === 'routed.send.open')) during.push(uploadsNow().has('msg-early'))
+      return slice(start, end)
+    }
+    await phone.send('t1', '', { files: [video.asFile()], clientRequestId: 'msg-early' })
+    expect(during.length).toBeGreaterThan(5)
+    expect(during.every(Boolean)).toBe(true)
+    expect(uploadsNow().has('msg-early')).toBe(false)
+    phone.close()
+  })
+
   it('sends a queued message’s pictures as their staged value and its files as raw bytes, in one send', async () => {
     const remote = computer({ info: STREAMING })
     const phone = session(remote)
