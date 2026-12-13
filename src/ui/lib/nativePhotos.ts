@@ -62,26 +62,34 @@ export async function pickPhotos(limit: number): Promise<File[]> {
 const CAPTURE_FILE = /^JPEG_\d{8}_\d{6}_.*\.jpg$/
 const CAPTURE_FOLDER = 'Pictures'
 
+/** A capture file older than this is left over (a camera closed without a photo, or the app gone meanwhile). */
+const LEFT_OVER_MS = 60 * 60_000
+
 /**
- * A photo the system camera took, as the draft keeps it: its bytes read into memory, so the camera's own file can go.
- * Then every capture file is let go (`releaseCameraFiles`).
+ * A photo the system camera took, as the draft keeps it: its bytes read into memory, then the camera's own file for it
+ * deleted. No other capture is touched, so one still being taken or read is safe.
  */
 export async function keepCapturedPhoto(file: File): Promise<File> {
   const copy = new File([await file.arrayBuffer()], file.name, { type: file.type, lastModified: file.lastModified })
-  void releaseCameraFiles()
+  if (CAPTURE_FILE.test(file.name)) void deleteCaptureFiles((name) => name === file.name)
   return copy
 }
 
 /**
- * Deletes the files the Android camera left in the app's own Pictures folder: one per photo taken, and an empty one
- * for a camera closed without a photo. Nothing else is kept there. Elsewhere it does nothing.
+ * Deletes the capture files the Android camera left over in the app's own Pictures folder, those over an hour old: an
+ * empty one for a camera closed without a photo, or one the app never read. Elsewhere it does nothing.
  */
-export async function releaseCameraFiles(): Promise<void> {
+export function releaseCameraFiles(): Promise<void> {
+  const before = Date.now() - LEFT_OVER_MS
+  return deleteCaptureFiles((_name, mtime) => mtime < before)
+}
+
+async function deleteCaptureFiles(which: (name: string, mtime: number) => boolean): Promise<void> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return
   try {
     const { Directory, Filesystem } = await import('@capacitor/filesystem')
     const { files } = await Filesystem.readdir({ path: CAPTURE_FOLDER, directory: Directory.External })
-    await Promise.all(files.filter((entry) => CAPTURE_FILE.test(entry.name)).map((entry) =>
+    await Promise.all(files.filter((entry) => CAPTURE_FILE.test(entry.name) && which(entry.name, Number(entry.mtime) || 0)).map((entry) =>
       Filesystem.deleteFile({ path: `${CAPTURE_FOLDER}/${entry.name}`, directory: Directory.External }).catch(() => undefined)))
   } catch {
     /* No folder yet, or no access: nothing to let go. */

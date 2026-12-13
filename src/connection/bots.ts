@@ -2330,15 +2330,17 @@ export class SessionBots implements ComputerBots {
   }
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
-    // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked, nothing else changed).
-    const files = await Promise.all(picked.map((file) => withoutLocation(file, partBytes).catch(() => file)))
     const content = text.trim()
-    if (!content && !files.length) throw new Error('Write a message first.')
-    if (files.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
-    for (const file of files) {
+    if (!content && !picked.length) throw new Error('Write a message first.')
+    if (picked.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
+    for (const file of picked) {
       const refusal = botFileRefusal(file)
       if (refusal) throw new Error(refusal)
     }
+    // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked, nothing else changed).
+    // One at a time, so a message's photos are never all in memory at once on the way.
+    const files: BotOutgoingFile[] = []
+    for (const file of picked) files.push(await withoutLocation(file, partBytes).catch(() => file))
     // How far they have gone up is kept by the message's key, for the progress ring on its pictures in the chat.
     const total = files.reduce((sum, file) => sum + file.size, 0)
     try {
