@@ -158,7 +158,7 @@ mod enabled {
         ConnectionId,
     };
     use mousse_net_io::{
-        punch::{Leg, Ports, PunchError, Puncher, ViewFn},
+        punch::{Leg, Ports, PunchError, PunchReport, Puncher, ViewFn},
         quic::{Socket, SocketConfig},
         relay::ObserveToken,
         Caller, Connection, SystemClock,
@@ -260,6 +260,19 @@ mod enabled {
                     self.view(),
                 );
                 made.attach_observe(inbound.observe);
+                // Each attempt's counts and reasons, as a `quic report` row
+                // of the speed log (Connection and speed), keyed like the
+                // computer's other rows (`connect`, `direct`, `quic`) so
+                // each computer's results read apart. The report's own
+                // text holds no address, identity, token or attempt id.
+                made.set_report_sink(Some(Arc::new(|r: PunchReport| {
+                    let peer = mousse_net_io::store::hex(r.peer.as_bytes());
+                    crate::perf::record(
+                        "quic report",
+                        &crate::perf::short(&peer),
+                        &format!("{}; {r}", r.outcome),
+                    );
+                })));
                 *puncher = Some(made);
             }
             if !on {
@@ -1071,5 +1084,55 @@ mod loopback_tests {
         );
         echo(&c.relayed).await;
         c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// Two computers punched at once, one refusing at first and reached on
+    /// the retry: each attempt leaves a `quic report` row in the speed log,
+    /// under that computer's own key, saying how it ended and which try it
+    /// was, with no address in its text.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn each_attempt_leaves_a_report_row_per_computer() {
+        let a = computer().await;
+        let b = computer().await;
+        let quic = DirectQuic::with_view(loopback_view());
+        quic.set_foreground(true);
+        quic.set_on(true);
+        b.puncher.set_enabled(false);
+        let (ra, rb) = tokio::join!(
+            within("a", quic.punch(&a.caller, &a.relayed, a.pin())),
+            within("b", quic.punch(&b.caller, &b.relayed, b.pin())),
+        );
+        let (conn, _) = ra.unwrap();
+        a.caller.reopened(&conn).unwrap();
+        assert!(matches!(rb, Err(PunchMiss::Stop(_))), "{rb:?}");
+        b.puncher.set_enabled(true);
+        let (conn, _) = within("b again", quic.punch(&b.caller, &b.relayed, b.pin()))
+            .await
+            .unwrap();
+        b.caller.reopened(&conn).unwrap();
+        let key = |pin: PublicKey| crate::perf::short(&mousse_net_io::store::hex(pin.as_bytes()));
+        let rows = |pin: PublicKey| -> Vec<String> {
+            crate::perf::perf_spans()
+                .into_iter()
+                .filter(|s| s.action == "quic report" && s.key == key(pin))
+                .filter_map(|s| s.note)
+                .collect()
+        };
+        let a_rows = rows(a.pin());
+        let b_rows = rows(b.pin());
+        assert_eq!(a_rows.len(), 1, "{a_rows:?}");
+        assert!(a_rows[0].starts_with("won; try 1;"), "{a_rows:?}");
+        assert_eq!(b_rows.len(), 2, "{b_rows:?}");
+        assert!(b_rows[0].starts_with("host_off; try 1;"), "{b_rows:?}");
+        assert!(b_rows[1].starts_with("won; try 2;"), "{b_rows:?}");
+        for row in a_rows.iter().chain(&b_rows) {
+            assert!(!row.contains("127.0.0.1"), "an address in {row}");
+            assert!(
+                !row.contains(&key(a.pin())) && !row.contains(&key(b.pin())),
+                "an id in {row}"
+            );
+        }
+        a.host.close_all(ErrorCode::NoError);
+        b.host.close_all(ErrorCode::NoError);
     }
 }

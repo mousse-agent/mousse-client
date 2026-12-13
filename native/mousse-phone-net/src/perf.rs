@@ -197,6 +197,19 @@ pub(crate) fn mark(id: u64, name: &str) {
     }
 }
 
+/// A finished row with a longer note (up to [`RECORD_NOTE`] bytes): one
+/// result to show as it is, such as a direct QUIC attempt's report.
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+pub(crate) fn record(action: &str, key: &str, note: &str) {
+    let id = begin_ago(action, key, Duration::ZERO);
+    with_span(id, |span| span.note = Some(cut(note, RECORD_NOTE)));
+    end(id);
+}
+
+/// The longest note [`record`] keeps.
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+const RECORD_NOTE: usize = 400;
+
 fn set_note(id: u64, note: &str) {
     with_span(id, |span| span.note = Some(cut(note, 48)));
 }
@@ -412,6 +425,23 @@ fn cut(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_is_a_finished_row_with_its_whole_note() {
+        let note = format!("unanswered; try 2; {}", "x".repeat(300));
+        record("quic report", "0123456789abcdef0123", &note);
+        let span = perf_spans()
+            .into_iter()
+            .rev()
+            .find(|span| span.action == "quic report")
+            .unwrap();
+        assert!(span.done);
+        assert_eq!(span.key, "0123456789abcdef");
+        assert_eq!(span.note.as_deref(), Some(note.as_str()));
+        let report = perf_report();
+        assert!(report.contains("quic report 0123456789abcdef"), "{report}");
+        assert!(report.contains(&note), "{report}");
+    }
 
     #[test]
     fn spans_keep_first_marks_and_count_only_their_own_window() {
