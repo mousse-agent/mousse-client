@@ -19,7 +19,7 @@ import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
-import { endUpload, reportUpload } from './uploadProgress'
+import { endUpload, reportUpload, startUpload } from './uploadProgress'
 import type { HandedFilePiece } from './handedFiles'
 import { Gate, readInOrder, restOffsets } from './pagedRead'
 
@@ -2260,6 +2260,13 @@ const ANSWER_CONFLICTS: Record<string, string> = {
   'bots.memory.export': "This computer doesn't save a memory export from other devices.",
 }
 
+/** Why the computer refused a message's files, by the reason it gives (its staging's codes); its own words don't cross. */
+const BOT_SEND_REFUSALS: Record<string, string> = {
+  stage_no_room: 'The computer doesn’t have enough free space for this. Free up some space there, then send it again.',
+  stage_full: 'The computer is taking as many files as it can right now. Send this again once the others are through.',
+  stage_unavailable: 'The computer couldn’t keep this file. Send it again in a moment.',
+}
+
 /**
  * A computer's refusal in plain words. Its own words stay on the computer: only the code crosses the wire (and a
  * `forbidden` refusal's reason, or a `conflict`'s application code), so the phone says what each means for the method
@@ -2298,6 +2305,9 @@ export function plainBotError(method: string, error: unknown): unknown {
   // A file on its way: the computer holds too many from this phone, or takes none from other devices.
   if (method === 'bots.stage' && code === 'conflict') return new Error('The computer couldn’t take this file now. Send it again in a moment.')
   if ((method === 'bots.stage' || method === 'bots.send.open') && code === 'too_large') return new Error('A file is larger than this computer takes.')
+  // A message's files the computer can't take now: no room on its disk, or as many on their way as it holds at once.
+  if ((method === 'bots.send.open' || method === 'bots.chat.send') && code === 'conflict' && typeof reason === 'string' && BOT_SEND_REFUSALS[reason])
+    return new Error(BOT_SEND_REFUSALS[reason])
   if (code === 'conflict') return new Error(method === 'bots.chat.attachment' ? 'This file can’t be shown here.' : 'The computer couldn’t do this now. It may have changed meanwhile.')
   if (code === 'bad_request') return new Error('The computer didn’t accept this request.')
   return error
@@ -2451,7 +2461,7 @@ export class SessionBots implements ComputerBots {
     // How far they have gone up is kept by the message's key, for the progress ring on its pictures in the chat.
     const total = files.reduce((sum, file) => sum + file.size, 0)
     try {
-      if (files.length) reportUpload(clientRequestId, 0, total)
+      if (files.length) startUpload(clientRequestId, total)
       const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}) }
       let value: unknown
       if (files.length && (await this.takesSends())) {

@@ -110,9 +110,10 @@ function computer(options: { info: Record<string, unknown>; dropAfter?: number; 
       const params = (h.params ?? {}) as Record<string, unknown>
       calls.push({ method, params, ...(typeof h.idem === 'string' ? { idem: h.idem } : {}) })
       if (method === 'net.info') return stream.send({ t: 'result', result: options.info })
-      // Not enough free disk for the send: refused as it opens, in the computer's words.
-      if (options.full && method === 'routed.send.open') return stream.send({ t: 'result', result: { ok: false, error: { code: 'stage_full', message: options.full } } })
-      if (options.full && method === 'bots.send.open') return stream.send({ t: 'error', error: { code: 'stage_full', message: options.full } })
+      // Not enough free disk for the send: refused as it opens. A thread's refusal carries the computer's words; a bot
+      // call's carries only its code and reason, as the computer's engine sends any error.
+      if (options.full && method === 'routed.send.open') return stream.send({ t: 'result', result: { ok: false, error: { code: 'stage_no_room', message: options.full } } })
+      if (options.full && method === 'bots.send.open') return stream.send({ t: 'error', error: { code: 'conflict', reason: 'stage_no_room' } })
       if (method === 'routed.send.open') return stream.send({ t: 'result', result: { ok: true, result: openSend(params.send as string, params.items as never) } })
       if (method === 'bots.send.open') return stream.send({ t: 'result', result: openSend(params.send as string, params.items as never) })
       if (method === 'routed.orchestrator.send') return stream.send({ t: 'result', result: { ok: true, result: { text: '', silent: false } } })
@@ -314,16 +315,17 @@ describe('large videos from the phone', () => {
   }, 60_000)
 
   it('says plainly when the computer has no room for the video, as a refusal that is not tried again', async () => {
-    const full = 'Studio Mac has 1.2 GB free, and this needs 1.9 GB. Free up space there, then send it again.'
+    // The words a computer's staging says it in (`stage_no_room`).
+    const full = "The computer has 1.2 GB free, which isn't enough for this. Free up some space there and send it again."
     const remote = computer({ info: STREAMING, full })
     const phone = session(remote)
     const thread = await phone.send('t1', '', { files: [new DiskVideo('clip.mp4', 100 * MB).asFile()] }).catch((error: unknown) => error)
-    expect(thread).toMatchObject({ code: 'stage_full', message: full })
+    expect(thread).toMatchObject({ code: 'stage_no_room', message: full })
     // A refusal, not a dropped link: the outbox shows it with Retry and Delete instead of trying again by itself.
     expect(isUnreachable(thread)).toBe(false)
     expect(isUncertainSend(thread)).toBe(false)
     const bot = await phone.bots.send('bot-1', '', undefined, 'bot-full', [new DiskVideo('clip.mp4', 100 * MB).asFile()]).catch((error: unknown) => error)
-    expect(bot).toMatchObject({ message: full })
+    expect(bot).toMatchObject({ message: 'The computer doesn’t have enough free space for this. Free up some space there, then send it again.' })
     expect(isUnreachable(bot)).toBe(false)
     expect(remote.puts).toEqual([])
     phone.close()

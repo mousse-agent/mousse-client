@@ -9,6 +9,7 @@ import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSessi
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
 import { jpegWithGps, jpegWithGpsAfter } from '../../fixtures/jpegWithGps'
+import { resetUploads, subscribeUploads, uploadProgress } from '../../../src/connection/uploadProgress'
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 const STAGE = `stg_${'5'.repeat(32)}`
@@ -121,6 +122,24 @@ describe('bot files over an engine pairing', () => {
     const session = open(remote.handler)
     await session.bots.send('bot-1', 'Look', undefined, 'req-2', [photo(300_000).file])
     expect(remote.puts).toEqual([expect.objectContaining({ offset: 200_000, bytes: 100_000 })])
+  })
+
+  it('shows a retried message’s progress from what the computer holds, never back at 0 first', async () => {
+    resetUploads()
+    const seen: number[] = []
+    const stop = subscribeUploads(() => {
+      const now = uploadProgress('req-again')
+      if (now) seen.push(now.sent)
+    })
+    const file = photo(300_000).file
+    await open(owner(NEW_DESKTOP).handler).bots.send('bot-1', 'Look', undefined, 'req-again', [file])
+    expect(seen[0]).toBe(0)
+    // The same message tried again (its answer was lost): the computer already holds 200,000 bytes of it.
+    seen.length = 0
+    await open(owner(NEW_DESKTOP, { held: 200_000 }).handler).bots.send('bot-1', 'Look', undefined, 'req-again', [file])
+    stop()
+    expect(seen[0]).toBe(200_000)
+    expect(seen).not.toContain(0)
   })
 
   it('sends the files again when the computer let go of them before the message', async () => {
