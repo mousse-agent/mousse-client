@@ -176,7 +176,7 @@ describe('usage across computers, through bots (a computer from before usage.lim
   const sources = (readings: UsageReading[]): LimitSource[] => readings.flatMap((entry): LimitSource[] => { const source = botSource(entry); return source ? [source] : (entry.usage.state === 'reading' ? [{ nodeId: entry.nodeId, computer: entry.computer, slot: '', provider: '', state: 'reading' as const, account: { limits: [] }, fetchedAt: 0 }] : []) })
   const botsOf = (count: number, from = 0) => Array.from({ length: count }, (_, index) => ({ id: `b${index + from}`, name: `Bot ${index + from}` }))
   const computer = (nodeId: string, api: ComputerBots | undefined, bots: Array<{ id: string; name: string }>, key = 's1'): UsageComputer =>
-    ({ nodeId, name: nodeId.toUpperCase(), bots, ...(api ? { session: { key, api } } : {}) })
+    ({ nodeId, name: nodeId.toUpperCase(), bots, ...(api ? { session: { key, api } } : { away: true }) })
 
   it('keeps each computer’s bot reading apart (it names no account), sorts tightest first and says who told nothing', () => {
     const view = usageView(sources([

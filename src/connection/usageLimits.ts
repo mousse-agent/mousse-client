@@ -56,6 +56,7 @@ export class UsageLimitsRefusedError extends Error {
 }
 
 export const USAGE_LIMITS_METHOD = 'usage.limits'
+const REFUSALS: ReadonlySet<string> = new Set(['forbidden', 'revoked', 'disabled', 'not_enrolled', 'not_member'])
 const MAX_PROVIDERS = 24
 const MAX_ACCOUNTS = 12
 const MAX_LIMITS = 8
@@ -164,7 +165,8 @@ export class SessionUsageLimits implements UsageLimitsApi {
     try {
       reply = await this.read_(USAGE_LIMITS_METHOD, {})
     } catch (error) {
-      if (error instanceof NetError && error.code === 'forbidden') throw new UsageLimitsRefusedError()
+      // A refusal of this phone (no read grant, or the device revoked or disabled there): nothing it told stays.
+      if (error instanceof NetError && REFUSALS.has(error.code)) throw new UsageLimitsRefusedError()
       if (error instanceof NetError && (error.code === 'unknown_method' || error.code === 'not_found')) return undefined
       throw error
     }

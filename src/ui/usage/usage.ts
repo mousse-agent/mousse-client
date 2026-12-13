@@ -63,6 +63,12 @@ export interface UsageDevice {
   failed?: boolean
 }
 
+/** A card's limit: from the newest reading, or (`readAt`) from an older one that told a window the newest did not. */
+export interface CardLimit extends DeviceLimit {
+  /** When the older reading it comes from was made. */
+  readAt?: number
+}
+
 /** One provider account across the computers that read it. */
 export interface UsageCard {
   id: string
@@ -72,8 +78,11 @@ export interface UsageCard {
   email?: string
   organization?: string
   plan?: string
-  /** The newest reading's limits; never added up across computers. */
-  limits: DeviceLimit[]
+  /**
+   * Every window any computer read of the account, each from the newest reading that has it (by its id, else its name):
+   * one computer may read a pool or window another does not. Never added up across computers.
+   */
+  limits: CardLimit[]
   budgetLeft?: number
   /** The limit with the least left: the one to watch. */
   tightest?: DeviceLimit
@@ -126,6 +135,24 @@ const leastOf = (limits: readonly DeviceLimit[]) =>
   limits.reduce<DeviceLimit | undefined>((least, limit) => (!least || limit.left < least.left ? limit : least), undefined)
 const hasNumbers = (source: LimitSource) => source.account.limits.length > 0 || source.budgetLeft !== undefined
 const when = (source: LimitSource) => source.readAt ?? source.fetchedAt
+
+/**
+ * The account's windows across its readings, newest first: each window once, from the newest reading that has it, in
+ * the order that reading lists them; a window only an older reading has follows, dated.
+ */
+function mergedLimits(sorted: readonly LimitSource[], newest: number): CardLimit[] {
+  const seen = new Set<string>()
+  const limits: CardLimit[] = []
+  for (const source of sorted) {
+    for (const limit of source.account.limits) {
+      const window = limit.id ? `id:${limit.id}` : `label:${limit.label.toLowerCase()}`
+      if (seen.has(window)) continue
+      seen.add(window)
+      limits.push(when(source) < newest ? { ...limit, readAt: when(source) } : limit)
+    }
+  }
+  return limits
+}
 
 /** A bot's reading as a source: it names no account, so it stands alone. */
 export function botSource(reading: UsageReading): LimitSource | undefined {
@@ -180,7 +207,12 @@ export function usageView(sources: readonly LimitSource[], asked: ReadonlyMap<st
       if (!source.account.key) { note(failed, source); continue }
     }
     told.add(source.nodeId)
-    const id = source.account.key ? `${source.provider}|${source.account.key}` : `${source.nodeId}|${source.via ? 'bot' : 'own'}|${source.slot}`
+    // A key is trusted only with the identity it came with: the same key naming another email or organization (a
+    // conflict a computer should never send) stays its own account.
+    const { key, email, organization } = source.account
+    const id = key
+      ? `${source.provider}|${key}|${email?.toLowerCase() ?? ''}|${organization?.toLowerCase() ?? ''}`
+      : `${source.nodeId}|${source.via ? 'bot' : 'own'}|${source.slot}`
     groups.set(id, [...(groups.get(id) ?? []), source])
   }
   const cards = [...groups].flatMap(([id, list]): UsageCard[] => {
@@ -203,7 +235,8 @@ export function usageView(sources: readonly LimitSource[], asked: ReadonlyMap<st
     // The account as the newest reading that names it says.
     const named = sorted.find((source) => source.account.email) ?? shown
     const plan = sorted.find((source) => source.account.plan)?.account.plan
-    const tightest = leastOf(shown.account.limits.filter((limit) => limit.resetsAt === undefined || limit.resetsAt > now))
+    const limits = mergedLimits(sorted, when(shown))
+    const tightest = leastOf(limits.filter((limit) => limit.resetsAt === undefined || limit.resetsAt > now))
     const readAt = when(shown)
     const stale = now - readAt > USAGE_STALE_MS || !!shown.offline
     return [{
@@ -211,7 +244,7 @@ export function usageView(sources: readonly LimitSource[], asked: ReadonlyMap<st
       ...(named.account.email ? { email: named.account.email } : {}),
       ...(named.account.organization ? { organization: named.account.organization } : {}),
       ...(plan ? { plan } : {}),
-      limits: shown.account.limits,
+      limits,
       ...(shown.budgetLeft !== undefined ? { budgetLeft: shown.budgetLeft } : {}),
       ...(tightest ? { tightest } : {}),
       readAt,
@@ -237,6 +270,11 @@ export interface UsageComputer {
   session?: { key: string; limits?: UsageLimitsApi; api?: ComputerBots }
   /** The bots it shares with this phone now; read only while connected and without `usage.limits`. */
   bots: ReadonlyArray<{ id: string; name: string }>
+  /**
+   * Its link is down for real (the computer is offline, or reconnecting failed past the quiet window): its readings say
+   * so. Without a session and without this, the link is reconnecting quietly: its readings show as they were.
+   */
+  away?: boolean
 }
 
 interface KeptBot extends UsageReading { botId: string; session: string }
@@ -317,12 +355,26 @@ export class UsageStore {
     })
   }
 
-  async read(computers: readonly UsageComputer[], options: { force?: boolean; now?: () => number } = {}): Promise<UsageView> {
-    const now = options.now ?? Date.now
-    const force = options.force === true
+  /** Forgets every computer no longer among `computers` (removed, or this phone unpaired from it). */
+  private prune(computers: readonly UsageComputer[]): void {
     const known = new Set(computers.map((computer) => computer.nodeId))
     for (const nodeId of [...this.kept.keys()]) if (!known.has(nodeId)) this.kept.delete(nodeId)
     for (const nodeId of [...this.candidates.keys()]) if (!known.has(nodeId)) this.candidates.delete(nodeId)
+  }
+
+  /**
+   * The view of what is kept now, without reading: what the tab shows at once while it reads again. A computer that is
+   * gone is forgotten first, so nothing it told shows. Undefined before anything was read.
+   */
+  peek(computers: readonly UsageComputer[], now = Date.now()): UsageView | undefined {
+    this.prune(computers)
+    return this.kept.size ? this.view(computers, now) : undefined
+  }
+
+  async read(computers: readonly UsageComputer[], options: { force?: boolean; now?: () => number } = {}): Promise<UsageView> {
+    const now = options.now ?? Date.now
+    const force = options.force === true
+    this.prune(computers)
     await Promise.all(computers.map(async (computer) => {
       if (!computer.session) return
       const kept: KeptComputer = this.kept.get(computer.nodeId) ?? { name: computer.name, bots: new Map() }
@@ -333,7 +385,12 @@ export class UsageStore {
       if (!computer.session.limits) delete kept.device
       await Promise.all(this.readBots(computer, kept, force, now))
     }))
-    const online = new Set(computers.filter((computer) => computer.session).map((computer) => computer.nodeId))
+    return this.view(computers, now())
+  }
+
+  private view(computers: readonly UsageComputer[], now: number): UsageView {
+    // Offline only when the link is down for real; a quiet reconnect shows the readings as they were.
+    const online = new Set(computers.filter((computer) => computer.session || !computer.away).map((computer) => computer.nodeId))
     const names = new Map(computers.map((computer) => [computer.nodeId, computer.name]))
     const sources = [...this.kept].flatMap(([nodeId, kept]) => {
       const offline = !online.has(nodeId)
@@ -353,7 +410,7 @@ export class UsageStore {
       return [...byProvider.values()]
     })
     const asked = new Map(computers.filter((computer) => computer.session).map((computer) => [computer.nodeId, computer.name]))
-    return usageView(sources, asked, now())
+    return usageView(sources, asked, now)
   }
 }
 

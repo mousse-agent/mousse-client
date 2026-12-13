@@ -2,7 +2,8 @@
 // one (example.com). Studio Mac, Home desktop and Build server answer `usage.limits`; Build server has no bots; Older
 // laptop runs a Mousse from before `usage.limits`, so the tab reads it through its bots.
 //
-// - One Claude account (Max, an organization, a long email) is read on three computers, each at another time.
+// - One Claude account (Max, an organization, a long email) is read on three computers, each at another time; the
+//   newest reading has no model pool, which an older one tells.
 // - Two ChatGPT accounts read exactly the same numbers and resets, on two computers: they stay two accounts.
 // - Antigravity names no account, and its reading is a few hours old.
 import type { Computer } from '../../connection/types'
@@ -29,14 +30,14 @@ const CLAUDE = { key: key('demoClaudeSamRivera'), email: 'sam.rivera.longer-name
 
 /** What each demo computer answers to `usage.limits`; undefined for one that does not offer it. */
 export function demoUsageAnswer(nodeId: string, now: number): unknown {
-  const claude = (minutes: number, fiveHour: number) => ({
+  const claude = (minutes: number, fiveHour: number, pool = true) => ({
     id: 'claude-subscription', provider: 'claude-subscription', label: 'Claude subscription', state: 'shown', readAt: minutesAgo(now, minutes),
     accounts: [{
       ...CLAUDE,
       limits: [
         { id: 'five_hour', label: '5-hour', left: fiveHour, resetsAt: hoursFromNow(now, 3.3) },
         { id: 'seven_day', label: 'Weekly', left: 41, resetsAt: hoursFromNow(now, 52) },
-        { id: 'seven_day_fable', label: 'Weekly · Fable (research preview models)', left: 88, resetsAt: hoursFromNow(now, 52) },
+        ...(pool ? [{ id: 'seven_day_fable', label: 'Weekly · Fable (research preview models)', left: 88, resetsAt: hoursFromNow(now, 52) }] : []),
       ],
     }],
   })
@@ -58,7 +59,8 @@ export function demoUsageAnswer(nodeId: string, now: number): unknown {
       return answer([claude(25, 80), chatgpt('alex@example.com', 'demoChatgptAlex', 'Plus')])
     case 'node-build':
       return answer([
-        claude(1, 70),
+        // The newest reading of the Claude account, without the model pool Studio Mac's tells.
+        claude(1, 70, false),
         {
           id: 'antigravity', provider: 'antigravity', label: 'Antigravity', state: 'shown', readAt: minutesAgo(now, 190),
           accounts: [{ limits: [{ id: 'daily', label: 'Daily', left: 55, resetsAt: hoursFromNow(now, 9) }] }],

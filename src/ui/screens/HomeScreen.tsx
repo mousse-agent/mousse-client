@@ -275,6 +275,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         },
       } : {}),
       bots: (bots ?? []).map((bot) => ({ id: bot.id, name: bot.name })),
+      // Offline only once the link is down for real: a quiet reconnect keeps the readings as they were.
+      ...(isOffline(computer, view) ? { away: true } : {}),
     }
   }), [enrolled, views])
 

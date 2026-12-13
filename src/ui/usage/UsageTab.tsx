@@ -4,23 +4,20 @@
 // computer connects or its bots change, and on Refresh; a computer that is offline keeps its last readings, shown with
 // their age, until it can be read again.
 import { useEffect, useRef, useState } from 'react'
-import type { DeviceLimit } from '../../connection/usageLimits'
 import { EmptyState } from '../components/EmptyState'
 import { Monitor, WifiOff } from '../components/icons'
 import { ProviderIcon } from '../components/providerIcons'
-import { agoWords, limitSpeech, shareTone, untilWords, UsageStore, type UsageCard, type UsageComputer, type UsageDevice, type UsageQuiet, type UsageView } from './usage'
+import { agoWords, limitSpeech, shareTone, untilWords, UsageStore, type CardLimit, type UsageCard, type UsageComputer, type UsageDevice, type UsageQuiet, type UsageView } from './usage'
 import './usage.css'
 
 /** The readings, kept while the app runs, so the tab shows them at once while it reads again. */
 let store = new UsageStore()
-let saved: UsageView | undefined
 /** The account the kept readings belong to: another account starts empty, and reads begun before cannot reach it. */
 let owner: string | undefined
 
 /** For tests: forget the kept readings, and start from `next` for `account` when given. */
 export function forgetUsage(next = new UsageStore(), account?: string): void {
   store = next
-  saved = undefined
   owner = account
 }
 
@@ -35,10 +32,10 @@ export function UsageTab({ account, computers, refresh, onRefresh }: {
 }) {
   if (owner !== account) {
     store = new UsageStore()
-    saved = undefined
     owner = account
   }
-  const [view, setView] = useState<UsageView | undefined>(saved)
+  // What was read before shows at once, less any computer that is gone since.
+  const [view, setView] = useState<UsageView | undefined>(() => store.peek(computers))
   const [reading, setReading] = useState(true)
   const lastRefresh = useRef(refresh)
   // The session identity is part of the key: a computer that reconnects is read again.
@@ -50,9 +47,10 @@ export function UsageTab({ account, computers, refresh, onRefresh }: {
     lastRefresh.current = refresh
     setReading(true)
     const reader = store
+    // A computer removed meanwhile leaves the screen at once, not when the read ends.
+    setView(reader.peek(computers))
     void reader.read(computers, { force }).then((fresh) => {
       if (!live || reader !== store) return
-      saved = fresh
       setView(fresh)
       setReading(false)
     })
@@ -124,17 +122,22 @@ function AccountCard({ card, now }: { card: UsageCard; now: number }) {
   )
 }
 
-function LimitRow({ limit, now }: { limit: DeviceLimit; now: number }) {
+function LimitRow({ limit, now }: { limit: CardLimit; now: number }) {
   const left = Math.round(limit.left)
   // A window that reset after the reading was made: its share now is not known until the next reading.
   const reset = limit.resetsAt !== undefined && limit.resetsAt <= now
-  const speech = reset ? `${limit.label}: reset since this reading` : limitSpeech(limit, now)
+  const older = limit.readAt !== undefined ? `, read ${agoWords(limit.readAt, now)}` : ''
+  const speech = `${reset ? `${limit.label}: reset since this reading` : limitSpeech(limit, now)}${older}`
   return (
     <div className="usage-limit" data-tone={reset ? 'reset' : shareTone(limit.left)}>
       <div className="usage-limit__top">
         <span className="usage-limit__label">{limit.label}</span>
-        <span className="usage-limit__left">{reset ? 'Reset since read' : `${left}% left`}</span>
-        {!reset && limit.resetsAt !== undefined && <span className="usage-limit__reset">{` · resets ${untilWords(limit.resetsAt, now)}`}</span>}
+        <span className="usage-limit__meta">
+          <span className="usage-limit__left">{reset ? 'Reset since read' : `${left}% left`}</span>
+          {/* The spaces between the parts are where a long line may wrap. */}
+          {!reset && limit.resetsAt !== undefined && <>{' '}<span className="usage-limit__reset">{`· resets ${untilWords(limit.resetsAt, now)}`}</span></>}
+          {limit.readAt !== undefined && <>{' '}<span className="usage-limit__reset" data-older="true">{`· read ${agoWords(limit.readAt, now)}`}</span></>}
+        </span>
       </div>
       <div
         className="usage-limit__track"

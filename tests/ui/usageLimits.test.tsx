@@ -42,9 +42,9 @@ function limitsApi(value: (call: number) => unknown | Promise<unknown>) {
   return { read } satisfies UsageLimitsApi
 }
 
-const computer = (nodeId: string, name: string, parts: { limits?: UsageLimitsApi; api?: ComputerBots; bots?: Array<{ id: string; name: string }>; key?: string; offline?: boolean } = {}): UsageComputer => ({
+const computer = (nodeId: string, name: string, parts: { limits?: UsageLimitsApi; api?: ComputerBots; bots?: Array<{ id: string; name: string }>; key?: string; offline?: boolean; reconnecting?: boolean } = {}): UsageComputer => ({
   nodeId, name, bots: parts.bots ?? [],
-  ...(parts.offline ? {} : { session: { key: parts.key ?? 's1', ...(parts.limits ? { limits: parts.limits } : {}), ...(parts.api ? { api: parts.api } : {}) } }),
+  ...(parts.offline ? { away: true } : parts.reconnecting ? {} : { session: { key: parts.key ?? 's1', ...(parts.limits ? { limits: parts.limits } : {}), ...(parts.api ? { api: parts.api } : {}) } }),
 })
 
 const botApi = (usage: BotTalkUsage) => {
@@ -236,6 +236,144 @@ describe('Usage tab by account', () => {
     expect(within(card).getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuenow', '70')
     expect(card.querySelector('.usage-devices')).toHaveTextContent(/^Build server, Studio Mac · read (just now|\d+m ago)$/)
     expect(screen.queryByText(/Nothing from/)).toBeNull()
+  })
+})
+
+describe('Usage tab: one account, different readings', () => {
+  const sam = { key: KEY_SAM, email: 'sam@example.com', organization: 'Example Labs' }
+  const reading = (minutesAgo: number, account: Record<string, unknown>, windows: Array<{ id?: string; label: string; left: number }>): ProviderInput =>
+    ({ readAt: iso(-minutesAgo * 60_000), accounts: [{ ...account, limits: windows }] })
+
+  it('keeps every window and pool any computer read, each from the newest reading that has it, never added up', async () => {
+    const view = await new UsageStore(20).read([
+      // Newest: only the 5-hour window.
+      computer('studio', 'Studio Mac', { limits: limitsApi(() => answer([reading(1, { ...sam, plan: 'Max' }, [{ id: 'five_hour', label: '5-hour', left: 70 }])])) }),
+      // Older: the 5-hour window too, and a model pool and the weekly the newest did not tell.
+      computer('home', 'Home desktop', { limits: limitsApi(() => answer([reading(120, { ...sam, plan: 'Max' }, [
+        { id: 'five_hour', label: '5-hour', left: 10 },
+        { id: 'seven_day', label: 'Weekly', left: 41 },
+        { id: 'seven_day_fable', label: 'Weekly · Fable', left: 88 },
+      ])])) }),
+    ], { now: () => NOW })
+    expect(view.cards).toHaveLength(1)
+    expect(view.cards[0]!.limits).toEqual([
+      { id: 'five_hour', label: '5-hour', left: 70 },
+      { id: 'seven_day', label: 'Weekly', left: 41, readAt: NOW - 120 * 60_000 },
+      { id: 'seven_day_fable', label: 'Weekly · Fable', left: 88, readAt: NOW - 120 * 60_000 },
+    ])
+    expect(view.cards[0]!.tightest?.left).toBe(41)
+    expect(view.cards[0]!.devices.map((device) => device.name)).toEqual(['Studio Mac', 'Home desktop'])
+    // The older window says how old it is, on screen and to a screen reader.
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    render(<UsageTabWith view={view} />)
+    const card = await screen.findByRole('article', { name: 'Claude, sam@example.com' })
+    expect(within(card).getByRole('meter', { name: 'Weekly · Fable' }).getAttribute('aria-valuetext')).toMatch(/, read 2h ago$/)
+    expect(within(card).getAllByText('· read 2h ago', { selector: '[data-older]', exact: false })).toHaveLength(2)
+  })
+
+  it('shows the newest plan when computers disagree, and keeps one card for the one account', async () => {
+    const view = await new UsageStore(20).read([
+      computer('studio', 'Studio Mac', { limits: limitsApi(() => answer([reading(1, { ...sam, plan: 'Pro' }, [{ id: 'five_hour', label: '5-hour', left: 70 }])])) }),
+      computer('home', 'Home desktop', { limits: limitsApi(() => answer([reading(30, { ...sam, plan: 'Max' }, [{ id: 'five_hour', label: '5-hour', left: 60 }])])) }),
+    ], { now: () => NOW })
+    expect(view.cards.map((card) => [card.plan, card.limits[0]?.left, card.devices.length])).toEqual([['Pro', 70, 2]])
+  })
+
+  it('keeps accounts apart when a key comes with another email or organization, or none', async () => {
+    const view = await new UsageStore(20).read([
+      computer('a', 'A', { limits: limitsApi(() => answer([reading(1, sam, [{ id: 'five_hour', label: '5-hour', left: 70 }])])) }),
+      computer('b', 'B', { limits: limitsApi(() => answer([reading(1, { ...sam, organization: 'Other Org' }, [{ id: 'five_hour', label: '5-hour', left: 70 }])])) }),
+      computer('c', 'C', { limits: limitsApi(() => answer([reading(1, { ...sam, email: 'someone.else@example.com' }, [{ id: 'five_hour', label: '5-hour', left: 70 }])])) }),
+      computer('d', 'D', { limits: limitsApi(() => answer([reading(1, { key: KEY_SAM }, [{ id: 'five_hour', label: '5-hour', left: 70 }])])) }),
+      // The same identity in another case is the same account.
+      computer('e', 'E', { limits: limitsApi(() => answer([reading(2, { ...sam, email: 'SAM@example.com', organization: 'example labs' }, [{ id: 'five_hour', label: '5-hour', left: 60 }])])) }),
+    ], { now: () => NOW })
+    expect(view.cards.map((card) => card.devices.map((device) => device.name).join('+')).sort()).toEqual(['A+E', 'B', 'C', 'D'])
+  })
+
+  it('never merges two computers’ proxy sign-ins by their label, even an email one with the same numbers', async () => {
+    const proxy = (email: string) => answer([{ id: 'claude-proxy', label: 'Claude via proxy', readAt: iso(-60_000), accounts: [{ email, limits: [{ id: 'five_hour', label: '5-hour', left: 50 }] }] }])
+    const view = await new UsageStore(20).read([
+      computer('a', 'A', { limits: limitsApi(() => proxy('first@example.com')) }),
+      computer('b', 'B', { limits: limitsApi(() => proxy('first@example.com')) }),
+    ], { now: () => NOW })
+    expect(view.cards.map((card) => [card.email, card.devices.map((device) => device.name)])).toEqual([
+      ['first@example.com', ['A']],
+      ['first@example.com', ['B']],
+    ])
+  })
+})
+
+describe('Usage tab: access and links', () => {
+  it('drops what a computer told once it refuses this phone, and shows only what its bots may still tell', async () => {
+    let refuse = false
+    const limits = limitsApi(() => (refuse ? new UsageLimitsRefusedError() : answer([claude(1, 70)])))
+    let botsRefuse = false
+    const talkUsage = vi.fn(async () => {
+      if (botsRefuse) throw new (await import('../../src/connection/bots')).BotUsageRefusedError('b1')
+      return { state: 'shown', provider: 'claude-subscription', readAt: NOW, limits: [{ label: '5-hour', left: 33 }] } satisfies BotTalkUsage
+    })
+    const parts = { limits, api: { talkUsage } as unknown as ComputerBots, bots: [{ id: 'b1', name: 'Juno' }] }
+    const store = new UsageStore(20)
+    expect((await store.read([computer('a', 'A', parts)], { now: () => NOW })).cards[0]?.email).toBe('sam@example.com')
+    refuse = true
+    const after = await store.read([computer('a', 'A', parts)], { force: true, now: () => NOW })
+    // No email, organization or limits of the refused reading remain; only the bot's own, unnamed.
+    expect(after.cards.map((card) => [card.email, card.organization, card.limits.map((limit) => limit.left), card.devices[0]?.via])).toEqual([[undefined, undefined, [33], 'Juno']])
+    expect(JSON.stringify(after)).not.toMatch(/sam@example|Example Labs/)
+    botsRefuse = true
+    const none = await store.read([computer('a', 'A', parts)], { force: true, now: () => NOW })
+    expect(none.cards).toEqual([])
+    expect(none.silent).toEqual(['A'])
+  })
+
+  it('takes a revoked or disabled device as a refusal', async () => {
+    for (const code of ['forbidden', 'revoked', 'disabled', 'not_enrolled', 'not_member']) {
+      const rpc = vi.fn(async (method: string) => {
+        if (method === 'net.info') return { remote: ['usage.limits'] }
+        throw new NetError(code as never, code)
+      })
+      await expect(new SessionUsageLimits(rpc).read(), code).rejects.toBeInstanceOf(UsageLimitsRefusedError)
+    }
+  })
+
+  it('takes a computer off the screen as soon as it is removed, before the next read ends', async () => {
+    let hang = false
+    const slow = (body: unknown) => limitsApi(() => (hang ? new Promise(() => undefined) : body))
+    const a = slow(answer([claude(1, 70)]))
+    const b = slow(answer([chatgpt({ key: KEY_DEV, email: 'dev@example.com' })]))
+    forgetUsage(new UsageStore(20), 'acc-1')
+    const { unmount } = render(<UsageTab account="acc-1" refresh={0} computers={[computer('a', 'A', { limits: a }), computer('b', 'B', { limits: b })]} />)
+    await screen.findByRole('article', { name: 'ChatGPT, dev@example.com' })
+    unmount()
+    hang = true
+    // B is unpaired: the tab opens again with A's reading at once, and nothing of B's.
+    render(<UsageTab account="acc-1" refresh={1} computers={[computer('a', 'A', { limits: a })]} />)
+    expect(screen.getByRole('article', { name: 'Claude, sam@example.com' })).toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'ChatGPT, dev@example.com' })).toBeNull()
+  })
+
+  it('shows readings as they were through a quiet reconnect, and offline only once the link is down for real', async () => {
+    const store = new UsageStore(20)
+    await store.read([computer('a', 'A', { limits: limitsApi(() => answer([claude(1, 70)])) })], { now: () => NOW })
+    const quiet = await store.read([computer('a', 'A', { reconnecting: true })], { now: () => NOW + 5_000 })
+    expect(quiet.cards[0]).toMatchObject({ devices: [{ name: 'A' }] })
+    expect(quiet.cards[0]!.offline).toBeUndefined()
+    expect(quiet.cards[0]!.devices[0]!.offline).toBeUndefined()
+    expect(quiet.silent).toEqual([])
+    const down = await store.read([computer('a', 'A', { offline: true })], { now: () => NOW + 60_000 })
+    expect(down.cards[0]).toMatchObject({ offline: true, devices: [{ name: 'A', offline: true }] })
+  })
+
+  it('keeps the earlier reading when the link drops in the middle of a read', async () => {
+    let drop = false
+    const limits = limitsApi(() => (drop ? new NetError('route_unreachable', 'link lost') : answer([claude(1, 70)])))
+    const store = new UsageStore(20)
+    await store.read([computer('a', 'A', { limits })], { now: () => NOW })
+    drop = true
+    const view = await store.read([computer('a', 'A', { limits, key: 's2' })], { now: () => NOW + 5_000 })
+    expect(view.cards[0]?.email).toBe('sam@example.com')
+    expect(view.cards[0]?.limits[0]?.left).toBe(70)
   })
 })
 
