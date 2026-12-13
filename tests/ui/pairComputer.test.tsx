@@ -129,7 +129,7 @@ describe('PairComputerScreen', () => {
 })
 
 describe('ConnectionSpeedScreen', () => {
-  it('shows the path, reaches and timings, tries direct and copies diagnostics', async () => {
+  it('shows the path and reaches, with Try direct now and the timings under Advanced diagnostics', async () => {
     const { conn, plugin } = setup()
     const copy = vi.fn(async () => undefined)
     render(<ConnectionSpeedScreen connection={conn} identity="id-studio" name="Studio" copy={copy} refreshMs={0} />)
@@ -137,7 +137,14 @@ describe('ConnectionSpeedScreen', () => {
     expect(screen.getByTestId('speed-status')).toHaveTextContent('Connected')
     expect(screen.getByText('Direct: not found on this network.')).toBeInTheDocument()
     expect(screen.getByText('192.168.1.20:47100 · last used')).toBeInTheDocument()
-    expect(screen.getByTestId('speed-report')).toHaveTextContent('connect studio 42ms')
+    // The phone finds a direct path by itself: asking at once is a diagnostic, folded away.
+    expect(screen.queryByRole('button', { name: 'Try direct now' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('speed-report')).not.toBeInTheDocument()
+    const fold = screen.getByRole('button', { name: 'Advanced diagnostics' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(fold)
+    expect(fold).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByTestId('speed-report')).toHaveTextContent('connect studio 42ms')
 
     fireEvent.click(screen.getByRole('button', { name: 'Try direct now' }))
     await waitFor(() => expect(plugin.probeDirectNow).toHaveBeenCalledWith({ identity: 'id-studio' }))
@@ -161,7 +168,8 @@ describe('ConnectionSpeedScreen', () => {
     const crash = 'Crash at 2026-12-08T20:48:33.512+0530 on thread "main" (app 0.1.0, preview)\njava.lang.NullPointerException'
     render(<ConnectionSpeedScreen connection={conn} identity="id-studio" name="Studio" copy={copy} refreshMs={0} lastCrash={async () => crash} />)
     await screen.findByText('Relay · connected in 120 ms')
-    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced diagnostics' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy diagnostics' }))
     await waitFor(() => expect(copy).toHaveBeenCalled())
     expect((copy.mock.calls[0] as unknown as [string])[0]).toContain(`Last crash on this phone:\n${crash}`)
   })

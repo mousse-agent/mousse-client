@@ -5,8 +5,8 @@ use crate::{
     },
     pairing::{hello, runtime},
     quic::{
-        punch_schedule, punches_for, DirectQuic, PunchMiss, PunchSchedule, PUNCH_SWITCH_MARGIN,
-        PUNCH_WITHIN,
+        after_miss, punch_schedule, punches_for, DirectQuic, PunchMiss, PunchSchedule,
+        PUNCH_SWITCH_MARGIN, PUNCH_WITHIN,
     },
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
@@ -17,7 +17,7 @@ use mousse_net_io::{
     pipe::{AddrPolicy, LocalRoute, Route, RouteKind},
     relay::ObserveToken,
     store::PeerRecord,
-    upgrade::{self, direct_wins, round_trip},
+    upgrade::{direct_wins, round_trip},
     CloseReason, Connection, Limits, NetError, Reached, RouteClass, SystemClock,
 };
 use std::{
@@ -909,8 +909,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             ahead.punches.rearm(0);
         }
         update(book, link, Link::down(Connecting));
-        let timer =
-            crate::perf::Timer::start("connect", &crate::perf::short(&peer.record.identity));
+        let timer = crate::perf::Timer::start_in(
+            "connect",
+            &crate::perf::short(&peer.record.identity),
+            &peer.record.identity,
+        );
         let started = time::Instant::now();
         // A direct path that keeps dropping is not dialled again before its hold
         // ends, as long as the relay answers.
@@ -1008,9 +1011,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             } else {
                                 // Diagnostics: why a QUIC path ended, how long it lasted,
                                 // and whether the app was on screen.
-                                let ended = crate::perf::Timer::start(
+                                let ended = crate::perf::Timer::start_in(
                                     "quic end",
                                     &crate::perf::short(&peer.record.identity),
+                                    &peer.record.identity,
                                 );
                                 let state = if !peer.quic.on() {
                                     "off"
@@ -1227,7 +1231,11 @@ async fn upgrade(
             kicked(kick, probes);
             continue;
         }
-        let timer = crate::perf::Timer::start("direct", &crate::perf::short(&peer.record.identity));
+        let timer = crate::perf::Timer::start_in(
+            "direct",
+            &crate::perf::short(&peer.record.identity),
+            &peer.record.identity,
+        );
         match probe(peer, pin, current, learned, lan_only, &timer).await {
             Ok(found) => {
                 timer.note(match found.2.class {
@@ -1359,7 +1367,7 @@ async fn punch(
             (due, _) => due,
         };
         if !may || at.is_none_or(|at| at > now) {
-            // Off, in the background, used up or not due: a kick (the switch, the
+            // Off, in the background or not due: a kick (the switch, the
             // foreground, the person asking) looks again and starts over.
             tokio::select! {
                 changed = kick.changed() => {
@@ -1373,7 +1381,11 @@ async fn punch(
             }
             continue;
         }
-        let timer = crate::perf::Timer::start("quic", &crate::perf::short(&peer.record.identity));
+        let timer = crate::perf::Timer::start_in(
+            "quic",
+            &crate::perf::short(&peer.record.identity),
+            &peer.record.identity,
+        );
         match punch_once(peer, pin, relayed).await {
             Ok(found) => {
                 if !peer.foreground() || !peer.quic.on() {
@@ -1388,31 +1400,38 @@ async fn punch(
                 schedule.moved();
                 return found;
             }
-            Err(PunchMiss::Busy(secs)) => {
-                timer.note(&format!("busy {secs} s"));
-                schedule.busy(time::Instant::now(), secs);
-            }
-            Err(PunchMiss::Later(why)) => {
-                // Nothing went out: look again soon (off or in the background, the
-                // loop then waits for a kick).
-                timer.note(&why);
-                schedule.later(time::Instant::now(), upgrade::jitter(LATER));
-            }
-            Err(PunchMiss::Failed(why)) => {
-                timer.note(&why);
-                schedule.failed(time::Instant::now());
-            }
-            Err(PunchMiss::Stop(why)) => {
-                // Nothing to punch for on this connection.
-                timer.note(&why);
-                return std::future::pending().await;
+            Err(miss) => {
+                // Busy: the computer still holds an earlier attempt; wait as it asks,
+                // uncounted. Later: nothing went out; look again soon (off or in the
+                // background, the loop then waits for a kick). Failed: counted, the
+                // next wait doubles up to a minute.
+                match &miss {
+                    PunchMiss::Busy(secs) => timer.note(&format!("busy {secs} s")),
+                    PunchMiss::Later(why) | PunchMiss::Failed(why) | PunchMiss::Stop(why) => {
+                        timer.note(why)
+                    }
+                }
+                // Misses of one kind in a row are one row of the speed log, with a
+                // count: a failure's reason is never hidden behind waits.
+                let kind = match &miss {
+                    PunchMiss::Failed(_) => "failed",
+                    PunchMiss::Busy(_) => "busy",
+                    PunchMiss::Later(_) => "later",
+                    PunchMiss::Stop(_) => "stop",
+                };
+                timer.repeating(kind);
+                after_miss(schedule, &miss, time::Instant::now());
+                if matches!(miss, PunchMiss::Stop(_)) {
+                    // Nothing to punch for on this connection: end the row now, it
+                    // would otherwise stay open (and kept) while the relay session
+                    // lasts.
+                    drop(timer);
+                    return std::future::pending().await;
+                }
             }
         }
     }
 }
-
-/// How long a punch that could not go waits before looking again.
-const LATER: Duration = Duration::from_millis(500);
 
 /// One punch over `relayed`, then the app hello and the round-trip comparison on
 /// the QUIC path. UDP that is blocked ends inside the punch's own deadline; the

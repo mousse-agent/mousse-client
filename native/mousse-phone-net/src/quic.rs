@@ -13,9 +13,10 @@
 //! - **When.** Only on a live relayed session to a computer where this phone has
 //!   an owner grant, only in the foreground, on mousse-net's [`PunchSchedule`]
 //!   with [`PUNCH_LIMITS`]: the first attempt goes at once, then after waits
-//!   that double from 30 s to 5 min, each within a fifth either way, at most 5
-//!   per network. A network change or a return to the foreground starts them
-//!   over.
+//!   that double from 10 s to 60 s, each within a fifth either way, for as long
+//!   as the app stays in the foreground on the relay, with no cap. A busy answer
+//!   waits as the computer asks and is not counted ([`after_miss`]). A network
+//!   change or a return to the foreground starts them over at once.
 //! - **Which path.** A path on the same network (found by the session's TCP
 //!   probes) wins outright, also over a QUIC path. A QUIC path takes over from
 //!   the relay unless the relay answers faster by more than
@@ -38,12 +39,34 @@ pub(crate) use disabled::DirectQuic;
 #[cfg(feature = "quic")]
 pub(crate) use enabled::DirectQuic;
 
-/// How attempts to one computer are spaced and capped (the desktop's defaults).
+/// How attempts to one computer are spaced: waits double from 10 s to 60 s and
+/// never run out while the app is in the foreground. The relay carries the
+/// session meanwhile, and an attempt is at most 70 small datagrams and one relay
+/// observation. The first wait stays above the computer's own 10 s between
+/// attempts for one grant (an attempt ends 4 s after its offer).
 pub(crate) const PUNCH_LIMITS: PunchLimits = PunchLimits {
-    first: Duration::from_secs(30),
-    longest: Duration::from_secs(300),
-    per_network: 5,
+    first: Duration::from_secs(10),
+    longest: Duration::from_secs(60),
+    per_network: u64::MAX,
 };
+
+/// How long a punch that could not go waits before looking again.
+pub(crate) const LATER: Duration = Duration::from_millis(500);
+
+/// What an attempt that gave no path does to the computer's schedule, at `now`.
+/// Failed: counted, and the next wait doubles up to the longest. Busy: the
+/// computer still holds an earlier attempt, so this one never ran; wait as it
+/// asks, not counted and with the backoff where it was. Later: nothing went
+/// out; look again shortly. Stop: the schedule is not used again on this
+/// session.
+pub(crate) fn after_miss(schedule: &mut PunchSchedule, miss: &PunchMiss, now: Instant) {
+    match miss {
+        PunchMiss::Failed(_) => schedule.failed(now),
+        PunchMiss::Busy(secs) => schedule.later(now, mousse_net_io::upgrade::busy_wait(*secs)),
+        PunchMiss::Later(_) => schedule.later(now, mousse_net_io::upgrade::jitter(LATER)),
+        PunchMiss::Stop(_) => {}
+    }
+}
 /// A QUIC path must not be slower than the relay by more than this.
 pub(crate) const PUNCH_SWITCH_MARGIN: Duration = Duration::from_millis(30);
 /// The longest one attempt may take, round trips included. A blocked UDP path
@@ -524,31 +547,58 @@ mod tests {
         assert!(!punches_for(""));
     }
 
-    /// The phone's limits on mousse-net's schedule: at once, then 30 s within a
-    /// fifth, then doubling, five per network; `rearm` starts over.
+    fn wait(s: &PunchSchedule, now: Instant) -> Duration {
+        s.due(now).expect("attempts never run out") - now
+    }
+
+    fn between(d: Duration, lo: u64, hi: u64) -> bool {
+        d >= Duration::from_secs(lo) && d <= Duration::from_secs(hi)
+    }
+
+    /// The phone's limits on mousse-net's schedule: at once, then 10 s within a
+    /// fifth, doubling to 60 s, and on at 60 s with no cap; `rearm` (a network
+    /// change, the foreground) starts over at once.
     #[tokio::test(start_paused = true)]
-    async fn attempts_go_at_once_then_back_off_and_stop_per_network() {
+    async fn attempts_go_at_once_then_back_off_to_a_minute_and_keep_going() {
         let now = Instant::now();
         let mut s = punch_schedule();
         assert_eq!(s.due(now), Some(now));
-        s.failed(now);
-        let first = s.due(now).unwrap() - now;
-        assert!(
-            first >= Duration::from_secs(24) && first <= Duration::from_secs(36),
-            "{first:?}"
-        );
-        s.failed(now);
-        let second = s.due(now).unwrap() - now;
-        assert!(
-            second >= Duration::from_secs(48) && second <= Duration::from_secs(72),
-            "{second:?}"
-        );
-        for _ in 2..PUNCH_LIMITS.per_network {
-            s.failed(now);
+        let mut waits = Vec::new();
+        for _ in 0..40 {
+            after_miss(&mut s, &PunchMiss::Failed("unanswered".into()), now);
+            waits.push(wait(&s, now));
         }
-        assert_eq!(s.due(now), None, "more than the network's attempts");
+        assert!(between(waits[0], 8, 12), "{waits:?}");
+        assert!(between(waits[1], 16, 24), "{waits:?}");
+        assert!(between(waits[2], 32, 48), "{waits:?}");
+        assert!(waits[3..].iter().all(|w| between(*w, 48, 72)), "{waits:?}");
+        assert_eq!(s.tries(), 40);
         s.rearm(0);
         assert_eq!(s.due(now), Some(now));
+    }
+
+    /// A busy answer waits as the computer asks and is not an attempt: the count
+    /// and the backoff stay where they were. A turn held by another path change
+    /// looks again within a second, also uncounted.
+    #[tokio::test(start_paused = true)]
+    async fn busy_and_later_are_not_counted() {
+        let now = Instant::now();
+        let mut s = punch_schedule();
+        after_miss(&mut s, &PunchMiss::Failed("unanswered".into()), now);
+        assert_eq!(s.tries(), 1);
+        after_miss(&mut s, &PunchMiss::Busy(7), now);
+        assert_eq!(wait(&s, now), Duration::from_secs(7));
+        after_miss(&mut s, &PunchMiss::Busy(0), now);
+        assert_eq!(wait(&s, now), Duration::from_secs(1), "at least a second");
+        after_miss(&mut s, &PunchMiss::Later("turn".into()), now);
+        assert!(wait(&s, now) <= Duration::from_millis(600));
+        assert_eq!(s.tries(), 1, "busy or later counted as an attempt");
+        // The next failure takes the second wait (16-24 s), as if busy never came.
+        after_miss(&mut s, &PunchMiss::Failed("unanswered".into()), now);
+        assert!(between(wait(&s, now), 16, 24), "{:?}", wait(&s, now));
+        assert_eq!(s.tries(), 2);
+        after_miss(&mut s, &PunchMiss::Stop("off".into()), now);
+        assert_eq!(s.tries(), 2);
     }
 
     /// A QUIC path that flaps holds attempts off, doubling, apart from the LAN;
