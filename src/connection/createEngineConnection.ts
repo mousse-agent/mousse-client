@@ -13,6 +13,7 @@ import {
   RoutedSessionLink,
   type BytePathEndpoint,
   type EngineConnection,
+  type HelloAbout,
   type MousseNetPluginInterface,
   type PipeSocketFactory,
 } from '../net/engine'
@@ -27,6 +28,8 @@ export interface CreateEngineConnectionOptions {
   deviceName?: string
   webSocketFactory?: PipeSocketFactory
   connectWaitMs?: number
+  /** What the hello says of this app; the app's own version and platform by default. */
+  about?: HelloAbout
 }
 
 export function isEngineConnection(connection: MousseConnection): connection is EngineMousseConnection {
@@ -83,6 +86,7 @@ export async function createNativeEngineConnection(
   options: CreateEngineConnectionOptions,
 ): Promise<EngineMousseConnection> {
   const { plugin, legacyConnection, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
+  const about = options.about ?? { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
   let pipe: LoopbackPipeClient | undefined
   let pipeConnecting: Promise<LoopbackPipeClient> | undefined
   let endpoint: BytePathEndpoint | undefined
@@ -109,7 +113,7 @@ export async function createNativeEngineConnection(
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs)
     const client = new EngineClient(conn)
-    await client.hello(deviceName)
+    await client.hello(deviceName, undefined, about)
     return new RoutedSessionLink(client, { held })
   }
 
