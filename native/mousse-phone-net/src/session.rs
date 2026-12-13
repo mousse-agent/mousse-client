@@ -909,8 +909,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             ahead.punches.rearm(0);
         }
         update(book, link, Link::down(Connecting));
-        let timer =
-            crate::perf::Timer::start("connect", &crate::perf::short(&peer.record.identity));
+        let timer = crate::perf::Timer::start_in(
+            "connect",
+            &crate::perf::short(&peer.record.identity),
+            &peer.record.identity,
+        );
         let started = time::Instant::now();
         // A direct path that keeps dropping is not dialled again before its hold
         // ends, as long as the relay answers.
@@ -1008,9 +1011,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             } else {
                                 // Diagnostics: why a QUIC path ended, how long it lasted,
                                 // and whether the app was on screen.
-                                let ended = crate::perf::Timer::start(
+                                let ended = crate::perf::Timer::start_in(
                                     "quic end",
                                     &crate::perf::short(&peer.record.identity),
+                                    &peer.record.identity,
                                 );
                                 let state = if !peer.quic.on() {
                                     "off"
@@ -1227,7 +1231,11 @@ async fn upgrade(
             kicked(kick, probes);
             continue;
         }
-        let timer = crate::perf::Timer::start("direct", &crate::perf::short(&peer.record.identity));
+        let timer = crate::perf::Timer::start_in(
+            "direct",
+            &crate::perf::short(&peer.record.identity),
+            &peer.record.identity,
+        );
         match probe(peer, pin, current, learned, lan_only, &timer).await {
             Ok(found) => {
                 timer.note(match found.2.class {

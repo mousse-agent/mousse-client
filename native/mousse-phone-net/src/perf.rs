@@ -121,8 +121,8 @@ impl Timer {
     }
 
     /// Fold this span, when it ends, into the last one of its group
-    /// ([`Timer::start_in`]) with the same action, if that one was marked with
-    /// the same `kind` too: a retry that keeps failing stays one row with a
+    /// ([`Timer::start_in`]) if that one has the same action and was marked with
+    /// the same `kind` too (any other row of the group in between ends the run): a retry that keeps failing stays one row with a
     /// count instead of filling the log, and misses of another kind (a wait, a
     /// busy answer) keep their own row. A span without a group never folds.
     pub fn repeating(&self, kind: &'static str) {
@@ -244,15 +244,19 @@ fn fold_repeat(spans: &mut VecDeque<Span>, at: usize) {
     let (Some(kind), Some(group)) = (spans[at].repeat, spans[at].group.clone()) else {
         return;
     };
-    let action = spans[at].action.clone();
+    // The last earlier row of the same computer, of any action: anything else
+    // in between (a connect, a direct path that worked) ends the run.
     let Some(before) = spans
         .iter()
         .take(at)
-        .rposition(|span| span.action == action && span.group.as_ref() == Some(&group))
+        .rposition(|span| span.group.as_ref() == Some(&group))
     else {
         return;
     };
-    if spans[before].repeat != Some(kind) || spans[before].end.is_none() {
+    if spans[before].action != spans[at].action
+        || spans[before].repeat != Some(kind)
+        || spans[before].end.is_none()
+    {
         return;
     }
     if let Some(old) = spans.remove(before) {
@@ -602,6 +606,22 @@ mod tests {
                 "deadline · ×3 over under a minute"
             ]
         );
+    }
+
+    /// Another row of the same computer between two misses (a direct path that
+    /// worked, a reconnect) ends the run: the next miss counts afresh.
+    #[test]
+    fn another_row_of_the_computer_ends_a_run() {
+        let group = "mac00004-full-id";
+        attempt_of("quic", "mac00004", group, "unanswered", FAILED);
+        attempt_of("direct", "mac00004", group, "lan", None);
+        attempt_of("quic", "mac00004", group, "unanswered", FAILED);
+        attempt_of("quic", "mac00004", group, "unanswered", FAILED);
+        let notes: Vec<_> = rows("quic", "mac00004")
+            .into_iter()
+            .map(|span| span.note.unwrap_or_default())
+            .collect();
+        assert_eq!(notes, ["unanswered", "unanswered · ×2 over under a minute"]);
     }
 
     /// A span without a group never folds.
