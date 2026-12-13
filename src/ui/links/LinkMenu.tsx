@@ -86,10 +86,18 @@ function standsAside(link: Element): boolean {
 export function useLinkHold(href: string, open: () => void): LongPressHandlers {
   const latest = useRef({ href, open })
   latest.current = { href, open }
-  const press = useLongPress(() => openLinkMenu({ href: latest.current.href, open: latest.current.open }))
+  /** The address the finger went down on: a live reply may change this link (a longer address) while it is held. */
+  const pressed = useRef<string>(undefined)
+  const press = useLongPress(() => {
+    const { href: now, open: opener } = latest.current
+    // Not a link the finger chose: the hold ends with nothing opened.
+    if (pressed.current !== undefined && pressed.current !== now) return
+    openLinkMenu({ href: now, open: opener })
+  })
   return {
     ...press,
     onPointerDown(event: PointerEvent<HTMLElement>) {
+      pressed.current = href
       if (!standsAside(event.currentTarget)) press.onPointerDown(event)
     },
     onContextMenu(event: MouseEvent<HTMLElement>) {
@@ -97,6 +105,8 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
       if (!standsAside(event.currentTarget)) press.onContextMenu(event)
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
+      // The menu key acts on the link as it is now.
+      pressed.current = undefined
       if (!standsAside(event.currentTarget)) press.onKeyDown(event)
     },
   }

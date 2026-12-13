@@ -99,6 +99,23 @@ describe('a held link in a message', () => {
     await waitFor(() => expect(share).toHaveBeenCalledWith({ text: 'https://example.org/a%20b' }))
   })
 
+  it('opens nothing when a live reply changes the held link’s address before the hold takes', () => {
+    const live = (text: string): ChatItem[] => [{ id: 'a2', role: 'assistant', kind: 'message', text, createdAt: at, status: 'done' }]
+    vi.useFakeTimers()
+    const view = render(<><Timeline items={live('See https://example.com/a')} display={idle} active={false} selectionKey="t2" /><LinkMenuHost /></>)
+    const link = screen.getByRole('link', { name: 'https://example.com/a' })
+    fireEvent.pointerDown(link, { pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 })
+    view.rerender(<><Timeline items={live('See https://example.com/another')} display={idle} active={false} selectionKey="t2" /><LinkMenuHost /></>)
+    // The same link, now with the longer address.
+    expect(link).toHaveAttribute('href', 'https://example.com/another')
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    vi.useRealTimers()
+    expect(menu()).toBeNull()
+    // A fresh hold on it opens its menu as usual.
+    hold(link)
+    expect(screen.getByText('https://example.com/another', { selector: '.m-link-menu__address' })).toBeInTheDocument()
+  })
+
   it('still opens on a tap, with no menu', () => {
     renderThread()
     fireEvent.click(screen.getByRole('link', { name: 'the docs' }), { detail: 1 })
