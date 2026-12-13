@@ -84,14 +84,14 @@ describe('bot applets and files on the wire', () => {
     })
     await expect(short.file('bot-1', 'a.txt')).rejects.toThrow(/couldn’t be read/)
     expect(calls).toBe(1)
-    // A computer that keeps answering with the same page is not asked forever.
+    // A computer that keeps answering with the same page is not asked forever: no more than the file's pages.
     calls = 0
     const stuck = new SessionBots(async () => {
       calls += 1
       return { size: 100 * 1024, offset: 0, mime: 'text/plain', dataB64: b64(new Uint8Array(40 * 1024)) }
     })
     await expect(stuck.file('bot-1', 'a.txt')).rejects.toThrow(/couldn’t be read/)
-    expect(calls).toBe(2)
+    expect(calls).toBe(3)
   })
 
   it('says sizes in plain words', () => {

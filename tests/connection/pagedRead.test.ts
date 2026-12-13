@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest'
+import { BOT_PAGES_AT_ONCE, BOT_PAGES_IN_FLIGHT, SessionBots } from '../../src/connection/bots'
+import { Gate, readInOrder, restOffsets } from '../../src/connection/pagedRead'
+
+const PAGE = 40 * 1024
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** A computer that answers bot pages only when the test lets it, so how many are asked for at once shows. */
+function heldComputer(size: number, options: { mime?: string; short?: number } = {}) {
+  const waiting: Array<() => void> = []
+  let active = 0
+  let peak = 0
+  const asked: number[] = []
+  const rpc = (method: string, params: Record<string, unknown>) => {
+    const offset = (params.offset as number | undefined) ?? 0
+    asked.push(offset)
+    active++
+    peak = Math.max(peak, active)
+    return new Promise<unknown>((resolve) => {
+      waiting.push(() => {
+        active--
+        const length = offset === options.short ? 10 : Math.min(PAGE, size - offset)
+        const dataB64 = btoa(String.fromCharCode(...new Uint8Array(length).fill(offset / PAGE)))
+        const mime = options.mime ?? 'image/png'
+        resolve(method === 'bots.chat.attachment' ? { name: 'a.png', mime, size, offset, dataB64 } : { size, offset, mime, dataB64 })
+      })
+    })
+  }
+  const answerAll = async () => {
+    for (;;) {
+      await flush()
+      const next = waiting.shift()
+      if (!next) return
+      next()
+    }
+  }
+  return { rpc, answerAll, peak: () => peak, asked }
+}
+
+describe('reading a file in pages', () => {
+  it('asks for the pages after the first several at once and puts them together in order', async () => {
+    const size = 20 * PAGE + 7
+    const computer = heldComputer(size)
+    const bots = new SessionBots(computer.rpc)
+    const progress: number[] = []
+    const read = bots.file('bot-1', 'shot.png', undefined, (received) => progress.push(received))
+    await computer.answerAll()
+    const file = await read
+    expect(computer.peak()).toBe(BOT_PAGES_AT_ONCE)
+    expect(file.bytes.length).toBe(size)
+    // Each page holds its own index, so a page out of place shows.
+    for (let page = 0; page <= 20; page++) expect(file.bytes[page * PAGE]).toBe(page)
+    expect(progress).toEqual([...Array.from({ length: 20 }, (_, page) => (page + 1) * PAGE), size])
+  })
+
+  it('reads an attached picture several parts at once', async () => {
+    const size = 30 * PAGE
+    const computer = heldComputer(size)
+    const read = new SessionBots(computer.rpc).attachment('bot-1', 'm1', 0)
+    await computer.answerAll()
+    const picture = await read
+    expect(picture).toMatchObject({ mimeType: 'image/png' })
+    expect(picture.bytes.length).toBe(size)
+    expect(picture.bytes[29 * PAGE]).toBe(29)
+    expect(computer.peak()).toBe(BOT_PAGES_AT_ONCE)
+  })
+
+  it('keeps every read of one computer within one cap', async () => {
+    const computer = heldComputer(20 * PAGE)
+    const bots = new SessionBots(computer.rpc)
+    const reads = [bots.attachment('bot-1', 'm1', 0), bots.attachment('bot-1', 'm2', 0), bots.file('bot-1', 'a.png')]
+    await computer.answerAll()
+    await Promise.all(reads)
+    // The three first pages, then the rest within the cap.
+    expect(computer.peak()).toBeLessThanOrEqual(BOT_PAGES_IN_FLIGHT + 3)
+  })
+
+  it('refuses a file whose page in the middle is short, and asks for nothing more after', async () => {
+    const computer = heldComputer(40 * PAGE, { short: 3 * PAGE })
+    const read = new SessionBots(computer.rpc).file('bot-1', 'a.png')
+    const settled = read.catch((error: unknown) => error)
+    await computer.answerAll()
+    expect(await settled).toMatchObject({ message: 'This file couldn’t be read. Try again.' })
+    expect(computer.asked.length).toBeLessThan(4 + BOT_PAGES_AT_ONCE + 1)
+  })
+
+  it('stops a streamed read between pages when it is cancelled', async () => {
+    const computer = heldComputer(20 * PAGE)
+    const bots = new SessionBots(async (method, params) => (method === 'net.info' ? { bots: { 'bots.chat.file': 3 } } : computer.rpc(method, params)))
+    const stop = new AbortController()
+    const pieces: number[] = []
+    const read = bots.filePieces('bot-1', 'clip.mp4', (piece) => {
+      pieces.push(piece.offset)
+      if (pieces.length === 3) stop.abort()
+    }, stop.signal)
+    const settled = read.catch((error: unknown) => error)
+    await computer.answerAll()
+    expect(await settled).toMatchObject({ code: 'cancelled' })
+    expect(pieces).toEqual([0, PAGE, 2 * PAGE])
+  })
+})
+
+describe('Gate', () => {
+  it('runs at most its limit at once and every waiter in turn', async () => {
+    const gate = new Gate(2)
+    let active = 0
+    let peak = 0
+    const done = await Promise.all(Array.from({ length: 6 }, (_, index) => gate.run(async () => {
+      active++
+      peak = Math.max(peak, active)
+      await flush()
+      active--
+      return index
+    })))
+    expect(done).toEqual([0, 1, 2, 3, 4, 5])
+    expect(peak).toBe(2)
+  })
+
+  it('lets a read that failed ask for nothing still waiting at the gate', async () => {
+    const gate = new Gate(1)
+    const asked: number[] = []
+    const read = readInOrder(restOffsets(1, 6), async (offset) => {
+      asked.push(offset)
+      await flush()
+      if (offset === 1) throw new Error('broken')
+      return offset
+    }, () => undefined, { atOnce: 4, gate })
+    await expect(read).rejects.toThrow('broken')
+    await flush()
+    await flush()
+    expect(asked).toEqual([1])
+  })
+})
