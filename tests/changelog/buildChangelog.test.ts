@@ -75,6 +75,18 @@ describe('buildChangelog files each Unreleased line under the release that first
     ])
   })
 
+  it('a stable build dates folded pre-release lines by the stable tag, and a pre-release build keeps their own dates', () => {
+    git('commit', '-q', '--allow-empty', '-m', 'bump')
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'release'], { cwd: repo, env: { ...process.env, GIT_COMMITTER_DATE: '2026-12-08T10:00:00Z', GIT_AUTHOR_DATE: '2026-12-08T10:00:00Z' } })
+    git('tag', 'v0.1.1')
+    expect(buildChangelog({ root: repo, version: '0.1.1', today: '2026-12-09' })[0]).toEqual({ version: '0.1.1', date: '2026-12-08', items: ['Third change.', 'Second change.', 'First change.'] })
+    expect(buildChangelog({ root: repo, version: '0.1.2-rc.1', today: '2026-12-09' }).slice(0, 3).map((entry) => [entry.version, entry.date])).toEqual([
+      ['0.1.1', '2026-12-08'],
+      ['0.1.1-rc.2', '2026-12-05'],
+      ['0.1.1-rc.1', '2026-12-04']
+    ])
+  })
+
   it('without the git history, a release build fails instead of filing every line under itself', () => {
     const shallow = mkdtempSync(join(tmpdir(), 'changelog-shallow-'))
     try {

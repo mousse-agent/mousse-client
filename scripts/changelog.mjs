@@ -181,6 +181,23 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
     } else if (strict) throw new Error('CHANGELOG.md: a release build needs the full git history and its release tags (fetch-depth: 0)')
   }
 
+  // A stable build dates a pre-release's line by its stable tag when that tag exists: the day the stable version came out.
+  const stableDates = new Map()
+  const foldedDate = (found) => {
+    if (prerelease || !isPrerelease(found.version)) return found.date
+    const stable = stableOf(found.version)
+    if (!stableDates.has(stable)) {
+      let date
+      try {
+        if (git(['tag', '--list', `v${stable}`]).trim()) date = releaseDate(git, stable)
+      } catch {
+        date = undefined
+      }
+      stableDates.set(stable, date)
+    }
+    return stableDates.get(stable) ?? found.date
+  }
+
   /** @type {Map<string, { version: string, date?: string, items: string[] }>} */
   const byVersion = new Map()
   const section = (key, date) => {
@@ -195,7 +212,7 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
     // A line a newer release first had, or one added after this version's own tag, is not this build's.
     if (found ? !listed(found.version) : builtBefore) continue
     const key = found ? found.version : version
-    section(prerelease ? key : stableOf(key), found ? found.date : today).items.push(item.text)
+    section(prerelease ? key : stableOf(key), found ? foldedDate(found) : today).items.push(item.text)
   }
   for (const release of releases) {
     if (compareVersions(release.version, version) > 0) continue
