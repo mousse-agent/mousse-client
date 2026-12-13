@@ -57,3 +57,33 @@ export async function pickPhotos(limit: number): Promise<File[]> {
     return new File([blob], `photo-${Date.now()}-${index + 1}.${format === 'png' ? 'png' : 'jpg'}`, { type: blob.type || `image/${format}` })
   }))
 }
+
+/** The files the Android WebView's camera writes (Capacitor's `BridgeWebChromeClient`): `JPEG_<date>_<time>_….jpg`. */
+const CAPTURE_FILE = /^JPEG_\d{8}_\d{6}_.*\.jpg$/
+const CAPTURE_FOLDER = 'Pictures'
+
+/**
+ * A photo the system camera took, as the draft keeps it: its bytes read into memory, so the camera's own file can go.
+ * Then every capture file is let go (`releaseCameraFiles`).
+ */
+export async function keepCapturedPhoto(file: File): Promise<File> {
+  const copy = new File([await file.arrayBuffer()], file.name, { type: file.type, lastModified: file.lastModified })
+  void releaseCameraFiles()
+  return copy
+}
+
+/**
+ * Deletes the files the Android camera left in the app's own Pictures folder: one per photo taken, and an empty one
+ * for a camera closed without a photo. Nothing else is kept there. Elsewhere it does nothing.
+ */
+export async function releaseCameraFiles(): Promise<void> {
+  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return
+  try {
+    const { Directory, Filesystem } = await import('@capacitor/filesystem')
+    const { files } = await Filesystem.readdir({ path: CAPTURE_FOLDER, directory: Directory.External })
+    await Promise.all(files.filter((entry) => CAPTURE_FILE.test(entry.name)).map((entry) =>
+      Filesystem.deleteFile({ path: `${CAPTURE_FOLDER}/${entry.name}`, directory: Directory.External }).catch(() => undefined)))
+  } catch {
+    /* No folder yet, or no access: nothing to let go. */
+  }
+}

@@ -51,6 +51,16 @@ describe('photos sent to a bot', () => {
     expect(bytes[latitudeAt]).toBe(52)
   })
 
+  it('finds the location after fill bytes before a marker', () => {
+    const { bytes, latitudeAt } = jpegWithGps()
+    // One FF fill byte before APP1: everything after it moves by one.
+    const padded = new Uint8Array([0xff, 0xd8, 0xff, ...bytes.subarray(2)])
+    expect(padded[latitudeAt + 1]).toBe(52)
+    const out = stripJpegLocation(padded)!
+    expect(out).toBeDefined()
+    expect([...out.subarray(latitudeAt + 1, latitudeAt + 25)].every((byte) => byte === 0)).toBe(true)
+  })
+
   it('leaves a JPEG without a location alone', () => {
     expect(stripJpegLocation(new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9]))).toBeUndefined()
     expect(stripJpegLocation(new Uint8Array([1, 2, 3]))).toBeUndefined()

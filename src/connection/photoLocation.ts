@@ -35,6 +35,9 @@ export function stripJpegLocation(input: Uint8Array): Uint8Array<ArrayBuffer> | 
   let at = 2
   while (at + 4 <= input.length) {
     if (input[at] !== 0xff) return undefined
+    // Fill bytes (FF) may come before a marker: skip them, so `at + 1` is the marker's code.
+    while (at + 1 < input.length && input[at + 1] === 0xff) at++
+    if (at + 4 > input.length) return undefined
     const marker = input[at + 1]!
     // Start of scan or end of image: no more metadata segments.
     if (marker === 0xda || marker === 0xd9) return undefined
