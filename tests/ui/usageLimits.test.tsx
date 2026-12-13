@@ -524,7 +524,9 @@ describe('Usage tab: reads that overlap, late refusals and the passing of time',
     expect(within(card).getByText('41% left', { selector: '.usage-card__tightest' })).toBeInTheDocument()
     const line = card.querySelector('.usage-devices')!
     expect(line).toHaveTextContent(/^Fresh, Old \(offline, read 3h ago\) · read 1m ago$/)
-    expect(line).toHaveAttribute('data-stale', 'true')
+    // The old computer's own age is marked, not the age of the fresh reading shown.
+    expect(within(line as HTMLElement).getByText('read 3h ago')).toHaveAttribute('data-stale', 'true')
+    expect(line).not.toHaveAttribute('data-stale')
   })
 })
 

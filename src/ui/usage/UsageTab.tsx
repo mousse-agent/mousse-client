@@ -3,7 +3,7 @@
 // is read from itself, with or without bots (an older Mousse through its bots). Read when the tab opens, when a
 // computer connects or its bots change, and on Refresh; a computer that is offline keeps its last readings, shown with
 // their age, until it can be read again.
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { EmptyState } from '../components/EmptyState'
 import { Monitor, WifiOff } from '../components/icons'
 import { ProviderIcon } from '../components/providerIcons'
@@ -161,28 +161,45 @@ function LimitRow({ limit, now }: { limit: CardLimit; now: number }) {
   )
 }
 
-/** A computer's own notes; its age too when it differs from the reading shown ("Old laptop (offline, read 3h ago)"). */
-const deviceWords = (device: UsageDevice, now: number, shownAge: string | undefined) => {
+/**
+ * A computer's own notes; its age too when it differs from the reading shown ("Old laptop (offline, read 3h ago)"),
+ * marked when that age is old.
+ */
+function DeviceWords({ device, now, shownAge }: { device: UsageDevice; now: number; shownAge: string | undefined }) {
   const age = device.readAt !== undefined ? agoWords(device.readAt, now) : undefined
-  const notes = [
-    ...(device.offline ? ['offline'] : []),
-    ...(device.failed ? ['couldn’t read'] : []),
-    ...(age && age !== shownAge ? [`read ${age}`] : []),
-  ]
-  return `${device.name}${device.via ? ` via ${device.via}` : ''}${notes.length ? ` (${notes.join(', ')})` : ''}`
+  const ownAge = age !== undefined && age !== shownAge
+  const notes = [...(device.offline ? ['offline'] : []), ...(device.failed ? ['couldn’t read'] : [])]
+  const stale = device.readAt !== undefined && now - device.readAt > USAGE_STALE_MS
+  return (
+    <>
+      {`${device.name}${device.via ? ` via ${device.via}` : ''}`}
+      {(notes.length > 0 || ownAge) && (
+        <>
+          {` (${notes.join(', ')}${notes.length && ownAge ? ', ' : ''}`}
+          {ownAge && <span className="usage-devices__age" data-stale={stale ? 'true' : undefined}>{`read ${age}`}</span>}
+          {')'}
+        </>
+      )}
+    </>
+  )
 }
 
 /** "Studio Mac, Build server · read 1m ago": each computer once, then the age of the reading shown. */
 function DevicesLine({ card, now }: { card: UsageCard; now: number }) {
   const shownAge = card.readAt !== undefined ? agoWords(card.readAt, now) : undefined
   const age = shownAge !== undefined ? `read ${shownAge}` : undefined
-  // Stale as time passes too, not only when read.
-  const stale = card.stale || (card.readAt !== undefined && now - card.readAt > USAGE_STALE_MS) || card.devices.some((device) => device.readAt !== undefined && now - device.readAt > USAGE_STALE_MS)
+  // The reading shown is old (as time passes too, not only when read): its age is marked.
+  const stale = card.stale || (card.readAt !== undefined && now - card.readAt > USAGE_STALE_MS)
   return (
     <p className="usage-devices" data-stale={stale ? 'true' : undefined}>
       {card.offline ? <WifiOff size={13} className="usage-devices__icon" aria-label="Offline" /> : <Monitor size={13} className="usage-devices__icon" />}
       <span className="usage-devices__words">
-        {card.devices.map((device) => deviceWords(device, now, shownAge)).join(', ')}
+        {card.devices.map((device, index) => (
+          <Fragment key={`${device.nodeId}:${device.via ?? ''}`}>
+            {index > 0 && ', '}
+            <DeviceWords device={device} now={now} shownAge={shownAge} />
+          </Fragment>
+        ))}
         {age && <span className="usage-devices__age">{` · ${age}`}</span>}
       </span>
     </p>
