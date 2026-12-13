@@ -3,7 +3,7 @@
 // it); only its height is cut. A short line at its end, such as the question under a pasted log, still shows under the
 // fold. A message is folded only when it runs well past the preview, measured in its own lines, so large text folds
 // at the same number of lines and a short message is never cut.
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp } from './icons'
 
 /** How a kind of message folds: the preview's height in lines, and how much taller than it a message must be to fold. */
@@ -131,6 +131,14 @@ export function FoldedText({ text, shape, children, renderTail, reveal, live, to
     }
   }, [open])
 
+  // Tab can reach a link or button under the fold, which the clip hides: the fold opens so the focus is never out of
+  // sight. A tap on a link in the preview, which shows, leaves it folded.
+  const onFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    if (!folded || !(event.target instanceof Element)) return
+    const fold = event.currentTarget.getBoundingClientRect()
+    if (event.target.getBoundingClientRect().bottom > fold.bottom) setOpen(true)
+  }, [folded])
+
   const tail = folded && renderTail ? foldTail(text) : undefined
   const markTail = useCallback((element: HTMLDivElement | null) => {
     // A copy of words the fold already holds: not read twice, and not reached by Tab.
@@ -143,6 +151,7 @@ export function FoldedText({ text, shape, children, renderTail, reveal, live, to
         className={`m-fold${folded ? ' m-fold--folded' : ''}`}
         style={folded ? { maxHeight: preview } : undefined}
         data-folded={folded || undefined}
+        onFocus={onFocus}
       >
         <div ref={inner} className="m-fold__inner">{children}</div>
       </div>

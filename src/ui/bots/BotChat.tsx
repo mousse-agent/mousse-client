@@ -67,7 +67,7 @@ import { TimelineActionsContext, type TimelineActions } from '../timeline/contex
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { PersonMarkdown } from '../timeline/PersonText'
-import { FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
+import { FOLD_OPEN_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
@@ -1482,6 +1482,19 @@ export function BotChat({
     setAway(!held.atEnd)
     if (held.atEnd) setUnseen(false)
   }, [openIds])
+  // A long message opened with Show more grows from where the reader is: they read on from there, so the chat stops
+  // keeping them at the end, as a thread does (useFollowEnd).
+  useEffect(() => {
+    const element = scroller.current
+    if (!element) return undefined
+    const onFoldOpen = () => {
+      if (!anchor.current.atEnd) return
+      anchor.current.atEnd = false
+      setAway(true)
+    }
+    element.addEventListener(FOLD_OPEN_EVENT, onFoldOpen)
+    return () => element.removeEventListener(FOLD_OPEN_EVENT, onFoldOpen)
+  }, [])
   const toEnd = () => {
     const element = scroller.current
     if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })

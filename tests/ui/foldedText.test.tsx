@@ -160,6 +160,21 @@ describe('a folded message', () => {
     document.removeEventListener(FOLD_OPEN_EVENT, opened)
     expect(opened).toHaveBeenCalledTimes(1)
   })
+
+  it('opens when Tab reaches a link hidden under the fold, but not for one in the preview', () => {
+    heights(() => 2000)
+    render(<FoldedText text="x" shape={PERSON_FOLD}><p><a href="#top">shown</a></p><p><a href="#end">hidden</a></p></FoldedText>)
+    const fold = document.querySelector<HTMLElement>('.m-fold')!
+    fold.getBoundingClientRect = () => ({ top: 0, bottom: 192 }) as DOMRect
+    const shown = screen.getByRole('link', { name: 'shown' })
+    const hidden = screen.getByRole('link', { name: 'hidden' })
+    shown.getBoundingClientRect = () => ({ top: 10, bottom: 30 }) as DOMRect
+    hidden.getBoundingClientRect = () => ({ top: 1800, bottom: 1820 }) as DOMRect
+    act(() => shown.focus())
+    expect(fold).toHaveClass('m-fold--folded')
+    act(() => hidden.focus())
+    expect(fold).not.toHaveClass('m-fold--folded')
+  })
 })
 
 describe('long messages in a bot’s chat', () => {
@@ -189,6 +204,17 @@ describe('long messages in a bot’s chat', () => {
     fireEvent.click(within(row('log')).getByRole('button', { name: 'Show more' }))
     expect(row('log').querySelector('.m-fold')).not.toHaveClass('m-fold--folded')
     expect(row('reply').querySelector('.m-fold')).toHaveClass('m-fold--folded')
+  })
+
+  it('stops keeping you at the end when you open a long message there', async () => {
+    heights(byText)
+    const bots = { chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+    render(<BotChat bot={bot} bots={bots} />)
+    await screen.findByText('Yes, please.')
+    expect(screen.queryByRole('button', { name: 'Go to latest' })).toBeNull()
+    fireEvent.click(within(row('token')).getByRole('button', { name: 'Show more' }))
+    // Away from the end now: a later change (its activity line) leaves the view where the reader is.
+    expect(await screen.findByRole('button', { name: 'Go to latest' })).toBeInTheDocument()
   })
 
   it('opens a folded message that holds the current Find match', async () => {

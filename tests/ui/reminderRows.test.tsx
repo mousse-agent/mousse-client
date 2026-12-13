@@ -27,6 +27,17 @@ describe('a reminder’s title', () => {
     expect(reminderTitle({ text: 'Merge it once green, request id 0b9e6c2a-55aa-4f1e-8d7c-2e9f1a0b3c4d.' })).toBe('Merge it once green')
   })
 
+  it('keeps what a person reads in a bracket, dropping only its id', () => {
+    expect(reminderTitle({ text: 'Delete old backups (only after verifying restore; run 9876543210).' })).toBe('Delete old backups (only after verifying restore)')
+  })
+
+  it('reads a long first line quickly, however it is made', () => {
+    const started = performance.now()
+    const title = reminderTitle({ text: 'word-'.repeat(8000) })
+    expect(performance.now() - started).toBeLessThan(50)
+    expect(title.length).toBeLessThanOrEqual(REMINDER_TITLE_MAX)
+  })
+
   it('keeps short everyday words, numbers and references a person reads', () => {
     expect(reminderTitle({ text: 'Pay the electricity bill' })).toBe('Pay the electricity bill')
     expect(reminderTitle({ text: 'Call Sam at 18:30 about PR #12.' })).toBe('Call Sam at 18:30 about PR #12')
@@ -39,6 +50,8 @@ describe('a reminder’s title', () => {
     expect(reminderFallback({ work: true })).toBe('Start work')
     expect(reminderFallback({})).toBe('Reminder')
     expect(reminderHasMore(timeWake)).toBe(false)
+    const longWait = `when ${'a very long thread title '.repeat(10)}is done`
+    expect(reminderTitle({ text: '', wake: longWait }).length).toBeLessThanOrEqual(REMINDER_TITLE_MAX)
   })
 
   it('keeps a reminder that is only a link or an id as written, and cuts a long one', () => {

@@ -7,8 +7,13 @@ import { firstSentence } from './permissionText'
 /** The longest title a row shows, in characters; the row also cuts it to one line. */
 export const REMINDER_TITLE_MAX = 90
 
-/** A link of any scheme: https://…, mousse://thread/…. */
-const LINK = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)>\]]+/gi
+/** How much of a first line is read for a title: a title is far shorter, and the cleaning stays quick on any text. */
+const READ_MAX = 400
+/**
+ * A link of any scheme: https://…, mousse://thread/…. The scheme's length is bounded (as URI schemes are short in
+ * practice), so a long run of letters and dashes is scanned once, not again from each of its characters.
+ */
+const LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s)>\]]+/gi
 /**
  * Identifiers a person does not read: UUIDs, ULIDs, long hex (a commit or request id), runs of 8 or more digits, and
  * a word with an underscore and digits (`dlg_7Hq2kLm9Pz`, `job_01HZ…`).
@@ -27,20 +32,34 @@ function plainLine(text: string): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
 }
 
-/** `line` without its links and identifiers, and without brackets that held only those. */
-function withoutIds(line: string): string {
-  const marked = line.replace(LINK, '\u0000').replace(ID, '\u0000')
-  // A bracket that held an identifier goes whole: "(run 9876543210)", "(job job_01…)".
-  const unbracketed = marked.replace(/\s*\([^()]*\u0000[^()]*\)/g, '')
-  // An identifier and the word that named it: "thread mousse://…", "request id 0b9e…".
+/** `marked` (identifiers marked \u0000) without them and the words that named them: "thread mousse://…", "request id 0b9e…". */
+function dropMarked(marked: string): string {
   let out = ''
-  for (const part of unbracketed.split('\u0000')) out = `${out.replace(ID_LEAD, '')}${part}`
+  for (const part of marked.split('\u0000')) out = `${out.replace(ID_LEAD, '')}${part}`
   return out
     .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/[,;:]+([.!?])/g, '$1')
     .replace(/([,;:])(?:\s*[,;:])+/g, '$1')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s,;:.-]+|[\s,;:-]+$/g, '')
+}
+
+/**
+ * `line` without its links and identifiers. A bracket keeps what a person reads in it ("(only after the restore
+ * works; run 9876543210)" keeps "(only after the restore works)"), and goes whole when only an identifier was in it.
+ */
+function withoutIds(line: string): string {
+  const marked = line.replace(LINK, '\u0000').replace(ID, '\u0000')
+  const bracketed = marked.replace(/\s*\(([^()]*\u0000[^()]*)\)/g, (_whole, inside: string) => {
+    const kept = dropMarked(inside)
+    return kept ? ` (${kept})` : ''
+  })
+  return dropMarked(bracketed)
+}
+
+/** `title` cut to REMINDER_TITLE_MAX characters, ending in "…" when cut. */
+function capped(title: string): string {
+  return title.length > REMINDER_TITLE_MAX ? `${title.slice(0, REMINDER_TITLE_MAX - 1).trimEnd()}…` : title
 }
 
 /** What a reminder with no words says instead: what it does, and what it waits for. */
@@ -55,12 +74,12 @@ export function reminderFallback(reminder: Pick<BotReminderItem, 'wake' | 'work'
  * what it does when it has no words.
  */
 export function reminderTitle(reminder: Pick<BotReminderItem, 'text' | 'wake' | 'work'>): string {
-  const firstLine = reminder.text.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
-  if (!firstLine) return reminderFallback(reminder)
+  const firstLine = /\S[^\n]*/.exec(reminder.text)?.[0].trim().slice(0, READ_MAX) ?? ''
+  // The sheet keeps the whole wait in its Waits for line.
+  if (!firstLine) return capped(reminderFallback(reminder))
   const plain = plainLine(firstLine)
   const sentence = firstSentence(withoutIds(plain)).trim().replace(/(?<![.])\.$/u, '')
-  const title = sentence || plain.trim()
-  return title.length > REMINDER_TITLE_MAX ? `${title.slice(0, REMINDER_TITLE_MAX - 1).trimEnd()}…` : title
+  return capped(sentence || plain.trim())
 }
 
 /** Whether a reminder has more to read than its title: its sheet shows the rest. */
