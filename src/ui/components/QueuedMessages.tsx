@@ -98,6 +98,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const at = movable.indexOf(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
         const fixed = item.intent === 'steer'
+        // A steer that came before the reply's turn started: the phone moves it in once the reply runs.
+        const readying = queue.steersWaiting?.has(item.id) ?? false
         const skipsCompaction = hold !== null && item.id === firstHeld
         const sendLabel = fixed ? 'Sent into the running reply' : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : 'Send now'
         const label = last && (
@@ -139,6 +141,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                     </span>
                   )}
                 </div>
+                {readying && <p className="m-queued__note" role="status">Will steer when the thread starts</p>}
                 <div className="m-queued__line">
                   {movable.length > 1 && !optimistic && (
                     <>
@@ -154,7 +157,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                     type="button"
                     className="m-queued__btn m-queued__btn--accent"
                     aria-label={sendLabel}
-                    disabled={busy || fixed}
+                    disabled={busy || fixed || readying}
                     onClick={() => queue.steer(item.id)}
                   >
                     <ArrowTurnForward size={16} />

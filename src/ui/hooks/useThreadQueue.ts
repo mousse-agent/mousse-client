@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ComputerSession, QueuedMessage } from '../../connection/types'
-import { errorMessage } from './useAsync'
+import { isSteerNotReady } from '../../connection/types'
+import { plainErrorMessage } from '../lib/plainError'
+import { retrySteer, useSteersWaiting } from '../lib/steerRetry'
 
 const QUEUE_POLL_MS = 4_000
 
@@ -22,6 +24,8 @@ export interface ThreadQueue {
   /** The messages waiting, in order; one still on its way to the computer shows last, busy. */
   items: QueuedMessage[]
   busyIds: ReadonlySet<string>
+  /** Messages waiting to be moved into the reply once it has started its turn: they say "Will steer when the thread starts". */
+  steersWaiting?: ReadonlySet<string>
   error?: string
   clearError(): void
   hold: QueueHold | null
@@ -125,7 +129,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       return true
     } catch (cause) {
       // The caller's handler hears of the failure even once this thread's screen is gone (a refused file keeps its mark).
-      if (!handled?.(cause) && alive.current) setError(errorMessage(cause))
+      if (!handled?.(cause) && alive.current) setError(plainErrorMessage(cause))
       return false
     } finally {
       if (alive.current) refresh()
@@ -153,7 +157,11 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     if (busyIds.has(itemId)) return
     markBusy(itemId, true)
     setHidden((current) => new Set(current).add(itemId))
-    void run(() => session.steerQueued(threadId, itemId)).then((ok) => {
+    // A reply that has not started its turn yet takes the message once it runs: it stays in the list, saying so, and
+    // is moved in quietly then, never shown as an error.
+    let notReady = false
+    void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause))).then((ok) => {
+      if (notReady) retrySteer(session, threadId, itemId)
       if (!alive.current) return
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
@@ -200,17 +208,21 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       refresh()
     }, (cause) => {
       if (!alive.current) return
-      setError(errorMessage(cause))
+      setError(plainErrorMessage(cause))
       setEdit({ ...draft, saving: false })
       refresh()
     })
   }
 
   const items = useMemo(() => [...listed.filter((item) => !hidden.has(item.id)), ...optimistic], [listed, hidden, optimistic])
+  const steersWaiting = useSteersWaiting(session.nodeId, threadId)
+  // A message that was moved into the reply (or left the queue) leaves the list as soon as the phone knows.
+  useEffect(() => { refresh() }, [steersWaiting, refresh])
 
   return {
     items,
     busyIds,
+    steersWaiting,
     error,
     clearError: () => setError(undefined),
     hold,

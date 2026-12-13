@@ -5,7 +5,7 @@ import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
-import { LinkDownError, type PendingQuestions } from '../../src/connection/types'
+import { LinkDownError, SteerNotReadyError, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
 function openModelSheet() {
@@ -411,6 +411,54 @@ describe('composer controls', () => {
     await new Promise((resolve) => setTimeout(resolve, 1_500))
     expect(answering.mock.calls.length).toBe(tries)
   })
+
+  it('keeps a steer made before the reply started its turn queued, says so quietly, and moves it in once it runs', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying('steer'))
+    // The computer queues the steer but cannot move it into the reply yet (its turn has not started), twice.
+    const fake = session()
+    const steering = vi.spyOn(fake, 'steer').mockImplementationOnce(async (threadId, text) => ({ itemId: (await fake.enqueue(threadId, text)) as string, notReady: true }))
+    const promote = fake.steerQueued.bind(fake)
+    const promoted = vi.spyOn(fake, 'steerQueued').mockRejectedValueOnce(new SteerNotReadyError()).mockImplementation(promote)
+
+    type('When will it look decent')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    // Sent: the composer is empty, the message waits in the queue saying so, and no error shows.
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
+    expect(steering).toHaveBeenCalledTimes(1)
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    expect(await within(queue).findByText('Will steer when the thread starts')).toBeInTheDocument()
+    expect(within(queue).getByText('When will it look decent')).toBeInTheDocument()
+    expect(screen.queryByText(/has not started its turn|ordinal/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // The reply is running now: the message goes into it, and leaves the queue.
+    await waitFor(() => expect(promoted).toHaveBeenCalledTimes(2), { timeout: 5_000 })
+    await waitFor(() => expect(within(queue).queryByText('When will it look decent')).not.toBeInTheDocument(), { timeout: 5_000 })
+    expect(fake.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'When will it look decent'])
+  }, 15_000)
+
+  it('keeps a queued message sent now before the reply started its turn, and moves it in quietly once it runs', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    type('Later')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    const fake = session()
+    const promote = fake.steerQueued.bind(fake)
+    vi.spyOn(fake, 'steerQueued').mockRejectedValueOnce(new SteerNotReadyError()).mockImplementation(promote)
+    fireEvent.click(await within(queue).findByRole('button', { name: 'Send now' }))
+    // Back in the list (it left it at the tap), saying it goes once the reply runs.
+    expect(await screen.findByText('Will steer when the thread starts')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Queued messages' })).getByText('Later')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await waitFor(() => expect(fake.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']), { timeout: 5_000 })
+  }, 15_000)
 
   it('sends the other way with Ctrl+Enter or Cmd+Enter on a hardware keyboard, whichever way Settings says', async () => {
     installMatchMedia((query) => query.includes('pointer: fine'))

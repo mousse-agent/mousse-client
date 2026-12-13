@@ -18,6 +18,7 @@ import type {
   QueueEditResult,
   SendOptions,
   SteerOptions,
+  SteerQueued,
   ThreadDetails,
   EnrollmentProgress,
   JoinPlan,
@@ -500,7 +501,7 @@ export class FakeSession implements ComputerSession {
     this.models.set(threadId, { ...selection })
   }
 
-  async steer(threadId: string, text: string, options?: SteerOptions): Promise<void> {
+  async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {
     await sleep(this.opts.latencyMs)
     if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
     this.sent.push({ kind: 'steer', threadId, text, ...(options ? { options } : {}) })

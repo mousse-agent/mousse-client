@@ -49,12 +49,14 @@ import type {
   SendOptions,
   SessionEndReason,
   SteerOptions,
+  SteerQueued,
   SessionState,
   ThreadDetails,
   ThreadDisplayState,
   ThreadOpening,
   ThreadSummary,
 } from './types'
+import { isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
@@ -193,7 +195,15 @@ function receiptOf(value: unknown): SendReceipt {
 }
 
 function refusal(value: unknown): void {
-  if (isObject(value) && value.ok === false) throw new Error(typeof value.error === 'string' && value.error ? value.error : 'The computer refused the request.')
+  if (!isObject(value) || value.ok !== false) return
+  if (refusesNotReady(value.code ?? value.reason, value.error)) throw new SteerNotReadyError()
+  throw new Error(plainRefusal(value.error))
+}
+
+/** A refusal's words for a person: the computer's own, unless they name its internal ids (a run, an ordinal). */
+function plainRefusal(text: unknown): string {
+  if (typeof text !== 'string' || !text.trim() || /\brun:|:ordinal:\d/.test(text)) return 'The computer refused the request.'
+  return text
 }
 
 /** What Try now or Cancel on a paused run says when it fails. A run that is no longer paused is the usual cause. */
@@ -1421,7 +1431,7 @@ export class RealComputerSession implements ComputerSession {
     refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
   }
 
-  async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void> {
+  async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void | SteerQueued> {
     const content = text.trim()
     if (!content) throw new Error('Write the guidance first.')
     const run = this.runs.get(threadId)
@@ -1432,7 +1442,14 @@ export class RealComputerSession implements ComputerSession {
     }
     // A turn this phone did not start: queue the text, then move it into that turn. A spoken steer stays spoken.
     const item = await this.enqueueItem(threadId, content, options.spoken ? { spoken: true } : {})
-    if (item) await this.steerQueued(threadId, item)
+    if (!item) return
+    try {
+      await this.steerQueued(threadId, item)
+    } catch (error) {
+      // The message is queued either way: a reply that has not started its turn yet takes it once it runs (the phone
+      // tries again quietly), and any other refusal leaves it to go after the reply. It is never also failed back.
+      return { itemId: item, notReady: isSteerNotReady(error) }
+    }
   }
 
   async enqueue(threadId: string, text: string, options: SendOptions = {}): Promise<string | void> {
