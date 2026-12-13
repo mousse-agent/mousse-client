@@ -1,9 +1,11 @@
 // The Usage tab read from each computer itself (`usage.limits`), by account. Synthetic accounts only (example.com).
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import type { BotTalkUsage, ComputerBots } from '../../src/connection/bots'
 import { parseDeviceUsage, SessionUsageLimits, UsageLimitsRefusedError, type DeviceUsage, type UsageLimitsApi } from '../../src/connection/usageLimits'
 import { NetError } from '../../src/net/errors'
+import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
+import { ConnectionProvider } from '../../src/ui/hooks/connection'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
 import { USAGE_FRESH_MS, USAGE_STALE_MS, UsageStore, type UsageComputer } from '../../src/ui/usage/usage'
 
@@ -363,6 +365,37 @@ describe('Usage tab: access and links', () => {
     expect(quiet.silent).toEqual([])
     const down = await store.read([computer('a', 'A', { offline: true })], { now: () => NOW + 60_000 })
     expect(down.cards[0]).toMatchObject({ offline: true, devices: [{ name: 'A', offline: true }] })
+  })
+
+  it('marks a computer offline on screen when the link stays down after a quiet reconnect', async () => {
+    forgetUsage(new UsageStore(20), 'acc-1')
+    const limits = limitsApi(() => answer([claude(1, 70)]))
+    const tab = (part: Parameters<typeof computer>[2]) => <UsageTab account="acc-1" refresh={0} computers={[computer('a', 'A', part)]} />
+    const { rerender } = render(tab({ limits }))
+    const name = 'Claude, sam@example.com'
+    await screen.findByRole('article', { name })
+    await act(async () => { rerender(tab({ reconnecting: true })) })
+    expect(within(screen.getByRole('article', { name })).queryByLabelText('Offline')).toBeNull()
+    await act(async () => { rerender(tab({ offline: true })) })
+    expect(within(screen.getByRole('article', { name })).getByLabelText('Offline')).toBeInTheDocument()
+    expect(within(screen.getByRole('article', { name })).getByText(/^A \(offline\)/)).toBeInTheDocument()
+  })
+
+  it('forgets every reading when the phone signs out, so the same account signing in again starts empty', async () => {
+    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
+    const state = connection.account()
+    const account = state.status === 'signed-in' ? state.account.id : ''
+    const store = new UsageStore(20)
+    await store.read([computer('a', 'A', { limits: limitsApi(() => answer([claude(1, 70)])) })], { now: () => NOW })
+    forgetUsage(store, account)
+    const offline = <UsageTab account={account} refresh={0} computers={[computer('a', 'A', { offline: true })]} />
+    const before = render(offline)
+    expect(screen.getByRole('article', { name: 'Claude, sam@example.com' })).toBeInTheDocument()
+    before.unmount()
+    render(<ConnectionProvider connection={connection}><span /></ConnectionProvider>)
+    await act(() => connection.signOut())
+    render(offline)
+    expect(screen.queryByRole('article')).toBeNull()
   })
 
   it('keeps the earlier reading when the link drops in the middle of a read', async () => {

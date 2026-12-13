@@ -38,8 +38,9 @@ export function UsageTab({ account, computers, refresh, onRefresh }: {
   const [view, setView] = useState<UsageView | undefined>(() => store.peek(computers))
   const [reading, setReading] = useState(true)
   const lastRefresh = useRef(refresh)
-  // The session identity is part of the key: a computer that reconnects is read again.
-  const key = computers.map((computer) => `${computer.nodeId}@${computer.session?.key ?? 'off'}:${computer.bots.map((bot) => bot.id).join('+')}`).join(',')
+  // The session identity is part of the key: a computer that reconnects is read again. So is going offline, which
+  // comes after a quiet reconnect has already dropped the session: its readings then show as offline.
+  const key = computers.map((computer) => `${computer.nodeId}@${computer.session?.key ?? (computer.away ? 'away' : 'off')}:${computer.bots.map((bot) => bot.id).join('+')}`).join(',')
 
   useEffect(() => {
     let live = true
