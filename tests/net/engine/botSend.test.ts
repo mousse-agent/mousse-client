@@ -1,0 +1,122 @@
+// A bot message's files over an engine pairing: one send (`bots.send.open`, each file's bytes as one stream on
+// `mousse.put`, then `bots.chat.send` naming them as `sent`), as a Mousse window sends them; a computer without it gets
+// the older parts (`bots.stage`).
+import { describe, expect, it } from 'vitest'
+import { RealComputerSession } from '../../../src/connection/computerSession'
+import { sha256 } from '../../../src/net/crypto'
+import { EngineClient } from '../../../src/net/engine/client'
+import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSession'
+import { FakeConnection, type ServerStream } from './harness'
+import type { EngineMessage } from '../../../src/net/engine/frame'
+import { jpegWithGps } from '../../fixtures/jpegWithGps'
+
+const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+const STAGE = `stg_${'5'.repeat(32)}`
+const MESSAGE = { seq: 9, id: 'bm_1', at: '2026-12-13T13:20:07.845Z', author: 'owner', kind: 'text', text: 'Look', chips: [] }
+
+function owner(bots: Record<string, number>, options: { held?: number; loseStageOnce?: boolean } = {}) {
+  const calls: Array<{ method: string; params: Record<string, unknown>; idem?: string }> = []
+  const puts: Array<{ stage: string; offset: number; bytes: number; data: Uint8Array[] }> = []
+  let lose = options.loseStageOnce
+  const handler = (stream: ServerStream, message: EngineMessage) => {
+    const h = message.header
+    if (h.t === 'call') {
+      const method = h.method as string
+      const params = (h.params ?? {}) as Record<string, unknown>
+      calls.push({ method, params, ...(typeof h.idem === 'string' ? { idem: h.idem } : {}) })
+      if (method === 'net.info') return stream.send({ t: 'result', result: { bots } })
+      if (method === 'bots.send.open') {
+        const opens = calls.filter((call) => call.method === 'bots.send.open').length
+        const items = params.items as Array<{ size: number }>
+        return stream.send({ t: 'result', result: { state: 'receiving', items: items.map(() => ({ stage: STAGE, received: opens === 1 ? (options.held ?? 0) : 0 })) } })
+      }
+      if (method === 'bots.stage') {
+        const received = (params.offset as number) + atob(params.dataB64 as string).length
+        return stream.send({ t: 'result', result: { stage: `bst_${'b'.repeat(32)}`, received } })
+      }
+      if (method === 'bots.chat.send') {
+        if (lose) {
+          lose = false
+          return stream.send({ t: 'error', error: { code: 'conflict', reason: 'stage_not_found' } })
+        }
+        return stream.send({ t: 'result', result: { message: { ...MESSAGE, clientRequestId: params.clientRequestId, attachments: [{ name: 'photo.jpg', image: true }] } } })
+      }
+      return stream.send({ t: 'error', error: { code: 'method_not_found' } })
+    }
+    if (h.t === 'stage.put') return void puts.push({ stage: h.stage as string, offset: h.offset as number, bytes: h.bytes as number, data: [] })
+    if (h.t === 'bytes') return void puts.at(-1)!.data.push(message.parts[0]!)
+    if (h.t === 'commit') {
+      const put = puts.at(-1)!
+      return stream.send({ t: 'stored', received: put.offset + put.bytes })
+    }
+  }
+  return { calls, puts, handler }
+}
+
+function open(handler: (stream: ServerStream, message: EngineMessage) => void) {
+  const link = new RoutedSessionLink(new EngineClient(new FakeConnection(handler)))
+  return new RealComputerSession({ nodeId: 'node-1', leaf: link })
+}
+
+const photo = (size: number) => {
+  const bytes = new Uint8Array(size)
+  for (let index = 0; index < size; index++) bytes[index] = (index * 31) & 0xff
+  return { bytes, file: new File([bytes], 'photo.jpg', { type: 'image/jpeg' }) }
+}
+
+const NEW_DESKTOP = { 'bots.send.open': 2, 'bots.chat.send': 5, 'bots.stage': 2 }
+
+describe('bot files over an engine pairing', () => {
+  it('sends a photo as one stream on the bulk lane, not a call per 32 KiB part', async () => {
+    const remote = owner(NEW_DESKTOP)
+    const session = open(remote.handler)
+    const { bytes, file } = photo(600_000)
+    const sent = await session.bots.send('bot-1', 'Look', undefined, 'req-1', [file])
+
+    expect(sent.id).toBe('bm_1')
+    expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.send.open', 'bots.chat.send'])
+    const opened = remote.calls[1]!
+    expect(opened.params).toEqual({ botId: 'bot-1', send: sendIdOf('bots.chat.send', 'req-1'), items: [{ size: 600_000, blob: `blb_${hex(sha256(bytes))}` }] })
+    expect(remote.puts).toHaveLength(1)
+    expect(remote.puts[0]!.stage).toBe(STAGE)
+    expect(remote.puts[0]!.data.reduce((n, part) => n + part.byteLength, 0)).toBe(600_000)
+    const chat = remote.calls[2]!
+    expect(chat.params).toEqual({ botId: 'bot-1', text: 'Look', clientRequestId: 'req-1', sent: [{ stage: STAGE, name: 'photo.jpg' }] })
+    // A retry of the same message is answered from the computer's ledger, never taken twice.
+    expect(chat.idem).toBe('req-1')
+  })
+
+  it('sends a JPEG without its location, read as it goes up', async () => {
+    const remote = owner(NEW_DESKTOP)
+    const session = open(remote.handler)
+    const { bytes, latitudeAt } = jpegWithGps()
+    await session.bots.send('bot-1', 'Here', undefined, 'req-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
+    const sent = remote.puts[0]!.data.reduce((all, part) => new Uint8Array([...all, ...part]), new Uint8Array())
+    expect(sent.length).toBe(bytes.length)
+    expect(sent[latitudeAt]).toBe(0)
+    // The digest the send opened with is of the bytes that went: without the location.
+    expect((remote.calls[1]!.params.items as Array<{ blob: string }>)[0]!.blob).toBe(`blb_${hex(sha256(sent))}`)
+  })
+
+  it('goes on from the bytes the computer already holds', async () => {
+    const remote = owner(NEW_DESKTOP, { held: 200_000 })
+    const session = open(remote.handler)
+    await session.bots.send('bot-1', 'Look', undefined, 'req-2', [photo(300_000).file])
+    expect(remote.puts).toEqual([expect.objectContaining({ offset: 200_000, bytes: 100_000 })])
+  })
+
+  it('sends the files again when the computer let go of them before the message', async () => {
+    const remote = owner(NEW_DESKTOP, { loseStageOnce: true })
+    const session = open(remote.handler)
+    await session.bots.send('bot-1', 'Look', undefined, 'req-3', [photo(50_000).file])
+    expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.send.open', 'bots.chat.send', 'bots.send.open', 'bots.chat.send'])
+  })
+
+  it('uses the older parts for a computer without bots.send.open', async () => {
+    const remote = owner({ 'bots.chat.send': 1, 'bots.stage': 1 })
+    const session = open(remote.handler)
+    await session.bots.send('bot-1', 'Look', undefined, 'req-4', [photo(70_000).file])
+    expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.stage', 'bots.stage', 'bots.stage', 'bots.chat.send'])
+    expect(remote.puts).toHaveLength(0)
+  })
+})

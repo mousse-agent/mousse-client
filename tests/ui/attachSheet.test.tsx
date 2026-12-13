@@ -7,7 +7,7 @@ import { FakeSession } from '../../src/ui/dev/fakeConnection'
 const native = vi.hoisted(() => ({ on: false, platform: 'android' as 'android' | 'ios', takePhoto: vi.fn(), pickPhotos: vi.fn() }))
 vi.mock('../../src/ui/lib/nativePhotos', async (original) => ({
   ...(await original<typeof import('../../src/ui/lib/nativePhotos')>()),
-  nativePhotoSources: () => ({ camera: native.on, library: native.on && native.platform === 'ios', videoChoice: native.on && native.platform === 'android' }),
+  nativePhotoSources: () => ({ camera: native.on && native.platform === 'ios', library: native.on && native.platform === 'ios', videoChoice: native.on && native.platform === 'android' }),
   takePhoto: native.takePhoto,
   pickPhotos: native.pickPhotos
 }))
@@ -37,17 +37,19 @@ const clicks = (testId: string) => {
 }
 
 describe('attach sheet in the app', () => {
-  it('on Android, asks Photo or Video first: a photo with the native camera, a video with the video camera', async () => {
+  it('on Android, asks Photo or Video first: each with the system camera, which hands over its own file', async () => {
     native.on = true
-    native.takePhoto.mockResolvedValue(new File([new Uint8Array([255, 216, 255, 1])], 'photo-1.jpg', { type: 'image/jpeg' }))
     let sheet = await openThread()
     const camera = clicks('composer-camera-input')
+    const photoCamera = clicks('composer-photo-camera-input')
+    expect(screen.getByTestId('composer-photo-camera-input')).toHaveAttribute('accept', 'image/*')
+    expect(screen.getByTestId('composer-photo-camera-input')).toHaveAttribute('capture', 'environment')
     fireEvent.click(within(sheet).getByRole('button', { name: /Camera/ }))
     let choice = await screen.findByRole('dialog', { name: 'Camera' })
     fireEvent.click(within(choice).getByRole('button', { name: /Photo/ }))
-    expect(native.takePhoto).toHaveBeenCalledOnce()
+    expect(photoCamera).toHaveBeenCalledOnce()
+    expect(native.takePhoto).not.toHaveBeenCalled()
     expect(camera).not.toHaveBeenCalled()
-    expect(await screen.findByRole('button', { name: 'Remove photo-1.jpg' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
     sheet = await screen.findByRole('dialog', { name: 'Attach' })
@@ -74,6 +76,14 @@ describe('attach sheet in the app', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: /Photos/ }))
     expect(photos).toHaveBeenCalledOnce()
     expect(native.pickPhotos).not.toHaveBeenCalled()
+  })
+
+  it('on Android, the photo camera stays there for a computer without videos', async () => {
+    native.on = true
+    vi.spyOn(FakeSession.prototype, 'threadFiles').mockResolvedValue({ files: true, videos: false, maxFiles: 10, maxBytes: 18 * 1024 * 1024 })
+    await openThread()
+    await waitFor(() => expect(screen.queryByTestId('composer-video-input')).not.toBeInTheDocument())
+    expect(screen.getByTestId('composer-photo-camera-input')).toHaveAttribute('capture', 'environment')
   })
 
   it('picks pictures from the native library for a computer without videos, and a closed picker shows no error', async () => {

@@ -13,6 +13,8 @@ import type { StreamSnapshot } from '../net/session'
 import { SnapshotAssembler } from './lists'
 import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
+import { blobIdOf, sendIdOf, type StagedValue } from '../net/engine/routedSession'
+import { isJpegFile, stripJpegLocation, withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -704,6 +706,8 @@ const STAGE_ID = /^bst_[0-9a-f]{32}$/
 export interface BotOutgoingFile {
   readonly name: string
   readonly size: number
+  /** Its type, when it has one (a `File` does). */
+  readonly type?: string
   slice(start: number, end: number): Blob
 }
 
@@ -2266,6 +2270,13 @@ export class SessionBots implements ComputerBots {
     private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>,
     /** An earlier call's result by its request id, without its params (`SessionLink.rpcResult`). */
     private readonly results?: (id: string, method: string) => Promise<unknown>,
+    /** Raw values as one send on the bulk lane (`SessionLink.sendStaged`); absent on a link without it. */
+    private readonly sendStaged?: (
+      values: readonly StagedValue[],
+      open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
+      one: string,
+      onProgress?: (sent: number, total: number) => void,
+    ) => Promise<string[]>,
   ) {}
 
   /**
@@ -2322,33 +2333,101 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const content = text.trim()
-    if (!content && !files.length) throw new Error('Write a message first.')
-    if (files.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
-    for (const file of files) {
+    if (!content && !picked.length) throw new Error('Write a message first.')
+    if (picked.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
+    for (const file of picked) {
       const refusal = botFileRefusal(file)
       if (refusal) throw new Error(refusal)
     }
-    // Each file goes up first, one at a time; the message names what the computer holds. A staged file is used once,
-    // so a send that fails sends its files again.
+    // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked in place, so its size and
+    // everything else stay the same). That happens as each file is read to go up, one at a time.
+    const files = picked
     // How far they have gone up is kept by the message's key, for the progress ring on its pictures in the chat.
     const total = files.reduce((sum, file) => sum + file.size, 0)
-    let before = 0
     try {
-      const staged: string[] = []
       if (files.length) reportUpload(clientRequestId, 0, total)
-      for (const file of files) {
-        const done = before
-        staged.push(await this.stage(botId, file, (sent) => reportUpload(clientRequestId, done + sent, total)))
-        before += file.size
+      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}) }
+      let value: unknown
+      if (files.length && (await this.takesSends())) {
+        value = await this.sendAsOne(params, files, (sent, all) => reportUpload(clientRequestId, sent, all))
+      } else {
+        // An older computer, or a link without the bulk lane: each file goes up first, a part at a time, and the
+        // message names what the computer holds. A staged file is used once, so a send that fails sends its files again.
+        const staged: string[] = []
+        let before = 0
+        for (const file of files) {
+          const done = before
+          const ready = await withoutLocation(file, partBytes).catch(() => file)
+          staged.push(await this.stage(botId, ready, (sent) => reportUpload(clientRequestId, done + sent, total)))
+          before += file.size
+        }
+        value = await this.call('bots.chat.send', { ...params, ...(staged.length ? { staged } : {}) }, true)
       }
-      const value = await this.call('bots.chat.send', { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(staged.length ? { staged } : {}) }, true)
       const message = isObject(value) ? parseBotMessage(value.message) : undefined
       if (!message) throw new Error('The computer sent an unexpected answer to bots.chat.send.')
       return message
     } finally {
       if (files.length) endUpload(clientRequestId)
+    }
+  }
+
+  /**
+   * Whether the computer takes a message's files with it, as the desktop sends them (`RoutedClient.takesBotSends`): the
+   * link has the bulk lane, and the computer offers `bots.send.open` and `bots.chat.send` version 2.
+   */
+  private async takesSends(): Promise<boolean> {
+    if (!this.sendStaged) return false
+    return (await this.botVersion('bots.send.open')) >= 1 && (await this.botVersion('bots.chat.send')) >= 2
+  }
+
+  /**
+   * A message and its files as one send (`bots.send.open`, each file's bytes as one stream on the bulk lane, then
+   * `bots.chat.send` naming them as `sent`), the way a Mousse window sends them. One send id for every attempt of the
+   * same message (its `clientRequestId`), so sending it again goes on from the bytes the computer holds, or is answered
+   * with the message it already took.
+   */
+  private async sendAsOne(
+    params: { botId: string; text: string; clientRequestId: string; replyTo?: string },
+    files: readonly BotOutgoingFile[],
+    onProgress: (sent: number, total: number) => void,
+  ): Promise<unknown> {
+    // Each file is read once for its digest, one at a time, and again only while it goes up: a message's files are
+    // never all in memory at once.
+    const values: StagedValue[] = []
+    for (const file of files) {
+      const changed = () => new Error(`${file.name || 'A file'} changed while it was sent. Send it again.`)
+      const read = async () => {
+        const bytes = await partBytes(file.slice(0, file.size))
+        if (bytes.length !== file.size) throw changed()
+        // Freshly read and ours alone: the location is blanked in these bytes, with no copy.
+        if (isJpegFile(file)) stripJpegLocation(bytes, true)
+        return bytes
+      }
+      values.push({ size: file.size, blob: blobIdOf(await read()), read })
+    }
+    const send = sendIdOf('bots.chat.send', params.clientRequestId)
+    const open = async (items: Array<{ size: number; blob: string }>) => {
+      try {
+        const opened = await this.rpc('bots.send.open', { botId: params.botId, send, items }, { idem: `${send}:open:${crypto.randomUUID()}` })
+        refusalOf(opened)
+        return opened
+      } catch (error) {
+        throw plainBotError('bots.send.open', error)
+      }
+    }
+    for (let round = 1; ; round++) {
+      const stages = await this.sendStaged!(values, open, 'file', onProgress)
+      try {
+        const value = await this.rpc('bots.chat.send', { ...params, sent: files.map((file, index) => ({ stage: stages[index]!, name: file.name || 'file' })) }, { idem: params.clientRequestId })
+        refusalOf(value)
+        return value
+      } catch (error) {
+        // The computer let go of the files (an hour went by, or it started again): they go once more.
+        if (round < 2 && error instanceof NetError && error.reason === 'stage_not_found') continue
+        throw plainBotError('bots.chat.send', error)
+      }
     }
   }
 
