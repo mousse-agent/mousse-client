@@ -461,7 +461,7 @@ describe('previews in the chat', () => {
     expect(filePicture).toHaveBeenCalledTimes(1)
     expect(file).not.toHaveBeenCalled()
     fireEvent.click(tile)
-    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'big.png', expect.any(Set)))
+    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'big.png', expect.any(Set), expect.any(Function), undefined, { first: true }))
   })
 
   it('reads a folder picture again when its early read failed, or the chat opened again since', async () => {
@@ -697,7 +697,74 @@ describe('an attached picture too large to hand over as the message’s file', (
     expect(filePicture).toHaveBeenCalledWith('bot-1', 'attachments/2026-12-13/image-1 (2).png', expect.any(Number))
     expect(file).not.toHaveBeenCalled()
     fireEvent.click(tile)
-    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'attachments/2026-12-13/image-1 (2).png', expect.any(Set)))
+    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'attachments/2026-12-13/image-1 (2).png', expect.any(Set), expect.any(Function), undefined, { first: true }))
+  })
+
+  it('opens on the small copy with how far the read got, swaps in the full picture, and opens it again at once', async () => {
+    let made = 0
+    Object.assign(URL, { createObjectURL: vi.fn(() => `blob:${++made}`) })
+    const path = 'attachments/2026-12-13/photo.jpg'
+    const attachment = vi.fn(async () => { throw tooLarge() })
+    const { bots, file } = folderBots({}, { attachment })
+    let progress!: (received: number, size: number) => void
+    let finish!: () => void
+    file.mockImplementation(async (_botId: string, _path: string, _types?: unknown, onProgress?: (received: number, size: number) => void) => {
+      progress = onProgress!
+      await new Promise<void>((resolve) => { finish = resolve })
+      return { mime: 'image/jpeg', bytes: new TextEncoder().encode('whole jpeg') }
+    })
+    Object.assign(bots, { filePicture: vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const })) })
+    render(<BotImageFiles files={[{ name: 'photo.jpg', mime: 'image/jpeg', image: true, path }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:1'))
+    fireEvent.click(tile)
+    // The small copy at once, with a bar that follows the read, and no spinner.
+    const viewer = await screen.findByRole('dialog')
+    expect(viewer.querySelector('.m-tl-lightbox__preview img')).toHaveAttribute('src', 'blob:1')
+    expect(viewer.querySelector('.m-tl-lightbox__state')).toBeNull()
+    await waitFor(() => expect(file).toHaveBeenCalled())
+    act(() => progress(2_000_000, 4_000_000))
+    expect(within(viewer).getByRole('progressbar', { name: 'Loading full picture' })).toHaveAttribute('aria-valuenow', '50')
+    // Once refused as too large, the full read goes to the files folder without asking for the attachment again.
+    expect(attachment).toHaveBeenCalledTimes(1)
+    await act(async () => finish())
+    const full = viewer.querySelector('.m-tl-lightbox > img')!
+    expect(full).toHaveAttribute('src', 'blob:2')
+    expect(full).toHaveAttribute('decoding', 'async')
+    expect(within(viewer).queryByRole('progressbar')).toBeNull()
+    fireEvent.load(full)
+    await waitFor(() => expect(viewer.querySelector('.m-tl-lightbox__preview')).toBeNull())
+    fireEvent.click(within(viewer).getByRole('button', { name: 'Close image' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // Kept: the second open shows the full picture at once, with nothing read again.
+    fireEvent.click(tile)
+    const again = await screen.findByRole('dialog')
+    expect(again.querySelector('.m-tl-lightbox > img')).toHaveAttribute('src', 'blob:3')
+    expect(within(again).queryByRole('progressbar')).toBeNull()
+    expect(file).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a viewer opened again while the picture is still being read join that read', async () => {
+    const path = 'attachments/2026-12-13/photo.jpg'
+    const { bots, file } = folderBots({}, { attachment: vi.fn(async () => { throw tooLarge() }) })
+    let finish!: () => void
+    file.mockImplementation(async () => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      return { mime: 'image/jpeg', bytes: new TextEncoder().encode('whole jpeg') }
+    })
+    Object.assign(bots, { filePicture: vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const })) })
+    render(<BotImageFiles files={[{ name: 'photo.jpg', mime: 'image/jpeg', image: true, path }]} bots={bots} botId="bot-1" messageId="m1" />)
+    const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    fireEvent.click(tile)
+    await waitFor(() => expect(file).toHaveBeenCalledTimes(1))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(tile)
+    await screen.findByRole('dialog')
+    await act(async () => finish())
+    await waitFor(() => expect(screen.getByRole('dialog').querySelector('.m-tl-lightbox > img')).toHaveAttribute('src', 'blob:x'))
+    expect(file).toHaveBeenCalledTimes(1)
   })
 
   it('asks a computer that draws pictures smaller for one that wide, and an older one for the whole file', async () => {

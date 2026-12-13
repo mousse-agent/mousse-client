@@ -101,6 +101,32 @@ describe('reading a file in pages', () => {
   })
 })
 
+describe('a read the person waits on', () => {
+  it('has its pages asked for ahead of a thumbnail read already queued', async () => {
+    const waiting: Array<() => void> = []
+    const asked: string[] = []
+    const size = 40 * PAGE
+    const rpc = async (_method: string, params: Record<string, unknown>) => {
+      const offset = (params.offset as number | undefined) ?? 0
+      asked.push(`${params.path as string}@${offset / PAGE}`)
+      await new Promise<void>((resolve) => waiting.push(resolve))
+      return { size, offset, mime: 'image/png', dataB64: btoa(String.fromCharCode(...new Uint8Array(Math.min(PAGE, size - offset)))) }
+    }
+    const bots = new SessionBots(rpc)
+    const thumbs = bots.file('bot-1', 'thumb.png')
+    // The thumbnail's first page, then a window of its pages, fill every place.
+    await flush(); waiting.shift()!(); await flush()
+    expect(asked).toHaveLength(1 + BOT_PAGES_IN_FLIGHT)
+    const full = bots.file('bot-1', 'full.png', undefined, undefined, undefined, { first: true })
+    for (;;) { await flush(); await flush(); const next = waiting.shift(); if (!next) break; next() }
+    // Its pages took each place that freed, ahead of the thumbnail's, so it was read whole first.
+    expect(asked[1 + BOT_PAGES_IN_FLIGHT]).toBe('full.png@0')
+    expect(asked.indexOf('full.png@39')).toBeLessThan(asked.indexOf('thumb.png@30'))
+    expect((await full).bytes.length).toBe(size)
+    expect((await thumbs).bytes.length).toBe(size)
+  })
+})
+
 describe('a streamed read stopped before its first page', () => {
   it('asks for nothing once stopped while its first page waited for a place', async () => {
     const busy = heldComputer(20 * PAGE)
@@ -140,6 +166,17 @@ describe('Gate', () => {
     })))
     expect(done).toEqual([0, 1, 2, 3, 4, 5])
     expect(peak).toBe(2)
+  })
+
+  it('lets a call marked first wait ahead of every call queued without it, in turn among the first', async () => {
+    const gate = new Gate(1)
+    const order: string[] = []
+    let release!: () => void
+    const held = gate.run(() => new Promise<void>((resolve) => { release = resolve }))
+    const runs = [['a', false], ['b', false], ['c', true], ['d', true]].map(([name, first]) => gate.run(async () => { order.push(name as string) }, first as boolean))
+    release()
+    await Promise.all([held, ...runs])
+    expect(order).toEqual(['c', 'd', 'a', 'b'])
   })
 
   it('fails at once when a later page fails while an earlier one is still on its way', async () => {

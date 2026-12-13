@@ -113,7 +113,7 @@ describe('bot images', () => {
     expect(revoked.length).toBeGreaterThanOrEqual(count - Math.floor(BOT_IMAGE_LIMITS.bytes / size))
   })
 
-  it('keep only the scaled thumbnail and read the full picture when the lightbox opens', async () => {
+  it('keep the whole picture read for a scaled thumbnail for the viewer, so opening it reads nothing again', async () => {
     let urls = 0
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => `blob:${urls++}`, revokeObjectURL: () => undefined }))
     vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close() {} }))
@@ -123,7 +123,9 @@ describe('bot images', () => {
     await waitFor(() => expect(document.querySelector('.bot-images img')).toBeTruthy())
     expect(attachment).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: /Open image: big.png/ }))
-    await waitFor(() => expect(attachment).toHaveBeenCalledTimes(2))
+    const dialog = screen.getByRole('dialog', { name: 'big.png' })
+    expect(dialog.querySelector('.m-tl-lightbox > img')?.getAttribute('src')).toMatch(/^blob:/)
+    expect(attachment).toHaveBeenCalledTimes(1)
   })
 
   it('open the lightbox at once with a spinner while the full picture is read, and say so when it cannot be', async () => {
@@ -133,7 +135,8 @@ describe('bot images', () => {
     vi.stubGlobal('OffscreenCanvas', class { getContext() { return { drawImage() {} } } async convertToBlob() { return new Blob(['t']) } })
     let refuse!: (error: Error) => void
     const attachment = vi.fn()
-      .mockImplementationOnce(async () => ({ bytes: new Uint8Array(1000), mimeType: 'image/png' }))
+      // Drawn smaller by the computer: the viewer reads the whole picture.
+      .mockImplementationOnce(async () => ({ bytes: new Uint8Array(1000), mimeType: 'image/png', drawn: true }))
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }))
     render(<BotImageFiles files={[{ name: 'big.png', image: true }] as never} bots={{ attachment } as never} botId="b" messageId="m5" />)
     await waitFor(() => expect(document.querySelector('.bot-images img')).toBeTruthy())
@@ -154,7 +157,7 @@ describe('bot images', () => {
     vi.stubGlobal('OffscreenCanvas', class { getContext() { return { drawImage() {} } } async convertToBlob() { return new Blob(['t']) } })
     const reads: Array<(value: { bytes: Uint8Array; mimeType: string }) => void> = []
     const attachment = vi.fn()
-      .mockImplementationOnce(async () => ({ bytes: new Uint8Array(1000), mimeType: 'image/png' }))
+      .mockImplementationOnce(async () => ({ bytes: new Uint8Array(1000), mimeType: 'image/png', drawn: true }))
       .mockImplementation(() => new Promise((resolve) => { reads.push(resolve) }))
     render(<BotImageFiles files={[{ name: 'big.png', image: true }] as never} bots={{ attachment } as never} botId="b" messageId="m6" />)
     await waitFor(() => expect(document.querySelector('.bot-images img')).toBeTruthy())
@@ -170,12 +173,11 @@ describe('bot images', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(urls).toBe(before)
 
-    // Closed after the read: its address is let go once.
+    // The read went on and its picture was kept: opened again, it shows at once, and its address is let go once.
     open()
-    await waitFor(() => expect(reads).toHaveLength(2))
-    reads[1](full)
+    expect(reads).toHaveLength(1)
     const shown = await waitFor(() => {
-      const src = screen.getByRole('dialog', { name: 'big.png' }).querySelector('img')?.getAttribute('src')
+      const src = screen.getByRole('dialog', { name: 'big.png' }).querySelector('.m-tl-lightbox > img')?.getAttribute('src')
       expect(src).toMatch(/^blob:/)
       return src!
     })
