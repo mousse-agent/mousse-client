@@ -121,7 +121,7 @@ describe('a read the person waits on', () => {
     for (;;) { await flush(); await flush(); const next = waiting.shift(); if (!next) break; next() }
     // Its pages took each place that freed, ahead of the thumbnail's, so it was read whole first.
     expect(asked[1 + BOT_PAGES_IN_FLIGHT]).toBe('full.png@0')
-    expect(asked.indexOf('full.png@39')).toBeLessThan(asked.indexOf('thumb.png@30'))
+    expect(asked.indexOf('full.png@39')).toBeLessThan(asked.indexOf('thumb.png@39'))
     expect((await full).bytes.length).toBe(size)
     expect((await thumbs).bytes.length).toBe(size)
   })
@@ -177,6 +177,18 @@ describe('Gate', () => {
     release()
     await Promise.all([held, ...runs])
     expect(order).toEqual(['c', 'd', 'a', 'b'])
+  })
+
+  it('lets an ordinary call go after a few first calls in a row, so a stream of them never starves it', async () => {
+    const gate = new Gate(1)
+    const order: string[] = []
+    let release!: () => void
+    const held = gate.run(() => new Promise<void>((resolve) => { release = resolve }))
+    const runs = [gate.run(async () => { order.push('other') })]
+    for (let i = 0; i < 10; i++) runs.push(gate.run(async () => { order.push(`first${i}`) }, true))
+    release()
+    await Promise.all([held, ...runs])
+    expect(order.indexOf('other')).toBe(Gate.FIRST_IN_A_ROW)
   })
 
   it('fails at once when a later page fails while an earlier one is still on its way', async () => {
