@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import type { ChatItem, QueuedMessage } from '../../src/connection/types'
-import { queueItemsOnTheWay, replyTakesSteer, steerLanded, steerOnTheWay, withSteersOnTheWay } from '../../src/ui/lib/steersOnTheWay'
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ChatItem, ComputerSession, QueuedMessage } from '../../src/connection/types'
+import { landedSteers, queueItemsOnTheWay, replyTakesSteer, steerOnTheWay, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
+import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+
+const steerLanded = (steer: SteerOnTheWay, items: readonly ChatItem[]) => landedSteers([steer], items).has(steer.key)
 
 const at = Date.parse('2026-12-13T23:15:00Z')
 const thread: ChatItem[] = [
@@ -28,17 +33,48 @@ describe('steers on their way', () => {
 
   it('knows a copy by the queue item it names, and an earlier message with the same words is not it', () => {
     const before: ChatItem = { id: 'u0', role: 'user', kind: 'message', text: 'Go on', createdAt: at - 1000, status: 'done' }
-    const steer = steerOnTheWay('item:q1', 'Go on', [before, ...thread], 'q1')
+    const steer = steerOnTheWay('item:q1', 'Go on', [before, ...thread], { itemId: 'q1' })
     expect(steerLanded(steer, [before, ...thread])).toBe(false)
     expect(steerLanded(steer, [before, ...thread, { ...before, id: 'u3', steered: true, steerItemId: 'q1' }])).toBe(true)
   })
 
-  it('hides the queued messages a steer drawn in the reply stands for', () => {
-    const composer = steerOnTheWay('composer:1', 'Use that', thread)
-    const sentNow = steerOnTheWay('item:q2', 'Later', thread, 'q2')
-    const items = [queued('q1', 'Use that'), queued('q2', 'Later'), queued('q3', 'Use that'), queued('q4', 'Other')]
+  it('is not settled by an older page with the same words, and one copy settles one steer', () => {
+    const steer = steerOnTheWay('composer:1', 'Go on', thread)
+    const older: ChatItem = { id: 'old', role: 'user', kind: 'message', text: 'Go on', createdAt: at - 60_000, status: 'done' }
+    expect(steerLanded(steer, [older, ...thread])).toBe(false)
+
+    // Two steers with the same words: the copy naming q1 is q1's, and the next copy is q2's.
+    const first = steerOnTheWay('item:q1', 'Go on', thread, { itemId: 'q1' })
+    const second = steerOnTheWay('item:q2', 'Go on', thread, { itemId: 'q2' })
+    const copy = (id: string, steerItemId?: string): ChatItem =>
+      ({ id, role: 'user', kind: 'message', text: 'Go on', createdAt: at + 6000, status: 'done', steered: true, ...(steerItemId ? { steerItemId } : {}) })
+    expect([...landedSteers([first, second], [...thread, copy('c1', 'q1')])]).toEqual(['item:q1'])
+    expect([...landedSteers([first, second], [...thread, copy('c1', 'q1'), copy('c2', 'q2')])].sort()).toEqual(['item:q1', 'item:q2'])
+    // An older computer names no item: each copy settles one steer, in the order they were sent.
+    const typed = [steerOnTheWay('composer:a', 'Go on', thread), steerOnTheWay('composer:b', 'Go on', thread)]
+    expect([...landedSteers(typed, [...thread, copy('c1')])]).toEqual(['composer:a'])
+  })
+
+  it('hides the queued messages a steer drawn in the reply stands for, never one that was already waiting', () => {
+    const waiting = [queued('q0', 'Use that')]
+    const composer = steerOnTheWay('composer:1', 'Use that', thread, { queued: waiting })
+    const sentNow = steerOnTheWay('item:q2', 'Later', thread, { itemId: 'q2' })
+    const items = [...waiting, queued('q1', 'Use that'), queued('q2', 'Later'), queued('q3', 'Use that'), queued('q4', 'Other')]
     // The newest waiting message with the composer steer's words, and the one sent now.
     expect([...queueItemsOnTheWay([composer, sentNow], items)].sort()).toEqual(['q2', 'q3'])
+    // The message that waited before the steer stays in view, whatever it says.
+    expect([...queueItemsOnTheWay([composer], waiting)]).toEqual([])
+  })
+
+  it('moves a queued message past the message shown next to it, keeping a message moving into the reply in place', async () => {
+    const list = [queued('a', 'First'), queued('s', 'Steering in', 'steering'), queued('b', 'Second')]
+    const reorderQueue = vi.fn(async () => undefined)
+    const session = { nodeId: 'n', listQueue: async () => list.map((item) => ({ ...item })), reorderQueue } as unknown as ComputerSession
+    const { result } = renderHook(() => useThreadQueue(session, 't', true))
+    await waitFor(() => expect(result.current.items.map((item) => item.id)).toEqual(['a', 'b']))
+    act(() => result.current.move('b', -1))
+    expect(result.current.items.map((item) => item.id)).toEqual(['b', 'a'])
+    expect(reorderQueue).toHaveBeenCalledWith('t', ['b', 'a', 's'])
   })
 
   it('draws a steer only while the running turn takes one', () => {

@@ -4,7 +4,7 @@ import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/
 import { isSteerNotReady } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
-import { queueItemsOnTheWay, steerLanded, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
+import { landedSteers, queueItemsOnTheWay, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { showToast } from '../toast/toastStore'
 
 const QUEUE_POLL_MS = 4_000
@@ -207,7 +207,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const drawSteer = (key: string, text: string, itemId?: string): boolean => {
     const { items: rows, takesSteer } = latestThread.current
     if (!takesSteer || !text.trim()) return false
-    const drawn = steerOnTheWay(key, text, rows, itemId)
+    const drawn = steerOnTheWay(key, text, rows, itemId ? { itemId } : { queued: listed })
     setOnTheWay((current) => [...current.filter((steer) => steer.key !== key), drawn])
     return true
   }
@@ -225,7 +225,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const rows = thread.items
   useEffect(() => {
     if (!onTheWay.length) return
-    for (const steer of onTheWay) if (!active || steerLanded(steer, rows)) dropSteer(steer.key)
+    const landed = landedSteers(onTheWay, rows)
+    for (const steer of onTheWay) if (!active || landed.has(steer.key)) dropSteer(steer.key)
   }, [onTheWay, rows, active, dropSteer])
   // A message sent now that the queue lists as waiting again after it was moved into the reply (a Stop put it back
   // first in the queue): it shows there again at once.
@@ -292,12 +293,22 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     })
   }
 
+  // A message moved into the running reply (`steering`) shows in the thread, where the computer wrote its copy as it
+  // took it, not here too; nor does one a steer drawn in the reply stands for.
+  const onTheWayIds = useMemo(() => queueItemsOnTheWay(onTheWay, listed), [onTheWay, listed])
+  const items = useMemo(
+    () => [...listed.filter((item) => !hidden.has(item.id) && item.state !== 'steering' && !onTheWayIds.has(item.id)), ...optimistic],
+    [listed, hidden, onTheWayIds, optimistic],
+  )
+
+  // Up or down past the message shown next to it: messages the queue does not show (moving into the reply) keep their
+  // place in the order sent to the computer.
   const move = (itemId: string, delta: -1 | 1) => {
-    const ids = listed.map((entry) => entry.id)
-    const from = ids.indexOf(itemId)
-    const to = from + delta
-    if (from < 0 || to < 0 || to >= ids.length) return
-    ids.splice(to, 0, ...ids.splice(from, 1))
+    const visible = items.filter((entry) => !isOptimisticQueueItem(entry)).map((entry) => entry.id)
+    const neighbor = visible[visible.indexOf(itemId) + delta]
+    if (!visible.includes(itemId) || !neighbor) return
+    const ids = listed.map((entry) => entry.id).filter((id) => id !== itemId)
+    ids.splice(ids.indexOf(neighbor) + (delta > 0 ? 1 : 0), 0, itemId)
     setListed(ids.map((id) => listed.find((entry) => entry.id === id)!))
     void run(() => session.reorderQueue(threadId, ids))
   }
@@ -327,13 +338,6 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     })
   }
 
-  // A message moved into the running reply (`steering`) shows in the thread, where the computer wrote its copy as it
-  // took it, not here too; nor does one a steer drawn in the reply stands for.
-  const onTheWayIds = useMemo(() => queueItemsOnTheWay(onTheWay, listed), [onTheWay, listed])
-  const items = useMemo(
-    () => [...listed.filter((item) => !hidden.has(item.id) && item.state !== 'steering' && !onTheWayIds.has(item.id)), ...optimistic],
-    [listed, hidden, onTheWayIds, optimistic],
-  )
   // A message that was moved into the reply (or left the queue) leaves the list as soon as the phone knows.
   useEffect(() => { refresh() }, [steersWaiting, refresh])
 

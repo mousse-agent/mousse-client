@@ -14,8 +14,16 @@ export interface SteerOnTheWay {
   itemId?: string
   /** When it was sent, ms. */
   at: number
-  /** How many of the person's messages had these words when it was sent: one more means it landed. */
-  before: number
+  /**
+   * Where the thread stood when it was sent: its newest row (and that row's time, should the row go), and the person's
+   * messages with these words then. Its copy comes after that row and is none of them; an older page loaded since is
+   * neither.
+   */
+  after?: string
+  since: number
+  known: readonly string[]
+  /** The messages waiting in the queue when it was sent: a steer typed in the composer never stands for one of them. */
+  queuedBefore?: readonly string[]
 }
 
 /** A row drawn for a steer on its way. `pending:` rows are not selectable (Timeline.tsx `selectableItem`). */
@@ -38,27 +46,59 @@ export function replyTakesSteer(active: boolean, phase: TurnPhase | undefined): 
   return active && (phase === undefined || TAKES_STEER.has(phase))
 }
 
-/** The person's messages with these words, steered or not. */
-export function countUserMessages(items: readonly ChatItem[], text: string): number {
-  let count = 0
-  for (const item of items) if (item.role === 'user' && !item.steering && item.text.trim() === text) count++
-  return count
-}
+/** A message of the person's the computer wrote (not one drawn here). */
+const isCopy = (item: ChatItem): boolean => item.role === 'user' && !item.steering
 
 /** A message's words as the thread shows its copy: without the markers it may carry, trimmed. */
 function shownWords(content: string): string {
   return (content.includes('[') ? parseUserContent(content).text : content).trim()
 }
 
-export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], itemId?: string): SteerOnTheWay {
+/** `itemId`: the queued message it is (Send now). `queued`: the queue as it is when it is sent. */
+export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
   const text = shownWords(content)
-  return { key, text, ...(itemId ? { itemId } : {}), at: Date.now(), before: countUserMessages(items, text) }
+  const rows = items.filter((item) => !item.steering)
+  const last = rows.at(-1)
+  return {
+    key,
+    text,
+    ...(extra.itemId ? { itemId: extra.itemId } : {}),
+    at: Date.now(),
+    ...(last ? { after: last.id } : {}),
+    since: rows.reduce((latest, item) => Math.max(latest, item.createdAt), 0),
+    known: rows.filter((item) => isCopy(item) && item.text.trim() === text).map((item) => item.id),
+    ...(extra.queued ? { queuedBefore: extra.queued.map((item) => item.id) } : {}),
+  }
 }
 
-/** The computer's copy is in the thread: by the queue item it names, or one more message with these words. */
-export function steerLanded(steer: SteerOnTheWay, items: readonly ChatItem[]): boolean {
-  if (steer.itemId && items.some((item) => item.role === 'user' && item.steerItemId === steer.itemId)) return true
-  return countUserMessages(items, steer.text) > steer.before
+/**
+ * The steers whose copy is in the thread, by key. A copy that names its queue item settles that steer only. Otherwise a
+ * new message with a steer's words settles it, each message one steer, in the order they were sent; a message naming
+ * the queue item of another steer drawn here is that one's.
+ */
+export function landedSteers(steers: readonly SteerOnTheWay[], items: readonly ChatItem[]): Set<string> {
+  const landed = new Set<string>()
+  if (!steers.length) return landed
+  const taken = new Set<string>()
+  const named = new Set(steers.flatMap((steer) => (steer.itemId ? [steer.itemId] : [])))
+  const copies = items.flatMap((item, index) => (isCopy(item) ? [{ item, index }] : []))
+  const settle = (steer: SteerOnTheWay, found: { item: ChatItem } | undefined) => {
+    if (!found) return
+    landed.add(steer.key)
+    taken.add(found.item.id)
+  }
+  for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => item.steerItemId === steer.itemId))
+  for (const steer of steers) {
+    if (landed.has(steer.key)) continue
+    const start = steer.after ? items.findIndex((item) => item.id === steer.after) : -1
+    settle(steer, copies.find(({ item, index }) =>
+      !taken.has(item.id) &&
+      item.text.trim() === steer.text &&
+      !steer.known.includes(item.id) &&
+      (start >= 0 ? index > start : item.createdAt >= steer.since) &&
+      (!item.steerItemId || item.steerItemId === steer.itemId || (!steer.itemId && !named.has(item.steerItemId)))))
+  }
+  return landed
 }
 
 /**
@@ -66,7 +106,8 @@ export function steerLanded(steer: SteerOnTheWay, items: readonly ChatItem[]): b
  * reply, after everything in it, as the computer writes them. The same array when there is nothing to draw.
  */
 export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTheWay[]): ChatItem[] {
-  const shown = steers.filter((steer) => steer.text && !steerLanded(steer, items))
+  const landed = landedSteers(steers, items)
+  const shown = steers.filter((steer) => steer.text && !landed.has(steer.key))
   if (!shown.length) return items
   let last = items.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   return [
@@ -80,15 +121,16 @@ export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTh
 
 /**
  * The queued messages a steer on its way stands for, which the queue does not show: one sent now (by its item), and
- * for each steer typed in the composer the newest waiting message with its words (the computer may list it a moment
- * before it moves it into the reply).
+ * for each steer typed in the composer the newest waiting message with its words that was not already waiting when it
+ * was sent (the computer may list it a moment before it moves it into the reply).
  */
 export function queueItemsOnTheWay(steers: readonly SteerOnTheWay[], items: readonly QueuedMessage[]): Set<string> {
   const ids = new Set<string>()
   for (const steer of steers) if (steer.itemId) ids.add(steer.itemId)
   for (const steer of steers) {
     if (steer.itemId) continue
-    const waiting = items.filter((item) => item.state === 'pending' && !ids.has(item.id) && shownWords(item.content) === steer.text)
+    const waiting = items.filter((item) =>
+      item.state === 'pending' && !ids.has(item.id) && !steer.queuedBefore?.includes(item.id) && shownWords(item.content) === steer.text)
     if (waiting.length) ids.add(waiting[waiting.length - 1].id)
   }
   return ids
