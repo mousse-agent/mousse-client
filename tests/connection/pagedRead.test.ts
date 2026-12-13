@@ -116,6 +116,18 @@ describe('Gate', () => {
     expect(peak).toBe(2)
   })
 
+  it('fails at once when a later page fails while an earlier one is still on its way', async () => {
+    const used: number[] = []
+    let answerFirst!: () => void
+    const read = readInOrder([1, 2], (offset) => (offset === 1
+      ? new Promise<number>((resolve) => { answerFirst = () => resolve(1) })
+      : Promise.reject(new Error('broken'))), (page) => { used.push(page) }, { atOnce: 2 })
+    await expect(read).rejects.toThrow('broken')
+    answerFirst()
+    await flush()
+    expect(used).toEqual([])
+  })
+
   it('lets a read that failed ask for nothing still waiting at the gate', async () => {
     const gate = new Gate(1)
     const asked: number[] = []
