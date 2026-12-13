@@ -18,6 +18,7 @@
 // answer was lost asks for the result by that key first, without the value (`rpcResult`), and sends it again under the
 // same key only when the computer can't say.
 import { answerDelay } from './answerSender'
+import { STREAM_OPENED } from './backgroundWork'
 // The key is also the call's id, so it must be a wire rpc id (`rpc_…`): a computer refuses any other as bad_request.
 import { newId } from '../net/canonical'
 import { isLinkDown, type ChatItem } from './types'
@@ -328,7 +329,9 @@ export class SessionSecretRequests implements SecretRequestsApi {
 
   watch(threadId: string, listener: () => void): () => void {
     if (!this.notes) return () => undefined
-    return this.notes(threadId, (note) => { if (note.type === SECRET_REQUESTS_CHANGED) listener() })
+    // The stream followed again after a lost path (`stream.opened`): a request opened or ended meanwhile came only as a
+    // live delta on the lost stream, so the list is read again then too.
+    return this.notes(threadId, (note) => { if (note.type === SECRET_REQUESTS_CHANGED || note.type === STREAM_OPENED) listener() })
   }
 
   support(): Promise<SecretRequestSupport | undefined> {

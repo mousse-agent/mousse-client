@@ -88,6 +88,9 @@ describe('SessionSecretRequests.watch', () => {
     note!({ type: 'secrets.requests.changed' })
     expect(watched).toEqual(['t1'])
     expect(seen).toHaveBeenCalledTimes(1)
+    // The stream followed again after a lost path: a change that came only as a live delta meanwhile is read again.
+    note!({ type: 'stream.opened' })
+    expect(seen).toHaveBeenCalledTimes(2)
     stop()
     expect(note).toBeUndefined()
   })
