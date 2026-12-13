@@ -173,6 +173,69 @@ describe('what a try is told', () => {
   })
 })
 
+describe('when it ends and what it is told', () => {
+  it('tells listeners of an answer that ended in the background, after its tap was told "not sent yet"', async () => {
+    const back = Date.now() + ANSWER_QUIET_MS + 10_000
+    const sender = new AnswerSender({
+      attempt: async () => {
+        if (Date.now() < back) throw new LinkDownError()
+        return { ok: false, reason: 'already_answered', decision: 'allow', answeredBy: { kind: 'user', via: 'gui' } }
+      },
+    })
+    const settled: Array<{ told: boolean; reason?: string }> = []
+    sender.onSettled(({ outcome, told }) => settled.push({ told, reason: outcome.reason }))
+    void sender.send(answer)
+    await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS + ANSWER_BACKGROUND_EVERY_MS * 4)
+    expect(settled).toEqual([{ told: false, reason: 'already_answered' }])
+  })
+
+  it('tries at once after a try that failed while a second tap waited on it', async () => {
+    const started: number[] = []
+    let fail: (error: unknown) => void = () => undefined
+    const sender = new AnswerSender({ attempt: () => { started.push(Date.now()); return new Promise((_resolve, reject) => { fail = reject }) } })
+    void sender.send(answer)
+    await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS + 1_000)
+    expect(started).toHaveLength(1)
+    void sender.send(answer)
+    fail(new LinkDownError())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(started).toHaveLength(2)
+    sender.cancelAll()
+  })
+
+  it('sends nothing once the time to keep trying is over, even after the phone slept through it', async () => {
+    const { sender, keys } = senderWith([new LinkDownError()])
+    void sender.send(answer)
+    await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS + 1_000)
+    const tries = keys.length
+    // Asleep: no timer ran, and the clock moved on two hours.
+    vi.setSystemTime(Date.now() + 2 * 60 * 60_000)
+    await vi.advanceTimersByTimeAsync(ANSWER_BACKGROUND_EVERY_MS)
+    expect(keys).toHaveLength(tries)
+    expect(sender.snapshot().r1?.outcome).toEqual({ ok: false, reason: 'not_sent', delay: 'offline' })
+    expect(sender.pending()).toBe(0)
+  })
+
+  it('does not send a try that waited for the link past the time to keep trying', async () => {
+    const sent: string[] = []
+    let linkBack: () => void = () => undefined
+    const sender = new AnswerSender({
+      attempt: async (tried, _key, attempt) => {
+        await new Promise<void>((resolve) => { linkBack = resolve })
+        if (!attempt.wanted()) throw new Error('no longer wanted')
+        sent.push(tried.requestId)
+        return { ok: true }
+      },
+    })
+    const outcome = sender.send(answer)
+    vi.setSystemTime(Date.now() + ANSWER_KEEP_TRYING_MS + 1_000)
+    linkBack()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([])
+    expect(await outcome).toEqual({ ok: false, reason: 'not_sent', delay: 'slow' })
+  })
+})
+
 describe('answerDelay', () => {
   it('tells busy, offline and slow apart from a refusal', () => {
     expect(answerDelay(new NetError('rate_limited'))).toBe('busy')

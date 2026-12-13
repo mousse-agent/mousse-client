@@ -101,10 +101,18 @@ interface Sending {
 
 const NO_STATUS: Readonly<Record<string, AnswerStatus>> = Object.freeze({})
 
+/** How an answer's sending ended; `told`: a tap was still waiting for it (else it ended in the background). */
+export interface AnswerSettled {
+  answer: QuestionAnswer
+  outcome: QuestionAnswerOutcome
+  told: boolean
+}
+
 export class AnswerSender {
   private readonly sending = new Map<string, Sending>()
   private statuses: Readonly<Record<string, AnswerStatus>> = NO_STATUS
   private readonly listeners = new Set<() => void>()
+  private readonly settledListeners = new Set<(settled: AnswerSettled) => void>()
   private readonly quietMs: number
   private readonly keepTryingMs: number
   private readonly backgroundEveryMs: number
@@ -125,6 +133,15 @@ export class AnswerSender {
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
+  }
+
+  /**
+   * Follows every answer's end, also one that ended in the background after its tap was told "Not sent yet" (the
+   * computer took it then, or said another device answered first).
+   */
+  onSettled(listener: (settled: AnswerSettled) => void): () => void {
+    this.settledListeners.add(listener)
+    return () => { this.settledListeners.delete(listener) }
   }
 
   /**
@@ -203,6 +220,8 @@ export class AnswerSender {
 
   private async run(answer: QuestionAnswer, key: string, entry: Sending): Promise<void> {
     const startedAt = Date.now()
+    /** Past the time to keep trying: also checked before each try, as a phone that slept may wake long after. */
+    const expired = (): boolean => Date.now() - startedAt >= this.keepTryingMs
     const done = (outcome: QuestionAnswerOutcome): void => {
       if (this.sending.get(answer.requestId) === entry) {
         this.sending.delete(answer.requestId)
@@ -210,20 +229,25 @@ export class AnswerSender {
         const stillWaits = !outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')
         this.setStatus(answer.requestId, stillWaits ? { sending: false, outcome } : undefined)
       }
-      for (const told of [...entry.waiting]) told(outcome)
+      const told = entry.waiting.size > 0
+      for (const waiter of [...entry.waiting]) waiter(outcome)
+      for (const listener of [...this.settledListeners]) listener({ answer, outcome, told })
     }
+    const withdrawn = (): void => done({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
+    const givenUp = (): void => done({ ok: false, reason: 'not_sent', delay: this.options.delayNow?.() ?? entry.last ?? 'slow' })
     for (let tries = 0; ; tries += 1) {
-      const withdrawn = (): void => done({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
       if (entry.replaced) return withdrawn()
+      if (tries > 0 && expired()) return givenUp()
       const urgent = entry.urgent
       entry.urgent = false
       try {
-        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced })
+        const outcome = await this.options.attempt(answer, key, { urgent, wanted: () => !entry.replaced && !expired() })
         // Taken, or refused by the computer: a bare refusal means the request no longer waits there.
         return done(outcome.ok || outcome.reason ? outcome : { ...outcome, reason: 'expired' })
       } catch (error) {
-        // Dismissed or answered differently while this try waited (for the link): it sent nothing.
+        // Dismissed or answered differently while this try waited (for the link), or out of time then: it sent nothing.
         if (entry.replaced) return withdrawn()
+        if (expired()) return givenUp()
         const delay = answerDelay(error)
         if (!delay) {
           const refusal = (this.options.describe ?? answerRefusal)(error)
@@ -233,7 +257,8 @@ export class AnswerSender {
         this.showDelay(answer.requestId, entry)
       }
       const elapsed = Date.now() - startedAt
-      if (elapsed >= this.keepTryingMs) return done({ ok: false, reason: 'not_sent', delay: this.options.delayNow?.() ?? entry.last })
+      // A tap during the try that just failed asks for the next one now.
+      if (entry.urgent) continue
       // Quick tries while someone waits on the card, then one every `backgroundEveryMs`.
       const pause = elapsed < this.quietMs ? Math.min(this.maxWaitMs, this.firstWaitMs * 2 ** Math.min(tries, 8)) : this.backgroundEveryMs
       await new Promise<void>((resolve) => {

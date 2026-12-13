@@ -335,6 +335,35 @@ describe('answers to approvals and questions', () => {
     expect(await dials(true)).toBeLessThanOrEqual(alone + 1)
   })
 
+  it('keeps reconnecting for an answer still being sent while no screen follows the link', async () => {
+    let reachable = true
+    const sessions: Session[] = []
+    const store = new ComputerStore({
+      nodeId: 'node',
+      accountId: 'acct',
+      cache: memoryListsCache(),
+      drop: () => undefined,
+      open: async () => {
+        if (!reachable) throw offline()
+        sessions.push(new Session())
+        return sessions.at(-1)! as unknown as ComputerSession
+      },
+    })
+    // A screen opened the link, then went (Settings opened), and the computer went away meanwhile.
+    const leave = store.subscribe(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    leave()
+    reachable = false
+    sessions[0]!.close('lost')
+    void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    await vi.advanceTimersByTimeAsync(3 * 60_000)
+    reachable = true
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(sessions.flatMap((session) => session.answered)).toHaveLength(1)
+    expect(store.answers.pending()).toBe(0)
+    store.dispose()
+  })
+
   it('stops an answer still being sent when the computer removes this phone', async () => {
     const { store, sessions } = setup(() => false)
     await vi.advanceTimersByTimeAsync(0)

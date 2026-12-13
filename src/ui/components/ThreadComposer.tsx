@@ -90,8 +90,14 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const items = useRef(thread.items)
   items.current = thread.items
 
-  const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
+  /** A message goes to the thread, sent, queued or steered: it moves on, so an answer there still being sent stops. */
+  const movedOn = () => {
+    thread.stopAnswers()
     onSend?.()
+  }
+
+  const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
+    movedOn()
     const { steer, fileDetails, ...sent } = extras
     // The run the person steered when they pressed Steer: the attachments join that one, or wait in the queue once it
     // has ended, never a reply that started while they were uploading.
@@ -213,7 +219,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   // into it, Queue queues them.
   const sendTyped = (text: string): Promise<boolean> => {
     if (active && options && sendMode === 'steer') {
-      onSend?.()
+      movedOn()
       return attempt(() => session.steer(threadId, text))
     }
     return send(text, {}).then((sent) => sent === true)
@@ -231,7 +237,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
     steering: active && !!options && sendMode === 'steer',
     steer: (words, steerOptions) => {
-      onSend?.()
+      movedOn()
       return attempt(() => session.steer(threadId, words, steerOptions))
     },
     send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
@@ -264,7 +270,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         onVoiceChat={voice.available ? voice.start : undefined}
         onStop={() => void thread.stop()}
         onSteer={(text) => {
-          onSend?.()
+          movedOn()
           return attempt(() => session.steer(threadId, text))
         }}
         sendMode={options ? sendMode : undefined}

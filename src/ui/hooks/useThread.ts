@@ -29,6 +29,8 @@ export interface ThreadState {
   dismiss?: (requestId: string) => Promise<void>
   /** Answers on their way, or that did not go through, by request id: what each card says under its choices. */
   answerStatus: Readonly<Record<string, AnswerStatus>>
+  /** A message went to the thread (sent, queued or steered): answers to it still being sent are not sent later. */
+  stopAnswers(): void
   /**
    * Try now (`resume`) or Cancel on a run a usage limit paused (`display.pause`); throws a message to show when it
    * fails. Undefined when this phone's connection has no way to ask.
@@ -104,6 +106,14 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   useEffect(() => () => ownAnswers?.cancelAll(), [ownAnswers])
   const sender = session?.answerQuestions ? answers ?? ownAnswers : undefined
   const answerStatus = useSyncExternalStore(sender?.subscribe ?? noSubscribe, sender?.snapshot ?? noStatus, sender?.snapshot ?? noStatus)
+  // An answer that ended in the background, after its card was told "Not sent yet": another device answered first, or
+  // the request closed. The card goes; this says why.
+  useEffect(() => sender?.onSettled(({ answer, outcome, told }) => {
+    if (told || answer.threadId !== threadId || outcome.ok || answerStillWaits(outcome)) return
+    const said = describeAnswerOutcome(outcome)
+    if (said) showToast({ key: `answer:${answer.requestId}`, message: said })
+  }), [sender, threadId])
+  const stopAnswers = useCallback(() => sender?.cancelThread(threadId), [sender, threadId])
 
   const askActive = useCallback((delay: number) => {
     if (!session) return
@@ -266,6 +276,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     ...(session?.loadEarlier ? { loadEarlier } : {}),
     ...(sender ? { answer } : {}),
     answerStatus,
+    stopAnswers,
     ...(session?.dismissQuestions ? { dismiss } : {}),
     ...(session?.resumePausedRun && session.cancelPausedRun ? { pauseAction } : {}),
   }

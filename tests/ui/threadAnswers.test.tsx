@@ -93,6 +93,27 @@ describe('answering a thread’s approval or questions', () => {
     expect(answerQuestions.mock.calls.length).toBe(tries)
   })
 
+  it('says why the card went when the answer ends in the background, and stops on a message to the thread', async () => {
+    vi.useFakeTimers()
+    const { session, answerQuestions } = sessionWith({ questions: [approval, { ...approval, requestId: 'r2' }] })
+    answerQuestions.mockRejectedValue(new LinkDownError())
+    const sender = new AnswerSender({ attempt: (answer, key) => session.answerQuestions!(answer.threadId, answer.requestId, answer.answers, key) })
+    const { result } = renderHook(() => useThread(session, 't1', sender))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    act(() => { void result.current.answer!('r1', { approval: 'approve' }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS + 1_000) })
+    answerQuestions.mockResolvedValueOnce({ ok: false, reason: 'already_answered', decision: 'reject', answeredBy: { kind: 'agent' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(currentToasts().map((toast) => toast.message)).toEqual(['Already answered: denied from an agent.'])
+
+    // Queued or steered messages stop it too (the composer calls this for every message it sends to the thread).
+    act(() => { void result.current.answer!('r2', { approval: 'approve' }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    act(() => result.current.stopAnswers())
+    expect(sender.pending()).toBe(0)
+    expect(result.current.answerStatus).toEqual({})
+  })
+
   it('says calmly when another device answered first', async () => {
     const { session } = sessionWith({ questions: [approval] }, vi.fn(async () => ({ ok: false, reason: 'already_answered', decision: 'allow', answeredBy: { kind: 'user', via: 'gui' } }) as QuestionAnswerOutcome))
     const { result } = renderHook(() => useThread(session, 't1'))

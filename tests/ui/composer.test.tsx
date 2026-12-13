@@ -5,6 +5,7 @@ import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { LinkDownError, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
 function openModelSheet() {
@@ -385,6 +386,30 @@ describe('composer controls', () => {
     // It leaves the list at the tap.
     expect(within(queue).queryByText('Later')).not.toBeInTheDocument()
     await waitFor(() => expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Later']))
+  })
+
+  it('stops an answer still being sent when a message is queued to the thread', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    // The reply asks for an approval, and the computer stops answering just then.
+    const fake = session() as unknown as { questions: Map<string, PendingQuestions[]>; emit(threadId: string): void }
+    const answering = vi.spyOn(session(), 'answerQuestions').mockRejectedValue(new LinkDownError())
+    act(() => {
+      fake.questions.set('t-voices', [{ requestId: 'ask-1', questions: [{ id: 'approval', prompt: 'Run a command on the computer?', options: [{ id: 'approve', label: 'Approve' }] }] }])
+      fake.emit('t-voices')
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await screen.findByText('Sending…')
+    await waitFor(() => expect(answering).toHaveBeenCalled())
+
+    type('Never mind, skip the release')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())
+    const tries = answering.mock.calls.length
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
+    expect(answering.mock.calls.length).toBe(tries)
   })
 
   it('sends the other way with Ctrl+Enter or Cmd+Enter on a hardware keyboard, whichever way Settings says', async () => {

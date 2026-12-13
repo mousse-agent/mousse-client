@@ -688,7 +688,8 @@ export class ComputerStore {
 
   private nextDelay(): number | undefined {
     const delays = this.options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS
-    if (this.disposed || !this.listeners.size || !delays.length) return undefined
+    // A screen that follows the link, or an answer still being sent (its background tries wait for these reconnects).
+    if (this.disposed || (!this.listeners.size && !this.answers.pending()) || !delays.length) return undefined
     return delays[Math.min(this.attempts, delays.length - 1)]
   }
 
