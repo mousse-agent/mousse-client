@@ -19,9 +19,14 @@ export function triesAgain(failure: unknown): boolean {
 
 /**
  * Runs `attempt` (told whether it is the first) until it sends, a failure is not a dropped link, or the window is over.
- * Answers whether it was sent; the last attempt's failure stays with the caller.
+ * Before each try after the first, `gate` waits for the link and gives what the try goes through; its wait is not
+ * counted as the try's, so waiting for a link never starts the window again. Answers whether it was sent; the last
+ * attempt's failure stays with the caller.
  */
-export async function sendQuietly(attempt: (first: boolean) => Promise<true | { failure: unknown }>, options: QuietOptions = {}): Promise<boolean> {
+export async function sendQuietly<T = undefined>(
+  attempt: (first: boolean, opened: T | undefined) => Promise<true | { failure: unknown }>,
+  options: QuietOptions & { gate?: () => Promise<T> } = {},
+): Promise<boolean> {
   const delays = options.delaysMs ?? OUTBOX_RETRY_DELAYS_MS
   const window = options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS
   const long = options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS
@@ -29,15 +34,29 @@ export async function sendQuietly(attempt: (first: boolean) => Promise<true | { 
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   let until = now() + window
   for (let tries = 0; ; tries++) {
-    const started = now()
-    const result = await attempt(tries === 0)
-    if (result === true) return true
-    if (now() - started >= long) {
-      until = now() + window
-      tries = 0
+    let result: true | { failure: unknown }
+    let opened: T | undefined
+    let gated = true
+    if (tries > 0 && options.gate) {
+      try {
+        opened = await options.gate()
+      } catch (failure) {
+        result = { failure }
+        gated = false
+      }
     }
+    if (gated) {
+      const started = now()
+      result = await attempt(tries === 0, opened)
+      if (result === true) return true
+      if (now() - started >= long) {
+        until = now() + window
+        tries = 0
+      }
+    }
+    const failure = (result! as { failure: unknown }).failure
     const wait = delays[Math.min(tries, delays.length - 1)] ?? 0
-    if (!triesAgain(result.failure) || now() + wait > until) return false
+    if (!triesAgain(failure) || now() + wait > until) return false
     await sleep(wait)
   }
 }
