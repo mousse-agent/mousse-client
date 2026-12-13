@@ -1399,8 +1399,14 @@ async fn punch(
                         timer.note(why)
                     }
                 }
-                // Misses in a row are one row of the speed log, with a count.
-                timer.repeating();
+                // Misses of one kind in a row are one row of the speed log, with a
+                // count: a failure's reason is never hidden behind waits.
+                timer.repeating(match &miss {
+                    PunchMiss::Failed(_) => "failed",
+                    PunchMiss::Busy(_) => "busy",
+                    PunchMiss::Later(_) => "later",
+                    PunchMiss::Stop(_) => "stop",
+                });
                 after_miss(schedule, &miss, time::Instant::now());
                 if matches!(miss, PunchMiss::Stop(_)) {
                     // Nothing to punch for on this connection.
