@@ -61,7 +61,8 @@ import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
-import { checkThreadFiles, NO_THREAD_FILES, sendFailure, threadFileValues, threadFilesSupportOf, type SendReceipt, type ThreadFilesSupport } from './threadFiles'
+import { checkThreadFiles, NO_THREAD_FILES, sendFailure, threadFileName, threadFilesSupportOf, THREAD_SENT_FILES_KEY, type SendReceipt, type ThreadFilesSupport } from './threadFiles'
+import { stagedFileOf, stagedFilesJsonOf } from '../net/engine/stagedFiles'
 
 /** How long a reply may run before the phone stops waiting for its result. */
 export const SEND_DEADLINE_MS = 6 * 60 * 60 * 1000
@@ -1730,6 +1731,10 @@ export class RealComputerSession implements ComputerSession {
       reportUpload(idem, sent, total)
       options.onProgress?.(sent, total)
     }
+    // Counted from the start: a large file is read once for its digest before its first byte goes up, and the app
+    // keeps running meanwhile too.
+    const files = (options.files ?? []).reduce((sum, file) => sum + file.size, 0)
+    reportUpload(idem, 0, files + (options.images ?? []).reduce((sum, image) => sum + image.data.length, 0))
     try {
       return await this.chatExtrasOf({ ...options, onProgress }, method, idem)
     } finally {
@@ -1742,10 +1747,25 @@ export class RealComputerSession implements ComputerSession {
     if (options.mode !== undefined) extras.mode = options.mode
     if (options.spoken && (await this.takesSpoken(method))) extras.spoken = true
     if (options.files?.length) {
-      checkThreadFiles(options.files, await this.threadFiles())
+      const support = await this.threadFiles()
+      checkThreadFiles(options.files, support)
       if (!this.leaf.stageValues) throw new NetError('upgrade_required', 'Update Mousse on this computer to send files from the phone.')
       const images = options.images?.length ? { images: this.stagedImages(options.images) } : {}
-      extras.stagedValues = await this.leaf.stageValues(method, { ...images, files: await threadFileValues(options.files) }, idem, options.onProgress)
+      // Each file is read a piece at a time, for its digest and again as it goes up: never whole, never base64 at once.
+      const changed = (file: { name: string }) => new Error(`${threadFileName(file)} changed or can’t be read on this phone. Attach it again.`)
+      if (support.sentFiles && this.leaf.sendValues) {
+        // Raw bytes, one value of the send per file, named in `sentFiles`.
+        const values = []
+        for (const file of options.files) values.push(await stagedFileOf(file, { changed: () => changed(file) }))
+        const { named, raw } = await this.leaf.sendValues(method, images, values, idem, options.onProgress)
+        if (Object.keys(named).length) extras.stagedValues = named
+        extras[THREAD_SENT_FILES_KEY] = options.files.map((file, index) => ({ name: threadFileName(file), stage: raw[index]! }))
+      } else {
+        // An older computer: the `files` value, its JSON text (base64 within) made as it goes.
+        const picked = options.files
+        const files = await stagedFilesJsonOf(picked.map((file) => ({ file, name: threadFileName(file) })), (index) => changed(picked[index]!))
+        extras.stagedValues = await this.leaf.stageValues(method, { ...images, files }, idem, options.onProgress)
+      }
     } else if (options.images?.length && this.leaf.stageValues) {
       extras.stagedValues = await this.leaf.stageValues(method, { images: this.stagedImages(options.images) }, idem, options.onProgress)
     } else if (options.images?.length) {

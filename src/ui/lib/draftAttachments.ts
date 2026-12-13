@@ -78,16 +78,24 @@ export async function loadDraftAttachments(key: string): Promise<DraftAttachment
   return { images, files }
 }
 
+/**
+ * A file larger than this is not kept with the draft: IndexedDB keeps a copy of a file's bytes in the app's storage,
+ * so a 2 GB video would take 2 GB more space and hold up its send while it is written. It stays in the composer while
+ * the composer is open, and is sent from where it is on the phone.
+ */
+export const DRAFT_FILE_MAX_BYTES = 32 * 1024 * 1024
+
 /** Keeps the draft's attachments, or forgets them when there are none. */
 export async function saveDraftAttachments(key: string, attachments: DraftAttachments): Promise<void> {
-  if (!attachments.images.length && !attachments.files.length) {
+  const files = attachments.files.filter((entry) => entry.file.size <= DRAFT_FILE_MAX_BYTES)
+  if (!attachments.images.length && !files.length) {
     await run('readwrite', (store) => store.delete(key))
     return
   }
   const value: StoredDraft = {
     // The thumbnail is rebuilt from the data on load.
     images: attachments.images.map(({ preview: _preview, ...image }) => ({ ...image, preview: '' })),
-    files: attachments.files.map((entry) => ({ id: entry.id, name: entry.name, file: entry.file })),
+    files: files.map((entry) => ({ id: entry.id, name: entry.name, file: entry.file })),
   }
   await run('readwrite', (store) => store.put(value, key))
 }

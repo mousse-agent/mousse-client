@@ -23,6 +23,21 @@ export function reportUpload(key: string, sent: number, total: number): void {
   changed()
 }
 
+/** Messages whose send started in this run of the app, newest last: a retry shows no 0 before the computer answers. */
+const started = new Set<string>()
+const STARTED_KEPT = 500
+
+/**
+ * The send of `key` starts: the first try shows at 0 at once. A retry shows nothing until the computer says what it
+ * holds, so its progress goes on from there instead of falling back to 0 first.
+ */
+export function startUpload(key: string, total: number): void {
+  if (started.has(key)) return
+  started.add(key)
+  if (started.size > STARTED_KEPT) started.delete(started.values().next().value!)
+  reportUpload(key, 0, total)
+}
+
 /** The send of `key` ended (sent or not): nothing is going up for it now. */
 export function endUpload(key: string): void {
   if (progress.delete(key)) changed()
@@ -51,4 +66,5 @@ export function subscribeUploads(listener: () => void): () => void {
 /** Forgets everything; tests start clean. */
 export function resetUploads(): void {
   progress.clear()
+  started.clear()
 }

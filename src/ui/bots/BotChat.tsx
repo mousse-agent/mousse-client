@@ -933,8 +933,14 @@ export interface BotChatProps {
 const NO_WORK: BotWorkItem[] = []
 const NO_WATCHERS: BotWatcherItem[] = []
 
-/** What the composer attaches to a bot message: any file the computer takes from a phone. */
-const BOT_COMPOSER_FILES: ComposerFiles = { max: MAX_BOT_FILES, refusal: botFileRefusal }
+/**
+ * What the composer attaches to a bot message: any file the computer takes from a phone, up to the largest it takes
+ * (`limit`). While that is not known yet, any size is added; sending checks it again.
+ */
+const botComposerFiles = (limit: number | undefined): ComposerFiles => ({
+  max: MAX_BOT_FILES,
+  refusal: (file) => botFileRefusal(file, limit ?? Number.MAX_SAFE_INTEGER),
+})
 
 /** Whether two sends carry the same files, so a send again after a failure is the same message. */
 const NO_PLANS: ReadonlySet<string> = new Set()
@@ -1062,6 +1068,17 @@ export function BotChat({
     }
     return states
   }, [queued, bot.id, live])
+
+  // The largest file this computer takes, asked again each time the link comes back (the computer may have been
+  // updated meanwhile, or the last ask failed); the composer leaves out a larger one with a calm note.
+  const [fileLimit, setFileLimit] = useState<number>()
+  useEffect(() => {
+    if (!live) return
+    let current = true
+    bots.fileLimit?.().then((limit) => { if (current) setFileLimit(limit) }, () => undefined)
+    return () => { current = false }
+  }, [bots, live])
+  const composerFiles = useMemo(() => botComposerFiles(fileLimit), [fileLimit])
 
   // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
   useEffect(() => {
@@ -2185,7 +2202,7 @@ export function BotChat({
               prefill={composerPrefill}
               slashCommands={BOT_COMPOSER_COMMANDS}
               speech={speech}
-              files={BOT_COMPOSER_FILES}
+              files={composerFiles}
               taggableBots={otherBots}
               onSend={send}
               onVoiceChat={voice.available ? voice.start : undefined}

@@ -50,13 +50,22 @@ export function isBotMethod(method: string | undefined): boolean {
 
 const rpcLabel = (method: string | undefined): EngineLabel => (isBotMethod(method) ? 'mousse.botrpc' : 'mousse.rpc')
 
-/** An error as it crosses the engine: `{ code, reason? }`. */
+/** The numbers a refusal may name, kept in the error's `details`: a computer's free disk, or the limit a file went over. */
+const ENGINE_ERROR_NUMBERS = ['freeBytes', 'limitBytes'] as const
+
+/** An error as it crosses the engine: `{ code, reason? }`, and the numbers it names (beside them or in `details`). */
 export function fromEngineError(error: unknown): NetError {
-  const wire = error as { code?: unknown; reason?: unknown; message?: unknown } | undefined
+  const wire = error as { code?: unknown; reason?: unknown; message?: unknown; details?: unknown } | undefined
   const code = typeof wire?.code === 'string' ? wire.code : 'internal'
   const reason = typeof wire?.reason === 'string' && /^[a-z_]{1,64}$/.test(wire.reason) ? wire.reason : undefined
   const message = typeof wire?.message === 'string' && wire.message ? wire.message : reason ? `${code} (${reason})` : code
-  return new NetError(code, message, reason ? { reason } : undefined)
+  const nested = typeof wire?.details === 'object' && wire.details !== null ? (wire.details as Record<string, unknown>) : {}
+  const details: Record<string, number> = {}
+  for (const key of ENGINE_ERROR_NUMBERS) {
+    const value = (wire as Record<string, unknown> | undefined)?.[key] ?? nested[key]
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) details[key] = value
+  }
+  return new NetError(code, message, { ...(reason ? { reason } : {}), ...(Object.keys(details).length ? { details } : {}) })
 }
 
 /**

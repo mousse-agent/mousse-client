@@ -66,7 +66,10 @@ const CAPTURE_FOLDER = 'Pictures'
 /** A capture file older than this is left over (a camera closed without a photo, or the app gone meanwhile). */
 const LEFT_OVER_MS = 60 * 60_000
 
-/** A photo larger than this is refused by every composer anyway: it is passed on as it is, never copied. */
+/**
+ * A photo larger than this is passed on as it is, never copied into memory: a bot send blanks a JPEG's location as it
+ * reads the file a piece at a time, and a thread takes far smaller pictures.
+ */
 const KEEP_AT_MOST_BYTES = 25 * 1024 * 1024
 
 /**

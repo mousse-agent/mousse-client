@@ -44,7 +44,12 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   seconds within the call's own deadline. Nothing ran there, so a short burst never shows; only a computer still busy
   after that says so (`rate_limited`).
 - **Sends with files.** A message with pictures or files keeps one key on every attempt, so a send tried again goes on
-  from the bytes the computer holds instead of from the start. An attempt that ran for a while before the link dropped
+  from the bytes the computer holds instead of from the start. Each file is read from the phone's storage a piece at a
+  time (`src/net/engine/stagedFiles.ts`), once for its digest and again only from where the computer stands, so a
+  2 GB video never sits in memory. How large a file may be is what the computer says in `net.info`
+  (`threadFiles.sentFiles` with `orchestrator.send` 14 and `queue.enqueue` 7, `botFiles`); an older computer's smaller
+  limit is said before anything goes. A computer without room for the files (`stage_no_room`) refuses them as the send
+  opens: a refusal, shown calmly and not tried again by itself. An attempt that ran for a while before the link dropped
   starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
   background (`uploadKeepAlive`: on Android a foreground service with a "Sending" notification, during which the
   engine keeps its connections as on screen).

@@ -97,7 +97,10 @@ interface ComposerNote {
 const plainNote = (text: string): ComposerNote => ({ tone: 'danger', parts: [{ text }] })
 
 const megabytes = (bytes: number) => bytes / 1024 / 1024
-const mbText = (bytes: number) => `${megabytes(bytes) >= 10 ? Math.round(megabytes(bytes)) : megabytes(bytes).toFixed(1)} MB`
+const mbText = (bytes: number) =>
+  megabytes(bytes) >= 1024
+    ? `${Number.isInteger(megabytes(bytes) / 1024) ? megabytes(bytes) / 1024 : (megabytes(bytes) / 1024).toFixed(1)} GB`
+    : `${megabytes(bytes) >= 10 ? Math.round(megabytes(bytes)) : megabytes(bytes).toFixed(1)} MB`
 
 /** A thread's message with files as it was sent: everything the box held. */
 interface SentDraft {
@@ -912,7 +915,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     let bytes = filesRef.current.reduce((sum, entry) => sum + entry.file.size, 0)
     const added: PendingFile[] = []
     type Named = Pick<File, 'name' | 'size'>
-    const left = { count: 0, big: [] as Named[], videos: [] as Named[], files: [] as Named[], types: [] as Named[], empty: [] as Named[] }
+    const left = { count: 0, big: [] as Named[], large: [] as Named[], videos: [] as Named[], files: [] as Named[], types: [] as Named[], empty: [] as Named[] }
     for (const file of picked) {
       const named = { ...pendingFile(file), name: sendableName(file) }
       // While the computer's answer is still on its way, a file is added; sending checks again.
@@ -921,7 +924,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (support && !support.videos && isThreadVideoName(named.name)) { left.videos.push({ name: named.name, size: file.size }); continue }
       if (support?.extensions && !support.extensions.has(threadFileExtension(named.name))) { left.types.push({ name: named.name, size: file.size }); continue }
       if (!file.size) { left.empty.push(file); continue }
-      if (bytes + file.size > maxFileBytes) { left.big.push(file); continue }
+      if (support?.maxFileBytes && file.size > support.maxFileBytes) { left.large.push({ name: named.name, size: file.size }); continue }
+      if (bytes + file.size > maxFileBytes) { left.big.push({ name: named.name, size: file.size }); continue }
       added.push(named)
       count++
       bytes += file.size
@@ -937,9 +941,15 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (left.files.length) return { tone: 'info', parts: [notAdded(left.files, 'files'), { text: ` ${computer} can’t receive files. Update Mousse there to send them.` }] }
     if (left.videos.length) return { tone: 'info', parts: [notAdded(left.videos, 'videos'), { text: ` ${computer} can’t receive videos. Update Mousse there to send them.` }] }
     if (left.empty.length) return { tone: 'danger', parts: [notAdded(left.empty, 'files'), { text: left.empty.length === 1 ? ' It’s empty.' : ' They’re empty.' }] }
+    // A size limit is the computer's own: said calmly, with how to send larger files where an update would.
+    const update = support && !support.sentFiles ? ' Update Mousse there to send larger ones.' : ''
+    if (left.large.length && support?.maxFileBytes) {
+      const limit = `${computer} takes up to ${mbText(support.maxFileBytes)} in one file`
+      return { tone: 'info', parts: left.large.length === 1 ? [notAdded(left.large, 'files'), { text: ` It’s ${mbText(left.large[0].size)}, and ${limit}.${update}` }] : [notAdded(left.large, 'files'), { text: ` ${limit}.${update}` }] }
+    }
     if (left.big.length) {
-      const limit = `a message takes up to ${mbText(maxFileBytes)} of files`
-      return { tone: 'danger', parts: left.big.length === 1 ? [notAdded(left.big, 'files'), { text: ` It’s ${mbText(left.big[0].size)}, and ${limit}.` }] : [notAdded(left.big, 'files'), { text: ` Together they’re over the limit: ${limit}.` }] }
+      const limit = `${computer} takes up to ${mbText(maxFileBytes)} of files in a message`
+      return { tone: 'info', parts: left.big.length === 1 ? [notAdded(left.big, 'files'), { text: ` It’s ${mbText(left.big[0].size)}, and ${limit}.${update}` }] : [notAdded(left.big, 'files'), { text: ` Together they’re over the limit: ${limit}.${update}` }] }
     }
     if (left.count) return { tone: 'danger', parts: [{ text: `Up to ${maxFiles} files per message. ` }, { text: left.count === 1 ? '1 wasn’t added.' : `${left.count} weren’t added.`, strong: true }] }
     return undefined
@@ -1070,7 +1080,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const limits = (nearCount || nearBytes) && (
     <div className="m-composer__limits" aria-live="polite">
       {nearCount ? <b>{files.length} of {maxFiles} files</b> : <span>{files.length} {files.length === 1 ? 'file' : 'files'}</span>}
-      {nearBytes && <b>{megabytes(fileBytes).toFixed(1)} of {mbText(maxFileBytes)}</b>}
+      {nearBytes && <b>{maxFileBytes >= 1024 * 1024 * 1024 ? (fileBytes / 1024 / 1024 / 1024).toFixed(1) : megabytes(fileBytes).toFixed(1)} of {mbText(maxFileBytes)}</b>}
     </div>
   )
   const attachLabel = fileOptions ? 'Attach files' : threadFiles ? 'Attach' : 'Attach images'
