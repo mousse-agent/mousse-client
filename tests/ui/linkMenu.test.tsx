@@ -119,6 +119,7 @@ describe('a held link in a message', () => {
     const link = screen.getByRole('link', { name: 'the docs' })
     hold(link)
     fireEvent.contextMenu(link)
+    fireEvent.keyDown(link, { key: 'F10', shiftKey: true })
     expect(menu()).toBeNull()
     expect(screen.getByRole('toolbar', { name: 'Selected messages' })).toBeInTheDocument()
   })
@@ -147,7 +148,14 @@ describe('what the link menu says', () => {
     expect(describeLink('https://www.example.com/a%20b?q=1')).toEqual({ name: 'example.com', address: 'https://www.example.com/a b?q=1', copy: 'https://www.example.com/a%20b?q=1', mail: false })
   })
 
-  it('copies a mail link’s address without mailto', () => {
+  it('copies a mail link’s address without mailto, decoded', () => {
     expect(describeLink('mailto:me@example.com?subject=Hi')).toEqual({ name: 'me@example.com', address: 'me@example.com', copy: 'me@example.com', mail: true })
+    expect(describeLink('mailto:me%2Btag%40example.com').copy).toBe('me+tag@example.com')
+  })
+
+  it('opens from the keyboard’s menu key on a focused link', () => {
+    renderThread()
+    fireEvent.keyDown(screen.getByRole('link', { name: 'the docs' }), { key: 'F10', shiftKey: true })
+    expect(titles()).toEqual(['Copy link', 'Open', 'Share'])
   })
 })

@@ -2,7 +2,7 @@
 // phone's browser offers for a held link and the desktop's right-click does (mousse/src/main/contextMenu.ts). A tap still
 // opens the link. One menu serves the whole app (LinkMenuHost, at its root), so a link in a long chat costs no more
 // than its own handlers.
-import { useRef, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react'
+import { useRef, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
 import { Sheet } from '../components/Sheet'
 import { Copy, ExternalLink, Share } from '../components/icons'
 import { useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
@@ -49,7 +49,7 @@ const COPIED_TOAST_MS = 2_000
 /** What the menu says about a link: a short name for its title, the address in full, and the text Copy puts down. */
 export function describeLink(href: string): { name: string; address: string; copy: string; mail: boolean } {
   if (href.toLowerCase().startsWith('mailto:')) {
-    const to = decodeSafely(href.slice('mailto:'.length).split('?', 1)[0]!)
+    const to = decodeSafely(href.slice('mailto:'.length).split('?', 1)[0]!, decodeURIComponent)
     return { name: to || 'Email', address: to || href, copy: to || href, mail: true }
   }
   let name = href
@@ -61,9 +61,10 @@ export function describeLink(href: string): { name: string; address: string; cop
   return { name, address: decodeSafely(href), copy: href, mail: false }
 }
 
-function decodeSafely(text: string): string {
+/** `text` decoded (a whole address by default; one part of it, such as a mail recipient, with `decodeURIComponent`). */
+function decodeSafely(text: string, decode: (text: string) => string = decodeURI): string {
   try {
-    return decodeURI(text)
+    return decode(text)
   } catch {
     return text
   }
@@ -94,6 +95,9 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
     onContextMenu(event: MouseEvent<HTMLElement>) {
       // Android sends this for its own long press: the phone's text selection or the row's selection keep it then.
       if (!standsAside(event.currentTarget)) press.onContextMenu(event)
+    },
+    onKeyDown(event: KeyboardEvent<HTMLElement>) {
+      if (!standsAside(event.currentTarget)) press.onKeyDown(event)
     },
   }
 }
