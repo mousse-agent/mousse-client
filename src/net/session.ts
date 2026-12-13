@@ -134,6 +134,16 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
   stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>>
+  /**
+   * Sends raw values (a bot's files) as one send that `open` opens, the bytes on the bulk lane, and answers each one's
+   * stage id (`RoutedSession.sendStaged`). Absent on a link without the bulk lane.
+   */
+  sendStaged?(
+    values: ReadonlyArray<{ bytes: Uint8Array; size: number; blob: string }>,
+    open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
+    one: string,
+    onProgress?: (sent: number, total: number) => void,
+  ): Promise<string[]>
   /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
   netInfo?(): Promise<Record<string, unknown>>
   /**

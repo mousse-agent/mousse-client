@@ -1094,6 +1094,23 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 .m-composer__attachments:has(.m-tile)::-webkit-scrollbar { display: none; }
 .m-composer__attachments:has(.m-tile) > * { flex: none; }
 
+/* Full size for a bot message's photos: off, they go smaller (up to 2048 px, as a JPEG); on, as they are. */
+.m-composer__fullsize {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-top: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.m-composer__fullsize[aria-pressed='true'] { border-color: transparent; background: var(--accent-tint); color: var(--accent-text); }
+
 /* A note inside the field: a limit reached, or a file not added or not sent, with × to dismiss it. */
 .m-composer__note {
   display: flex;
