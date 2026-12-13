@@ -31,6 +31,13 @@ describe('a reminder’s title', () => {
     expect(reminderTitle({ text: 'Delete old backups (only after verifying restore; run 9876543210).' })).toBe('Delete old backups (only after verifying restore)')
   })
 
+  it('keeps the words after a long link, bare or in Markdown', () => {
+    const url = `https://example.com/${'x'.repeat(450)}`
+    expect(reminderTitle({ text: `${url} Check the report.` })).toBe('Check the report')
+    expect(reminderTitle({ text: `[Check the report](${url}) before noon.` })).toBe('Check the report before noon')
+    expect(reminderTitle({ text: '['.repeat(20000) })).toBe(`${'['.repeat(REMINDER_TITLE_MAX - 1)}…`)
+  })
+
   it('reads a long first line quickly, however it is made', () => {
     const started = performance.now()
     const title = reminderTitle({ text: 'word-'.repeat(8000) })

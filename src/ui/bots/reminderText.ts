@@ -14,6 +14,8 @@ const READ_MAX = 400
  * practice), so a long run of letters and dashes is scanned once, not again from each of its characters.
  */
 const LINK = /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s)>\]]+/gi
+/** A Markdown link, `[words](destination)`, bounded so a run of brackets is scanned in linear time. */
+const MARKDOWN_LINK = /\[([^\[\]\n]{1,300})\]\([^()\s]{0,4000}\)/g
 /**
  * Identifiers a person does not read: UUIDs, ULIDs, long hex (a commit or request id), runs of 8 or more digits, and
  * a word with an underscore and digits (`dlg_7Hq2kLm9Pz`, `job_01HZ…`).
@@ -74,12 +76,15 @@ export function reminderFallback(reminder: Pick<BotReminderItem, 'wake' | 'work'
  * what it does when it has no words.
  */
 export function reminderTitle(reminder: Pick<BotReminderItem, 'text' | 'wake' | 'work'>): string {
-  const firstLine = /\S[^\n]*/.exec(reminder.text)?.[0].trim().slice(0, READ_MAX) ?? ''
+  const firstLine = /\S[^\n]*/.exec(reminder.text)?.[0].trim() ?? ''
   // The sheet keeps the whole wait in its Waits for line.
   if (!firstLine) return capped(reminderFallback(reminder))
-  const plain = plainLine(firstLine)
-  const sentence = firstSentence(withoutIds(plain)).trim().replace(/(?<![.])\.$/u, '')
-  return capped(sentence || plain.trim())
+  // Whole links go before the line is cut to what a title reads, so a long one never takes its words or leaves half a
+  // Markdown link: a Markdown link keeps its words, a bare one is marked as an identifier.
+  const unlinked = firstLine.replace(MARKDOWN_LINK, '$1').replace(LINK, '\u0000').slice(0, READ_MAX)
+  const sentence = firstSentence(withoutIds(plainLine(unlinked))).trim().replace(/(?<![.])\.$/u, '')
+  // A reminder that is only a link shows it as written.
+  return capped(sentence || plainLine(firstLine.slice(0, READ_MAX)).trim())
 }
 
 /** Whether a reminder has more to read than its title: its sheet shows the rest. */

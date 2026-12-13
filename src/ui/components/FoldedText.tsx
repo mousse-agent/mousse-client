@@ -136,7 +136,10 @@ export function FoldedText({ text, shape, children, renderTail, reveal, live, to
   const onFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
     if (!folded || !(event.target instanceof Element)) return
     const fold = event.currentTarget.getBoundingClientRect()
-    if (event.target.getBoundingClientRect().bottom > fold.bottom) setOpen(true)
+    if (event.target.getBoundingClientRect().bottom <= fold.bottom) return
+    // As Show more does: a view that follows the end lets go, so the focus stays in sight.
+    event.currentTarget.dispatchEvent(new CustomEvent(FOLD_OPEN_EVENT, { bubbles: true }))
+    setOpen(true)
   }, [folded])
 
   const tail = folded && renderTail ? foldTail(text) : undefined

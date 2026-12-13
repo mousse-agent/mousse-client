@@ -172,8 +172,13 @@ describe('a folded message', () => {
     hidden.getBoundingClientRect = () => ({ top: 1800, bottom: 1820 }) as DOMRect
     act(() => shown.focus())
     expect(fold).toHaveClass('m-fold--folded')
+    const opened = vi.fn()
+    document.addEventListener(FOLD_OPEN_EVENT, opened)
     act(() => hidden.focus())
+    document.removeEventListener(FOLD_OPEN_EVENT, opened)
     expect(fold).not.toHaveClass('m-fold--folded')
+    // Like Show more, it tells a view that follows the end to let go.
+    expect(opened).toHaveBeenCalledTimes(1)
   })
 })
 
