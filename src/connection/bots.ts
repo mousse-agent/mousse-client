@@ -14,7 +14,7 @@ import { SnapshotAssembler } from './lists'
 import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 import { blobIdOf, sendIdOf, type StagedValue } from '../net/engine/routedSession'
-import { withoutLocation } from './photoLocation'
+import { isJpegFile, stripJpegLocation, withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -2341,10 +2341,9 @@ export class SessionBots implements ComputerBots {
       const refusal = botFileRefusal(file)
       if (refusal) throw new Error(refusal)
     }
-    // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked, nothing else changed).
-    // One at a time, so a message's photos are never all in memory at once on the way.
-    const files: BotOutgoingFile[] = []
-    for (const file of picked) files.push(await withoutLocation(file, partBytes).catch(() => file))
+    // Every file goes as it is; a JPEG without its location (its EXIF's GPS entries blanked in place, so its size and
+    // everything else stay the same). That happens as each file is read to go up, one at a time.
+    const files = picked
     // How far they have gone up is kept by the message's key, for the progress ring on its pictures in the chat.
     const total = files.reduce((sum, file) => sum + file.size, 0)
     try {
@@ -2360,7 +2359,8 @@ export class SessionBots implements ComputerBots {
         let before = 0
         for (const file of files) {
           const done = before
-          staged.push(await this.stage(botId, file, (sent) => reportUpload(clientRequestId, done + sent, total)))
+          const ready = await withoutLocation(file, partBytes).catch(() => file)
+          staged.push(await this.stage(botId, ready, (sent) => reportUpload(clientRequestId, done + sent, total)))
           before += file.size
         }
         value = await this.call('bots.chat.send', { ...params, ...(staged.length ? { staged } : {}) }, true)
@@ -2401,7 +2401,7 @@ export class SessionBots implements ComputerBots {
       const read = async () => {
         const bytes = await partBytes(file.slice(0, file.size))
         if (bytes.length !== file.size) throw changed()
-        return bytes
+        return (isJpegFile(file) && stripJpegLocation(bytes)) || bytes
       }
       values.push({ size: file.size, blob: blobIdOf(await read()), read })
     }

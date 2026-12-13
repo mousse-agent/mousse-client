@@ -10,13 +10,18 @@ export interface LocatedFile {
   slice(start: number, end: number): Blob
 }
 
+/** Whether a file is a JPEG, by its type or its name. */
+export function isJpegFile(file: { name: string; type?: string }): boolean {
+  return file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name)
+}
+
 /**
  * A photo as it goes to a bot: its own bytes, never drawn again or resized. A JPEG's GPS entries are blanked in a copy
  * (an edit of its EXIF alone: the picture, its size and its orientation stay byte for byte); any other file, or a JPEG
  * with no location, goes exactly as it is.
  */
 export async function withoutLocation<T extends LocatedFile>(file: T, read: (part: Blob) => Promise<Uint8Array>): Promise<T | File> {
-  if (file.type !== 'image/jpeg' && !/\.jpe?g$/i.test(file.name)) return file
+  if (!isJpegFile(file)) return file
   const bytes = await read(file.slice(0, file.size))
   const scrubbed = stripJpegLocation(bytes)
   return scrubbed ? new File([scrubbed], file.name, { type: 'image/jpeg' }) : file
