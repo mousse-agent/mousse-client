@@ -200,7 +200,8 @@ async function oneAtATime<T>(work: () => Promise<T>, wanted: () => boolean): Pro
 }
 
 /** Reads a picture from the computer: an attached image, or a picture in the bot's files folder. */
-type PictureRead = () => Promise<{ mimeType: string; bytes: Uint8Array }>
+/** A picture read from the computer; `drawn`: drawn smaller there, so viewing it large reads it again whole. */
+type PictureRead = () => Promise<{ mimeType: string; bytes: Uint8Array; drawn?: boolean }>
 
 /** `unsupported`: the computer has no method to read this kind of picture. */
 function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void): Promise<void> {
@@ -219,7 +220,7 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         const thumb = gif && small ? undefined : await scaledThumbnail(blob, THUMB_EDGE, gif)
         // A large GIF is only ever its first frame: never the animated original held whole.
         if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
-        return { blob: thumb ?? blob, original: !thumb, animated: gif && !thumb, still: gif && !!thumb }
+        return { blob: thumb ?? blob, original: !thumb && !image.drawn, animated: gif && !thumb, still: gif && !!thumb }
       }, () => mounted.has(key))
       remember(key, {
         url: URL.createObjectURL(shown.blob),
@@ -393,8 +394,10 @@ function Thumb({ url, readFull, name, failed, className, rootRef, animated, stil
  * A thumbnail of a picture read from the computer (`read`, kept under `cacheKey`) once it is near the screen. `pill`:
  * the computer can't send this kind of picture, so its name shows instead.
  */
-function ReadThumb({ cacheKey, read, name, className, pill, unsupported, hold }: {
+function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, pill, unsupported, hold }: {
   cacheKey: string
+  /** How it is read whole to view large, when that differs from `read` (which may hand over a smaller drawing). */
+  readFull?: PictureRead
   /** Not read yet, though near: what the picture is (its key) is still being learned. */
   hold?: boolean
   read: PictureRead
@@ -409,9 +412,9 @@ function ReadThumb({ cacheKey, read, name, className, pill, unsupported, hold }:
   // A tap reads it at once, even before what it is is known.
   const image = useFileImage(cacheKey, read, onScreen ? near && !hold : near, unsupported)
   const readFull = useCallback(async () => {
-    const full = await read()
+    const full = await (readWhole ?? read)()
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
-  }, [read])
+  }, [read, readWhole])
   if (pill?.()) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
   if (!near && !image?.url && typeof IntersectionObserver === 'undefined') {
     return (
@@ -423,15 +426,43 @@ function ReadThumb({ cacheKey, read, name, className, pill, unsupported, hold }:
   return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} className={className} animated={image?.animated} still={image?.still} />
 }
 
-function FileThumb({ bots, botId, messageId, index, name, anchor }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string; anchor?: string }) {
-  const read = useCallback(() => bots.attachment(botId, messageId, index), [bots, botId, messageId, index])
+/** The computer hands an attached picture over whole only up to `MAX_BOT_IMAGE_BYTES`: a larger one says `too_large`. */
+const isTooLarge = (error: unknown): boolean => (error as { code?: unknown } | undefined)?.code === 'too_large'
+
+/**
+ * How an attached picture is read: as the message's file (`bots.chat.attachment`), or, when it is too large for that
+ * (a full-size photo or screenshot), from its place in the bot's files folder: drawn small for the box, whole to view.
+ */
+export function attachedPictureReads(bots: ComputerBots, botId: string, messageId: string, index: number, path?: string): { thumb: PictureRead; full: PictureRead } {
+  const folder = path && bots.file ? bots as ComputerBots & { file: NonNullable<ComputerBots['file']> } : undefined
+  const fallBack = (read: () => Promise<BotFile>, drawn: boolean): PictureRead => async () => {
+    try {
+      return await bots.attachment(botId, messageId, index)
+    } catch (error) {
+      if (!folder || !isTooLarge(error)) throw error
+      const file = await read()
+      if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
+      return { mimeType: file.mime, bytes: file.bytes, ...(drawn ? { drawn: true } : {}) }
+    }
+  }
+  const whole = () => folder!.file(botId, path!, SHOWN_IMAGE_TYPES)
+  return {
+    thumb: fallBack(() => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole()), !!folder?.filePicture),
+    full: fallBack(whole, false),
+  }
+}
+
+function FileThumb({ bots, botId, messageId, index, name, anchor, path }: { bots: ComputerBots; botId: string; messageId: string; index: number; name: string; anchor?: string; path?: string }) {
+  const reads = useMemo(() => attachedPictureReads(bots, botId, messageId, index, path), [bots, botId, messageId, index, path])
+  const read = reads.full
   const key = mediaKey(bots, botId, messageId, index)
   // Just sent from this phone: the upload's ring, now full, fades out over the picture, which stays as it was.
   const fading = useJustSent(key)
   const thumb = (
     <ReadThumb
       cacheKey={key}
-      read={read}
+      read={reads.thumb}
+      readFull={reads.full}
       name={name}
       pill={() => noAttachments.has(bots)}
       unsupported={() => noAttachments.add(bots)}
@@ -553,7 +584,7 @@ export function BotImageFiles({ files, indexedFiles, skipIndices, bots, botId, m
             const anchor = file.path ? fileAnchor(messageId, file.path) : undefined
             return isVideoAttachment(file)
               ? <VideoThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} {...(clientRequestId ? { clientRequestId } : {})} index={index} file={file} anchor={anchor} />
-              : <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} anchor={anchor} />
+              : <FileThumb key={`${index}:${file.name}`} bots={bots} botId={botId} messageId={messageId} index={index} name={file.name} anchor={anchor} {...(file.path ? { path: file.path } : {})} />
           })}
         </div>
       )}
