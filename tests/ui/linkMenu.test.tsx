@@ -48,6 +48,13 @@ const row = (id: string) => document.querySelector<HTMLElement>(`[data-item-id="
 const menu = () => screen.queryByRole('menu', { name: 'Link actions' })
 const titles = () => within(menu()!).getAllByRole('menuitem').map((item) => item.textContent)
 
+/** A pointer going down, with the fields jsdom's events lack (it has no PointerEvent) set on the event itself. */
+function pointerDown(target: Element, fields: { isPrimary: boolean; pointerType: string; button?: number }) {
+  const event = createEvent.pointerDown(target)
+  Object.defineProperties(event, Object.fromEntries(Object.entries({ button: 0, ...fields }).map(([key, value]) => [key, { value }])))
+  fireEvent(target, event)
+}
+
 /** A finger held on `target`, as the phone sends it: touches for the message row, pointers for the link. */
 function hold(target: Element) {
   vi.useFakeTimers()
@@ -109,14 +116,21 @@ describe('a held link in a message', () => {
     // The same link, now with the longer address.
     expect(link).toHaveAttribute('href', 'https://example.com/another')
     // Neither a second finger nor a key other than the menu key makes it the held one.
-    // jsdom has no PointerEvent, so the second finger's fields are set on the event itself.
-    const second = createEvent.pointerDown(link)
-    Object.defineProperties(second, { isPrimary: { value: false }, pointerType: { value: 'touch' } })
-    fireEvent(link, second)
+    // Neither does a mouse's middle button pressed meanwhile.
+    pointerDown(link, { isPrimary: false, pointerType: 'touch' })
+    pointerDown(link, { isPrimary: true, pointerType: 'mouse', button: 1 })
     fireEvent.keyDown(link, { key: 'Shift', shiftKey: true })
     act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    // Nor Android's own long press, which comes within the hold.
+    fireEvent.contextMenu(link)
     vi.useRealTimers()
     expect(menu()).toBeNull()
+    fireEvent.pointerUp(link)
+    // A right-click is a press of its own: it acts on the link as it is now.
+    pointerDown(link, { isPrimary: true, pointerType: 'mouse', button: 2 })
+    fireEvent.contextMenu(link)
+    expect(screen.getByText('https://example.com/another', { selector: '.m-link-menu__address' })).toBeInTheDocument()
+    act(() => closeLinkMenu())
     // A fresh hold on it opens its menu as usual.
     hold(link)
     expect(screen.getByText('https://example.com/another', { selector: '.m-link-menu__address' })).toBeInTheDocument()

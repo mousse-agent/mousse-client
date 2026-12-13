@@ -91,6 +91,8 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
   latest.current = { href, open }
   /** The address the finger went down on: a live reply may change this link (a longer address) while it is held. */
   const pressed = useRef<string>(undefined)
+  /** A press that can become a hold is down (the same pointers `useLongPress` times: primary, a mouse's main button). */
+  const holding = useRef(false)
   /** This link, as the owner of the menu it opens. */
   const self = useRef({}).current
   // A menu left open when its link goes (another thread or screen came up) would act for a view no longer shown.
@@ -104,12 +106,31 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
   return {
     ...press,
     onPointerDown(event: PointerEvent<HTMLElement>) {
-      // A second finger is no press of its own (the hold ignores it), so it keeps the first one's address.
-      if (event.isPrimary !== false) pressed.current = href
+      // Only a press that can become a hold records its address: a second finger or another mouse button is no press
+      // of its own, so a hold already under way keeps the address it started on.
+      if (event.isPrimary !== false && (event.pointerType !== 'mouse' || event.button === 0)) {
+        pressed.current = href
+        holding.current = true
+      }
       if (!standsAside(event.currentTarget)) press.onPointerDown(event)
     },
+    onPointerUp() {
+      holding.current = false
+      press.onPointerUp()
+    },
+    onPointerCancel() {
+      holding.current = false
+      press.onPointerCancel()
+    },
+    onPointerLeave() {
+      holding.current = false
+      press.onPointerLeave()
+    },
     onContextMenu(event: MouseEvent<HTMLElement>) {
-      // Android sends this for its own long press: the phone's text selection or the row's selection keep it then.
+      // Android sends this for its own long press, within the hold; on its own (a right-click) it acts on the link as
+      // it is now, as the menu key does.
+      if (!holding.current) pressed.current = undefined
+      // The phone's text selection or the row's selection keep it while they are under way.
       if (!standsAside(event.currentTarget)) press.onContextMenu(event)
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
