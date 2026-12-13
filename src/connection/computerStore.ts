@@ -7,6 +7,7 @@ import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { Outbox } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
+import { AnswerSender, answerRefusal } from './answerSender'
 import { liveApi } from './liveApi'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
@@ -289,6 +290,22 @@ export class ComputerStore {
   private botsApi?: ComputerBots
   /** Messages and actions sent while the link is down, sent in order once it is back. */
   readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
+  /**
+   * Answers to the computer's approvals and questions, sent again quietly with one key while it is busy, offline or
+   * slow, for up to half an hour. Each try waits for the link (and wakes a link shown as failed), so an answer goes as
+   * soon as the computer is back, even when its thread was closed meanwhile.
+   */
+  readonly answers: AnswerSender = new AnswerSender({
+    attempt: async (answer, key) => {
+      if (this.disposed || this.current.link === 'removed') throw new Error(this.downError().message)
+      const session = await this.whenOpen(true)
+      if (!session.answerQuestions) throw Object.assign(new Error('This computer does not take answers from the phone yet.'), { code: 'unknown_method' })
+      return session.answerQuestions(answer.threadId, answer.requestId, answer.answers, key)
+    },
+    // A try may still be waiting for the link when the card is told: say why it waits.
+    delayNow: () => (this.current.link === 'open' ? undefined : 'offline'),
+    describe: answerRefusal,
+  })
 
   /**
    * The holds that keep the app going while sends with files wait in the outbox or go (`holdUpload`), by each item's
@@ -465,6 +482,7 @@ export class ComputerStore {
     clearTimeout(this.hintTimer)
     this.flushSave()
     this.detach()
+    this.answers.cancelAll()
     this.listeners.clear()
     this.watchers.clear()
     this.settleWaiters()
@@ -620,6 +638,7 @@ export class ComputerStore {
       this.lastSession = undefined
       // Nothing queued for this computer can reach it any more, nor be shown: its messages leave the phone's memory.
       this.outbox.clear(new LinkDownError('This computer removed this phone.'))
+      this.answers.cancelAll()
       this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
       return
     }

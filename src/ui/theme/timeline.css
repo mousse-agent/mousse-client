@@ -784,6 +784,10 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 }
 .m-tl-question button:disabled, .m-tl-question input:disabled { opacity: 0.5; }
 .m-tl-question__note { margin: 0; color: var(--an-foreground-muted); font-size: 13px; }
+/* What became of an answer that has not gone through: calm while it is still being sent, red only once refused. */
+.m-tl-question__notice { margin: 0; font-size: 13px; line-height: 1.4; }
+.m-tl-question__notice--status { color: var(--an-foreground-muted); }
+.m-tl-question__notice--alert { color: var(--danger); }
 
 /* ---------- Go to latest (polish.css .chat-jump) ---------- */
 /* Floats centred a few px above the composer's top edge and takes no height. A quiet pill: chevron and

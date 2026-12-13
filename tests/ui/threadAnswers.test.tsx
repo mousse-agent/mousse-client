@@ -1,0 +1,139 @@
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AnswerSender, ANSWER_QUIET_MS } from '../../src/connection/answerSender'
+import { withRelease } from '../../src/connection/threadOpening'
+import { LinkDownError, type ChatItem, type ComputerSession, type PendingQuestions, type QuestionAnswerOutcome, type ThreadDisplayState } from '../../src/connection/types'
+import { NetError } from '../../src/net/errors'
+import { useThread } from '../../src/ui/hooks/useThread'
+import { QuestionPrompt } from '../../src/ui/timeline/QuestionPrompt'
+import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
+
+const approval: PendingQuestions = { requestId: 'r1', questions: [{ id: 'approval', prompt: 'Run a command on the computer?\nnpm test', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] }
+
+function sessionWith(display: ThreadDisplayState, answerQuestions = vi.fn(async (..._args: unknown[]): Promise<QuestionAnswerOutcome> => ({ ok: true }))) {
+  const session = {
+    openThread: (_threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void) => {
+      onItems([], display)
+      return withRelease(Promise.resolve(() => undefined), () => undefined)
+    },
+    isTurnActive: async () => false,
+    send: vi.fn(async () => undefined),
+    answerQuestions,
+    dismissQuestions: vi.fn(async () => true),
+  } as unknown as ComputerSession
+  return { session, answerQuestions }
+}
+
+afterEach(() => {
+  cleanup()
+  resetToasts()
+  vi.useRealTimers()
+})
+
+describe('answering a thread’s approval or questions', () => {
+  it('sends to a request still waiting, and nothing to one the computer no longer waits on', async () => {
+    const { session, answerQuestions } = sessionWith({ questions: [approval] })
+    const { result } = renderHook(() => useThread(session, 't1'))
+    await waitFor(() => expect(result.current.display.questions).toHaveLength(1))
+
+    await act(() => result.current.answer!('gone', { approval: 'approve' }))
+    expect(answerQuestions).not.toHaveBeenCalled()
+    expect(currentToasts().map((toast) => [toast.message, toast.tone])).toEqual([['This request is no longer waiting. It was answered elsewhere or has expired.', undefined]])
+
+    await act(() => result.current.answer!('r1', { approval: 'approve' }))
+    expect(answerQuestions).toHaveBeenCalledTimes(1)
+    expect(answerQuestions.mock.calls[0]!.slice(0, 3)).toEqual(['t1', 'r1', { approval: 'approve' }])
+    expect(result.current.error).toBeUndefined()
+  })
+
+  it('keeps sending an answer the computer could not take, with the same key, and a tap after a failure sends it again', async () => {
+    vi.useFakeTimers()
+    const { session, answerQuestions } = sessionWith({ questions: [approval] })
+    answerQuestions.mockRejectedValueOnce(new NetError('rate_limited')).mockRejectedValueOnce(new LinkDownError())
+    const sender = new AnswerSender({ attempt: (answer, key) => session.answerQuestions!(answer.threadId, answer.requestId, answer.answers, key) })
+    const { result } = renderHook(() => useThread(session, 't1', sender))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    let answered: Promise<void> | undefined
+    act(() => { answered = result.current.answer!('r1', { approval: 'approve' }) })
+    expect(result.current.answerStatus.r1).toEqual({ sending: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await act(() => answered!)
+    expect(answerQuestions).toHaveBeenCalledTimes(3)
+    const keys = answerQuestions.mock.calls.map((call) => call[3])
+    expect(new Set(keys).size).toBe(1)
+    expect(result.current.answerStatus).toEqual({})
+    expect(result.current.error).toBeUndefined()
+
+    // A refusal: said on the card in red, and a tap sends again (never "already sent").
+    answerQuestions.mockRejectedValueOnce(new NetError('bad_request', 'That option is gone.'))
+    await act(() => result.current.answer!('r1', { approval: 'reject' }))
+    expect(result.current.answerStatus.r1?.outcome).toEqual({ ok: false, reason: 'failed', message: 'That option is gone.' })
+    await act(() => result.current.answer!('r1', { approval: 'reject' }))
+    expect(answerQuestions).toHaveBeenCalledTimes(5)
+    expect(result.current.answerStatus).toEqual({})
+  })
+
+  it('stops sending when the request is dismissed or a message goes to the thread', async () => {
+    vi.useFakeTimers()
+    const { session, answerQuestions } = sessionWith({ questions: [approval, { ...approval, requestId: 'r2' }] })
+    answerQuestions.mockRejectedValue(new LinkDownError())
+    const sender = new AnswerSender({ attempt: (answer, key) => session.answerQuestions!(answer.threadId, answer.requestId, answer.answers, key) })
+    const { result } = renderHook(() => useThread(session, 't1', sender))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    act(() => { void result.current.answer!('r1', { approval: 'approve' }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await act(() => result.current.dismiss!('r1'))
+    expect(result.current.answerStatus.r1).toBeUndefined()
+    act(() => { void result.current.answer!('r2', { approval: 'approve' }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await act(async () => { await result.current.send('Skip that, run the build instead') })
+    expect(sender.pending()).toBe(0)
+    const tries = answerQuestions.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+    expect(answerQuestions.mock.calls.length).toBe(tries)
+  })
+
+  it('says calmly when another device answered first', async () => {
+    const { session } = sessionWith({ questions: [approval] }, vi.fn(async () => ({ ok: false, reason: 'already_answered', decision: 'allow', answeredBy: { kind: 'user', via: 'gui' } }) as QuestionAnswerOutcome))
+    const { result } = renderHook(() => useThread(session, 't1'))
+    await waitFor(() => expect(result.current.display.questions).toHaveLength(1))
+    await act(() => result.current.answer!('r1', { approval: 'reject' }))
+    expect(currentToasts().map((toast) => [toast.message, toast.tone])).toEqual([['Already answered: approved from the app.', undefined]])
+  })
+})
+
+describe('the approval card', () => {
+  it('says "Sending…", then calmly that it has not gone yet, and shows a refusal in red', async () => {
+    vi.useFakeTimers()
+    let reject: (error: unknown) => void = () => undefined
+    const sender = new AnswerSender({ attempt: () => new Promise((_resolve, fail) => { reject = fail }) })
+    const onAnswer = async (requestId: string, answers: Record<string, string | string[]>) => { await sender.send({ threadId: 't1', requestId, answers }) }
+    const view = () => <QuestionPrompt pending={approval} onAnswer={onAnswer} onDismiss={async (id) => sender.cancel(id)} status={sender.snapshot().r1} computerName="animatrix-k" />
+    const { rerender } = render(view())
+    sender.subscribe(() => rerender(view()))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Sending…')
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
+    // Dismiss stays available: it stops the answer still being sent.
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeEnabled()
+
+    await act(async () => { reject(new LinkDownError()) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS) })
+    expect(screen.getByRole('status')).toHaveTextContent('Not sent yet: animatrix-k is offline. Mousse keeps trying and sends it once.')
+    expect(screen.queryByRole('alert')).toBeNull()
+    // Tapping again tries at once.
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Sending…')
+
+    await act(async () => { reject(new NetError('bad_request', 'That option is gone. Pick another.')) })
+    expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t send your answer: That option is gone. Try again.')
+  })
+
+  it('says "Sending…" on Send for questions', () => {
+    const question: PendingQuestions = { requestId: 'q1', questions: [{ id: 'pick', prompt: 'Which one?', options: [{ id: 'a', label: 'Alpha' }] }] }
+    render(<QuestionPrompt pending={question} onAnswer={async () => undefined} status={{ sending: true }} computerName="animatrix-k" />)
+    expect(screen.getByRole('button', { name: /Sending…/ })).toBeDisabled()
+  })
+})

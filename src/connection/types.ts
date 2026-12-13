@@ -377,6 +377,28 @@ export interface PendingQuestions {
 /** Answers by question id: an option id or typed text, or a list of them for multiple choice. */
 export type QuestionAnswers = Record<string, string | string[]>
 
+/** What became of an answer to an approval or questions (the desktop's `QuestionAnswerOutcome`). */
+export interface QuestionAnswerOutcome {
+  ok: boolean
+  /**
+   * Why it was not taken. From the computer: `already_answered`, `cancelled`, or `expired` (it no longer waits there:
+   * answered elsewhere or gone, a bare refusal). From the phone's own sending (`answerSender.ts`): `not_sent` (the
+   * computer could not be reached in time; `retrying` while it is still being sent) or `failed` (refused, `message`).
+   */
+  reason?: 'already_answered' | 'cancelled' | 'expired' | 'not_sent' | 'failed'
+  /** `failed`, and a `not_sent` the phone gave up: what went wrong, in words. */
+  message?: string
+  /** `not_sent`: the phone keeps sending it quietly, once, until it is taken or no longer waits. */
+  retrying?: boolean
+  /** `not_sent`: why it has not gone yet: the computer is offline, busy, or has not answered in time. */
+  delay?: 'offline' | 'busy' | 'slow'
+  /** `failed`: the computer cannot take this answer from the phone, so it is answered on the computer. */
+  answerOnComputer?: boolean
+  /** `already_answered`: what the answer that came first decided, and from where. */
+  decision?: 'allow' | 'reject'
+  answeredBy?: { kind: 'user'; via?: string } | { kind: 'agent' }
+}
+
 /** Thread state beside the items. */
 export interface ThreadDisplayState {
   /** The latest turn phase the computer reported. */
@@ -598,8 +620,11 @@ export interface ComputerSession {
   openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening
   /** Reads the page of messages before the oldest one an open thread shows (`state.earlier`), and shows it. */
   loadEarlier?(threadId: string): Promise<void>
-  /** Answers questions the computer is waiting on. False when they are no longer pending. */
-  answerQuestions?(threadId: string, requestId: string, answers: QuestionAnswers): Promise<boolean>
+  /**
+   * Answers questions the computer is waiting on, with `key` as the call's idempotency key: every try of one answer
+   * passes the same key, so the computer takes it once (`answerSender.ts`).
+   */
+  answerQuestions?(threadId: string, requestId: string, answers: QuestionAnswers, key?: string): Promise<QuestionAnswerOutcome>
   /** Dismisses questions the computer is waiting on. False when they are no longer pending. */
   dismissQuestions?(threadId: string, requestId: string): Promise<boolean>
   send(threadId: string, text: string, options?: SendOptions): Promise<void>

@@ -1,5 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { AnswerSender, type AnswerStatus } from '../../connection/answerSender'
 import type { ChatItem, ComputerSession, QuestionAnswers, SendOptions, ThreadDisplayState } from '../../connection/types'
+import { answerStillWaits, describeAnswerOutcome, NO_LONGER_WAITING } from '../lib/answerOutcome'
+import { showToast } from '../toast/toastStore'
 import { errorMessage } from './useAsync'
 import { markThreadOpen } from '../../perf/threadOpen'
 
@@ -24,6 +27,8 @@ export interface ThreadState {
   /** Answers pending questions; undefined when this computer cannot take answers from the phone. */
   answer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   dismiss?: (requestId: string) => Promise<void>
+  /** Answers on their way, or that did not go through, by request id: what each card says under its choices. */
+  answerStatus: Readonly<Record<string, AnswerStatus>>
   /**
    * Try now (`resume`) or Cancel on a run a usage limit paused (`display.pause`); throws a message to show when it
    * fails. Undefined when this phone's connection has no way to ask.
@@ -49,8 +54,6 @@ function openErrorMessage(cause: unknown): string {
     return 'The computer could not read it. Updating Mousse on the computer may fix this.'
   return errorMessage(cause)
 }
-/** Why a card does not send an answer again: the first may have reached the computer. */
-const ANSWER_NOT_RESENT = 'The answer may already have reached the computer, so it is not sent again from here. Check it or answer on the computer.'
 const WORKING_PHASES = new Set(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
 
 /** An older computer refuses the answer methods; say where to answer instead. */
@@ -66,7 +69,7 @@ function questionError(cause: unknown): string {
  * message (optimistic), when any item is still streaming, or when the session
  * says so. The session is asked again shortly after items settle.
  */
-export function useThread(session: ComputerSession | undefined, threadId: string): ThreadState {
+export function useThread(session: ComputerSession | undefined, threadId: string, answers?: AnswerSender): ThreadState {
   const [items, setItems] = useState<ChatItem[]>([])
   const [display, setDisplay] = useState<ThreadDisplayState>(NO_DISPLAY)
   const [loading, setLoading] = useState(true)
@@ -89,9 +92,18 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   /** The thread shown now; work started for an earlier thread checks it before touching state. */
   const shownThread = useRef(threadId)
   shownThread.current = threadId
-  /** Questions the computer is waiting on now, and those this phone already sent an answer to. */
+  /** Questions the computer is waiting on now. */
   const waiting = useRef<ThreadDisplayState['questions']>([])
-  const answeredHere = useRef(new Set<string>())
+  // Answers go through the computer's sender, which outlives this screen; without one (a test, a screen with no store)
+  // they go through one of this session's own, which stops with it.
+  const ownAnswers = useMemo(() => {
+    const answer = session?.answerQuestions?.bind(session)
+    if (answers || !answer) return undefined
+    return new AnswerSender({ attempt: ({ threadId: thread, requestId, answers: values }, key) => answer(thread, requestId, values, key) })
+  }, [answers, session])
+  useEffect(() => () => ownAnswers?.cancelAll(), [ownAnswers])
+  const sender = session?.answerQuestions ? answers ?? ownAnswers : undefined
+  const answerStatus = useSyncExternalStore(sender?.subscribe ?? noSubscribe, sender?.snapshot ?? noStatus, sender?.snapshot ?? noStatus)
 
   const askActive = useCallback((delay: number) => {
     if (!session) return
@@ -151,6 +163,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const send = useCallback(async (text: string, options?: SendOptions, handled?: (cause: unknown) => boolean) => {
     const trimmed = text.trim()
     if (!session || (!trimmed && !options?.files?.length)) return false
+    // A message to the thread moves it on: an answer there that has not gone through yet is not sent later.
+    sender?.cancelThread(threadId)
     setSending(true)
     setError(undefined)
     setActionError(undefined)
@@ -171,7 +185,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     } finally {
       if (alive.current) setSending(false)
     }
-  }, [session, threadId])
+  }, [session, threadId, sender])
 
   const stop = useCallback(async () => {
     if (!session) return
@@ -187,36 +201,33 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     }
   }, [session, threadId, askActive])
 
-  const answer = useCallback(async (requestId: string, answers: QuestionAnswers) => {
-    if (!session?.answerQuestions) return
+  const answer = useCallback(async (requestId: string, values: QuestionAnswers) => {
+    if (!sender) return
     setError(undefined)
-    // Like the phone apps: never answer a request the computer no longer waits on, nor one answered from here.
+    // Never answer a request the computer no longer waits on.
     if (!waiting.current.some((entry) => entry.requestId === requestId)) {
-      setError('These questions were already answered or expired.')
+      showToast({ key: `answer:${requestId}`, message: NO_LONGER_WAITING })
       return
     }
-    if (answeredHere.current.has(requestId)) {
-      setError(ANSWER_NOT_RESENT)
-      return
-    }
-    answeredHere.current.add(requestId)
-    try {
-      if (!(await session.answerQuestions(threadId, requestId, answers))) setError('These questions were already answered or expired.')
-    } catch (cause) {
-      // It may have reached the computer, so this card never sends it again (a second answer could act twice).
-      const message = questionError(cause)
-      setError(message.includes('Answer on the computer') ? message : `${message} ${ANSWER_NOT_RESENT}`)
-    }
-  }, [session, threadId])
+    // Sent again quietly with one key while the computer is busy or out of reach, and taken once. The card says what
+    // became of it while the request still waits (`answerStatus`); an answer that came first, or a closed request, is
+    // said here, as the card goes.
+    const outcome = await sender.send({ threadId, requestId, answers: values })
+    if (outcome.ok || answerStillWaits(outcome)) return
+    const said = describeAnswerOutcome(outcome)
+    if (said) showToast({ key: `answer:${requestId}`, message: said })
+  }, [sender, threadId])
   const dismiss = useCallback(async (requestId: string) => {
     if (!session?.dismissQuestions) return
     setError(undefined)
+    // Dismissed: an answer to it that has not gone through yet is not sent later.
+    sender?.cancel(requestId)
     try {
       await session.dismissQuestions(threadId, requestId)
     } catch (cause) {
       setError(questionError(cause))
     }
-  }, [session, threadId])
+  }, [session, threadId, sender])
 
   const pauseAction = useCallback(async (action: 'resume' | 'cancel', runId: string) => {
     if (!session?.resumePausedRun || !session.cancelPausedRun) return
@@ -253,8 +264,13 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     ...(openError ? { openError } : {}),
     retry,
     ...(session?.loadEarlier ? { loadEarlier } : {}),
-    ...(session?.answerQuestions ? { answer } : {}),
+    ...(sender ? { answer } : {}),
+    answerStatus,
     ...(session?.dismissQuestions ? { dismiss } : {}),
     ...(session?.resumePausedRun && session.cancelPausedRun ? { pauseAction } : {}),
   }
 }
+
+const noStatus = (): Readonly<Record<string, AnswerStatus>> => NO_STATUS
+const NO_STATUS: Readonly<Record<string, AnswerStatus>> = Object.freeze({})
+const noSubscribe = () => () => {}

@@ -497,7 +497,7 @@ describe('computer session', () => {
     const answering = session.answerQuestions('t1', 'q1', { a: 'y' })
     await remote.answer('orchestrator.answerQuestions', { ok: true })
     await remote.answer('orchestrator.pendingQuestions', { pending: [] })
-    expect(await answering).toBe(true)
+    expect(await answering).toEqual({ ok: true })
     await remote.send({ t: 'rpc.result', id: early.id, result: { pending: [q1] } })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(states.at(-1)?.questions).toEqual([])
@@ -573,13 +573,21 @@ describe('computer session', () => {
     expect(seen.at(-1)?.items[1]).toMatchObject({ id: 'm2', text: 'Wor', status: 'streaming' })
     expect(session.state()).toBe('open')
 
-    const answering = session.answerQuestions('t1', 'q1', { pick: 'a' })
+    // Every try of one answer names the same key, so the computer takes it once.
+    const answering = session.answerQuestions('t1', 'q1', { pick: 'a' }, 'answer-key-1')
     const call = await remote.answer('orchestrator.answerQuestions', { ok: true })
     expect(call.params).toEqual({ threadId: 't1', requestId: 'q1', answers: { pick: 'a' } })
-    expect(call.idem).toBeTruthy()
+    expect(call.idem).toBe('answer-key-1')
     await remote.answer('orchestrator.pendingQuestions', { pending: [] })
-    expect(await answering).toBe(true)
+    expect(await answering).toEqual({ ok: true })
     expect(seen.at(-1)?.state?.questions).toEqual([])
+
+    // Answered first elsewhere: the phone learns with what, and from where.
+    const late = session.answerQuestions('t1', 'q3', { approval: 'reject' })
+    const lateCall = await remote.answer('orchestrator.answerQuestions', { ok: false, reason: 'already_answered', decision: 'allow', answeredBy: { kind: 'user', via: 'gui' } })
+    expect(lateCall.idem).toBeTruthy()
+    await remote.answer('orchestrator.pendingQuestions', { pending: [] })
+    expect(await late).toEqual({ ok: false, reason: 'already_answered', decision: 'allow', answeredBy: { kind: 'user', via: 'gui' } })
 
     const dismissing = session.dismissQuestions('t1', 'q2')
     const dismiss = await remote.answer('orchestrator.dismissQuestions', { ok: false })

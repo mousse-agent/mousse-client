@@ -35,6 +35,11 @@ class Session {
   endReason() { return this.current === 'closed' ? this.reason : undefined }
   watchLists(_handlers: ListsHandlers) { return () => undefined }
   close(reason: SessionEndReason) { this.reason = reason; this.current = 'closed'; for (const listener of [...this.listeners]) listener('closed') }
+  readonly answered: Array<{ requestId: string; key?: string }> = []
+  answerQuestions = vi.fn(async (_threadId: string, requestId: string, _answers: unknown, key?: string) => {
+    this.answered.push({ requestId, key })
+    return { ok: true }
+  })
 }
 
 const offline = () => unreachable(new NetError('peer_offline', 'The other computer stopped answering.'))
@@ -287,5 +292,39 @@ describe('offline sends', () => {
     expect(sessions[1]!.bots.send.mock.calls.map((call) => call[3])).toEqual(['key-1', 'key-1'])
     expect(sessions[1]!.sent).toHaveLength(1)
     store.dispose()
+  })
+})
+
+describe('answers to approvals and questions', () => {
+  it('keeps an answer going while the computer is out of reach, and sends it once, with one key, when it is back', async () => {
+    let reachable = true
+    const { store, sessions } = setup(() => reachable)
+    await vi.advanceTimersByTimeAsync(0)
+    reachable = false
+    sessions[0]!.close('lost')
+    const shown = store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS)
+    // Its thread may close now: the answer belongs to the computer's store, not to the screen.
+    await expect(shown).resolves.toEqual({ ok: false, reason: 'not_sent', retrying: true, delay: 'offline' })
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(store.answers.pending()).toBe(1)
+    reachable = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    const answered = sessions.flatMap((session) => session.answered)
+    expect(answered).toHaveLength(1)
+    expect(answered[0]).toMatchObject({ requestId: 'r1', key: expect.any(String) })
+    expect(store.answers.pending()).toBe(0)
+    expect(store.answers.snapshot()).toEqual({})
+    store.dispose()
+  })
+
+  it('stops an answer still being sent when the computer removes this phone', async () => {
+    const { store, sessions } = setup(() => false)
+    await vi.advanceTimersByTimeAsync(0)
+    void store.answers.send({ threadId: 't1', requestId: 'r1', answers: { approval: 'approve' } })
+    store.dispose()
+    expect(store.answers.pending()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sessions.flatMap((session) => session.answered)).toEqual([])
   })
 })

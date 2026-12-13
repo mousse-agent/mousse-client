@@ -704,7 +704,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (connecting && saved?.length) {
