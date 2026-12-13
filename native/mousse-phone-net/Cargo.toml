@@ -23,12 +23,12 @@ bindgen = ["uniffi/cli"]
 quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. Release candidate pin: the
-# engine at 473ff58 (the desktop's) plus the observation fixes and per-attempt
-# punch reports (mousse-net branch mousse/i189-diag-on-473ff58), same wire.
-# Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "07db28cfcc4610af3c96e6d7a4ca88a7e9aff19a" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "07db28cfcc4610af3c96e6d7a4ca88a7e9aff19a" }
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at c9d71d6:
+# the observation fixes (#90), per-attempt punch reports (#91, #92) and the mux
+# liveness fix (#93), same wire. Move the phone and the desktop to a new engine
+# together.
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "c9d71d6dd92d37fc0de06861fd2c5ead84557c1c" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "c9d71d6dd92d37fc0de06861fd2c5ead84557c1c" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
