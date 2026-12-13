@@ -212,7 +212,10 @@ public class MousseSharePlugin extends Plugin {
                 : intent.getParcelableExtra(Intent.EXTRA_STREAM);
             if (uri != null) uris.add(uri);
         }
-        if (uris.isEmpty()) {
+        // The clip is a fallback for files only: with text (a link from a browser), it holds the share sheet's preview
+        // image (the page's icon), which is not part of what was shared.
+        CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (uris.isEmpty() && (text == null || text.toString().trim().isEmpty())) {
             ClipData clip = intent.getClipData();
             if (clip != null) {
                 for (int i = 0; i < clip.getItemCount(); i++) {
