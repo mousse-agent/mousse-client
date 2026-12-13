@@ -97,6 +97,7 @@ interface ComposerNote {
 
 const plainNote = (text: string): ComposerNote => ({ tone: 'danger', parts: [{ text }] })
 const plainInfo = (text: string): ComposerNote => ({ tone: 'info', parts: [{ text }] })
+const noteText = (note: ComposerNote) => note.parts.map((part) => part.text).join('')
 
 /** A shared file not read yet, for the limits: its name, type and the size the sharing app gave (1 byte if unknown). */
 function sharedStandIn(item: SharedFile): File {
@@ -301,6 +302,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const wrap = useRef<HTMLDivElement>(null)
   const [images, setImages] = useState<PendingImage[]>([])
   const [files, setFiles] = useState<PendingFile[]>([])
+  // Shared files from another app while they are read ("Getting it ready…"), below with the rest of sharing.
+  const [readying, setReadying] = useState<Array<{ id: string; item: SharedFile; read: number }>>([])
   // Thumbnails are object URLs: the files still here when the composer goes give theirs back.
   const filesRef = useRef(files)
   filesRef.current = files
@@ -529,8 +532,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const queryRange = midSkillQuery ?? atQuery
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
-  const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0
-  const canSend = !disabled && hasContent
+  const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0
+  // Shared files still getting ready hold Send (the button and Enter) until each is added, refused or removed.
+  const canSend = !disabled && hasContent && readying.length === 0
   // Steer applies while a reply runs, to text alone, and in a thread to files too: pictures and skills still queue.
   const steers = active && sendMode === 'steer' && !!onSteer
 
@@ -850,15 +854,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }
 
-  async function addFiles(files: File[]) {
-    if (!files.length) return
+  async function addFiles(files: File[]): Promise<ComposerNote | undefined> {
+    if (!files.length) return undefined
     const room = MAX_IMAGES - images.length
-    if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return }
+    if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return plainNote(`Up to ${MAX_IMAGES} images per message.`) }
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
     const ok = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     const failed = read.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     setImages((current) => [...current, ...ok].slice(0, MAX_IMAGES))
-    setError(failed ? (failed.reason instanceof Error ? failed.reason.message : 'An image could not be read.') : files.length > room ? `Up to ${MAX_IMAGES} images per message.` : undefined)
+    const error = failed ? (failed.reason instanceof Error ? failed.reason.message : 'An image could not be read.') : files.length > room ? `Up to ${MAX_IMAGES} images per message.` : undefined
+    setError(error)
+    return error ? plainNote(error) : undefined
   }
 
   /**
@@ -972,18 +978,20 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     return undefined
   }
 
-  function take(picked: File[]): Promise<void> {
-    if (fileOptions) { addAnyFiles(picked); return Promise.resolve() }
+  /** Adds picked files through the limits; resolves with the note it showed, if any. */
+  function take(picked: File[]): Promise<ComposerNote | undefined> {
+    if (fileOptions) { const { note } = addAnyFiles(picked); return Promise.resolve(note ? plainNote(note) : undefined) }
     if (!threadFiles) return addFiles(picked)
     // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
     const pictures = picked.filter((file) => file.type.startsWith('image/'))
     const others = picked.filter((file) => !file.type.startsWith('image/'))
     if (!others.length) return addFiles(pictures)
     // The files' note comes last, so it is the one that shows.
-    return (pictures.length ? addFiles(pictures) : Promise.resolve()).then(() => {
+    return (pictures.length ? addFiles(pictures) : Promise.resolve(undefined)).then((picturesNote) => {
       const note = addThreadFiles(others)
       if (note) setNote(note)
       else if (!pictures.length) setNote(undefined)
+      return note ?? picturesNote
     })
   }
 
@@ -991,9 +999,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
    * Which shared files fit, checked before any is read, by the size the sharing app gave: the same limits and notes
    * as a pick. Files that don't fit are never read.
    */
-  function sharedFit(items: readonly SharedFile[]): { fits: SharedFile[]; note?: ComposerNote } {
+  function sharedFit(items: readonly SharedFile[], read: readonly File[] = []): { fits: SharedFile[]; note?: ComposerNote } {
     const byStandIn = new Map(items.map((item) => [sharedStandIn(item), item] as const))
-    const standIns = [...byStandIn.keys()]
+    const standIns = [...byStandIn.keys(), ...read]
     const back = (list: readonly File[]) => list.flatMap((file) => { const item = byStandIn.get(file); return item ? [item] : [] })
     if (fileOptions) {
       const { accepted, note } = addAnyFiles(standIns, true)
@@ -1016,11 +1024,21 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // files are checked against the limits first; those that fit are read one at a time (bounding the WebView's room),
   // each shown as "Getting it ready… N%", then added together through the normal add path. Closing the composer stops
   // the reads and lets go of what they read, so the WebView frees its room.
-  const [readying, setReadying] = useState<Array<{ id: string; item: SharedFile; read: number }>>([])
   const shareMounted = useRef(false)
-  const shareReads = useRef(new Set<AbortController>())
+  const shareReads = useRef(new Map<string, AbortController>())
   const sharedFitLatest = useRef(sharedFit)
   sharedFitLatest.current = sharedFit
+  /**
+   * The most a shared file may be, read so far: the computer's limit for one file, and the room left in the message
+   * after what the composer holds and the share's files read before it. Undefined where only the add checks (bots).
+   */
+  const sharedBudget = (item: SharedFile, before: readonly File[]): number | undefined => {
+    if (!threadFiles || item.mimeType.startsWith('image/')) return undefined
+    const held = filesRef.current.reduce((sum, entry) => sum + entry.file.size, 0) + before.filter((file) => !file.type.startsWith('image/')).reduce((sum, file) => sum + file.size, 0)
+    return Math.max(0, Math.min(threadFiles.support?.maxFileBytes ?? Number.MAX_SAFE_INTEGER, maxFileBytes - held))
+  }
+  const sharedBudgetLatest = useRef(sharedBudget)
+  sharedBudgetLatest.current = sharedBudget
   useEffect(() => {
     if (!draftKey) return undefined
     shareMounted.current = true
@@ -1034,12 +1052,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (limitNote) setNote(limitNote)
       const entries = fits.map((item, index) => ({ id: `share-${Date.now()}-${index}-${item.uri}`, item, read: 0 }))
       setReadying((current) => [...current, ...entries])
-      const stop = new AbortController()
-      shareReads.current.add(stop)
       const loaded: File[] = []
       const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
+      const overLimit: File[] = []
       for (const { id, item } of entries) {
-        if (stop.signal.aborted) break
+        if (!shareMounted.current) break
+        const stop = new AbortController()
+        shareReads.current.set(id, stop)
         let shown = 0
         const onProgress = (read: number) => {
           // A few updates a second at most: one per percent.
@@ -1048,18 +1067,24 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           if (shareMounted.current) setReadying((current) => current.map((entry) => (entry.id === id ? { ...entry, read } : entry)))
         }
         try {
-          loaded.push(await loadSharedFile(item, { onProgress, signal: stop.signal }))
+          loaded.push(await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, loaded) }))
         } catch (error) {
-          if (!stop.signal.aborted) failed.push({ name: item.name, reason: error instanceof SharedFileError ? error.reason : 'unreadable' })
+          if (stop.signal.aborted) continue
+          if (error instanceof SharedFileError && error.reason === 'limit') overLimit.push(sharedStandIn({ ...item, size: error.read }))
+          else failed.push({ name: item.name, reason: error instanceof SharedFileError && error.reason === 'space' ? 'space' : 'unreadable' })
+        } finally {
+          shareReads.current.delete(id)
         }
       }
-      shareReads.current.delete(stop)
-      if (stop.signal.aborted || !shareMounted.current) return
-      // One add for the whole share, checked against what the composer holds now; the share's own note shows last.
-      await takeLatest.current(loaded)
+      if (!shareMounted.current) return
+      // One add for the whole share, checked again against what the composer holds now; then one note for it all.
+      const takeNote = loaded.length ? await takeLatest.current(loaded) : undefined
       if (!shareMounted.current) return
       setReadying((current) => current.filter((entry) => !entries.some((done) => done.id === entry.id)))
-      const notes = [limitNote, failed.length ? plainInfo(sharedLoadNote(failed)) : undefined].filter((note): note is ComposerNote => !!note)
+      const limitAfterRead = overLimit.length ? sharedFitLatest.current([], overLimit).note : undefined
+      const notes = [limitNote, limitAfterRead, takeNote, failed.length ? plainInfo(sharedLoadNote(failed)) : undefined]
+        .filter((note): note is ComposerNote => !!note)
+        .filter((note, index, all) => all.findIndex((other) => noteText(other) === noteText(note)) === index)
       if (notes.length) setNote({ tone: notes.some((note) => note.tone === 'danger') ? 'danger' : 'info', parts: notes.flatMap((note, index) => (index ? [{ text: ' ' }, ...note.parts] : note.parts)) })
     }
     void takeShared()
@@ -1071,7 +1096,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       // Stopped only when the composer is really gone, not when React runs this again at once (StrictMode).
       setTimeout(() => {
         if (shareMounted.current) return
-        for (const stop of shareReads.current) stop.abort()
+        for (const stop of shareReads.current.values()) stop.abort()
         shareReads.current.clear()
       }, 0)
     }
@@ -1228,7 +1253,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           ))}
           {readying.map(({ id, item, read }) => (
             <span key={id} className="m-composer__readying" role="status" aria-label={`${item.name}: ${readyingText(read, item.size)}`}>
-              <AttachmentTile kind={item.mimeType.startsWith('image/') ? 'picture' : item.mimeType.startsWith('video/') ? 'video' : 'file'} name={item.name} busy />
+              <AttachmentTile kind={item.mimeType.startsWith('image/') ? 'picture' : item.mimeType.startsWith('video/') ? 'video' : 'file'} name={item.name} busy onRemove={() => { shareReads.current.get(id)?.abort(); setReadying((current) => current.filter((entry) => entry.id !== id)) }} />
               <span className="m-composer__readying-text" aria-hidden="true">{readyingText(read, item.size)}</span>
             </span>
           ))}

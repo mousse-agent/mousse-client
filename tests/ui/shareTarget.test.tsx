@@ -2,12 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { PendingShare, SharedFile } from '../../src/ui/lib/sharedItems'
+import { isShownRoute } from '../../src/ui/share/ShareTarget'
 
 const native = vi.hoisted(() => ({
   pending: undefined as PendingShare | undefined,
   cleared: [] as string[],
   broken: new Set<string>(),
   reads: [] as string[],
+  slow: false,
+  waiting: [] as Array<() => void>,
+  release() { for (const go of this.waiting.splice(0)) go() },
   reading: 0,
   mostAtOnce: 0
 }))
@@ -24,7 +28,7 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
       native.reading += 1
       native.mostAtOnce = Math.max(native.mostAtOnce, native.reading)
       try {
-        await new Promise((resolve) => setTimeout(resolve, 5))
+        await new Promise<void>((resolve) => { if (native.slow) native.waiting.push(resolve); else setTimeout(resolve, 5) })
         if (native.broken.has(item.name)) throw new real.SharedFileError('space', item.name)
         return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType })
       } finally {
@@ -50,7 +54,17 @@ beforeEach(() => {
   native.reads = []
   native.reading = 0
   native.mostAtOnce = 0
+  native.slow = false
+  native.waiting = []
 })
+
+/** A shared file's tile once it is in the composer (not while it is getting ready, which has a Remove of its own). */
+async function attached(remove: string): Promise<HTMLElement> {
+  return await waitFor(() => {
+    expect(screen.queryByRole('status', { name: /Getting it ready/ })).not.toBeInTheDocument()
+    return screen.getByRole('button', { name: remove })
+  }, { timeout: 4000 })
+}
 
 /** Capacitor's conversion on Android: the content URI's authority and path under the content prefix. */
 const capacitorConvert = (uri: string) => `https://localhost/_capacitor_content_${uri.replace(/^content:\//, '')}`
@@ -169,18 +183,42 @@ describe('reading a shared file safely', () => {
   })
 })
 
+describe('a byte budget', () => {
+  it('stops reading a file of unknown size once past the budget, keeping nothing', async () => {
+    let cancelled = false
+    let sent = 0
+    const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull(controller) { sent += 1; controller.enqueue(new Uint8Array(1024 * 1024)) },
+      cancel() { cancelled = true }
+    })
+    await expect(realItems.loadSharedFile({ ...video, size: -1 }, { convert: capacitorConvert, maxBytes: 3 * 1024 * 1024 + 1, fetcher: async () => ({ ok: true, body, blob: async () => new Blob() }) }))
+      .rejects.toMatchObject({ reason: 'limit', read: 4 * 1024 * 1024 })
+    expect(cancelled).toBe(true)
+    expect(sent).toBeLessThan(8)
+    // A known size over the budget is not read at all.
+    const fetcher = vi.fn()
+    await expect(realItems.loadSharedFile({ ...video, size: 10 }, { convert: capacitorConvert, maxBytes: 5, fetcher })).rejects.toMatchObject({ reason: 'limit' })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+})
+
 describe('the hand-off', () => {
   afterEach(() => vi.useRealTimers())
 
-  it('tells the person to share again when the chat does not take it within 10 s', () => {
+  it('waits for the chat (a saved thread may still be connecting) and only on expiry says to share again', () => {
     vi.useFakeTimers()
-    const missed = vi.fn()
-    realItems.handToComposer('nobody', [doc], missed)
-    vi.advanceTimersByTime(realItems.HANDOFF_OPEN_MS - 1)
-    expect(missed).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(1)
-    expect(missed).toHaveBeenCalledTimes(1)
+    const expired = vi.fn()
+    realItems.handToComposer('nobody', [doc], expired)
+    vi.advanceTimersByTime(60_000)
+    expect(expired).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(realItems.HANDOFF_TTL_MS - 60_000)
+    expect(expired).toHaveBeenCalledTimes(1)
     expect(realItems.takeHandoff('nobody')).toBeUndefined()
+    const taken = vi.fn()
+    realItems.handToComposer('somebody', [doc], taken)
+    expect(realItems.takeHandoff('somebody')?.files).toEqual([doc])
+    vi.advanceTimersByTime(realItems.HANDOFF_TTL_MS)
+    expect(taken).not.toHaveBeenCalled()
   })
 
   it('is dropped once it is two minutes old', () => {
@@ -238,8 +276,8 @@ describe('Share to', () => {
     fireEvent.click(await within(sheet).findByText('Fetch extra Kokoro voices on first use'))
     const box = await screen.findByLabelText('Message')
     await waitFor(() => expect(box).toHaveValue('Have a look'))
-    expect(await screen.findByRole('button', { name: 'Remove trip.mp4' })).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Remove notes.pdf' })).toBeInTheDocument()
+    expect(await attached('Remove trip.mp4')).toBeInTheDocument()
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
     expect(native.cleared).toEqual(['share-4'])
   })
 
@@ -247,20 +285,61 @@ describe('Share to', () => {
     native.broken.add('broken.mov')
     const sheet = await openPicker({ id: 'share-5', items: [photo, { ...video, name: 'broken.mov', uri: 'content://media/9' }] })
     fireEvent.click(await within(sheet).findByText('Pip'))
-    expect(await screen.findByRole('button', { name: 'Remove beach.jpg' }, { timeout: 4000 })).toBeInTheDocument()
+    expect(await attached('Remove beach.jpg')).toBeInTheDocument()
     expect(await screen.findByText(/broken\.mov couldn’t be added: your phone is short of space/)).toBeInTheDocument()
   })
 })
 
+describe('a chat already open', () => {
+  it('is not opened again unless a panel covers its composer', () => {
+    const route = { name: 'thread' as const, nodeId: 'n', threadId: 't' }
+    expect(isShownRoute(route, route)).toBe(true)
+    expect(isShownRoute({ ...route, panel: 'files' } as never, route)).toBe(false)
+    expect(isShownRoute(route, { ...route, threadId: 'u' })).toBe(false)
+    expect(isShownRoute({ name: 'bot', nodeId: 'n', botId: 'b' }, { name: 'bot', nodeId: 'n', botId: 'b' })).toBe(true)
+    expect(isShownRoute({ name: 'bot', nodeId: 'n', botId: 'b' }, { name: 'bot', nodeId: 'm', botId: 'b' })).toBe(false)
+  })
+})
+
 describe('a composer already open', () => {
+  it('holds Send while shared files get ready; a text-only share can go at once', async () => {
+    native.slow = true
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    const box = await screen.findByLabelText('Message')
+    act(() => handToComposer('node-studio.t-voices', [{ kind: 'text', text: 'Look' }, doc]))
+    await waitFor(() => expect(box).toHaveValue('Look'))
+    expect(await screen.findByRole('status', { name: /notes\.pdf: Getting it ready/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(box).toHaveValue('Look')
+    act(() => native.release())
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    native.slow = false
+    act(() => handToComposer('node-studio.t-voices', [{ kind: 'text', text: 'and more' }]))
+    await waitFor(() => expect(box).toHaveValue('Look\n\nand more'))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  })
+
+  it('says in one note what was over the limit and what could not be read, and keeps the rest', async () => {
+    native.broken.add('broken.pdf')
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const huge = { ...video, name: 'huge.mp4', uri: 'content://media/7', size: 500 * 1024 * 1024 }
+    act(() => handToComposer('node-studio.t-voices', [huge, doc, { ...doc, name: 'broken.pdf', uri: 'content://docs/9' }]))
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
+    const note = await screen.findByText(/huge\.mp4 wasn’t added\./)
+    expect(note.closest('p')?.textContent).toMatch(/broken\.pdf couldn’t be added/)
+  })
+
   it('never reads a file over the limits, reads the rest one at a time, and keeps the limit note', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     await screen.findByLabelText('Message')
     const huge = { ...video, name: 'huge.mp4', uri: 'content://media/7', size: 500 * 1024 * 1024 }
     const second = { ...doc, name: 'second.pdf', uri: 'content://docs/8' }
     act(() => handToComposer('node-studio.t-voices', [huge, doc, second]))
-    expect(await screen.findByRole('button', { name: 'Remove notes.pdf' })).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Remove second.pdf' })).toBeInTheDocument()
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
+    expect(await attached('Remove second.pdf')).toBeInTheDocument()
     expect(native.reads).toEqual(['notes.pdf', 'second.pdf'])
     expect(native.mostAtOnce).toBe(1)
     expect(screen.queryByRole('button', { name: 'Remove huge.mp4' })).not.toBeInTheDocument()
@@ -272,6 +351,6 @@ describe('a composer already open', () => {
     const box = await screen.findByLabelText('Message')
     act(() => handToComposer('node-studio.t-voices', [{ kind: 'text', text: 'https://example.com/x' }, doc]))
     await waitFor(() => expect(box).toHaveValue('https://example.com/x'))
-    expect(await screen.findByRole('button', { name: 'Remove notes.pdf' })).toBeInTheDocument()
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
   })
 })

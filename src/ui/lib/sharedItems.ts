@@ -144,8 +144,9 @@ export function sharedReadUrl(uri: string, convert: (uri: string) => string = (v
 
 /** Why a shared file could not be added: no room left to get it ready, or it could not be read at all. */
 export class SharedFileError extends Error {
-  constructor(readonly reason: 'space' | 'unreadable', readonly fileName: string) {
-    super(reason === 'space' ? `${fileName}: not enough space to get it ready` : `${fileName}: not readable`)
+  /** `limit`: it passed the byte budget it was read with (`read` bytes by then), and the read stopped there. */
+  constructor(readonly reason: 'space' | 'unreadable' | 'limit', readonly fileName: string, readonly read = 0) {
+    super(reason === 'space' ? `${fileName}: not enough space to get it ready` : reason === 'limit' ? `${fileName}: over the limit` : `${fileName}: not readable`)
     this.name = 'SharedFileError'
   }
 }
@@ -156,6 +157,8 @@ export interface LoadSharedOptions {
   onProgress?(read: number): void
   /** Stops reading (the composer closed); the pieces read so far are let go. */
   signal?: AbortSignal
+  /** The most bytes it may be: the read stops once past this, letting go of what it read (a file of unknown size). */
+  maxBytes?: number
   /** Tests: the content URI to local-server URL conversion (Capacitor's on the phone). */
   convert?(uri: string): string
 }
@@ -165,7 +168,8 @@ export interface LoadSharedOptions {
  * checked once read back, so a file the WebView could not keep (no room on the phone) fails here, not on send.
  */
 export async function loadSharedFile(item: SharedFile, options: LoadSharedOptions = {}): Promise<File> {
-  const { fetcher = (url: string, init?: { signal?: AbortSignal }) => fetch(url, init), onProgress, signal, convert } = options
+  const { fetcher = (url: string, init?: { signal?: AbortSignal }) => fetch(url, init), onProgress, signal, convert, maxBytes } = options
+  if (maxBytes !== undefined && item.size > maxBytes) throw new SharedFileError('limit', item.name, item.size)
   const stopped = () => new DOMException('Stopped', 'AbortError')
   const url = sharedReadUrl(item.uri, convert)
   if (!url) throw new SharedFileError('unreadable', item.name)
@@ -194,9 +198,14 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
           const { done, value } = await reader.read()
           if (signal?.aborted) throw stopped()
           if (done) break
+          read += value.byteLength
+          if (maxBytes !== undefined && read > maxBytes) {
+            parts = []
+            blobs = []
+            throw new SharedFileError('limit', item.name, read)
+          }
           parts.push(value)
           held += value.byteLength
-          read += value.byteLength
           onProgress?.(read)
           if (held >= CHUNK_BYTES) {
             blobs.push(new Blob(parts as BlobPart[]))
@@ -221,11 +230,16 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
         })])
         : whole)]
       onProgress?.(blobs[0]!.size)
+      if (maxBytes !== undefined && blobs[0]!.size > maxBytes) {
+        const size = blobs[0]!.size
+        blobs = []
+        throw new SharedFileError('limit', item.name, size)
+      }
     }
   } catch (error) {
     blobs = []
     if (signal?.aborted) throw stopped()
-    void error
+    if (error instanceof SharedFileError) throw error
     throw new SharedFileError('space', item.name)
   }
   const file = new File(blobs, item.name, { type: item.mimeType || '' })
@@ -270,16 +284,15 @@ export const COMPOSER_SHARE_EVENT = 'mousse:composer-share'
 
 /** A hand-off nobody takes is dropped after this long. */
 export const HANDOFF_TTL_MS = 2 * 60_000
-/** How long the picked chat's composer has to take it before the person is told to share again. */
-export const HANDOFF_OPEN_MS = 10_000
 
 const handoffs = new Map<string, ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> }>()
 
 /**
- * Hands a share's items to the composer with this draft key: taken on mount, or at once if it is open. If no composer
- * takes it within `HANDOFF_OPEN_MS`, `onMissed` runs (one calm toast) and it is dropped.
+ * Hands a share's items to the composer with this draft key: taken on mount, or at once if it is open. It waits for
+ * that composer (a saved thread may still be connecting) until `HANDOFF_TTL_MS`; then `onExpired` runs (one calm
+ * toast) and it is dropped.
  */
-export function handToComposer(draftKey: string, items: readonly SharedItem[], onMissed?: () => void): void {
+export function handToComposer(draftKey: string, items: readonly SharedItem[], onExpired?: () => void): void {
   dropExpired()
   const earlier = handoffs.get(draftKey)
   if (earlier?.timer) clearTimeout(earlier.timer)
@@ -289,13 +302,11 @@ export function handToComposer(draftKey: string, items: readonly SharedItem[], o
     files: [...(earlier?.files ?? []), ...items.filter((item): item is SharedFile => item.kind === 'file')],
     at: Date.now()
   }
-  if (onMissed) {
-    entry.timer = setTimeout(() => {
-      if (handoffs.get(draftKey) !== entry) return
-      handoffs.delete(draftKey)
-      onMissed()
-    }, HANDOFF_OPEN_MS)
-  }
+  entry.timer = setTimeout(() => {
+    if (handoffs.get(draftKey) !== entry) return
+    handoffs.delete(draftKey)
+    onExpired?.()
+  }, HANDOFF_TTL_MS)
   handoffs.set(draftKey, entry)
   globalThis.dispatchEvent?.(new CustomEvent(COMPOSER_SHARE_EVENT, { detail: draftKey }))
 }

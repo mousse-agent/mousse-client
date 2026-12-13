@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
 
@@ -30,11 +32,18 @@ import java.util.regex.Pattern;
 @CapacitorPlugin(name = "MousseShare")
 public class MousseSharePlugin extends Plugin {
     /**
-     * Reads shares (the ContentResolver's query and type lookups) off the activity's thread, one at a time, in the
-     * order they came. `pending()` runs on the same queue, so it answers only after every share that came before it
-     * is read: it waits for a read under way rather than answering empty.
+     * Reads shares off the activity's thread, one at a time, in the order they came. `pending()` does not wait for it:
+     * it answers with the share read last (empty while the first is still being read), and `shareReceived` follows
+     * once a read ends.
      */
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
+    /**
+     * Each file's name, size and type lookup (the ContentResolver's `query` and `getType`) runs here, so a stalled
+     * provider holds only its own worker: the share is published after `LOOKUP_DEADLINE_MS` with what the URI and the
+     * intent tell, and a lookup that ends later is ignored.
+     */
+    private final ExecutorService lookups = Executors.newCachedThreadPool();
+    private static final long LOOKUP_DEADLINE_MS = 3_000;
     /** Guards `pending`, its id, its intent and the sequence numbers: published, taken and cleared as one. */
     private final Object lock = new Object();
     private long started;
@@ -42,6 +51,8 @@ public class MousseSharePlugin extends Plugin {
     private JSObject pending;
     private String pendingId;
     private Intent pendingIntent;
+    /** The last intent taken: the launch intent can come both to `load()` and through `onNewIntent`. */
+    private Intent lastTaken;
 
     @Override
     public void load() {
@@ -58,6 +69,7 @@ public class MousseSharePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         reader.shutdownNow();
+        lookups.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -65,6 +77,9 @@ public class MousseSharePlugin extends Plugin {
     private void take(Intent intent, boolean announce) {
         final long number;
         synchronized (lock) {
+            // The same intent object is one share, however it reached the plugin; a later share is its own.
+            if (intent == lastTaken) return;
+            lastTaken = intent;
             number = ++started;
         }
         try {
@@ -97,17 +112,11 @@ public class MousseSharePlugin extends Plugin {
 
     @PluginMethod
     public void pending(PluginCall call) {
-        try {
-            reader.execute(() -> {
-                JSObject share;
-                synchronized (lock) {
-                    share = pending;
-                }
-                call.resolve(share != null ? share : new JSObject());
-            });
-        } catch (RejectedExecutionException closing) {
-            call.resolve(new JSObject());
+        JSObject share;
+        synchronized (lock) {
+            share = pending;
         }
+        call.resolve(share != null ? share : new JSObject());
     }
 
     @PluginMethod
@@ -155,9 +164,32 @@ public class MousseSharePlugin extends Plugin {
             item.put("text", words);
             items.put(item);
         }
+        // A text-only share has no files, so it never waits on a provider.
+        String sharedType = intent.getType();
+        List<Uri> uris = new ArrayList<>();
+        List<Future<JSObject>> found = new ArrayList<>();
         for (Uri uri : streams(intent)) {
-            JSObject file = describe(uri, intent.getType());
-            if (file != null) items.put(file);
+            if (!isForeignContent(uri)) continue;
+            uris.add(uri);
+            try {
+                found.add(lookups.submit(() -> describe(uri, sharedType)));
+            } catch (RejectedExecutionException closing) {
+                found.add(null);
+            }
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LOOKUP_DEADLINE_MS);
+        for (int i = 0; i < uris.size(); i++) {
+            Future<JSObject> lookup = found.get(i);
+            JSObject file = null;
+            if (lookup != null) {
+                try {
+                    file = lookup.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                } catch (Exception stalled) {
+                    // Timed out or failed: what the URI and the intent tell, and the late answer is ignored.
+                    lookup.cancel(true);
+                }
+            }
+            items.put(file != null ? file : fallback(uris.get(i), sharedType));
         }
         if (items.length() == 0) return null;
         JSObject share = new JSObject();
@@ -236,8 +268,19 @@ public class MousseSharePlugin extends Plugin {
         return true;
     }
 
+    /** A file whose provider did not answer in time: its name from the URI, size unknown, the type the intent named. */
+    private static JSObject fallback(Uri uri, String sharedType) {
+        String name = uri.getLastPathSegment();
+        JSObject file = new JSObject();
+        file.put("kind", "file");
+        file.put("uri", uri.toString());
+        file.put("name", name != null && !name.isEmpty() ? name : "file");
+        file.put("mimeType", sharedType != null && !sharedType.contains("*") ? sharedType : "");
+        file.put("size", -1);
+        return file;
+    }
+
     private JSObject describe(Uri uri, String sharedType) {
-        if (!isForeignContent(uri)) return null;
         ContentResolver resolver = getContext().getContentResolver();
         String name = null;
         long size = -1;
