@@ -1,0 +1,147 @@
+// A web link's long-press menu in messages (replies, your own messages, bot chats): Copy link, Open and Share, as a
+// phone's browser offers for a held link and the desktop's right-click does (mousse/src/main/contextMenu.ts). A tap still
+// opens the link. One menu serves the whole app (LinkMenuHost, at its root), so a link in a long chat costs no more
+// than its own handlers.
+import { useRef, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react'
+import { Sheet } from '../components/Sheet'
+import { Copy, ExternalLink, Share } from '../components/icons'
+import { useLongPress, type LongPressHandlers } from '../hooks/useLongPress'
+import { shareText } from '../lib/messageShare'
+import { picksText } from '../lib/textPicking'
+import { copyText } from '../timeline/actions'
+import { showToast } from '../toast/toastStore'
+
+export interface LinkMenuRequest {
+  /** The link's address: a web page or a mail address (`mailto:`). */
+  href: string
+  /** Opens it as a tap on it does (the view's own opener, such as the Pull request panel, else the phone's browser). */
+  open(): void
+}
+
+interface MenuState {
+  request?: LinkMenuRequest
+  /** False while the sheet slides away, the request still drawn. */
+  open: boolean
+}
+
+let state: MenuState = { open: false }
+const listeners = new Set<() => void>()
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+function setState(next: MenuState): void {
+  state = next
+  for (const listener of listeners) listener()
+}
+
+export function openLinkMenu(request: LinkMenuRequest): void {
+  setState({ request, open: true })
+}
+
+export function closeLinkMenu(): void {
+  if (state.open) setState({ ...state, open: false })
+}
+
+/** How long "Link copied" stays: a quick confirmation, not something to read. */
+const COPIED_TOAST_MS = 2_000
+
+/** What the menu says about a link: a short name for its title, the address in full, and the text Copy puts down. */
+export function describeLink(href: string): { name: string; address: string; copy: string; mail: boolean } {
+  if (href.toLowerCase().startsWith('mailto:')) {
+    const to = decodeSafely(href.slice('mailto:'.length).split('?', 1)[0]!)
+    return { name: to || 'Email', address: to || href, copy: to || href, mail: true }
+  }
+  let name = href
+  try {
+    name = new URL(href).host.replace(/^www\./, '') || href
+  } catch {
+    // Keep the address.
+  }
+  return { name, address: decodeSafely(href), copy: href, mail: false }
+}
+
+function decodeSafely(text: string): string {
+  try {
+    return decodeURI(text)
+  } catch {
+    return text
+  }
+}
+
+/**
+ * A press that belongs to something else stands aside: picking words (Select text, or text already selected) and
+ * selecting messages, where a hold or a tap is about the message, not the link.
+ */
+function standsAside(link: Element): boolean {
+  return picksText(link) || !!link.closest('.is-selecting')
+}
+
+/**
+ * The press handlers for a web link: a long press (a right-click, the menu key, Shift+F10) opens its menu. The message
+ * row's own long press already leaves links alone (MessageSelection.tsx), and the click of the lift is dropped, so a
+ * hold never also opens the link.
+ */
+export function useLinkHold(href: string, open: () => void): LongPressHandlers {
+  const latest = useRef({ href, open })
+  latest.current = { href, open }
+  const press = useLongPress(() => openLinkMenu({ href: latest.current.href, open: latest.current.open }))
+  return {
+    ...press,
+    onPointerDown(event: PointerEvent<HTMLElement>) {
+      if (!standsAside(event.currentTarget)) press.onPointerDown(event)
+    },
+    onContextMenu(event: MouseEvent<HTMLElement>) {
+      // Android sends this for its own long press: the phone's text selection or the row's selection keep it then.
+      if (!standsAside(event.currentTarget)) press.onContextMenu(event)
+    },
+  }
+}
+
+/** The one link menu, drawn over every screen; mounted once at the app's root. */
+export function LinkMenuHost() {
+  const { request, open } = useSyncExternalStore(subscribe, () => state, () => state)
+  if (!request) return null
+  const link = describeLink(request.href)
+  const run = (action: () => void) => () => {
+    closeLinkMenu()
+    action()
+  }
+  const actions = [
+    {
+      id: 'copy',
+      title: link.mail ? 'Copy email address' : 'Copy link',
+      icon: <Copy size={18} aria-hidden="true" />,
+      run: () => {
+        void copyText(link.copy).then((ok) => showToast(ok
+          ? { key: 'copy', message: link.mail ? 'Email address copied' : 'Link copied', durationMs: COPIED_TOAST_MS }
+          : { key: 'copy', tone: 'error', message: 'Could not copy' }))
+      },
+    },
+    { id: 'open', title: 'Open', icon: <ExternalLink size={18} aria-hidden="true" />, run: () => request.open() },
+    {
+      id: 'share',
+      title: 'Share',
+      icon: <Share size={18} aria-hidden="true" />,
+      run: () => {
+        void shareText(link.copy).then((outcome) => {
+          if (outcome === 'copied') showToast({ key: 'share', message: 'Sharing isn’t available here, so the link was copied' })
+          else if (outcome === 'failed') showToast({ key: 'share', tone: 'error', message: 'Could not share' })
+        })
+      },
+    },
+  ]
+  return (
+    <Sheet open={open} title={link.name} onClose={closeLinkMenu}>
+      <p className="m-link-menu__address" title={link.address}>{link.address}</p>
+      <div className="m-options" role="menu" aria-label="Link actions">
+        {actions.map((action) => (
+          <button key={action.id} type="button" role="menuitem" className="m-option" onClick={run(action.run)}>
+            <span className="m-option__leading">{action.icon}</span>
+            <span className="m-option__body"><span className="m-option__title">{action.title}</span></span>
+          </button>
+        ))}
+      </div>
+    </Sheet>
+  )
+}

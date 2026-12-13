@@ -1350,6 +1350,11 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
 .m-option__title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 500; }
 .m-option__detail { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
 .m-option__check { flex: none; color: var(--accent-text); }
+/* The held link's address over its menu (links/LinkMenu.tsx): two lines at most, broken anywhere. */
+.m-link-menu__address {
+  margin: -8px 0 0; font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
 .m-model-search { display: flex; align-items: center; gap: 8px; }
 .m-model-search .m-search { flex: 1; }
 .m-model-search__favorites { flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--touch-target); height: var(--touch-target); border-radius: 12px; border: 0; background: var(--ui-fill); color: var(--text-secondary); }

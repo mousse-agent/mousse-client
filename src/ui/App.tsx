@@ -19,6 +19,7 @@ import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import { ToastHost } from './toast/ToastHost'
+import { LinkMenuHost } from './links/LinkMenu'
 import './theme/fonts.css'
 import './theme/tokens.css'
 import './theme/app.css'
@@ -122,6 +123,8 @@ export function App({ connection, initialRoutes, joinOptions }: AppProps) {
         <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
         {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
         <ToastHost />
+        {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
+        <LinkMenuHost />
       </ConnectionProvider>
     </AppearanceProvider>
   )

@@ -203,7 +203,8 @@ export function useMessageRow(id: string): MessageRowProps {
       timer = setTimeout(() => {
         timer = undefined
         start = undefined
-        // Held on a control (Copy, Read aloud, a link): its own tap still works, and nothing is selected.
+        // Held on a control (Copy, Read aloud, a link): its own tap still works, and nothing is selected. A held web
+        // link opens its own menu (links/LinkMenu.tsx).
         if ((target as Element | null)?.closest?.('button, a, input, textarea, select')) return
         swallowClick = true
         window.getSelection()?.removeAllRanges()

@@ -1,0 +1,153 @@
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installMatchMedia } from './helpers'
+import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
+import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import { BotChat } from '../../src/ui/bots/BotChat'
+import { LONG_PRESS_MS as ROW_PRESS_MS } from '../../src/ui/components/MessageSelection'
+import { LONG_PRESS_MS } from '../../src/ui/hooks/useLongPress'
+import { closeLinkMenu, describeLink, LinkMenuHost } from '../../src/ui/links/LinkMenu'
+import { Timeline } from '../../src/ui/timeline/Timeline'
+import { ToastHost } from '../../src/ui/toast/ToastHost'
+
+const at = Date.parse('2026-12-13T10:00:00Z')
+const items: ChatItem[] = [
+  { id: 'u1', role: 'user', kind: 'message', text: 'Where is it? https://example.org/a%20b', createdAt: at, status: 'done' },
+  { id: 'a1', role: 'assistant', kind: 'message', text: 'Read [the docs](https://www.example.com/docs) first.', createdAt: at + 1000, status: 'done' },
+]
+const idle: ThreadDisplayState = { questions: [] }
+
+let written: string[]
+let opened: ReturnType<typeof vi.fn>
+beforeEach(() => {
+  installMatchMedia()
+  written = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (text: string) => { written.push(text) }) } })
+  opened = vi.fn()
+  vi.stubGlobal('open', opened)
+})
+afterEach(() => {
+  act(() => closeLinkMenu())
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(navigator, 'share')
+})
+
+function renderThread() {
+  return render(
+    <>
+      <Timeline items={items} display={idle} active={false} selectionKey="t1" />
+      <ToastHost />
+      <LinkMenuHost />
+    </>,
+  )
+}
+
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-item-id="${id}"]`)!
+const menu = () => screen.queryByRole('menu', { name: 'Link actions' })
+const titles = () => within(menu()!).getAllByRole('menuitem').map((item) => item.textContent)
+
+/** A finger held on `target`, as the phone sends it: touches for the message row, pointers for the link. */
+function hold(target: Element) {
+  vi.useFakeTimers()
+  fireEvent.touchStart(target, { touches: [{ identifier: 0, clientX: 80, clientY: 80 }] })
+  fireEvent.pointerDown(target, { pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 })
+  act(() => { vi.advanceTimersByTime(Math.max(LONG_PRESS_MS, ROW_PRESS_MS) + 10) })
+  fireEvent.touchEnd(target, { touches: [], changedTouches: [{ identifier: 0 }] })
+  fireEvent.pointerUp(target, { pointerType: 'touch', isPrimary: true })
+  fireEvent.click(target, { detail: 1 })
+  vi.useRealTimers()
+}
+
+describe('a held link in a message', () => {
+  it('opens Copy link, Open and Share, without opening the link or selecting the message', async () => {
+    renderThread()
+    const link = screen.getByRole('link', { name: 'the docs' })
+    hold(link)
+    expect(menu()).not.toBeNull()
+    expect(titles()).toEqual(['Copy link', 'Open', 'Share'])
+    // Titled with the site, the whole address under it.
+    expect(screen.getByRole('dialog', { name: 'example.com' })).toBeInTheDocument()
+    expect(screen.getByText('https://www.example.com/docs', { selector: '.m-link-menu__address' })).toBeInTheDocument()
+    expect(opened).not.toHaveBeenCalled()
+    expect(row('a1')).not.toHaveClass('is-selected')
+    expect(screen.queryByRole('toolbar')).toBeNull()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+    await waitFor(() => expect(written).toEqual(['https://www.example.com/docs']))
+    expect(await screen.findByText('Link copied')).toBeInTheDocument()
+    await waitFor(() => expect(menu()).toBeNull())
+  })
+
+  it('opens the menu on Android’s own long press of a bare address, and Open and Share act on it', async () => {
+    renderThread()
+    const link = screen.getByRole('link', { name: 'https://example.org/a%20b' })
+    const press = createEvent.contextMenu(link)
+    fireEvent(link, press)
+    // The phone's own menu (or text selection) does not show as well.
+    expect(press.defaultPrevented).toBe(true)
+    expect(titles()).toEqual(['Copy link', 'Open', 'Share'])
+    expect(screen.getByText('https://example.org/a b', { selector: '.m-link-menu__address' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open' }))
+    expect(opened).toHaveBeenCalledWith('https://example.org/a%20b', '_blank', 'noopener,noreferrer')
+
+    const share = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share })
+    hold(link)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Share' }))
+    await waitFor(() => expect(share).toHaveBeenCalledWith({ text: 'https://example.org/a%20b' }))
+  })
+
+  it('still opens on a tap, with no menu', () => {
+    renderThread()
+    fireEvent.click(screen.getByRole('link', { name: 'the docs' }), { detail: 1 })
+    expect(opened).toHaveBeenCalledWith('https://www.example.com/docs', '_blank', 'noopener,noreferrer')
+    expect(menu()).toBeNull()
+  })
+
+  it('leaves a long press on the message’s words to select the message', () => {
+    renderThread()
+    hold(row('a1').querySelector('.m-tl-assistant__text')!)
+    expect(row('a1')).toHaveClass('is-selected')
+    expect(menu()).toBeNull()
+  })
+
+  it('stands aside while messages are selected, where a press is about the messages', () => {
+    renderThread()
+    fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
+    const link = screen.getByRole('link', { name: 'the docs' })
+    hold(link)
+    fireEvent.contextMenu(link)
+    expect(menu()).toBeNull()
+    expect(screen.getByRole('toolbar', { name: 'Selected messages' })).toBeInTheDocument()
+  })
+
+  it('offers the same menu in a bot chat', async () => {
+    const bot: ListBot = { id: 'bot-links', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
+    const message: BotChatMessage = { seq: 1, id: 'm1', at: '2026-12-13T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Statements are on https://bank.example.com/statements now.', chips: [] }
+    const none = vi.fn(async () => { throw new Error('unused') })
+    const bots = {
+      chat: vi.fn(async () => ({ messages: [message] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+      get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
+      forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
+    } as unknown as ComputerBots
+    render(<><BotChat bot={bot} bots={bots} /><LinkMenuHost /></>)
+    const link = await screen.findByRole('link', { name: 'https://bank.example.com/statements' })
+    hold(link)
+    expect(titles()).toEqual(['Copy link', 'Open', 'Share'])
+    expect(document.querySelector('[data-message-id="m1"]')).not.toHaveClass('is-selected')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+    await waitFor(() => expect(written).toEqual(['https://bank.example.com/statements']))
+  })
+})
+
+describe('what the link menu says', () => {
+  it('names a web link by its site and copies the address as it is', () => {
+    expect(describeLink('https://www.example.com/a%20b?q=1')).toEqual({ name: 'example.com', address: 'https://www.example.com/a b?q=1', copy: 'https://www.example.com/a%20b?q=1', mail: false })
+  })
+
+  it('copies a mail link’s address without mailto', () => {
+    expect(describeLink('mailto:me@example.com?subject=Hi')).toEqual({ name: 'me@example.com', address: 'me@example.com', copy: 'me@example.com', mail: true })
+  })
+})
