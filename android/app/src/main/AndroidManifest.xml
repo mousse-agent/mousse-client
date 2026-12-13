@@ -45,6 +45,12 @@
 
         </activity>
 
+        <!-- Keeps sends with pictures or files going while the app is in the background (MousseUploadService). -->
+        <service
+            android:name=".MousseUploadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -70,4 +76,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- An .apk a reply hands over opens in the package installer (MousseFilesPlugin); Android still asks the owner. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- A send with pictures or files keeps going in the background, with a "Sending" notification (MousseUploadService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

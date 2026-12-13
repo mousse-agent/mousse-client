@@ -484,6 +484,11 @@ export interface SendOptions {
   accepted?(receipt: SendReceipt): void
   /** Hears how far the message's pictures and files have gone up, in bytes, as they go. */
   onProgress?(sent: number, total: number): void
+  /**
+   * The message's idempotency key, the same on every attempt: a send tried again with it goes on from the bytes the
+   * computer already holds, and is never taken twice. A fresh one when absent.
+   */
+  clientRequestId?: string
 }
 
 /** How a steer is sent: `spoken` as in {@link SendOptions}. */

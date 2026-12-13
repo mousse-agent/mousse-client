@@ -12,6 +12,7 @@ import { SessionBackground, STREAM_OPENED, type ThreadBackgroundApi, type Thread
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
+import { endUpload, reportUpload } from './uploadProgress'
 import { NetError } from '../net/errors'
 import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { ListsWatch } from './lists'
@@ -1202,7 +1203,7 @@ export class RealComputerSession implements ComputerSession {
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
     const id = newId('rpc')
     this.runs.set(threadId, id)
-    const idem = crypto.randomUUID()
+    const idem = options.clientRequestId ?? crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
       extras = await this.chatExtras(options, 'orchestrator.send', idem)
@@ -1651,7 +1652,7 @@ export class RealComputerSession implements ComputerSession {
   }
 
   private async enqueueItem(threadId: string, content: string, options: SendOptions): Promise<string | undefined> {
-    const idem = crypto.randomUUID()
+    const idem = options.clientRequestId ?? crypto.randomUUID()
     const extras = await this.chatExtras(options, 'queue.enqueue', idem)
     let value: unknown
     try {
@@ -1672,6 +1673,21 @@ export class RealComputerSession implements ComputerSession {
    * a computer too old for them, or for a video among them, is never sent one.
    */
   private async chatExtras(options: SendOptions, method: 'orchestrator.send' | 'queue.enqueue', idem: string): Promise<Record<string, unknown>> {
+    if (!options.files?.length && !options.images?.length) return this.chatExtrasOf(options, method, idem)
+    // How far the bytes have gone up is kept by the send's key too, so leaving the app keeps the send going
+    // (`uploadKeepAlive`) and its notification shows how far it has come.
+    const onProgress = (sent: number, total: number) => {
+      reportUpload(idem, sent, total)
+      options.onProgress?.(sent, total)
+    }
+    try {
+      return await this.chatExtrasOf({ ...options, onProgress }, method, idem)
+    } finally {
+      endUpload(idem)
+    }
+  }
+
+  private async chatExtrasOf(options: SendOptions, method: 'orchestrator.send' | 'queue.enqueue', idem: string): Promise<Record<string, unknown>> {
     const extras: Record<string, unknown> = {}
     if (options.mode !== undefined) extras.mode = options.mode
     if (options.spoken && (await this.takesSpoken(method))) extras.spoken = true

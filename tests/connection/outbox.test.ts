@@ -35,6 +35,25 @@ describe('outbox', () => {
     expect(order).toEqual(['a', 'b'])
   })
 
+  it('starts the quiet window again after a long attempt, so a long upload that drops goes on with the same key', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, longAttemptMs: 5_000 })
+    const keys: string[] = []
+    const sent = outbox.enqueue('bot.send', 'k1', { files: [{}] }, async (key) => {
+      keys.push(key)
+      // The first attempt uploads for two minutes, then the link drops.
+      if (keys.length === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 120_000))
+        throw unreachable(new Error('dropped'))
+      }
+      return 'ok'
+    })
+    await vi.advanceTimersByTimeAsync(121_000)
+    await expect(sent).resolves.toBe('ok')
+    expect(keys).toEqual(['k1', 'k1'])
+  })
+
   it('does not try a refusal again', async () => {
     const link = gate()
     link.open()

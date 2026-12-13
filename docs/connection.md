@@ -39,6 +39,11 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
   failed, also after they are opened again; a failed message shows where it was sent, with Retry and Delete, and never
   replaces what the person is writing. When a computer removes this phone, its outbox is emptied.
+- **Sends with files.** A message with pictures or files keeps one key on every attempt, so a send tried again goes on
+  from the bytes the computer holds instead of from the start. An attempt that ran for a while before the link dropped
+  starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
+  background (`uploadKeepAlive`: on Android a foreground service with a "Sending" notification, during which the
+  engine keeps its connections as on screen).
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down.
 
