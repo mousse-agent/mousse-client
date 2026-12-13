@@ -267,10 +267,15 @@ mod enabled {
                 // text holds no address, identity, token or attempt id.
                 made.set_report_sink(Some(Arc::new(|r: PunchReport| {
                     let peer = mousse_net_io::store::hex(r.peer.as_bytes());
+                    // Failed attempts in a row with the same outcome are one
+                    // row with a count, as the computer's `quic` rows.
+                    let repeat = (r.outcome != "won").then_some(r.outcome);
                     crate::perf::record(
                         "quic report",
                         &crate::perf::short(&peer),
+                        &peer,
                         &format!("{}; {r}", r.outcome),
+                        repeat,
                     );
                 })));
                 *puncher = Some(made);

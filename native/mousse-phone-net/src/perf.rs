@@ -198,11 +198,24 @@ pub(crate) fn mark(id: u64, name: &str) {
 }
 
 /// A finished row with a longer note (up to [`RECORD_NOTE`] bytes): one
-/// result to show as it is, such as a direct QUIC attempt's report.
+/// result to show as it is, such as a direct QUIC attempt's report. With a
+/// `repeat` kind it folds like [`Timer::repeating`] into the last row of
+/// `group` with the same action and kind.
 #[cfg_attr(not(feature = "quic"), allow(dead_code))]
-pub(crate) fn record(action: &str, key: &str, note: &str) {
+pub(crate) fn record(
+    action: &str,
+    key: &str,
+    group: &str,
+    note: &str,
+    repeat: Option<&'static str>,
+) {
     let id = begin_ago(action, key, Duration::ZERO);
-    with_span(id, |span| span.note = Some(cut(note, RECORD_NOTE)));
+    let (group, note) = (group.to_string(), cut(note, RECORD_NOTE));
+    with_span(id, |span| {
+        span.group = Some(group);
+        span.note = Some(note);
+        span.repeat = repeat;
+    });
     end(id);
 }
 
@@ -257,19 +270,25 @@ fn fold_repeat(spans: &mut VecDeque<Span>, at: usize) {
     let (Some(kind), Some(group)) = (spans[at].repeat, spans[at].group.clone()) else {
         return;
     };
-    // The last earlier row of the same computer, of any action: anything else
-    // in between (a connect, a direct path that worked) ends the run.
+    // The last earlier row of the same computer with the same action. Any
+    // other finished row of that computer in between that is not a repeat (a
+    // connect, a direct path that worked) ends the run; repeats of other
+    // actions (each attempt's report row) do not.
+    let action = spans[at].action.clone();
+    let mine = |span: &Span| span.group.as_ref() == Some(&group);
     let Some(before) = spans
         .iter()
         .take(at)
-        .rposition(|span| span.group.as_ref() == Some(&group))
+        .rposition(|span| mine(span) && span.action == action)
     else {
         return;
     };
-    if spans[before].action != spans[at].action
-        || spans[before].repeat != Some(kind)
-        || spans[before].end.is_none()
-    {
+    let broken = spans
+        .iter()
+        .take(at)
+        .skip(before + 1)
+        .any(|span| mine(span) && span.end.is_some() && span.repeat.is_none());
+    if broken || spans[before].repeat != Some(kind) || spans[before].end.is_none() {
         return;
     }
     if let Some(old) = spans.remove(before) {
@@ -429,7 +448,13 @@ mod tests {
     #[test]
     fn a_record_is_a_finished_row_with_its_whole_note() {
         let note = format!("unanswered; try 2; {}", "x".repeat(300));
-        record("quic report", "0123456789abcdef0123", &note);
+        record(
+            "quic report",
+            "0123456789abcdef0123",
+            "g-record",
+            &note,
+            None,
+        );
         let span = perf_spans()
             .into_iter()
             .rev()
@@ -652,6 +677,44 @@ mod tests {
             .map(|span| span.note.unwrap_or_default())
             .collect();
         assert_eq!(notes, ["unanswered", "unanswered · ×2 over under a minute"]);
+    }
+
+    /// Each attempt's report row folds with the computer's earlier failed
+    /// reports, and the attempt rows fold too: report rows in between do not
+    /// end the attempt rows' run, and a success ends both.
+    #[test]
+    fn report_rows_fold_alongside_attempt_rows() {
+        let group = "mac00005-full-id";
+        for n in 1..=3 {
+            let timer = Timer::start_in("quic-r", "mac00005", group);
+            record(
+                "quic-r report",
+                "mac00005",
+                group,
+                &format!("unanswered; try {n}"),
+                Some("unanswered"),
+            );
+            timer.note("unanswered");
+            timer.repeating("failed");
+        }
+        let timer = Timer::start_in("quic-r", "mac00005", group);
+        record("quic-r report", "mac00005", group, "won; try 4", None);
+        timer.note("moving");
+        drop(timer);
+        let notes = |action: &str| -> Vec<String> {
+            rows(action, "mac00005")
+                .into_iter()
+                .map(|span| span.note.unwrap_or_default())
+                .collect()
+        };
+        assert_eq!(
+            notes("quic-r"),
+            ["unanswered · ×3 over under a minute", "moving"]
+        );
+        assert_eq!(
+            notes("quic-r report"),
+            ["unanswered; try 3 · ×3 over under a minute", "won; try 4"]
+        );
     }
 
     /// A span without a group never folds.
