@@ -1525,6 +1525,68 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-own-card.is-paused .bot-own-card__body { opacity: .55; }
 @media (prefers-reduced-motion: reduce) { .bot-own-card { transition: none; } }
 
+/* Reminders as compact rows: one grouped card, a row each, one line of title and a quiet line of when. The row opens
+   the reminder's sheet; Cancel is its own 48px button beside it. */
+.bot-own-rows { gap: 0; border-radius: 16px; background: var(--ui-raised); overflow: hidden; }
+.bot-own-row { --own: var(--accent); position: relative; display: flex; align-items: center; min-width: 0; }
+.bot-own-row + .bot-own-row::before { content: ""; position: absolute; top: 0; left: 56px; right: 0; border-top: 1px solid var(--ui-line); }
+.bot-own-row[data-kind='reminder'] { --own: var(--warning); }
+.bot-own-row[data-kind='follow-up'] { --own: var(--status-running); }
+.bot-own-row[data-kind='start'] { --own: var(--success); }
+.bot-own-row__open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 4px 10px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.bot-own-row__open:active { background: var(--ui-pressed); }
+.bot-own-row__open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 16px; }
+.bot-own-row__tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--own) 16%, transparent);
+  color: color-mix(in srgb, var(--own) 80%, var(--text-primary));
+}
+.bot-own-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bot-own-row__title, .bot-own-row__meta { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bot-own-row__title { font-size: 15px; font-weight: 500; line-height: 20px; color: var(--text-primary); }
+.bot-own-row__meta { font-size: 12.5px; line-height: 17px; color: var(--text-secondary); }
+.bot-own-row__when { color: var(--accent-text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bot-own-row__cancel { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin-right: 4px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--text-secondary); -webkit-tap-highlight-color: transparent; }
+.bot-own-row__cancel:active { background: var(--ui-pressed); color: var(--text-primary); }
+.bot-own-row__cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* A reminder's sheet: its facts as a short list, its whole text in a soft box that wraps anything, and its id. */
+.bot-reminder-detail { display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; min-width: 0; }
+.bot-reminder-detail p { margin: 0; }
+.bot-reminder-detail__facts { display: grid; gap: 8px; margin: 0; }
+.bot-reminder-detail__facts > div { display: grid; grid-template-columns: minmax(84px, max-content) 1fr; gap: 12px; align-items: baseline; }
+.bot-reminder-detail__facts dt { font-size: 13px; color: var(--text-secondary); }
+.bot-reminder-detail__facts dd { margin: 0; min-width: 0; font-size: 14px; line-height: 1.4; color: var(--text-primary); overflow-wrap: anywhere; }
+.bot-reminder-detail__kind { display: inline-flex; align-items: center; gap: 6px; }
+.bot-reminder-detail[data-kind='reminder'] .bot-reminder-detail__kind svg { color: var(--warning); }
+.bot-reminder-detail[data-kind='follow-up'] .bot-reminder-detail__kind svg { color: var(--status-running); }
+.bot-reminder-detail[data-kind='start'] .bot-reminder-detail__kind svg { color: var(--success); }
+.bot-reminder-detail__text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bot-reminder-detail__text h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-reminder-detail .bot-reminder-detail__note { padding: 12px 14px; border-radius: 12px; background: var(--ui-fill); font-size: 14px; line-height: 1.5; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.bot-reminder-detail__empty, .bot-reminder-detail__gone { font-size: 13.5px; line-height: 1.45; color: var(--text-secondary); }
+.bot-reminder-detail__id { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; color: var(--text-secondary); }
+.bot-reminder-detail__id code { min-width: 0; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+
 /* What it waits on you for ("Wants to read your Gmail"), or why it is stuck, with the way to it in the chat. */
 .bot-request { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-radius: 16px; background: color-mix(in srgb, var(--warning) 14%, var(--ui-raised)); }
 .bot-request[data-stuck] { background: color-mix(in srgb, var(--danger) 14%, var(--ui-raised)); }

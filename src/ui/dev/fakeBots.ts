@@ -3,7 +3,7 @@
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
-import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN } from './longMessages'
+import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
@@ -148,7 +148,7 @@ function initialBots(): FakeBot[] {
         { id: 'p4', title: 'use the browser', note: 'A browser it shares with you: the tabs you open there are its tabs too, until you take one back. It can open pages, click and type. Sites you sign in to there stay signed in for it.', grantedAt: minutesAgo(60 * 24 * 2), enabled: true },
         { id: 'p5', title: 'use your threads', note: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.', grantedAt: minutesAgo(60 * 24), enabled: true, needsFullAccess: true },
       ],
-      reminders: [],
+      reminders: demoReminders((minutes) => minutesAgo(-minutes)),
       memory: [],
       messages: [
         // Long messages, a few hours back: a pasted log with a question under it, a long reply and a long unbroken string.
