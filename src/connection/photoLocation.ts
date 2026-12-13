@@ -2,16 +2,24 @@
 // transparency and a camera JPEG or HEIC stays as it is. Only a JPEG's location is left out, by blanking the GPS
 // entries of its EXIF in place; nothing else in the file changes.
 
+/** The part of a picked file this needs: a `File` is one. */
+export interface LocatedFile {
+  readonly name: string
+  readonly size: number
+  readonly type?: string
+  slice(start: number, end: number): Blob
+}
+
 /**
  * A photo as it goes to a bot: its own bytes, never drawn again or resized. A JPEG's GPS entries are blanked in a copy
  * (an edit of its EXIF alone: the picture, its size and its orientation stay byte for byte); any other file, or a JPEG
  * with no location, goes exactly as it is.
  */
-export async function withoutLocation(file: File): Promise<File> {
-  if (file.type !== 'image/jpeg') return file
-  const bytes = new Uint8Array(await file.arrayBuffer())
+export async function withoutLocation<T extends LocatedFile>(file: T, read: (part: Blob) => Promise<Uint8Array>): Promise<T | File> {
+  if (file.type !== 'image/jpeg' && !/\.jpe?g$/i.test(file.name)) return file
+  const bytes = await read(file.slice(0, file.size))
   const scrubbed = stripJpegLocation(bytes)
-  return scrubbed ? new File([scrubbed], file.name, { type: file.type, lastModified: file.lastModified }) : file
+  return scrubbed ? new File([scrubbed], file.name, { type: 'image/jpeg' }) : file
 }
 
 const TYPE_BYTES: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 }
