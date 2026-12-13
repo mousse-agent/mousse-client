@@ -581,10 +581,26 @@ export function attachedPictureReads(bots: ComputerBots, botId: string, messageI
     folder!.file(botId, path!, SHOWN_IMAGE_TYPES, onProgress, undefined, first ? { first } : undefined)
   // The box shows it drawn as wide as the box by a computer that can (a few parts, not the whole picture).
   const small = () => (bots.attachmentPicture ? bots.attachmentPicture(botId, messageId, index, THUMB_EDGE) : bots.attachment(botId, messageId, index))
+  const partsFirst = fallBack((onProgress) => bots.attachment(botId, messageId, index, onProgress, { first: true }), (onProgress) => whole(onProgress, true))
+  // From a computer that hands a file over in one stream, the picture is read from its place in one go; when that
+  // fails (other than stopped), it is read as the message's parts as before.
+  const streamFirst: PictureRead = async (onProgress) => {
+    let file: BotFile
+    try {
+      file = await whole(onProgress, true)
+    } catch (error) {
+      const stopped = error as { name?: unknown; code?: unknown } | undefined
+      if (stopped?.name === 'AbortError' || stopped?.code === 'cancelled') throw error
+      return partsFirst(onProgress)
+    }
+    if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
+    return { mimeType: file.mime, bytes: file.bytes }
+  }
   return {
     thumb: fallBack(small, () => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole())),
     // Read whole for the person (to view, open or share): ahead of thumbnails still being read.
-    full: fallBack((onProgress) => bots.attachment(botId, messageId, index, onProgress, { first: true }), (onProgress) => whole(onProgress, true)),
+    // Decided at the tap, not when the box was made: the computer's `net.info` is often not in yet when a chat opens.
+    full: (onProgress) => (folder && bots.streamsFiles ? streamFirst : partsFirst)(onProgress),
   }
 }
 

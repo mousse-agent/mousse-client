@@ -896,6 +896,11 @@ export interface ComputerBots {
    */
   filePicture?(botId: string, path: string, width: number): Promise<BotFile>
   /**
+   * Whether this computer hands over a bot's file in one stream (`net.info.botFileBlob`), from what is known now:
+   * false until its `net.info` is in. A read for the person (`file` with `first`) then takes the stream.
+   */
+  readonly streamsFiles?: boolean
+  /**
    * The file at `path`, page by page into `sink`, never held whole (a video played from the phone's disk). Up to
    * `MAX_BOT_LARGE_READ_BYTES` from a computer whose `bots.chat.file` takes larger files, else `MAX_BOT_READ_BYTES`.
    */
@@ -1887,7 +1892,22 @@ export const BOT_PAGES_IN_FLIGHT = 12
 export interface PageReads { atOnce?: number; gate?: Gate; first?: boolean }
 
 /** How a read the person waits on is asked for: `first`, its pages go ahead of other reads' (thumbnails). */
-export interface BotReadOptions { first?: boolean }
+export interface BotReadOptions {
+  first?: boolean
+  /** Stops a read in one stream (`streamsFiles`); a read stopped so is never asked for again in pages. */
+  signal?: AbortSignal
+}
+
+/** The `net.info` version from which a computer hands over a bot's file in one stream (`mousse.blob` `botFile`). */
+export const BOT_FILE_BLOB_VERSION = 1
+
+/** A bot's file read whole in one stream (`SessionLink.readBotFile`). */
+export type BotFileStream = (
+  botId: string,
+  path: string,
+  maxBytes: number,
+  options: { signal?: AbortSignal; onProgress?: (received: number, size: number) => void; accept?: (mime: string) => boolean },
+) => Promise<{ bytes: Uint8Array; mime: string; name: string }>
 
 /**
  * Reads pages from the start to the size the first one names; `read` asks for the page at an offset. `refused`: why a
@@ -2293,7 +2313,17 @@ export class SessionBots implements ComputerBots {
       one: string,
       onProgress?: (sent: number, total: number) => void,
     ) => Promise<string[]>,
+    /** A bot's file in one stream (`SessionLink.readBotFile`); absent on a link without it. */
+    private readonly readBotFile?: BotFileStream,
   ) {}
+
+  /** The computer's whole `net.info` answer, once in. */
+  private netInfoKnown?: Record<string, unknown>
+
+  get streamsFiles(): boolean {
+    const version = this.netInfoKnown?.botFileBlob
+    return !!this.readBotFile && typeof version === 'number' && version >= BOT_FILE_BLOB_VERSION
+  }
 
   /**
    * `net.info.bots` names the version of each bot method a device may call; a computer without it is older and names
@@ -2301,7 +2331,10 @@ export class SessionBots implements ComputerBots {
    */
   private botVersions(): Promise<Record<string, unknown>> {
     if (this.versions) return this.versions
-    const probe = this.rpc('net.info', {}).then((value) => (this.versionsKnown = isObject(value) && isObject(value.bots) ? value.bots : {}))
+    const probe = this.rpc('net.info', {}).then((value) => {
+      this.netInfoKnown = isObject(value) ? value : {}
+      return (this.versionsKnown = isObject(value) && isObject(value.bots) ? value.bots : {})
+    })
     this.versions = probe
     probe.catch(() => { if (this.versions === probe) this.versions = undefined })
     return probe
@@ -2851,12 +2884,34 @@ export class SessionBots implements ComputerBots {
 
   async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit = MAX_BOT_READ_BYTES, options: BotReadOptions = {}): Promise<BotFile> {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
+    const cap = Math.min(limit, MAX_BOT_READ_BYTES)
+    const tooLarge = `This file is larger than ${Math.round(cap / 1024 / 1024)} MB. Open it on the computer.`
+    const cantShow = 'This file can’t be shown here.'
+    // Read for the person, from a computer that hands it over in one stream: one read instead of a call per page.
+    if (options.first && this.readBotFile) {
+      await this.botVersions().catch(() => undefined)
+      if (this.streamsFiles) {
+        try {
+          const read = await this.readBotFile(botId, path, cap, {
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(onProgress ? { onProgress } : {}),
+            ...(types ? { accept: (mime: string) => !!mime && types.has(mime) } : {}),
+          })
+          return { mime: read.mime || 'application/octet-stream', bytes: read.bytes }
+        } catch (error) {
+          if (options.signal?.aborted) throw error
+          if ((error as { code?: unknown } | undefined)?.code === 'too_large') throw new Error(tooLarge)
+          if (error instanceof Error && error.message === cantShow) throw error
+          // Busy with two reads, refused, or dropped: read in pages as before.
+        }
+      }
+    }
     const read = await readPages(
       (offset) => (offset ? this.call('bots.chat.file', { botId, path, offset }, false) : this.firstPage(botId, path)),
-      Math.min(limit, MAX_BOT_READ_BYTES),
-      `This file is larger than ${Math.round(Math.min(limit, MAX_BOT_READ_BYTES) / 1024 / 1024)} MB. Open it on the computer.`,
+      cap,
+      tooLarge,
       'This file couldn’t be read. Try again.',
-      types ? (mime) => (mime && types.has(mime) ? undefined : 'This file can’t be shown here.') : undefined,
+      types ? (mime) => (mime && types.has(mime) ? undefined : cantShow) : undefined,
       onProgress,
       { gate: this.pages, ...(options.first ? { first: true } : {}) },
     )

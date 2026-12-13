@@ -13,7 +13,7 @@ import type {
   StreamSnapshot,
   SubscriptionHandlers,
 } from '../session'
-import type { EngineClient } from './client'
+import type { BotFileReadOptions, EngineClient } from './client'
 import type { HeldThreads } from './heldThreads'
 import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
 import { Gate } from '../gate'
@@ -33,6 +33,8 @@ export const PAGE_CONCURRENCY = 8
 export const REPLY_BLOB_VERSION = 1
 /** Paged replies read whole at once over one link: the computer takes 2 per caller (`routedReplyReadsPerCaller`). */
 export const WHOLE_REPLIES_IN_FLIGHT = 2
+/** Bot files read whole at once per device, as the computer serves them. */
+export const BOT_FILE_READS_IN_FLIGHT = 2
 /** Pages fetched at once over every paged reply of one link: well within the calls a computer takes at once. */
 export const PAGES_IN_FLIGHT = 8
 export const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
@@ -286,6 +288,8 @@ export class RoutedSessionLink implements SessionLink {
   private readonly pages = new Gate(PAGES_IN_FLIGHT)
   /** Paged replies being read whole; a third, rather than wait behind them or be refused for room, is read in pages. */
   private readonly wholeReads = new Gate(WHOLE_REPLIES_IN_FLIGHT)
+  /** Bot files read whole; the computer serves two at once per device, so a third is refused here at once. */
+  private readonly botFileReads = new Gate(BOT_FILE_READS_IN_FLIGHT)
 
   constructor(
     readonly client: EngineClient,
@@ -375,6 +379,12 @@ export class RoutedSessionLink implements SessionLink {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     if (!isPassthroughMethod(method)) throw new NetError('outcome_uncertain')
     return this.client.rpcResult(id, { method })
+  }
+
+  /** A bot's file in one stream (`mousse.blob` `botFile`); a third at once is refused `rate_limited`. */
+  readBotFile(botId: string, path: string, maxBytes: number, options: BotFileReadOptions = {}): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
+    if (this.stateValue !== 'open') return Promise.reject(this.closeError ?? new NetError('peer_offline'))
+    return this.botFileReads.tryRun(() => this.client.getBotFile(botId, path, maxBytes, options)) ?? Promise.reject(new NetError('rate_limited'))
   }
 
   /**

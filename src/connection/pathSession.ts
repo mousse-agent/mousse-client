@@ -9,6 +9,7 @@
 import { MousseIdError } from '../mousseId/http'
 import { newId } from '../net/canonical'
 import { NetError } from '../net/errors'
+import type { BotFileReadOptions } from '../net/engine/client'
 import type {
   LeafSession,
   LeafSessionState,
@@ -229,6 +230,21 @@ export class PathSession implements SessionLink {
         path.busy--
         this.retireIfIdle(path)
       }
+    }
+  }
+
+  /** A bot's file in one stream, on the current path; a path that lacks it says so as a plain failure. */
+  async readBotFile(botId: string, filePath: string, maxBytes: number, options: BotFileReadOptions = {}): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
+    const path = await this.current()
+    // An engine path (`RoutedSessionLink`) has it; a v1 path does not.
+    const leaf = path.leaf as Partial<SessionLink>
+    if (!leaf.readBotFile) throw new NetError('bad_request', 'This link can’t read a file in one stream.')
+    path.busy++
+    try {
+      return await leaf.readBotFile(botId, filePath, maxBytes, options)
+    } finally {
+      path.busy--
+      this.retireIfIdle(path)
     }
   }
 

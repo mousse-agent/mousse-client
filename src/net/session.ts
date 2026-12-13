@@ -2,6 +2,7 @@
 // channel. Mirrors the desktop `sync/session.ts` handshake (hello, helloAck), liveness (ping),
 // roster updates, RPC and stream subscriptions. The phone never serves streams or RPC.
 import { fromB64url, fromUtf8 } from './bytes'
+import type { BotFileReadOptions } from './engine/client'
 import type { MuxMessage, RecordHeader, StreamHead, WireMessage } from './codec'
 export type { StreamHead } from './codec'
 import { verifyBytes, type Signed } from './crypto'
@@ -177,6 +178,11 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * for the call (never received, or still running).
    */
   rpcResult?(id: string, method: string): Promise<unknown>
+  /**
+   * A bot's file read whole in one stream on the bulk lane (`mousse.blob` `botFile`), from a computer whose `net.info`
+   * says `botFileBlob`. Refused `rate_limited` while two such reads already run; `too_large` past `maxBytes`.
+   */
+  readBotFile?(botId: string, path: string, maxBytes: number, options?: BotFileReadOptions): Promise<{ bytes: Uint8Array; mime: string; name: string }>
 }
 
 export class LeafSession {

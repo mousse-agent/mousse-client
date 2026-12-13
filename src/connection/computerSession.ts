@@ -1007,6 +1007,8 @@ export class RealComputerSession implements ComputerSession {
       (id, method) => (this.leaf.rpcResult ? this.leaf.rpcResult(id, method) : Promise.reject(new NetError('outcome_uncertain'))),
       // A message's files to a bot go as one send on the bulk lane where the link has it (`bots.send.open`).
       this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
+      // A bot's file read for the person goes as one stream on the bulk lane where the link has it (`mousse.blob`).
+      this.leaf.readBotFile ? (botId, path, maxBytes, readOptions) => this.leaf.readBotFile!(botId, path, maxBytes, readOptions) : undefined,
     )
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf)
