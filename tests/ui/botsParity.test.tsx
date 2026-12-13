@@ -684,6 +684,7 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
       state: 'working',
       chat: { activationId: 'act-1' },
       activity: { icon: 'read', text: 'Reading your inbox' },
+      status: 'Sorting the newsletters',
     })
     const send = vi.fn(async (_botId: string, text: string) => stubMessage({ seq: 20, id: 'o20', author: 'owner', text }))
     const pause = vi.fn(async () => ({ ...pip, state: 'paused' as const, stateText: 'Paused' }))
@@ -725,8 +726,8 @@ describe('BotChat parity: inter-bot bubbles (#1543), working dots (#1275), retry
     expect(container.querySelector('.bot-msg--bot:not(.is-from-bot) .bot-msg__gutter')).toBeNull()
     expect(container.querySelector('.bot-msg--bot:not(.is-from-bot) .bot-msg__meta strong')).toBeNull()
 
-    // Working dots show live activity (#1275).
-    expect(screen.getByText('Reading your inbox')).toBeInTheDocument()
+    // Working dots show what the bot says it is doing, not Mousse's chip, as on the desktop (#1275).
+    expect(container.querySelector('.bot-typing-status')).toHaveTextContent('Sorting the newsletters')
 
     // Failed turn shows Retry button and resends the owner's prompt (#1630).
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -1710,7 +1711,7 @@ describe('BotChat folds messages from the owner’s other bots, as on the comput
     fireEvent.click(line)
     expect(scroller.scrollTop).toBe(2500)
     // Pip starts working: an ordinary update leaves the reader in the message they opened.
-    rerender(<BotChat bot={{ ...pip, state: 'working', activity: { icon: 'read', text: 'Reading' } }} allBots={[pip, juno]} bots={bots} />)
+    rerender(<BotChat bot={{ ...pip, state: 'working', activity: { icon: 'read', text: 'Reading' }, status: 'Reading' }} allBots={[pip, juno]} bots={bots} />)
     expect(await screen.findByText('Reading')).toBeInTheDocument()
     expect(scroller.scrollTop).toBe(2500)
     expect(line).toHaveAttribute('aria-expanded', 'true')

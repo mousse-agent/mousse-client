@@ -596,13 +596,15 @@ export interface ListBot {
   tasks?: BotTaskItem[]
   /** What the chat turn is doing right now. */
   activity?: BotChip
+  /** What the bot says its running chat turn is doing now, in its own words. Absent from older computers. */
+  status?: string
   /** Messages to other bots or wake-ups held past the limit between bots, waiting on Continue or Stop. */
   chainHold?: BotChainHold
 }
 
 export interface BotChatPage {
   messages: BotChatMessage[]
-  live?: { activationId: string; chip?: BotChip }
+  live?: { activationId: string; chip?: BotChip; status?: string }
 }
 
 export interface BotPermissionItem {
@@ -1643,6 +1645,7 @@ export function parseBot(value: unknown): ListBot | undefined {
   const watchers = Array.isArray(value.watchers) ? listOf(value.watchers, parseWatcher) : undefined
   const tasks = Array.isArray(value.tasks) ? listOf(value.tasks, parseTask) : undefined
   const activity = parseChip(value.activity)
+  const status = statusText(value.status)
   const hold = value.chainHold
   const count = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0)
   const chainHold = isObject(hold) && str(hold.holdId) && count(hold.held) > 0
@@ -1672,6 +1675,7 @@ export function parseBot(value: unknown): ListBot | undefined {
     ...(watchers ? { watchers } : {}),
     ...(tasks ? { tasks } : {}),
     ...(activity ? { activity } : {}),
+    ...(status ? { status } : {}),
     ...(chainHold ? { chainHold } : {}),
   }
 }
@@ -1682,10 +1686,18 @@ export function parseChatPage(value: unknown): BotChatPage | undefined {
   if (!isObject(value) || !Array.isArray(value.messages)) return undefined
   const live = isObject(value.live) && str(value.live.activationId) ? value.live : undefined
   const chip = live ? parseChip(live.chip) : undefined
+  const status = live ? statusText(live.status) : undefined
   return {
     messages: listOf(value.messages, parseBotMessage).sort((a, b) => a.seq - b.seq),
-    ...(live ? { live: { activationId: live.activationId as string, ...(chip ? { chip } : {}) } } : {}),
+    ...(live ? { live: { activationId: live.activationId as string, ...(chip ? { chip } : {}), ...(status ? { status } : {}) } } : {}),
   }
+}
+
+/** A bot's status words as one line: blank, or not text, is none. */
+function statusText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const line = value.replace(/\s+/g, ' ').trim()
+  return line ? line.slice(0, 280) : undefined
 }
 
 function parseUsage(value: unknown): BotTurnUsageSummary | undefined {

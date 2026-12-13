@@ -16,6 +16,7 @@ import {
   type BotActionRefusal,
   type BotAskAnswer,
   type BotChatMessage,
+  type BotChatPage,
   type BotChatQuote,
   type BotChip,
   type BotChipIcon,
@@ -273,11 +274,16 @@ function ReplyButton({ onReply }: { onReply(): void }) {
   return <button type="button" className="bot-reply-button" aria-label="Reply" onClick={onReply}><Reply size={15} aria-hidden /></button>
 }
 
-/** Three animated typing dots beside what the bot is doing now (#1275). */
-function TypingBubble({ bot, offline, status }: { bot: ListBot; offline: boolean; status?: string }) {
+/**
+ * The bot's typing bubble, as the desktop draws it: a bot bubble with three dots that rise in turn and, beside them on
+ * one line, what the bot says it is doing now (cut with an ellipsis), or "Working…" while it says nothing. It joins the
+ * group of the bot's message right above it. Waiting for the internet, it says so instead, still.
+ */
+function TypingBubble({ bot, offline, status, starts }: { bot: ListBot; offline: boolean; status?: string; starts: boolean }) {
   const still = useMotionScale() === 0
+  const words = status || 'Working…'
   return (
-    <article className="bot-msg bot-msg--bot is-group-start bot-turn" aria-label={offline ? `${bot.name} waiting for internet` : `${bot.name} is working`}>
+    <article className={`bot-msg bot-msg--bot bot-turn bot-typing-msg${starts ? ' is-group-start' : ''}`} aria-label={offline ? `${bot.name} waiting for internet` : `${bot.name}: ${words}`}>
       <div className="bot-msg__body">
         <div className="bot-typing-bubble" role="status">
           {offline ? (
@@ -285,7 +291,7 @@ function TypingBubble({ bot, offline, status }: { bot: ListBot; offline: boolean
           ) : (
             <span className={`bot-typing-row${still ? ' is-still' : ''}`}>
               <span className="bot-typing-dots" aria-hidden><i /><i /><i /></span>
-              <span className="bot-typing-status">{status || 'Working…'}</span>
+              <span className="bot-typing-status" title={words}>{words}</span>
             </span>
           )}
         </div>
@@ -293,6 +299,35 @@ function TypingBubble({ bot, offline, status }: { bot: ListBot; offline: boolean
     </article>
   )
 }
+
+/**
+ * What the bot said its turn is doing, held calm: within one turn a moment with nothing to say keeps its last words,
+ * so the bubble never drops back to "Working…" between two steps. A new turn starts afresh.
+ */
+function useTurnStatus(turn: string | undefined, listed: string | undefined, paged: string | undefined): string | undefined {
+  const held = useRef<{ turn?: string; text?: string; listed?: string; paged?: string }>({})
+  if (held.current.turn !== turn) held.current = { turn }
+  // Each source's words count when they change: a page read before newer words from the lists never brings back its own.
+  if (listed && listed !== held.current.listed) held.current.text = listed
+  if (paged && paged !== held.current.paged) held.current.text = paged
+  held.current.listed = listed
+  held.current.paged = paged
+  return turn ? held.current.text : undefined
+}
+
+/** Whether the app is on screen: false while it is in the background (the page hidden). */
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
+  useEffect(() => {
+    const changed = () => setVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', changed)
+    return () => document.removeEventListener('visibilitychange', changed)
+  }, [])
+  return visible
+}
+
+/** While the lists are not current, how often a running turn's chat is read again, so its end and reply show. */
+export const TURN_RECHECK_MS = 3_000
 
 function senderOf(message: BotChatMessage): string {
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
@@ -871,6 +906,11 @@ export interface BotChatProps {
    * when it comes back, the newest page is read again and merged into what shows.
    */
   live?: boolean
+  /**
+   * Whether the lists are live: read since the link opened. Saved lists say nothing current about the bot's turn, so
+   * meanwhile the chat page read since says whether one runs and what it says it is doing.
+   */
+  listsCurrent?: boolean
   /** The computer's outbox: a message sent from this chat that is still waiting shows, also after the chat reopens. */
   outbox?: Outbox
   findSignal?: number
@@ -911,6 +951,7 @@ export function BotChat({
   allBots = NO_BOTS,
   bots,
   live = true,
+  listsCurrent = true,
   outbox,
   findSignal = 0,
   prefill,
@@ -933,6 +974,10 @@ export function BotChat({
   const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
   /** The bot whose chat the computer answered in this view: only such a chat is saved. */
   const [liveFor, setLiveFor] = useState<string>()
+  /** The chat turn the newest page read said runs, and what it said it is doing. */
+  const [pageLive, setPageLive] = useState<BotChatPage['live']>()
+  /** Whether that page was read since the link last dropped: one read before says nothing about the turn now. */
+  const [pageFresh, setPageFresh] = useState(true)
   const [detail, setDetail] = useState<BotDetail>()
   const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
@@ -1131,6 +1176,8 @@ export function BotChat({
       // Older pages asked for before a replacement belong to what was replaced.
       if (replace) generation.current += 1
       put(reactionJournal.guard(bot.id, page.messages, readAt), { replace, hasMore: replace ? page.messages.length > 0 : undefined })
+      setPageLive(page.live)
+      setPageFresh(true)
       // The chat says how each lost or confirmed reaction ended.
       reactionJournal.settleFromChat(bot.id, page.messages, readAt)
       if (page.messages.length === 0) setLiveFor(undefined)
@@ -1147,6 +1194,7 @@ export function BotChat({
         generation.current += 1
         setLiveFor(undefined)
         setChat(undefined)
+        setPageLive(undefined)
         setLoad('failed')
         return
       }
@@ -1176,6 +1224,9 @@ export function BotChat({
   useEffect(() => {
     const back = live && !wasLive.current
     wasLive.current = live
+    // A page read before the link dropped says nothing about the turn now: Stop and the bubble wait for a fresh read,
+    // while its turn still keeps the reads going until one succeeds.
+    if (!live) setPageFresh(false)
     if (back) {
       quietReads.current = 0
       void loadLatestRef.current?.()
@@ -1275,6 +1326,7 @@ export function BotChat({
           reads.current += 1
           setLiveFor(undefined)
           setChat(undefined)
+          setPageLive(undefined)
           setLoad('failed')
           return false
         }
@@ -1363,8 +1415,33 @@ export function BotChat({
   }, [bot.id, bot.unread, bots, lastSeq, confirmed])
 
   const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
-  const working = Boolean(bot.chat) || (legacy && bot.state === 'working')
-  const offline = bot.chat ? Boolean(bot.chat.offline) : working && bot.waiting === 'internet'
+  // The chat's turn, as the desktop shows it: from the live lists; while they are saved ones (just reconnected, or the
+  // computer slow to send them) from the newest chat page; and none while the computer is out of reach.
+  const listed = Boolean(bot.chat) || (legacy && bot.state === 'working')
+  const shownPage = pageFresh ? pageLive : undefined
+  const working = live && (listsCurrent ? listed : Boolean(shownPage))
+  // Saved lists' flags describe a turn as it was: only live lists say the turn waits for the internet.
+  const offline = working && listsCurrent && (bot.chat ? Boolean(bot.chat.offline) : bot.waiting === 'internet')
+  const turn = !working ? undefined : listsCurrent && bot.chat ? bot.chat.activationId : shownPage?.activationId
+  const pageStatus = shownPage && shownPage.activationId === turn ? shownPage.status : undefined
+  const turnStatus = useTurnStatus(turn ?? (working ? 'legacy' : undefined), listsCurrent ? bot.status : undefined, pageStatus)
+  // Saved lists may never say the turn ended: its page is read again until it does, so the reply shows.
+  // Only while the chat is on screen: in the background, or once the chat closes, nothing is read.
+  const pageVisible = usePageVisible()
+  const recheck = pageVisible && live && !listsCurrent && Boolean(pageLive)
+  // Moves once each read settles, failed ones too, so the next read is always set up while the check runs.
+  const [rechecked, setRechecked] = useState(0)
+  useEffect(() => {
+    if (!recheck) return
+    let gone = false
+    const timer = setTimeout(() => {
+      void (loadLatestRef.current?.() ?? Promise.resolve()).finally(() => { if (!gone) setRechecked((count) => count + 1) })
+    }, TURN_RECHECK_MS)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
+  }, [recheck, rechecked])
   const work = bot.work ?? NO_WORK
   const watchers = bot.watchers ?? NO_WATCHERS
   const activity = bot.chat ? undefined : bot.activity
@@ -1855,7 +1932,9 @@ export function BotChat({
   }), [messages, pending])
   const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text), stop }, `bot:${bot.id}`)
 
-  const doingStatus = bot.activity ? `${bot.activity.text}${bot.activity.highlight ? ` ${bot.activity.highlight}` : ''}` : undefined
+  // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
+  const lastRow = shown.at(-1)
+  const typingStarts = !(lastRow?.kind === 'message' && lastRow.message.author === 'bot')
   const style = { '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties
   const renderImage = useBotImageRenderer(bots, bot.id)
 
@@ -2036,7 +2115,7 @@ export function BotChat({
                   </Fragment>
                 )
               })}
-              {(working || offline) && <TypingBubble bot={bot} offline={offline} status={doingStatus} />}
+              {working && <TypingBubble bot={bot} offline={offline} status={turnStatus} starts={typingStarts} />}
               {bot.state === 'paused' && (
                 <p className="bot-paused-line" role="status">
                   {(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}. <button type="button" onClick={resume}>Resume</button>

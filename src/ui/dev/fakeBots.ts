@@ -254,7 +254,7 @@ export class FakeBots implements ComputerBots {
   async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
     const entry = this.find(botId)
     const before = entry.messages.filter((message) => page.beforeSeq === undefined || message.seq < page.beforeSeq)
-    return { messages: before.slice(-(page.limit ?? 50)), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity } } : {}) }
+    return { messages: before.slice(-(page.limit ?? 50)), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity, ...(entry.bot.status ? { status: entry.bot.status } : {}) } } : {}) }
   }
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
@@ -267,12 +267,12 @@ export class FakeBots implements ComputerBots {
     this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}), ...(names.length ? { files: names } : {}) })
     const quoted = replyTo ? entry.messages.find((message) => message.id === replyTo) : undefined
     const message = this.push(entry, { author: 'owner', kind: 'text', text, chips: [], ...(names.length ? { attachments: names.map((name) => ({ name, ...(/\.(png|jpe?g|gif|webp)$/i.test(name) ? { image: true as const } : {}) })) } : {}), ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text.split('\n')[0] } } : {}), ...(clientRequestId ? { clientRequestId } : {}) })
-    entry.bot = { ...entry.bot, state: 'working', stateText: 'Working…', chat: { activationId: `chat-${this.seq}` }, activity: { icon: 'think', text: 'Thinking' } }
+    entry.bot = { ...entry.bot, state: 'working', stateText: 'Working…', chat: { activationId: `chat-${this.seq}` }, activity: { icon: 'think', text: 'Thinking' }, status: 'Reading the last nightly build log for the failing test' }
     this.changed()
     setTimeout(() => {
       if (!entry.bot.chat) return
       this.push(entry, { author: 'bot', kind: 'text', text: demoBotReply(text), chips: [{ icon: 'memory', text: 'Remembered', highlight: 'your request' }], replyTo: { id: message.id, author: 'owner', text } })
-      const { chat: _chat, activity: _activity, ...rest } = entry.bot
+      const { chat: _chat, activity: _activity, status: _status, ...rest } = entry.bot
       entry.bot = { ...rest, state: entry.bot.work?.length ? 'working' : 'idle', stateText: '', lastOutcome: 'ok' }
       this.changed()
     }, this.replyMs)
@@ -281,7 +281,7 @@ export class FakeBots implements ComputerBots {
 
   async stop(botId: string): Promise<void> {
     const entry = this.find(botId)
-    const { chat: _chat, activity: _activity, ...rest } = entry.bot
+    const { chat: _chat, activity: _activity, status: _status, ...rest } = entry.bot
     entry.bot = { ...rest, state: entry.bot.work?.length ? 'working' : 'idle', lastOutcome: 'stopped' }
     this.changed()
   }
