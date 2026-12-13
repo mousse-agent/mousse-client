@@ -478,6 +478,39 @@ describe('Usage tab: reads that overlap, late refusals and the passing of time',
     expect(view.cards.map((card) => [card.email, card.devices.map((device) => device.via)])).toEqual([[undefined, ['Pip']]])
   })
 
+  it('takes a refused reading away even when a newer request has started', async () => {
+    const limits = limitsApi((call) => (call === 1 ? answer([claude(1, 70)])
+      : call === 2 ? new Promise((_, reject) => setTimeout(() => reject(new UsageLimitsRefusedError()), 5))
+        : new Promise(() => undefined)))
+    const store = new UsageStore(40)
+    const a = () => [computer('a', 'A', { limits })]
+    await store.read(a(), { now: () => NOW })
+    const first = store.read(a(), { force: true, now: () => NOW + 1_000 })
+    const second = store.read(a(), { force: true, now: () => NOW + 1_000 })
+    await Promise.all([first, second])
+    expect(store.peek(a())?.cards ?? []).toEqual([])
+  })
+
+  it('lets a late refusal’s fallback never cancel a newer read of the computer', async () => {
+    let refuse: () => void = () => undefined
+    let answerNewer: (value: unknown) => void = () => undefined
+    const limits = limitsApi((call) => (call === 1 ? answer([claude(1, 70)])
+      : call === 2 ? new Promise((_, reject) => { refuse = () => reject(new UsageLimitsRefusedError()) })
+        : new Promise((resolve) => { answerNewer = resolve })))
+    const { api, talkUsage } = botApi({ state: 'shown', provider: 'claude', readAt: NOW, limits: [{ label: 'Weekly', left: 33 }] })
+    const a = () => [computer('a', 'A', { limits, api, bots: [{ id: 'b0', name: 'Pip' }] })]
+    const store = new UsageStore(20)
+    await store.read(a(), { now: () => NOW })
+    await store.read(a(), { force: true, now: () => NOW + 1_000 })
+    const newer = store.read(a(), { force: true, now: () => NOW + 2_000 })
+    refuse()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    answerNewer(answer([claude(0, 60)]))
+    await newer
+    expect(talkUsage).not.toHaveBeenCalled()
+    expect(store.peek(a())?.cards.map((card) => [card.email, card.limits.find((limit) => limit.label === '5-hour')?.left])).toEqual([['sam@example.com', 60]])
+  })
+
   it('keeps entries apart when a reply repeats a provider id', () => {
     const base = parseDeviceUsage(answer([claude(1, 70, {}), claude(1, 20, {})]), NOW)!
     expect(base.providers.map((provider) => provider.id)).toEqual(['claude-subscription', 'claude-subscription'])

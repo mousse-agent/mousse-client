@@ -366,24 +366,24 @@ export class UsageStore {
     const current = begin()
     const asked = session.limits!.read()
     const usage = await withDeadline(asked, this.deadlineMs)
-    // A newer request to this computer started meanwhile: what it keeps stands.
-    if (!current()) return true
-    if (usage === REFUSED || usage === undefined) {
-      const had = !!kept.device
-      delete kept.device
+    const { nodeId } = computer
+    // The reading a refusal refused is still the one kept: it goes, whichever request is newest.
+    const withdraw = () => (before !== undefined && this.kept.get(nodeId) === kept && kept.device === before ? (delete kept.device, true) : false)
+    if (usage === REFUSED) {
       // Refused: off the screen now, not when every other computer has answered.
-      if (usage === REFUSED && had) this.emit()
-      return false
+      if (current() ? (delete kept.device, before !== undefined) : withdraw()) this.emit()
+      return !current()
     }
     if (usage === LATE) {
-      const { nodeId } = computer
-      this.onLateRefusal(
-        asked,
-        () => (before !== undefined && this.kept.get(nodeId) === kept && kept.device === before ? (delete kept.device, true) : false),
-        // Its bots may still tell what the computer refused.
-        () => Promise.all(this.readBots(computer, kept, false, now)),
-      )
-      return !!before
+      // Its bots may still tell what the computer refused, unless a newer request now speaks for the computer.
+      this.onLateRefusal(asked, withdraw, () => (current() ? Promise.all(this.readBots(computer, kept, false, now, current)) : Promise.resolve()))
+      return current() ? !!before : true
+    }
+    // A newer request to this computer started meanwhile: what it keeps stands.
+    if (!current()) return true
+    if (usage === undefined) {
+      delete kept.device
+      return false
     }
     kept.device = { usage, fetchedAt: now(), session: session.key }
     kept.bots.clear()
@@ -404,13 +404,13 @@ export class UsageStore {
       const live = (current ??= this.begin(computer.nodeId, kept))
       const bot = computer.bots.find((row) => row.id === id)?.name ?? id
       const asked = read(id)
+      // The reading a refusal refused is still the one kept: it goes, whichever request is newest.
+      const withdraw = () => (before !== undefined && this.kept.get(computer.nodeId) === kept && kept.bots.get(id) === before ? kept.bots.delete(id) : false)
       return [withDeadline(asked, this.deadlineMs).then((usage) => {
-        if (!live()) return
-        if (usage === LATE) {
-          this.onLateRefusal(asked, () => (before !== undefined && this.kept.get(computer.nodeId) === kept && kept.bots.get(id) === before ? kept.bots.delete(id) : false))
-        } else if (usage === REFUSED) {
-          if (kept.bots.delete(id)) this.emit()
-        } else if (usage) kept.bots.set(id, { nodeId: computer.nodeId, computer: computer.name, bot, botId: id, usage, fetchedAt: now(), session: session.key })
+        if (usage === LATE) this.onLateRefusal(asked, withdraw)
+        else if (usage === REFUSED) {
+          if (live() ? kept.bots.delete(id) : withdraw()) this.emit()
+        } else if (usage && live()) kept.bots.set(id, { nodeId: computer.nodeId, computer: computer.name, bot, botId: id, usage, fetchedAt: now(), session: session.key })
         // Nothing within the deadline: an earlier reading stays, shown with its age.
       })]
     })
