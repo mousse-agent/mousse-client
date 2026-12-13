@@ -85,6 +85,14 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     setValue('')
     setShown(false)
   }
+  // The box retires (settled, or gone from the computer's list): what was typed goes with it, and a clipboard read
+  // still on its way is dropped, so nothing of a secret stays behind a card that only shows its last line.
+  useEffect(() => {
+    if (!done) return
+    pasteGeneration.current += 1
+    setValue('')
+    setShown(false)
+  }, [done])
 
   const save = (): void => {
     const why = secretValueProblem(value)

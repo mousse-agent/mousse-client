@@ -206,6 +206,24 @@ describe('secret request card', () => {
     expect(screen.queryByRole('button', { name: 'Save securely' })).toBeNull()
   })
 
+  it('forgets what was typed when its box retires, so a request listed again starts empty', async () => {
+    let listed = [request()]
+    const { sender } = setup({ list: () => listed, send: async () => ({ ok: false, code: 'invalid', message: 'Not accepted.' }) })
+    await screen.findByTestId('secret-request-card')
+    // A refused answer keeps the card on screen; a replacement is typed.
+    typeAndSave()
+    await screen.findByRole('alert')
+    fireEvent.change(box(), { target: { value: VALUE } })
+    // The computer stops listing it (answered elsewhere): the box retires; then it is listed again.
+    listed = []
+    await act(async () => { await sender.send({ threadId: THREAD, requestId: 'other', choice: { kind: 'decline' } }) })
+    await waitFor(() => expect(screen.queryByPlaceholderText('Paste or type the secret')).toBeNull())
+    listed = [request()]
+    await act(async () => { await sender.send({ threadId: THREAD, requestId: 'other-2', choice: { kind: 'decline' } }) })
+    await waitFor(() => expect(box()).toBeInTheDocument())
+    expect(box().value).toBe('')
+  })
+
   it('keeps a card in its own thread: never shown in another, never answered with its thread id', async () => {
     const { sends, sender, session, view } = setup({ list: (threadId) => (threadId === THREAD ? [request()] : [request({ requestId: 'r-b', threadId: 't-2', label: 'GitHub token', name: 'GH_TOKEN' })]) })
     await screen.findByText('Resend API key', { selector: '.m-tl-question__title' })
