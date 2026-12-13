@@ -321,6 +321,8 @@ export function resetBotFileImages(): void {
   keptBytes = 0
   sentVideos.clear()
   justSent.clear()
+  earlyThumbs.clear()
+  earlyThumbsRunning = 0
 }
 
 /**
@@ -517,19 +519,66 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
     if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
     return { mimeType: file.mime, bytes: file.bytes }
   }, [bots, botId, fileRef])
+  // The box shows the picture drawn small by the computer (a few pages, not the whole file); it is read whole to view.
+  const thumb = useCallback(async () => {
+    const file = await folderThumbRead(bots, botId, fileRef)
+    if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
+    return { mimeType: file.mime, bytes: file.bytes, ...(file.drawn ? { drawn: true } : {}) }
+  }, [bots, botId, fileRef])
   // Read per message: a new reply that names a picture the bot wrote again at the same place shows the new one. An
   // older reply shows the file as the phone read it; read again (after a restart, or once its copy was let go), it
-  // shows the file as it is now, since the computer keeps no older copy. The first part is never a number, so these
-  // keys never meet an attached image's.
+  // shows the file as it is now, since the computer keeps no older copy.
   const actions = useMemo(() => pictureActions(name, async () => {
     const picture = await read()
     return { mime: picture.mimeType, bytes: picture.bytes }
   }), [name, read])
   return (
     <FileHold name={name} actions={actions} {...(className ? { className } : {})}>
-      <ReadThumb cacheKey={`file\n${computerId(bots)}\n${botId}\n${messageId}\n${fileRef}${version ? `\n${version}` : ''}`} read={read} name={name} hold={hold} {...(className ? {} : { className: 'is-inline' })} />
+      <ReadThumb cacheKey={folderThumbKey(bots, botId, messageId, fileRef, version)} read={thumb} readFull={read} name={name} hold={hold} {...(className ? {} : { className: 'is-inline' })} />
     </FileHold>
   )
+}
+
+/** A folder picture's thumbnail key. The first part is never a number, so these keys never meet an attached image's. */
+const folderThumbKey = (bots: ComputerBots, botId: string, messageId: string, path: string, version?: string): string =>
+  `file\n${computerId(bots)}\n${botId}\n${messageId}\n${path}${version ? `\n${version}` : ''}`
+
+/** A folder picture's thumbnail read early (`readFolderThumbEarly`), by computer, bot and place, until it is taken. */
+const earlyThumbs = new Map<string, Promise<BotFile>>()
+/** Early reads at once, at most: a chat opened at once does not read every picture together (as `MAX_READS`). */
+const MAX_EARLY_THUMBS = 3
+let earlyThumbsRunning = 0
+/** How long an early read, once done, waits to be taken before it is let go. */
+const EARLY_THUMB_KEPT_MS = 15_000
+const earlyKey = (bots: ComputerBots, botId: string, path: string) => `${computerId(bots)}\n${botId}\n${path}`
+
+/** A folder picture drawn small for its box (`filePicture`), or whole from a computer that can't draw it. */
+function folderThumbRead(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string): Promise<BotFile> {
+  const key = earlyKey(bots, botId, path)
+  const early = earlyThumbs.get(key)
+  if (early) {
+    earlyThumbs.delete(key)
+    return early
+  }
+  return bots.filePicture ? bots.filePicture(botId, path, THUMB_EDGE) : bots.file(botId, path, SHOWN_IMAGE_TYPES)
+}
+
+/**
+ * Starts reading a folder picture's thumbnail while what the file is now (`fileInfo`) is still being learned, so its
+ * box waits one round trip, not two. Both read the file as it is now, so the picture read matches the key it is kept
+ * under. Only from a computer that draws pictures small, and a few at once.
+ */
+function readFolderThumbEarly(bots: ComputerBots & { file: NonNullable<ComputerBots['file']> }, botId: string, path: string): void {
+  const key = earlyKey(bots, botId, path)
+  if (!bots.filePicture || earlyThumbs.has(key) || earlyThumbsRunning >= MAX_EARLY_THUMBS) return
+  earlyThumbsRunning++
+  const read = bots.filePicture(botId, path, THUMB_EDGE)
+  earlyThumbs.set(key, read)
+  const settled = () => {
+    earlyThumbsRunning = Math.max(0, earlyThumbsRunning - 1)
+    setTimeout(() => { if (earlyThumbs.get(key) === read) earlyThumbs.delete(key) }, EARLY_THUMB_KEPT_MS)
+  }
+  read.then(settled, settled)
 }
 
 /** A message's picture its computer sends only from the files folder: one large box, as an attached picture shows. */
@@ -540,13 +589,19 @@ function FolderPicture({ bots, botId, path, name, anchor, messageId }: { bots: C
   const version = info?.head ? `${info.size ?? '?'}\n${info.head}` : undefined
   // The picture is read once what it is now is known (or can't be told), so it is read once, under its final key.
   const [learned, setLearned] = useState(!bots.fileInfo)
+  const shownIn = useContext(BotImageMessage)
+  const shownMessage = messageId ?? shownIn ?? ''
   useEffect(() => {
     if (learned || !near) return undefined
     let live = true
     const done = () => { if (live) setLearned(true) }
     const asked = botFileInfo(bots, botId, path)
-    if (asked) asked.then(done, done)
-    else done()
+    if (asked) {
+      // Not shown yet under the key it has now: its picture is read meanwhile, not after.
+      const key = folderThumbKey(bots, botId, shownMessage, path, version)
+      if (!fileImages.has(key) && !loading.has(key)) readFolderThumbEarly(bots, botId, path)
+      asked.then(done, done)
+    } else done()
     return () => { live = false }
   }, [learned, near, bots, botId, path])
   return (

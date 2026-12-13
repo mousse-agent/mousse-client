@@ -181,11 +181,76 @@ describe('EngineClient', () => {
     await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'revoked', reason: 'removed' })
   })
 
-  it('reads a stream the computer refused for room as busy, whichever way the pipe names it', async () => {
-    for (const reason of ['refused', 'refused_stream', 'RefusedStream']) {
-      const { client } = make((stream) => stream.reset(reason))
-      await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'rate_limited' })
+  it('reads a stream the computer keeps refusing for room as busy, whichever way the pipe names it', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const reason of ['refused', 'refused_stream', 'RefusedStream']) {
+        const { connection, client } = make((stream) => stream.reset(reason))
+        const call = client.rpc('threads.list', {}, { deadlineMs: 60_000 })
+        const result = expect(call).rejects.toMatchObject({ code: 'rate_limited' })
+        await vi.advanceTimersByTimeAsync(ENGINE_LIMITS.busyRetryMs + 1_000)
+        await result
+        // Tried again quietly, the waits growing to a second: about 30 tries in 30 seconds, not hundreds.
+        expect(connection.opened.length).toBeGreaterThan(20)
+        expect(connection.opened.length).toBeLessThan(40)
+      }
+    } finally {
+      vi.useRealTimers()
     }
+  })
+
+  it('opens a refused stream again after a short wait and answers once there is room', async () => {
+    vi.useFakeTimers()
+    try {
+      let refusals = 3
+      const { connection, client } = make((stream, message) => {
+        if (refusals > 0) {
+          refusals--
+          return stream.reset('refused')
+        }
+        stream.send({ t: 'result', id: message.header.id, result: 'ok' })
+      })
+      const call = client.rpc('threads.list', {})
+      await vi.advanceTimersByTimeAsync(50 + 100 + 200)
+      expect(await call).toBe('ok')
+      expect(connection.opened).toHaveLength(4)
+      // The same call each time, under its one id.
+      const ids = connection.opened.map((open) => open.server.received[0]!.header.id)
+      expect(new Set(ids).size).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops retrying a refused stream within the call deadline, and on cancel', async () => {
+    vi.useFakeTimers()
+    try {
+      const { connection, client } = make((stream) => stream.reset('refused'))
+      const short = client.rpc('threads.list', {}, { deadlineMs: 2_000 })
+      const busy = expect(short).rejects.toMatchObject({ code: 'rate_limited' })
+      await vi.advanceTimersByTimeAsync(2_100)
+      await busy
+      const controller = new AbortController()
+      const call = client.rpc('threads.list', {}, { signal: controller.signal })
+      const cancelled = expect(call).rejects.toMatchObject({ code: 'cancelled' })
+      await vi.advanceTimersByTimeAsync(100)
+      controller.abort()
+      await cancelled
+      const opens = connection.opened.length
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(connection.opened.length).toBe(opens)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry a stream that ended after the computer answered on it', async () => {
+    const { connection, client } = make((stream) => {
+      stream.send({ t: 'progress', data: 1 })
+      stream.reset('refused')
+    })
+    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(connection.opened).toHaveLength(1)
   })
 
   it('reads an empty stream as an empty snapshot', async () => {

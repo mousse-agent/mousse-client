@@ -2,10 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
-import { BotsUnsupportedError, MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { BOT_FIRST_PAGE_REUSE_MS, BotsUnsupportedError, MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { BotFilesComputer, BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
+import { BotFilesComputer, BotImageFiles, BotMarkdownImage, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
 import { botFileInfo, botFileKind, earlierFiles, inlinePicturePaths, refreshBotFileInfo, resetBotFileInfo, shownFiles, useBotFileInfo } from '../../src/ui/bots/botFiles'
 import { resetMadeThumbs } from '../../src/ui/bots/BotFilePreviews'
 import { isBotRead } from '../../src/connection/computerStore'
@@ -148,6 +148,42 @@ describe('reading bot files', () => {
     expect(calls).toEqual([['bots.chat.file', { botId: 'bot-1', path: 'clip.mp4' }]])
     const refusing = new SessionBots(async () => { throw Object.assign(new Error('too large'), { code: 'too_large' }) })
     expect(await refusing.fileInfo('bot-1', 'huge.mp4')).toEqual({ mime: 'application/octet-stream', tooLarge: true })
+  })
+
+  it('reads a file’s first page once for what it is and the read that follows, and asks again after a failure', async () => {
+    const calls: unknown[] = []
+    let fail = false
+    const bots = new SessionBots(async (method, params) => {
+      calls.push([method, params])
+      if (fail) throw Object.assign(new Error('offline'), { code: 'peer_offline' })
+      return { size: 3, offset: 0, mime: 'image/png', dataB64: b64('png') }
+    })
+    await bots.fileInfo('bot-1', 'a.png')
+    expect(new TextDecoder().decode((await bots.file('bot-1', 'a.png')).bytes)).toBe('png')
+    expect(calls).toHaveLength(1)
+    // Another file, or one whose first page failed, is asked for.
+    fail = true
+    await expect(bots.fileInfo('bot-1', 'b.png')).rejects.toBeTruthy()
+    fail = false
+    await bots.file('bot-1', 'b.png')
+    expect(calls).toHaveLength(3)
+  })
+
+  it('asks for a file’s first page again once the one it read is a few seconds old', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const calls: unknown[] = []
+      const bots = new SessionBots(async (method, params) => {
+        calls.push([method, params])
+        return { size: 3, offset: 0, mime: 'image/png', dataB64: b64('png') }
+      })
+      await bots.fileInfo('bot-1', 'a.png')
+      vi.setSystemTime(Date.now() + BOT_FIRST_PAGE_REUSE_MS + 1)
+      await bots.fileInfo('bot-1', 'a.png')
+      expect(calls).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('streams a file page by page, up to 50 MB from a computer that gives large files and 25 MB from an older one', async () => {
@@ -402,6 +438,39 @@ describe('previews in the chat', () => {
     await act(async () => { finish() })
     await waitFor(() => expect(pdfFirstPage).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(document.querySelector('.bot-pdf__page img')).toHaveAttribute('src', 'data:image/jpeg;base64,cGRm'))
+  })
+
+  it('shows a folder picture drawn small, read while what it is is still being learned, and reads it whole to view', async () => {
+    let tell!: () => void
+    const { bots, file, fileInfo } = folderBots({ 'big.png': { mime: 'image/png', text: 'whole png' } })
+    const info = fileInfo.getMockImplementation()!
+    fileInfo.mockImplementation(async (botId: string, path: string) => {
+      await new Promise<void>((resolve) => { tell = resolve })
+      return { ...(await info(botId, path)), head: 'aaaaaaaa' }
+    })
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
+    Object.assign(bots, { filePicture })
+    render(<BotOtherFiles files={[{ name: 'big.png', path: 'big.png' }]} images={false} bots={bots} botId="bot-1" message={{ id: 'm1' }} />)
+    // Both asked at once: the box waits one round trip, not two.
+    await waitFor(() => expect(fileInfo).toHaveBeenCalled())
+    expect(filePicture).toHaveBeenCalledWith('bot-1', 'big.png', expect.any(Number))
+    await act(async () => { tell() })
+    const tile = await screen.findByRole('button', { name: 'Open image: big.png' })
+    await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    // The early read is the one shown, never read again, and the whole file only to view it.
+    expect(filePicture).toHaveBeenCalledTimes(1)
+    expect(file).not.toHaveBeenCalled()
+    fireEvent.click(tile)
+    await waitFor(() => expect(file).toHaveBeenCalledWith('bot-1', 'big.png', expect.any(Set)))
+  })
+
+  it('shows a picture a reply names in its text drawn small', async () => {
+    const { bots, file } = folderBots({ 'chart.png': { mime: 'image/png', text: 'whole png' } })
+    const filePicture = vi.fn(async () => ({ mime: 'image/webp', bytes: new TextEncoder().encode('small webp'), drawn: true as const }))
+    Object.assign(bots, { filePicture })
+    render(<BotMarkdownImage src="/home/me/.mousse/bots/files/bot-1/chart.png" alt="chart" bots={bots} botId="bot-1" />)
+    await waitFor(() => expect(filePicture).toHaveBeenCalledWith('bot-1', 'chart.png', expect.any(Number)))
+    expect(file).not.toHaveBeenCalled()
   })
 
   it('reads a large folder picture at once when Load image is tapped, before what it is is known', async () => {
