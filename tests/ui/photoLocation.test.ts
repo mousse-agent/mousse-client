@@ -57,6 +57,25 @@ describe('photos sent to a bot', () => {
     expect(blanked[orientationAt]).toBe(6)
   })
 
+  it('finds the location after more fill bytes than one window holds', async () => {
+    const { bytes, latitudeAt } = jpegWithGps()
+    const fill = 256 * 1024 + 7
+    const padded = new Uint8Array(bytes.length + fill)
+    padded.set([0xff, 0xd8])
+    padded.fill(0xff, 2, 2 + fill)
+    padded.set(bytes.subarray(2), 2 + fill)
+    const reads: number[] = []
+    const ranges = await jpegLocationRanges(new File([padded], 'trip.jpg', { type: 'image/jpeg' }), async (part) => {
+      reads.push(part.size)
+      return read(part)
+    })
+    expect(Math.max(...reads)).toBeLessThanOrEqual(256 * 1024)
+    const blanked = padded.slice()
+    for (const [start, end] of ranges) blanked.fill(0, start, end)
+    expect(blanked[latitudeAt + fill]).toBe(0)
+    expect(Buffer.compare(Buffer.from(blanked), Buffer.from(stripJpegLocation(padded)!))).toBe(0)
+  })
+
   it('finds no location to blank in a JPEG without one or any other file', async () => {
     const plain = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9])], 'plain.jpg', { type: 'image/jpeg' })
     expect(await jpegLocationRanges(plain, read)).toEqual([])

@@ -41,7 +41,7 @@ export function stripJpegLocation(input: Uint8Array, inPlace = false): Uint8Arra
   let at = 2
   for (;;) {
     const segment = segmentAt(input, at)
-    if (typeof segment === 'string') return undefined
+    if (segment === 'stop' || 'more' in segment) return undefined
     if (isExif(input, segment)) {
       const out = inPlace ? input : input.slice()
       return blankGps(out, segment.at + 10, segment.end) ? out : undefined
@@ -68,15 +68,17 @@ export async function jpegLocationRanges(file: LocatedFile, read: (part: Blob) =
   if (window[0] !== 0xff || window[1] !== 0xd8) return []
   let at = 2
   for (;;) {
-    let segment = segmentAt(window, at - base)
-    if (segment === 'more') {
-      // The segment runs past what was read: read again from its start, unless that is where this window started.
-      if (at === base || base + window.length >= file.size) return []
-      base = at
-      window = await read(file.slice(at, Math.min(file.size, at + SCAN_WINDOW_BYTES)))
-      segment = segmentAt(window, 0)
+    const segment = segmentAt(window, at - base)
+    if (segment === 'stop') return []
+    if ('more' in segment) {
+      // It runs past what was read: read on from where it stands (past any fill bytes), so every read moves forward,
+      // unless that is where this window started or the window already reached the end of the file.
+      const from = base + segment.more
+      if (from === base || base + window.length >= file.size) return []
+      at = base = from
+      window = await read(file.slice(from, Math.min(file.size, from + SCAN_WINDOW_BYTES)))
+      continue
     }
-    if (typeof segment === 'string') return []
     if (isExif(window, segment)) {
       const original = window.subarray(segment.at, segment.end)
       const blanked = original.slice()
@@ -109,20 +111,20 @@ interface Segment {
 
 /**
  * The metadata segment at `at` in `bytes`: 'stop' at the image data (start of scan, end of image) or bytes that are not
- * a segment, 'more' when it runs past the end of `bytes`.
+ * a segment; `more` when it runs past the end of `bytes`, with where it stands after any fill bytes.
  */
-function segmentAt(bytes: Uint8Array, at: number): Segment | 'stop' | 'more' {
-  if (at + 4 > bytes.length) return 'more'
+function segmentAt(bytes: Uint8Array, at: number): Segment | 'stop' | { more: number } {
+  if (at + 4 > bytes.length) return { more: at }
   if (bytes[at] !== 0xff) return 'stop'
   // Fill bytes (FF) may come before a marker: skip them, so `at + 1` is the marker's code.
   while (at + 1 < bytes.length && bytes[at + 1] === 0xff) at++
-  if (at + 4 > bytes.length) return 'more'
+  if (at + 4 > bytes.length) return { more: at }
   const marker = bytes[at + 1]!
   // Start of scan or end of image: no more metadata segments.
   if (marker === 0xda || marker === 0xd9) return 'stop'
   const length = (bytes[at + 2]! << 8) | bytes[at + 3]!
   if (length < 2) return 'stop'
-  if (at + 2 + length > bytes.length) return 'more'
+  if (at + 2 + length > bytes.length) return { more: at }
   return { marker, at, end: at + 2 + length }
 }
 
