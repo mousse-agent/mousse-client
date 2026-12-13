@@ -85,3 +85,51 @@ describe('steers on their way', () => {
     expect(replyTakesSteer(false, 'streaming')).toBe(false)
   })
 })
+
+describe('steers drawn by the queue hook', () => {
+  const copy = (id: string, createdAt: number): ChatItem =>
+    ({ id, role: 'user', kind: 'message', text: 'Go on', createdAt, status: 'done', steered: true })
+
+  it('keeps the second of two steers with the same words until its own copy arrives', async () => {
+    const session = { nodeId: 'node', listQueue: vi.fn(async () => []), state: () => 'open' } as unknown as ComputerSession
+    const hook = renderHook(({ items }) => useThreadQueue(session, 't', true, null, { items, takesSteer: true }), { initialProps: { items: thread } })
+    await act(async () => { await Promise.resolve() })
+    let first: string | undefined
+    let second: string | undefined
+    act(() => { first = hook.result.current.beginSteer('Go on') })
+    act(() => { second = hook.result.current.beginSteer('Go on') })
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual([first, second])
+
+    // The first copy settles one steer, and only one, on every pass.
+    hook.rerender({ items: [...thread, copy('c1', at + 6000)] })
+    await act(async () => { await Promise.resolve() })
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual([second])
+    hook.rerender({ items: [...thread, copy('c1', at + 6000)] })
+    await act(async () => { await Promise.resolve() })
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual([second])
+    expect(withSteersOnTheWay([...thread, copy('c1', at + 6000)], hook.result.current.steersOnTheWay ?? []).filter((item) => item.steering)).toHaveLength(1)
+
+    hook.rerender({ items: [...thread, copy('c1', at + 6000), copy('c2', at + 7000)] })
+    await act(async () => { await Promise.resolve() })
+    expect(hook.result.current.steersOnTheWay).toEqual([])
+  })
+
+  it('leaves a newer try alone when an older try of the same message fails after another thread was opened', async () => {
+    const item = queued('q', 'Go on')
+    let refuse: (cause: unknown) => void = () => undefined
+    const steerQueued = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject }))
+      .mockImplementationOnce(() => new Promise<void>(() => undefined))
+    const session = { nodeId: 'node', listQueue: vi.fn(async () => [item]), steerQueued, state: () => 'open' } as unknown as ComputerSession
+    const hook = renderHook(({ threadId }) => useThreadQueue(session, threadId, true, null, { items: thread, takesSteer: true }), { initialProps: { threadId: 'a' } })
+    await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
+    act(() => hook.result.current.steer('q'))
+    hook.rerender({ threadId: 'b' })
+    hook.rerender({ threadId: 'a' })
+    await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
+    act(() => hook.result.current.steer('q'))
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['item:q'])
+    await act(async () => { refuse(new Error('refused')); await Promise.resolve(); await Promise.resolve() })
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['item:q'])
+  })
+})

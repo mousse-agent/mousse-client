@@ -77,14 +77,19 @@ export function steerOnTheWay(key: string, content: string, items: readonly Chat
  * the queue item of another steer drawn here is that one's.
  */
 export function landedSteers(steers: readonly SteerOnTheWay[], items: readonly ChatItem[]): Set<string> {
-  const landed = new Set<string>()
+  return new Set(landedSteerCopies(steers, items).keys())
+}
+
+/** `landedSteers`, with the id of the copy that settled each steer. */
+export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: readonly ChatItem[]): Map<string, string> {
+  const landed = new Map<string, string>()
   if (!steers.length) return landed
   const taken = new Set<string>()
   const named = new Set(steers.flatMap((steer) => (steer.itemId ? [steer.itemId] : [])))
   const copies = items.flatMap((item, index) => (isCopy(item) ? [{ item, index }] : []))
   const settle = (steer: SteerOnTheWay, found: { item: ChatItem } | undefined) => {
     if (!found) return
-    landed.add(steer.key)
+    landed.set(steer.key, found.item.id)
     taken.add(found.item.id)
   }
   for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => item.steerItemId === steer.itemId))

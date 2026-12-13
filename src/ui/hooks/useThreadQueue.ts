@@ -4,7 +4,7 @@ import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/
 import { isSteerNotReady } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
-import { landedSteers, queueItemsOnTheWay, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
+import { landedSteerCopies, queueItemsOnTheWay, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { showToast } from '../toast/toastStore'
 
 const QUEUE_POLL_MS = 4_000
@@ -225,8 +225,21 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const rows = thread.items
   useEffect(() => {
     if (!onTheWay.length) return
-    const landed = landedSteers(onTheWay, rows)
-    for (const steer of onTheWay) if (!active || landed.has(steer.key)) dropSteer(steer.key)
+    if (!active) {
+      for (const steer of onTheWay) dropSteer(steer.key)
+      return
+    }
+    const landed = landedSteerCopies(onTheWay, rows)
+    if (!landed.size) return
+    for (const key of landed.keys()) {
+      clearTimeout(settleTimers.current.get(key))
+      settleTimers.current.delete(key)
+    }
+    // A copy that settled one steer never settles another: two steers with the same words each wait for their own.
+    const used = [...landed.values()]
+    setOnTheWay((current) => current
+      .filter((steer) => !landed.has(steer.key))
+      .map((steer) => ({ ...steer, known: [...steer.known, ...used.filter((id) => !steer.known.includes(id))] })))
   }, [onTheWay, rows, active, dropSteer])
   // A message sent now that the queue lists as waiting again after it was moved into the reply (a Stop put it back
   // first in the queue): it shows there again at once.
@@ -259,9 +272,10 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     let notReady = false
     const asked = generation.current
     void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause)), asked).then((ok) => {
-      if (drawn) endSteer(key, ok)
       if (notReady) retrySteer(session, threadId, itemId)
+      // Another thread opened meanwhile: its drawings were cleared then, and a newer try may draw under the same key.
       if (!shown(asked)) return
+      if (drawn) endSteer(key, ok)
       markBusy(itemId, false)
       if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
     })
