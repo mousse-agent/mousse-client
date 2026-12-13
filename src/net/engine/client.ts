@@ -8,6 +8,15 @@ import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStre
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
 export const ENGINE_FEATURES = ['one-way'] as const
+
+/**
+ * What this app says of itself in its hello: the phone app's version and the platform it runs on, so the computer
+ * shows it in its Devices list and to its bots. An older computer ignores both.
+ */
+export interface HelloAbout {
+  version: string
+  platform?: string
+}
 export const ENGINE_LIMITS = {
   helloDeadlineMs: 10_000,
   rpcDeadlineMs: 30_000,
@@ -204,10 +213,10 @@ export class EngineClient {
     this.markClosed(new NetError('cancelled', 'Session closed.'))
   }
 
-  async hello(name: string, deadlineMs = ENGINE_LIMITS.helloDeadlineMs): Promise<{ name: string; features: string[]; role?: string }> {
+  async hello(name: string, deadlineMs = ENGINE_LIMITS.helloDeadlineMs, about?: HelloAbout): Promise<{ name: string; features: string[]; role?: string }> {
     const reply = await this.exchange(
       'mousse.hello',
-      { t: 'hello', proto: 1, name, deviceKind: 'phone', features: [...ENGINE_FEATURES] },
+      { t: 'hello', proto: 1, name, deviceKind: 'phone', features: [...ENGINE_FEATURES], ...(about ? { version: about.version, ...(about.platform ? { platform: about.platform } : {}) } : {}) },
       [],
       { deadlineMs, until: 'hello', keepOpen: true },
     )

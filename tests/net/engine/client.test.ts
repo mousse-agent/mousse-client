@@ -19,6 +19,14 @@ describe('EngineClient', () => {
     expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way'] })
   })
 
+  it('says the app version and platform in its hello, so the computer can show what the phone runs', async () => {
+    const { connection, client } = make((stream, message) => {
+      if (message.header.t === 'hello') stream.send({ t: 'hello', name: 'Desk', features: ['one-way'] })
+    })
+    await client.hello('Phone', undefined, { version: '0.4.8', platform: 'android' })
+    expect(connection.opened[0]!.server.received[0]!.header).toMatchObject({ t: 'hello', deviceKind: 'phone', version: '0.4.8', platform: 'android' })
+  })
+
   it('routes thread calls to mousse.rpc and bot calls to mousse.botrpc', async () => {
     const { connection, client } = make((stream, message) => {
       if (message.header.t === 'call') {
