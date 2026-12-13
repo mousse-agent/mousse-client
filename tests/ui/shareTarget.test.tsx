@@ -6,7 +6,10 @@ import type { PendingShare, SharedFile } from '../../src/ui/lib/sharedItems'
 const native = vi.hoisted(() => ({
   pending: undefined as PendingShare | undefined,
   cleared: [] as string[],
-  broken: new Set<string>()
+  broken: new Set<string>(),
+  reads: [] as string[],
+  reading: 0,
+  mostAtOnce: 0
 }))
 
 vi.mock('../../src/ui/lib/sharedItems', async (original) => {
@@ -17,8 +20,16 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
     onShareReceived: () => () => undefined,
     clearShare: async (id: string) => { native.cleared.push(id); native.pending = undefined },
     loadSharedFile: async (item: SharedFile) => {
-      if (native.broken.has(item.name)) throw new real.SharedFileError('space', item.name)
-      return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType })
+      native.reads.push(item.name)
+      native.reading += 1
+      native.mostAtOnce = Math.max(native.mostAtOnce, native.reading)
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        if (native.broken.has(item.name)) throw new real.SharedFileError('space', item.name)
+        return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType })
+      } finally {
+        native.reading -= 1
+      }
     }
   }
 })
@@ -36,7 +47,13 @@ beforeEach(() => {
   native.pending = undefined
   native.cleared = []
   native.broken.clear()
+  native.reads = []
+  native.reading = 0
+  native.mostAtOnce = 0
 })
+
+/** Capacitor's conversion on Android: the content URI's authority and path under the content prefix. */
+const capacitorConvert = (uri: string) => `https://localhost/_capacitor_content_${uri.replace(/^content:\//, '')}`
 afterEach(() => localStorage.clear())
 
 describe('shared items', () => {
@@ -77,7 +94,7 @@ describe('shared items', () => {
       }
     })
     const seen: number[] = []
-    const file = await realItems.loadSharedFile({ ...video, size: bytes.length }, { fetcher: async () => ({ ok: true, body, blob: async () => new Blob() }), onProgress: (read) => seen.push(read) })
+    const file = await realItems.loadSharedFile({ ...video, size: bytes.length }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body, blob: async () => new Blob() }), onProgress: (read) => seen.push(read) })
     expect(seen.at(-1)).toBe(bytes.length)
     expect(realItems.readyingText(seen[2]!, bytes.length)).toBe('Getting it ready… 45%')
     expect(file).toBeInstanceOf(File)
@@ -87,10 +104,87 @@ describe('shared items', () => {
   })
 
   it('fails a file that is not readable or comes short, with a calm note', async () => {
-    await expect(realItems.loadSharedFile(video, { fetcher: async () => ({ ok: false, body: null, blob: async () => new Blob() }) })).rejects.toMatchObject({ reason: 'unreadable' })
-    await expect(realItems.loadSharedFile(video, { fetcher: async () => ({ ok: true, body: null, blob: async () => new Blob([new Uint8Array(10)]) }) })).rejects.toMatchObject({ reason: 'space' })
+    await expect(realItems.loadSharedFile(video, { convert: capacitorConvert, fetcher: async () => ({ ok: false, body: null, blob: async () => new Blob() }) })).rejects.toMatchObject({ reason: 'unreadable' })
+    await expect(realItems.loadSharedFile(video, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: null, blob: async () => new Blob([new Uint8Array(10)]) }) })).rejects.toMatchObject({ reason: 'space' })
     expect(sharedLoadNote([{ name: 'clip.mp4', reason: 'space' }])).toBe('clip.mp4 couldn’t be added: your phone is short of space to get it ready. Free some space, or attach it from Files.')
     expect(sharedLoadNote([{ name: 'a', reason: 'unreadable' }, { name: 'b', reason: 'unreadable' }])).toBe('2 shared files couldn’t be added: Mousse couldn’t read them. Share them again, or attach them from Files.')
+  })
+})
+
+describe('reading a shared file safely', () => {
+  it('reads only the URI’s own path under the content prefix', () => {
+    expect(realItems.sharedReadUrl('content://media/external/video/media/18', capacitorConvert)).toBe('https://localhost/_capacitor_content_/media/external/video/media/18')
+    for (const uri of [
+      'content://x/../../_capacitor_file_/data/data/com.ryspa.mousse/files/keys',
+      'content://x/a/../b',
+      'content://x/./b',
+      'content://x/%2e%2e/%2e%2e/_capacitor_file_/data',
+      'content://x/%2E%2E/secret',
+      'content://x/a%2fb',
+      'content://x/a%5cb',
+      'content://x/a\\..\\b',
+      'content://../_capacitor_file_/data',
+      'file:///data/data/com.ryspa.mousse/files/keys'
+    ]) expect(realItems.sharedReadUrl(uri, capacitorConvert), uri).toBeUndefined()
+    // A converter that lands anywhere else is refused too.
+    expect(realItems.sharedReadUrl('content://x/a', () => 'https://localhost/_capacitor_file_/x/a')).toBeUndefined()
+  })
+
+  it('never fetches a refused URI', async () => {
+    const fetcher = vi.fn()
+    await expect(realItems.loadSharedFile({ ...video, uri: 'content://x/../../_capacitor_file_/data' }, { convert: capacitorConvert, fetcher })).rejects.toMatchObject({ reason: 'unreadable' })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('stops at once when stopped: before the fetch, and mid-stream with the reader let go', async () => {
+    const early = new AbortController()
+    early.abort()
+    const fetcher = vi.fn()
+    await expect(realItems.loadSharedFile(video, { convert: capacitorConvert, fetcher, signal: early.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetcher).not.toHaveBeenCalled()
+
+    const stop = new AbortController()
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024))
+        stop.abort()
+      },
+      cancel() { cancelled = true }
+    })
+    let passed: AbortSignal | undefined
+    await expect(realItems.loadSharedFile(video, { convert: capacitorConvert, signal: stop.signal, fetcher: async (_url, init) => { passed = init?.signal; return { ok: true, body, blob: async () => new Blob() } } })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(passed).toBe(stop.signal)
+    expect(cancelled).toBe(true)
+
+    const late = new AbortController()
+    const whole = realItems.loadSharedFile(video, { convert: capacitorConvert, signal: late.signal, fetcher: async () => ({ ok: true, body: null, blob: () => new Promise<Blob>(() => undefined) }) })
+    late.abort()
+    await expect(whole).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+describe('the hand-off', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('tells the person to share again when the chat does not take it within 10 s', () => {
+    vi.useFakeTimers()
+    const missed = vi.fn()
+    realItems.handToComposer('nobody', [doc], missed)
+    vi.advanceTimersByTime(realItems.HANDOFF_OPEN_MS - 1)
+    expect(missed).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(missed).toHaveBeenCalledTimes(1)
+    expect(realItems.takeHandoff('nobody')).toBeUndefined()
+  })
+
+  it('is dropped once it is two minutes old', () => {
+    vi.useFakeTimers()
+    realItems.handToComposer('later', [doc])
+    vi.advanceTimersByTime(realItems.HANDOFF_TTL_MS)
+    expect(realItems.takeHandoff('later')).toBeUndefined()
+    realItems.handToComposer('soon', [doc])
+    expect(realItems.takeHandoff('soon')?.files).toEqual([doc])
   })
 })
 
@@ -154,6 +248,20 @@ describe('Share to', () => {
 })
 
 describe('a composer already open', () => {
+  it('never reads a file over the limits, reads the rest one at a time, and keeps the limit note', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const huge = { ...video, name: 'huge.mp4', uri: 'content://media/7', size: 500 * 1024 * 1024 }
+    const second = { ...doc, name: 'second.pdf', uri: 'content://docs/8' }
+    act(() => handToComposer('node-studio.t-voices', [huge, doc, second]))
+    expect(await screen.findByRole('button', { name: 'Remove notes.pdf' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Remove second.pdf' })).toBeInTheDocument()
+    expect(native.reads).toEqual(['notes.pdf', 'second.pdf'])
+    expect(native.mostAtOnce).toBe(1)
+    expect(screen.queryByRole('button', { name: 'Remove huge.mp4' })).not.toBeInTheDocument()
+    expect(await screen.findByText(/huge\.mp4 wasn’t added\./)).toBeInTheDocument()
+  })
+
   it('takes a share handed to it at once', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     const box = await screen.findByLabelText('Message')

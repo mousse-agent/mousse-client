@@ -17,6 +17,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Pattern;
 
 /**
  * What another app shared to Mousse from its share sheet (SEND or SEND_MULTIPLE): text, and files as content URIs with
@@ -25,38 +29,109 @@ import java.util.UUID;
  */
 @CapacitorPlugin(name = "MousseShare")
 public class MousseSharePlugin extends Plugin {
+    /**
+     * Reads shares (the ContentResolver's query and type lookups) off the activity's thread, one at a time, in the
+     * order they came. `pending()` runs on the same queue, so it answers only after every share that came before it
+     * is read: it waits for a read under way rather than answering empty.
+     */
+    private final ExecutorService reader = Executors.newSingleThreadExecutor();
+    /** Guards `pending`, its id, its intent and the sequence numbers: published, taken and cleared as one. */
+    private final Object lock = new Object();
+    private long started;
+    private long published;
     private JSObject pending;
+    private String pendingId;
+    private Intent pendingIntent;
 
     @Override
     public void load() {
         Intent intent = getActivity().getIntent();
-        if (intent != null) pending = read(intent);
+        if (intent != null && isShare(intent)) take(intent, false);
     }
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
-        JSObject share = read(intent);
-        if (share == null) return;
-        getActivity().setIntent(intent);
-        pending = share;
-        notifyListeners("shareReceived", share, true);
+        if (intent != null && isShare(intent)) take(intent, true);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        reader.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    /** Reads a share on the reader thread; it is published (and announced) only once read, and only if no newer one was. */
+    private void take(Intent intent, boolean announce) {
+        final long number;
+        synchronized (lock) {
+            number = ++started;
+        }
+        try {
+            reader.execute(() -> {
+                JSObject share = read(intent);
+                if (share == null) return;
+                String id = share.getString("id");
+                synchronized (lock) {
+                    if (number < published) return;
+                    published = number;
+                    pending = share;
+                    pendingId = id;
+                    pendingIntent = intent;
+                }
+                if (announce) {
+                    // The screen's intent becomes this share, so it is still there if the screen is made again.
+                    getActivity().runOnUiThread(() -> {
+                        synchronized (lock) {
+                            if (!id.equals(pendingId)) return;
+                            getActivity().setIntent(intent);
+                        }
+                    });
+                }
+                notifyListeners("shareReceived", share, true);
+            });
+        } catch (RejectedExecutionException closing) {
+            // The screen is going away: the share is not taken.
+        }
     }
 
     @PluginMethod
     public void pending(PluginCall call) {
-        call.resolve(pending != null ? pending : new JSObject());
+        try {
+            reader.execute(() -> {
+                JSObject share;
+                synchronized (lock) {
+                    share = pending;
+                }
+                call.resolve(share != null ? share : new JSObject());
+            });
+        } catch (RejectedExecutionException closing) {
+            call.resolve(new JSObject());
+        }
     }
 
     @PluginMethod
     public void clear(PluginCall call) {
         String id = call.getString("id");
-        if (pending != null && (id == null || id.equals(pending.getString("id")))) {
+        final Intent done;
+        synchronized (lock) {
+            if (id == null || pending == null || !id.equals(pendingId)) {
+                call.resolve();
+                return;
+            }
+            done = pendingIntent;
             pending = null;
-            // A share that is done with is not taken again when the screen is made again.
-            Intent intent = getActivity().getIntent();
-            if (intent != null && isShare(intent)) getActivity().setIntent(new Intent(Intent.ACTION_MAIN));
+            pendingId = null;
+            pendingIntent = null;
         }
+        // A share that is done with is not taken again when the screen is made again; a newer share's intent stays.
+        getActivity().runOnUiThread(() -> {
+            synchronized (lock) {
+                if (pendingId != null) return;
+                Intent current = getActivity().getIntent();
+                if (current != null && isShare(current) && (done == null || current == done)) getActivity().setIntent(new Intent(Intent.ACTION_MAIN));
+            }
+        });
         call.resolve();
     }
 
@@ -124,6 +199,7 @@ public class MousseSharePlugin extends Plugin {
      */
     private boolean isForeignContent(Uri uri) {
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) return false;
+        if (!isPlainPath(uri)) return false;
         String authority = uri.getAuthority();
         if (authority == null || authority.isEmpty()) return false;
         try {
@@ -133,6 +209,27 @@ public class MousseSharePlugin extends Plugin {
             return false;
         }
         return !authority.startsWith(getContext().getPackageName());
+    }
+
+    private static final Pattern AUTHORITY = Pattern.compile("[A-Za-z0-9._-]+");
+    private static final Pattern SMUGGLED = Pattern.compile("%2e|%2f|%5c|\\\\", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * The page reads a shared file at `/_capacitor_content_/<authority><path>`, and the WebView normalises `..` before
+     * Capacitor routes it: a dot segment, an encoded dot, slash or backslash, or an odd authority could climb out to
+     * the local file handler and Mousse's private files. Such a URI is refused.
+     */
+    static boolean isPlainPath(Uri uri) {
+        String raw = uri.toString();
+        if (SMUGGLED.matcher(raw).find()) return false;
+        String authority = uri.getEncodedAuthority();
+        if (authority == null || !AUTHORITY.matcher(authority).matches() || authority.equals(".") || authority.equals("..")) return false;
+        for (String segment : uri.getPathSegments()) {
+            if (segment.equals(".") || segment.equals("..")) return false;
+        }
+        String path = uri.getEncodedPath();
+        if (path != null && (path.contains("/./") || path.contains("/../") || path.endsWith("/.") || path.endsWith("/.."))) return false;
+        return true;
     }
 
     private JSObject describe(Uri uri, String sharedType) {

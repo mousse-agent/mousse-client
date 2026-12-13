@@ -110,11 +110,33 @@ export function appendSharedText(current: string, shared: string): string {
 
 const CHUNK_BYTES = 8 * 1024 * 1024
 
-type Fetcher = (url: string) => Promise<Pick<Response, 'ok' | 'body' | 'blob'>>
+type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<Pick<Response, 'ok' | 'body' | 'blob'>>
 
-/** The URL the page reads a shared file from: the WebView's local server opens the content URI. */
-function readUrl(uri: string): string {
-  return Capacitor.convertFileSrc(uri)
+const CONTENT_PREFIX = '/_capacitor_content_/'
+/** Encoded dots, slashes and backslashes, and raw backslashes: ways to smuggle a path segment past the checks. */
+const SMUGGLED = /%2e|%2f|%5c|\\/i
+
+/**
+ * The URL the page reads a shared file from: the WebView's local server opens the content URI. The WebView normalises
+ * `..` before Capacitor routes the request, so a crafted URI could climb out of `/_capacitor_content_/` into the
+ * app's own files (`/_capacitor_file_/…`). The URL is used only when its path is exactly the URI's own, under the
+ * content prefix; anything else is not read. Undefined when it is refused.
+ */
+export function sharedReadUrl(uri: string, convert: (uri: string) => string = (value) => Capacitor.convertFileSrc(value)): string | undefined {
+  if (!/^content:\/\//i.test(uri) || SMUGGLED.test(uri)) return undefined
+  const rest = uri.slice('content://'.length).split(/[?#]/, 1)[0]!
+  const segments = rest.split('/')
+  if (!segments[0] || segments.some((segment, index) => index > 0 && (segment === '.' || segment === '..'))) return undefined
+  if (segments[0] === '.' || segments[0] === '..') return undefined
+  let url: URL
+  const converted = convert(uri)
+  try {
+    url = new URL(converted)
+  } catch {
+    return undefined
+  }
+  if (SMUGGLED.test(converted) || !url.pathname.startsWith(CONTENT_PREFIX) || url.pathname !== CONTENT_PREFIX + rest) return undefined
+  return converted
 }
 
 /** Why a shared file could not be added: no room left to get it ready, or it could not be read at all. */
@@ -131,6 +153,8 @@ export interface LoadSharedOptions {
   onProgress?(read: number): void
   /** Stops reading (the composer closed); the pieces read so far are let go. */
   signal?: AbortSignal
+  /** Tests: the content URI to local-server URL conversion (Capacitor's on the phone). */
+  convert?(uri: string): string
 }
 
 /**
@@ -138,12 +162,17 @@ export interface LoadSharedOptions {
  * checked once read back, so a file the WebView could not keep (no room on the phone) fails here, not on send.
  */
 export async function loadSharedFile(item: SharedFile, options: LoadSharedOptions = {}): Promise<File> {
-  const { fetcher = (url: string) => fetch(url), onProgress, signal } = options
+  const { fetcher = (url: string, init?: { signal?: AbortSignal }) => fetch(url, init), onProgress, signal, convert } = options
+  const stopped = () => new DOMException('Stopped', 'AbortError')
+  const url = sharedReadUrl(item.uri, convert)
+  if (!url) throw new SharedFileError('unreadable', item.name)
+  if (signal?.aborted) throw stopped()
   let response: Awaited<ReturnType<Fetcher>>
   try {
-    response = await fetcher(readUrl(item.uri))
-  } catch {
-    // A failed fetch of a content URI the app may read is the WebView refusing to hold the whole file at once.
+    response = await fetcher(url, signal ? { signal } : undefined)
+  } catch (error) {
+    if (signal?.aborted) throw stopped()
+    void error
     throw new SharedFileError('unreadable', item.name)
   }
   if (!response.ok) throw new SharedFileError('unreadable', item.name)
@@ -158,8 +187,9 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
       let read = 0
       try {
         for (;;) {
+          if (signal?.aborted) throw stopped()
           const { done, value } = await reader.read()
-          if (signal?.aborted) throw new DOMException('Stopped', 'AbortError')
+          if (signal?.aborted) throw stopped()
           if (done) break
           parts.push(value)
           held += value.byteLength
@@ -171,17 +201,28 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
             held = 0
           }
         }
+      } catch (error) {
+        // Any early exit lets go of the stream, so the WebView stops reading.
+        stop()
+        throw error
       } finally {
         signal?.removeEventListener('abort', stop)
       }
       if (parts.length) blobs.push(new Blob(parts as BlobPart[]))
     } else {
-      blobs = [await response.blob()]
+      const whole = response.blob()
+      blobs = [await (signal
+        ? Promise.race([whole, new Promise<never>((_, reject) => {
+          if (signal.aborted) reject(stopped())
+          signal.addEventListener('abort', () => reject(stopped()), { once: true })
+        })])
+        : whole)]
       onProgress?.(blobs[0]!.size)
     }
   } catch (error) {
     blobs = []
-    if (signal?.aborted) throw error
+    if (signal?.aborted) throw stopped()
+    void error
     throw new SharedFileError('space', item.name)
   }
   const file = new File(blobs, item.name, { type: item.mimeType || '' })
@@ -224,25 +265,55 @@ export interface ComposerHandoff {
 /** Asks the mounted composer with this draft key (`detail`) to take its hand-off now. */
 export const COMPOSER_SHARE_EVENT = 'mousse:composer-share'
 
-const handoffs = new Map<string, ComposerHandoff>()
+/** A hand-off nobody takes is dropped after this long. */
+export const HANDOFF_TTL_MS = 2 * 60_000
+/** How long the picked chat's composer has to take it before the person is told to share again. */
+export const HANDOFF_OPEN_MS = 10_000
 
-/** Hands a share's items to the composer with this draft key: taken on mount, or at once if it is open. */
-export function handToComposer(draftKey: string, items: readonly SharedItem[]): void {
+const handoffs = new Map<string, ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> }>()
+
+/**
+ * Hands a share's items to the composer with this draft key: taken on mount, or at once if it is open. If no composer
+ * takes it within `HANDOFF_OPEN_MS`, `onMissed` runs (one calm toast) and it is dropped.
+ */
+export function handToComposer(draftKey: string, items: readonly SharedItem[], onMissed?: () => void): void {
+  dropExpired()
   const earlier = handoffs.get(draftKey)
+  if (earlier?.timer) clearTimeout(earlier.timer)
   const text = sharedText(items)
-  handoffs.set(draftKey, {
+  const entry: ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> } = {
     text: earlier ? appendSharedText(earlier.text, text) : text,
-    files: [...(earlier?.files ?? []), ...items.filter((item): item is SharedFile => item.kind === 'file')]
-  })
+    files: [...(earlier?.files ?? []), ...items.filter((item): item is SharedFile => item.kind === 'file')],
+    at: Date.now()
+  }
+  if (onMissed) {
+    entry.timer = setTimeout(() => {
+      if (handoffs.get(draftKey) !== entry) return
+      handoffs.delete(draftKey)
+      onMissed()
+    }, HANDOFF_OPEN_MS)
+  }
+  handoffs.set(draftKey, entry)
   globalThis.dispatchEvent?.(new CustomEvent(COMPOSER_SHARE_EVENT, { detail: draftKey }))
 }
 
-/** The items handed to this composer, once. */
+function dropExpired(now = Date.now()): void {
+  for (const [key, entry] of handoffs) {
+    if (now - entry.at < HANDOFF_TTL_MS) continue
+    if (entry.timer) clearTimeout(entry.timer)
+    handoffs.delete(key)
+  }
+}
+
+/** The items handed to this composer, once; none once they are over two minutes old. */
 export function takeHandoff(draftKey: string | undefined): ComposerHandoff | undefined {
   if (!draftKey) return undefined
+  dropExpired()
   const handoff = handoffs.get(draftKey)
+  if (!handoff) return undefined
   handoffs.delete(draftKey)
-  return handoff
+  if (handoff.timer) clearTimeout(handoff.timer)
+  return { text: handoff.text, files: handoff.files }
 }
 
 /** Draft keys of the composers a share can go to, as ThreadComposer and BotChat name them. */

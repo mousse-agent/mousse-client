@@ -6,6 +6,7 @@ import { useRouter } from '../state/router'
 import { threadComputers } from '../lib/newThread'
 import { clearShare, handToComposer, onShareReceived, pendingShare, shareSubtitle, type PendingShare } from '../lib/sharedItems'
 import { Sheet } from '../components/Sheet'
+import { showToast } from '../toast/toastStore'
 import { Button, SearchField } from '../components/primitives'
 import { MessageSquare } from '../components/icons'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
@@ -44,7 +45,7 @@ function SharePicker({ share, onDone }: { share: PendingShare; onDone(): void })
   const loading = !rows.length && !query && (computers.data === undefined || sources.some((source) => !source.lists))
 
   const pick = (row: ShareTargetRow) => {
-    handToComposer(row.draftKey, share.items)
+    handToComposer(row.draftKey, share.items, () => showToast({ key: 'share-missed', message: 'Couldn’t open that chat. Share it again.' }))
     router.push(row.route)
     onDone()
   }
