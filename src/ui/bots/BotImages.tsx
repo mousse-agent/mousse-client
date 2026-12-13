@@ -456,10 +456,12 @@ function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: strin
     return () => {
       live = false
       stop?.()
+      shown.current = undefined
       if (made) URL.revokeObjectURL(made)
     }
   }, [cacheKey, read])
   const unreadable = useCallback(() => { if (shown.current) dropFull(cacheKey, shown.current) }, [cacheKey])
+  // Only the read this viewer showed, from the version it began at.
   const drawn = useCallback(() => { if (shown.current) drawnFull(cacheKey, version.current, shown.current) }, [cacheKey])
   return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} onUnreadable={unreadable} onDrawn={drawn} />
 }

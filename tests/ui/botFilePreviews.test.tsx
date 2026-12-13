@@ -811,9 +811,22 @@ describe('an attached picture too large to hand over as the message’s file', (
     const first = render(picture)
     const tile = await screen.findByRole('button', { name: 'Open image: photo.jpg' })
     await waitFor(() => expect(tile.querySelector('img')).toHaveAttribute('src', 'blob:x'))
+    const view = async (draw: boolean) => {
+      const full = await waitFor(() => {
+        const element = screen.getByRole('dialog').querySelector('.m-tl-lightbox > img')
+        expect(element).toBeTruthy()
+        return element!
+      })
+      if (draw) fireEvent.load(full)
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+    // Drawn, so kept: opened again, nothing is read.
     fireEvent.click(tile)
-    await waitFor(() => expect(screen.getByRole('dialog').querySelector('.m-tl-lightbox > img')).toBeTruthy())
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close image' }))
+    await view(true)
+    fireEvent.click(tile)
+    await view(false)
+    expect(file).toHaveBeenCalledTimes(1)
     first.unmount()
     // Enough other pictures that its thumbnail is let go.
     const others = Array.from({ length: BOT_IMAGE_LIMITS.entries + 1 }, (_, i) => ({ name: `o${i}.gif`, mime: 'image/gif', image: true }))

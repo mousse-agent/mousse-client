@@ -42,6 +42,31 @@ describe('lightbox loading state', () => {
     }
   })
 
+  it('says a picture was drawn only once decoded, and never after the viewer closed', async () => {
+    const decodes: Array<{ ok: () => void; fail: () => void }> = []
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: () => new Promise<void>((ok, fail) => { decodes.push({ ok, fail: () => fail(new Error('EncodingError')) }) }) })
+    try {
+      const onDrawn = vi.fn()
+      const first = render(<ImageLightbox src="blob:a" name="a" onClose={() => undefined} onDrawn={onDrawn} />)
+      fireEvent.load(screen.getByRole('dialog').querySelector('img')!)
+      await act(async () => decodes[0]!.ok())
+      expect(onDrawn).toHaveBeenCalledTimes(1)
+      first.unmount()
+      // Closed while decoding: nothing is said, even once the decode ends.
+      const second = render(<ImageLightbox src="blob:b" name="b" onClose={() => undefined} onDrawn={onDrawn} />)
+      fireEvent.load(screen.getByRole('dialog').querySelector('img')!)
+      second.unmount()
+      await act(async () => decodes[1]!.ok())
+      // A decode that fails is not a drawing.
+      render(<ImageLightbox src="blob:c" name="c" onClose={() => undefined} onDrawn={onDrawn} />)
+      fireEvent.load(screen.getByRole('dialog').querySelector('img')!)
+      await act(async () => decodes[2]!.fail())
+      expect(onDrawn).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (HTMLImageElement.prototype as { decode?: unknown }).decode
+    }
+  })
+
   it('shows a picture whose decode fails once it has loaded', async () => {
     Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: () => Promise.reject(new Error('EncodingError')) })
     try {

@@ -119,12 +119,13 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
   const previewShown = !!preview && status !== 'loaded' && start === -1 && index === 0
   /** A loaded picture shows once decoded, so it never appears half drawn; a decode that fails still shows what loaded. */
   const loaded = (element: HTMLImageElement, at: number) => {
-    const ownSrc = current.src === src
+    // Heard only for the caller's own picture, while it is still the one on screen and the viewer is open.
+    const drawn = () => { if (current.src === src && open.current && at === shown.current) onDrawn?.() }
     if (typeof element.decode !== 'function') {
-      if (ownSrc) onDrawn?.()
+      drawn()
       return settle(at, 'loaded')
     }
-    void element.decode().then(() => { if (ownSrc) onDrawn?.() }, () => undefined).then(() => settle(at, 'loaded'))
+    void element.decode().then(drawn, () => undefined).then(() => settle(at, 'loaded'))
   }
   // A picture already in the cache may be complete before its load event is heard: it shows at once, never stuck.
   useLayoutEffect(() => {
@@ -177,6 +178,12 @@ export function ImageLightbox({ src, name, onClose, failed = false, preview, pro
     setGesturing(false)
     setZoom((value) => bounded(value))
   }
+  /** Whether the viewer is still open: a decode that ends after it closed reports nothing. */
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => { open.current = false }
+  }, [])
   useEffect(() => () => window.clearTimeout(closing.current), [])
   // Another picture starts unzoomed.
   useEffect(() => setZoom(UNZOOMED), [index])
