@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EngineClient } from '../../../src/net/engine/client'
+import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, type Handler } from './harness'
 
@@ -41,5 +42,25 @@ describe('EngineClient.getBotFile', () => {
     })
     await expect(client.getBotFile('bot-1', 'a.zip', 100, { accept: (mime) => mime === 'image/png' })).rejects.toThrow('This file can’t be shown here.')
     expect(connection.opened[0]!.server.resetReason).toBeDefined()
+  })
+})
+
+describe('bot files read in one stream over a routed link', () => {
+  it('reads two at once, refuses a third busy at once, and takes another once one ends', async () => {
+    const ends: Array<() => void> = []
+    const client = {
+      state: () => 'open',
+      onClosed: () => () => undefined,
+      getBotFile: vi.fn(() => new Promise((resolve) => { ends.push(() => resolve({ bytes: new Uint8Array(), mime: 'image/png', name: 'a.png' })) })),
+    }
+    const link = new RoutedSessionLink(client as unknown as EngineClient)
+    const first = link.readBotFile('bot', 'a.png', 10)
+    void link.readBotFile('bot', 'b.png', 10)
+    await expect(link.readBotFile('bot', 'c.png', 10)).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(client.getBotFile).toHaveBeenCalledTimes(2)
+    ends[0]!()
+    await first
+    void link.readBotFile('bot', 'd.png', 10)
+    expect(client.getBotFile).toHaveBeenCalledTimes(3)
   })
 })

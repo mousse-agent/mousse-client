@@ -1,8 +1,8 @@
-import type { BotFileReadOptions } from './engine/client'
 // The phone's side of a Net session with one of the user's computers, over an established TLS
 // channel. Mirrors the desktop `sync/session.ts` handshake (hello, helloAck), liveness (ping),
 // roster updates, RPC and stream subscriptions. The phone never serves streams or RPC.
 import { fromB64url, fromUtf8 } from './bytes'
+import type { BotFileReadOptions } from './engine/client'
 import type { MuxMessage, RecordHeader, StreamHead, WireMessage } from './codec'
 export type { StreamHead } from './codec'
 import { verifyBytes, type Signed } from './crypto'

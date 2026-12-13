@@ -36,4 +36,14 @@ describe('an attached picture read full size', () => {
     expect(api.attachment).toHaveBeenCalledOnce()
     expect(file).not.toHaveBeenCalled()
   })
+
+  it('takes the stream once the computer says it streams files, even for a box made before that was known', async () => {
+    const file = vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }))
+    const api = bots(false, file)
+    const reads = attachedPictureReads(api, 'bot-1', 'm-late', 0, 'out/a.png')
+    ;(api as { streamsFiles: boolean }).streamsFiles = true
+    await reads.full()
+    expect(file).toHaveBeenCalledOnce()
+    expect(api.attachment).not.toHaveBeenCalled()
+  })
 })

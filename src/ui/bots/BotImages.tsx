@@ -599,7 +599,8 @@ export function attachedPictureReads(bots: ComputerBots, botId: string, messageI
   return {
     thumb: fallBack(small, () => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole())),
     // Read whole for the person (to view, open or share): ahead of thumbnails still being read.
-    full: folder && bots.streamsFiles ? streamFirst : partsFirst,
+    // Decided at the tap, not when the box was made: the computer's `net.info` is often not in yet when a chat opens.
+    full: (onProgress) => (folder && bots.streamsFiles ? streamFirst : partsFirst)(onProgress),
   }
 }
 
