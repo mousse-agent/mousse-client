@@ -11,7 +11,7 @@ import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { errorMessage } from '../hooks/useAsync'
-import { useSpeech } from '../hooks/connection'
+import { useComputerStores, useSpeech } from '../hooks/connection'
 import { useRouter } from '../state/router'
 import { sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
@@ -35,6 +35,9 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   // Where a message sent while a reply runs goes: one choice for the app, set in Settings › Messages.
   const sendMode = useSyncExternalStore(subscribeSendMode, sendModeWhileReplying, sendModeWhileReplying)
   const scope = `${session.nodeId}.${threadId}`
+  // The computer's session open now, waiting while its link comes back: a try after a drop goes through it.
+  const computers = useComputerStores()
+  const linkOpen = () => (computers ? computers(session.nodeId).whenOpen(false) : Promise.resolve(session))
   const speech = useSpeech(session.speech, session.nodeId)
   useEffect(() => {
     if (addition) setPrefill({ ...addition, append: true })
@@ -115,7 +118,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     if ((active || queue.items.length > 0) && options) {
       setError(undefined)
       const queued = await queue.enqueue(text, async () => {
-        const itemId = await enqueueQuietly(session, threadId, text, sendOptions)
+        const itemId = await enqueueQuietly(session, linkOpen, threadId, text, sendOptions)
         if (steerRun && typeof itemId === 'string')
           await session.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => { if (!runEnded(cause)) setError(errorMessage(cause)) })
       }, handled)
@@ -149,13 +152,28 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       const release = holdUpload(id)
       let done: boolean
       try {
-        done = await sendQuietly((first) => {
+        done = await sendQuietly(async (first) => {
           failure = undefined
-          const send = ((again || !first) && threadSender(scope)) || thread.send
-          return send(text, { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id }, (cause) => {
+          const options: SendOptions = { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id }
+          // A try after a drop waits for the computer's link, then goes through the thread's screen as it is now, or
+          // straight through the session open now when the person left the thread.
+          let current: ComputerSession | undefined
+          if (!first) {
+            try {
+              current = await linkOpen()
+            } catch (cause) {
+              return { failure: cause }
+            }
+          }
+          const send = (again || !first ? threadSender(scope) : undefined) ?? (first ? thread.send : undefined)
+          if (send) return send(text, options, (cause) => {
             failure = cause
             return true
           }).then((sent) => (sent ? true : { failure }))
+          return current!.send(threadId, text, options).then(() => true as const, (cause: unknown) => {
+            failure = cause
+            return { failure: cause }
+          })
         })
       } finally {
         release()
@@ -277,17 +295,29 @@ function runEnded(cause: unknown): boolean {
  * quietly while the link drops (`sendQuietly`), going on from the bytes the computer holds; the app keeps going
  * meanwhile, also in the background.
  */
-async function enqueueQuietly(session: ComputerSession, threadId: string, text: string, options: SendOptions): Promise<string | void> {
+async function enqueueQuietly(session: ComputerSession, linkOpen: () => Promise<ComputerSession>, threadId: string, text: string, options: SendOptions): Promise<string | void> {
   if (!options.images?.length && !options.files?.length) return session.enqueue(threadId, text, options)
   const key = crypto.randomUUID()
   let itemId: string | void = undefined
   let failure: unknown
   const release = holdUpload(key)
   try {
-    const sent = await sendQuietly(() => session.enqueue(threadId, text, { ...options, clientRequestId: key }).then(
-      (id) => { itemId = id; return true as const },
-      (cause: unknown) => { failure = cause; return { failure: cause ?? new Error('Not sent.') } },
-    ))
+    const sent = await sendQuietly(async (first) => {
+      let current = session
+      // A try after a drop goes through the session open now: the one this screen started with may have closed.
+      if (!first) {
+        try {
+          current = await linkOpen()
+        } catch (cause) {
+          failure = cause
+          return { failure: cause }
+        }
+      }
+      return current.enqueue(threadId, text, { ...options, clientRequestId: key }).then(
+        (id) => { itemId = id; return true as const },
+        (cause: unknown) => { failure = cause; return { failure: cause ?? new Error('Not sent.') } },
+      )
+    })
     if (!sent) throw failure
     return itemId
   } finally {
