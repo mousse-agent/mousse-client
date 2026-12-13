@@ -7,6 +7,7 @@ import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
+import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
 import { SessionBackground, STREAM_OPENED, type ThreadBackgroundApi, type ThreadNote } from './backgroundWork'
 import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
@@ -925,6 +926,7 @@ export class RealComputerSession implements ComputerSession {
   readonly files: ThreadFiles
   readonly panels: ThreadPanelsApi
   readonly quickActions: QuickActionsApi
+  readonly usageLimits: UsageLimitsApi
   readonly background: ThreadBackgroundApi
   private readonly leaf: SessionLink
   /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
@@ -973,6 +975,10 @@ export class RealComputerSession implements ComputerSession {
     this.panels = new SessionThreadPanels(this.leaf)
     // The phone method's reply may come in pages, put together here.
     this.quickActions = new SessionQuickActions(this.leaf, async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)))
+    this.usageLimits = new SessionUsageLimits(
+      (method, params) => this.leaf.rpc(method, params),
+      async (method, params) => wholeReply(this.leaf, method, await this.leaf.rpc(method, params)),
+    )
     this.background = new SessionBackground(this.leaf, {
       live: options.privateThreadStreams === true,
       notes: (threadId, listener) => {

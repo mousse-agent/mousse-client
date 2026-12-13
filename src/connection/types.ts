@@ -4,6 +4,7 @@ import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
 import type { ThreadPanelsApi } from './threadPanels'
 import type { QuickActionsApi } from './quickActions'
+import type { UsageLimitsApi } from './usageLimits'
 import type { ThreadBackgroundApi } from './backgroundWork'
 // The boundary between the phone UI and the connection layer. The UI only
 // talks to MousseConnection; the Net and Mousse ID implementation lives in src/net and
@@ -683,6 +684,8 @@ export interface ComputerSession {
   readonly panels?: ThreadPanelsApi
   /** A project's quick actions, behind a thread's Actions panel. */
   readonly quickActions?: QuickActionsApi
+  /** The computer's provider limits, read from the computer itself (`usage.limits`), with or without bots. */
+  readonly usageLimits?: UsageLimitsApi
   /** What a thread runs in the background (subagents, commands, monitors, wake-ups), and its Stop and Cancel. */
   readonly background?: ThreadBackgroundApi
   close(): void

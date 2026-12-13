@@ -4,6 +4,8 @@
 //   npm run screens                       # writes to screens/ (gitignored)
 //   npm run screens -- --out ~/shots      # or anywhere else
 //   npm run screens -- --only thread      # screens whose name contains "thread"
+//   npm run screens -- --only usage --width 360 --height 1800 --text-scale 1.3
+//                                         # narrow, tall enough for the whole tab, text 130% as Android's font size
 //
 // Needs a Chromium for Playwright once: `npx playwright install chromium`.
 // Starts its own Vite dev server with VITE_FAKE_CONNECTION=1 on a free port.
@@ -22,12 +24,14 @@ export const SCREENS = [
   { name: 'thread', query: '?signedIn&screen=thread:node-studio:t-redesign' },
   { name: 'new-thread', query: '?signedIn&screen=new:node-studio' },
   { name: 'settings', query: '?signedIn&screen=settings' },
-  { name: 'bot-chat', query: '?signedIn&screen=bot:node-studio:bot-inbox' }
+  { name: 'bot-chat', query: '?signedIn&screen=bot:node-studio:bot-inbox' },
+  // The Usage tab across several computers, with synthetic accounts (src/ui/dev/fakeUsageLimits.ts).
+  { name: 'usage', query: '?signedIn&usageDemo', tab: 'usage', ready: '.usage-tab[aria-busy="false"]' }
 ]
 const THEMES = ['light', 'dark']
 
 function parseArgs(argv) {
-  const args = { out: path.join(root, 'screens'), only: '', width: 390, height: 844 }
+  const args = { out: path.join(root, 'screens'), only: '', width: 390, height: 844, textScale: 1 }
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i]
     const value = argv[i + 1]
@@ -35,6 +39,7 @@ function parseArgs(argv) {
     else if (key === '--only' && value) { args.only = value; i++ }
     else if (key === '--width' && value) { args.width = Number(value); i++ }
     else if (key === '--height' && value) { args.height = Number(value); i++ }
+    else if (key === '--text-scale' && value) { args.textScale = Number(value); i++ }
     else throw new Error(`Unknown argument ${key}`)
   }
   return args
@@ -78,9 +83,25 @@ async function main() {
         page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()) })
         const file = path.join(args.out, `${screen.name}-${theme}.png`)
         try {
+          if (screen.tab) await page.addInitScript((tab) => { localStorage.setItem('mousse.sidebar.tab', tab) }, screen.tab)
           await page.goto(`${base}/${screen.query}`, { waitUntil: 'networkidle' })
           await page.waitForFunction(() => document.getElementById('root')?.childElementCount > 0)
+          if (screen.ready) await page.waitForSelector(screen.ready, { timeout: 15_000 })
           await page.waitForTimeout(600) // let entry transitions settle
+          // Android's font size scales text, not the layout: every font size and line height grows by the factor.
+          if (args.textScale !== 1) {
+            await page.evaluate((scale) => {
+              const sizes = [...document.querySelectorAll('body *')].map((element) => {
+                const style = getComputedStyle(element)
+                return [element, parseFloat(style.fontSize), style.lineHeight.endsWith('px') ? parseFloat(style.lineHeight) : undefined]
+              })
+              for (const [element, size, line] of sizes) {
+                element.style.fontSize = `${size * scale}px`
+                if (line !== undefined) element.style.lineHeight = `${line * scale}px`
+              }
+            }, args.textScale)
+            await page.waitForTimeout(200)
+          }
           await page.screenshot({ path: file })
           if (errors.length) failures.push(`${screen.name} (${theme}): ${errors.join(' | ')}`)
           console.log(`${errors.length ? '!' : '✓'} ${path.relative(process.cwd(), file)}`)

@@ -1,13 +1,14 @@
-// The home screen's Usage tab, as the native app draws it (mousse-mobile UsageTab.kt / UsageView.swift): one card per
-// provider, tightest first, with its limits as thin meters and a quiet line per computer, from the bots each computer
-// shares with this phone. Read when the tab opens, when a computer connects or its bots change, and on Refresh; a
-// computer that is offline keeps its last readings, shown with their age, until it can be read again.
+// The home screen's Usage tab: one card per provider account, tightest first, with its limits as thin meters, the
+// account's email when the provider names it, and one short line of the computers that read it. Each connected computer
+// is read from itself, with or without bots (an older Mousse through its bots). Read when the tab opens, when a
+// computer connects or its bots change, and on Refresh; a computer that is offline keeps its last readings, shown with
+// their age, until it can be read again.
 import { useEffect, useRef, useState } from 'react'
-import type { BotUsageLimit } from '../../connection/bots'
+import type { DeviceLimit } from '../../connection/usageLimits'
 import { EmptyState } from '../components/EmptyState'
 import { Monitor, WifiOff } from '../components/icons'
 import { ProviderIcon } from '../components/providerIcons'
-import { agoWords, limitSpeech, shareTone, stateWords, untilWords, UsageStore, type UsageComputer, type UsageProvider, type UsageReading, type UsageView } from './usage'
+import { agoWords, limitSpeech, shareTone, untilWords, UsageStore, type UsageCard, type UsageComputer, type UsageDevice, type UsageQuiet, type UsageView } from './usage'
 import './usage.css'
 
 /** The readings, kept while the app runs, so the tab shows them at once while it reads again. */
@@ -16,11 +17,11 @@ let saved: UsageView | undefined
 /** The account the kept readings belong to: another account starts empty, and reads begun before cannot reach it. */
 let owner: string | undefined
 
-/** For tests: forget the kept readings. */
-export function forgetUsage(next = new UsageStore()): void {
+/** For tests: forget the kept readings, and start from `next` for `account` when given. */
+export function forgetUsage(next = new UsageStore(), account?: string): void {
   store = next
   saved = undefined
-  owner = undefined
+  owner = account
 }
 
 export function UsageTab({ account, computers, refresh, onRefresh }: {
@@ -61,22 +62,21 @@ export function UsageTab({ account, computers, refresh, onRefresh }: {
   }, [key, refresh, account])
 
   const now = useNow()
-  const several = computers.length > 1
+  const empty = view && !view.cards.length && !view.pending.length
   return (
     <section className="usage-tab" aria-labelledby="usage-tab-title" aria-busy={reading} tabIndex={0}>
       <h2 id="usage-tab-title" className="m-sr-only">Usage left</h2>
       {!view && <UsageSkeleton />}
-      {view && !view.providers.length && !view.pending.length && (
-        <EmptyState title="No usage to show yet" body="Limits show here from the bots your computers share with this phone." />
-      )}
-      {view?.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} now={now} several={several} />)}
-      {view && view.providers.length > 0 && <p className="usage-foot">From the bots each computer shares with this phone.</p>}
+      {empty && <EmptyState title="No usage to show yet" body="Limits show here from your computers’ providers." />}
+      {view?.cards.map((card) => <AccountCard key={card.id} card={card} now={now} />)}
       {view && view.pending.length > 0 && (
         <p className="usage-foot" role="status">
           {`Still reading on ${view.pending.join(', ')}. `}
           {onRefresh && <button type="button" className="usage-link" onClick={onRefresh}>Check again</button>}
         </p>
       )}
+      {view && <QuietLine label="Couldn’t read" rows={view.failed} />}
+      {view && <QuietLine label="No limits reported" rows={view.noLimits} />}
       {view && view.silent.length > 0 && <p className="usage-foot">{`Nothing from ${view.silent.join(', ')}`}</p>}
     </section>
   )
@@ -92,41 +92,49 @@ function useNow(everyMs = 30_000): number {
   return now
 }
 
-/** One provider: its mark, name and least left, the newest reading's limits, and a quiet line per computer. */
-function ProviderCard({ provider, now, several }: { provider: UsageProvider; now: number; several: boolean }) {
-  const newest = provider.readings[0]
-  const usage = newest?.usage
+/** "Couldn’t read: Claude (Studio Mac), Codex (Build server)". */
+function QuietLine({ label, rows }: { label: string; rows: readonly UsageQuiet[] }) {
+  if (!rows.length) return null
+  return <p className="usage-foot">{`${label}: ${rows.map((row) => `${row.name} (${row.computers.join(', ')})`).join(', ')}`}</p>
+}
+
+/** One account: its provider, plan and email, the newest reading's limits, and the computers that read it. */
+function AccountCard({ card, now }: { card: UsageCard; now: number }) {
+  const label = card.email ? `${card.name}, ${card.email}` : card.name
   return (
-    <article className="usage-card" aria-label={provider.name}>
+    <article className="usage-card" aria-label={label}>
       <div className="usage-card__head">
-        <ProviderIcon providerId={provider.provider} size={20} />
-        <h3 className="usage-card__name">{provider.name}</h3>
-        {provider.tightest && (
-          <span className="usage-card__tightest" data-tone={shareTone(provider.tightest.left)} aria-label={`Least left: ${limitSpeech(provider.tightest, now)}`}>
-            {Math.round(provider.tightest.left)}% left
+        <ProviderIcon providerId={card.provider} size={20} />
+        <h3 className="usage-card__name">{card.name}</h3>
+        {card.plan && <span className="usage-card__plan">{card.plan}</span>}
+        {card.tightest && (
+          <span className="usage-card__tightest" data-tone={shareTone(card.tightest.left)} aria-label={`Least left: ${limitSpeech(card.tightest, now)}`}>
+            {Math.round(card.tightest.left)}% left
           </span>
         )}
       </div>
-      {usage?.limits.map((limit) => <LimitRow key={limit.label} limit={limit} now={now} />)}
-      {usage?.budgetLeft !== undefined && <LimitRow limit={{ label: 'Budget', left: usage.budgetLeft }} now={now} />}
-      {usage && !usage.limits.length && usage.budgetLeft === undefined && <p className="usage-card__state">{stateWords(usage.state)}</p>}
-      <div className="usage-card__readings">
-        {provider.readings.map((reading, index) => (
-          <ReadingLine key={reading.nodeId} reading={reading} now={now} several={several} other={index > 0} />
-        ))}
-      </div>
+      <p className="usage-card__account" data-named={card.email ? 'true' : undefined}>
+        {card.email ?? 'Account not named by the provider'}
+        {card.organization && <span className="usage-card__org">{card.organization}</span>}
+      </p>
+      {card.limits.map((limit, index) => <LimitRow key={`${limit.id ?? limit.label}:${index}`} limit={limit} now={now} />)}
+      {card.budgetLeft !== undefined && <LimitRow limit={{ label: 'Budget', left: card.budgetLeft }} now={now} />}
+      <DevicesLine card={card} now={now} />
     </article>
   )
 }
 
-function LimitRow({ limit, now }: { limit: BotUsageLimit; now: number }) {
+function LimitRow({ limit, now }: { limit: DeviceLimit; now: number }) {
   const left = Math.round(limit.left)
+  // A window that reset after the reading was made: its share now is not known until the next reading.
+  const reset = limit.resetsAt !== undefined && limit.resetsAt <= now
+  const speech = reset ? `${limit.label}: reset since this reading` : limitSpeech(limit, now)
   return (
-    <div className="usage-limit" data-tone={shareTone(limit.left)}>
+    <div className="usage-limit" data-tone={reset ? 'reset' : shareTone(limit.left)}>
       <div className="usage-limit__top">
         <span className="usage-limit__label">{limit.label}</span>
-        <span className="usage-limit__left">{left}% left</span>
-        {limit.resetsAt !== undefined && <span className="usage-limit__reset">{` · resets ${untilWords(limit.resetsAt, now)}`}</span>}
+        <span className="usage-limit__left">{reset ? 'Reset since read' : `${left}% left`}</span>
+        {!reset && limit.resetsAt !== undefined && <span className="usage-limit__reset">{` · resets ${untilWords(limit.resetsAt, now)}`}</span>}
       </div>
       <div
         className="usage-limit__track"
@@ -135,29 +143,27 @@ function LimitRow({ limit, now }: { limit: BotUsageLimit; now: number }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={left}
-        aria-valuetext={limitSpeech(limit, now)}
+        aria-valuetext={speech}
       >
-        <div className="usage-limit__fill" style={{ width: `${Math.min(100, Math.max(0, limit.left))}%` }} />
+        {!reset && <div className="usage-limit__fill" style={{ width: `${Math.min(100, Math.max(0, limit.left))}%` }} />}
       </div>
     </div>
   )
 }
 
-/** Where a reading came from and when; another computer's own least left when it is not the newest. */
-function ReadingLine({ reading, now, several, other }: { reading: UsageReading; now: number; several: boolean; other: boolean }) {
-  const words: string[] = []
-  if (several) words.push(reading.computer)
-  words.push(`via ${reading.bot}`)
-  words.push(`read ${agoWords(reading.usage.readAt ?? reading.fetchedAt, now)}`)
-  if (other) {
-    const least = reading.usage.limits.reduce<BotUsageLimit | undefined>((min, limit) => (!min || limit.left < min.left ? limit : min), undefined)
-    if (least) words.push(`${least.label} ${Math.round(least.left)}% left`)
-  }
+const deviceWords = (device: UsageDevice) =>
+  `${device.name}${device.via ? ` via ${device.via}` : ''}${device.offline ? ' (offline)' : ''}${device.failed ? ' (couldn’t read)' : ''}`
+
+/** "Studio Mac, Build server · read 1m ago": each computer once, then the age of the reading shown. */
+function DevicesLine({ card, now }: { card: UsageCard; now: number }) {
+  const age = card.readAt !== undefined ? `read ${agoWords(card.readAt, now)}` : undefined
   return (
-    <p className="usage-reading" data-offline={reading.offline ? 'true' : undefined}>
-      <Monitor size={13} />
-      <span className="usage-reading__words">{words.join(' · ')}</span>
-      {reading.offline && <WifiOff size={14} className="usage-reading__offline" aria-label="Offline" />}
+    <p className="usage-devices" data-stale={card.stale ? 'true' : undefined}>
+      {card.offline ? <WifiOff size={13} className="usage-devices__icon" aria-label="Offline" /> : <Monitor size={13} className="usage-devices__icon" />}
+      <span className="usage-devices__words">
+        {card.devices.map(deviceWords).join(', ')}
+        {age && <span className="usage-devices__age">{` · ${age}`}</span>}
+      </span>
     </p>
   )
 }

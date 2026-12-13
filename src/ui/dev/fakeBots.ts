@@ -210,7 +210,7 @@ export async function fakeUpload(ms: number, onProgress?: (sent: number, total: 
 }
 
 export class FakeBots implements ComputerBots {
-  private readonly bots = initialBots()
+  private readonly bots: FakeBot[]
   /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
   private kept = new Set(['launch-1'])
   private demoSandbox: DemoSandbox = { sandbox: 'on', network: { kind: 'public' }, servers: 'ask', revision: 3, allowances: [], runnerStarts: false, forwards: [{ id: 'fwd_7a1c0b2e', port: 3000, hostPort: 3000, browser: false }] }
@@ -229,7 +229,10 @@ export class FakeBots implements ComputerBots {
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
 
-  constructor(private readonly changed: () => void, private readonly replyMs = 1200) {}
+  /** `none`: a computer with no bots. */
+  constructor(private readonly changed: () => void, private readonly replyMs = 1200, none = false) {
+    this.bots = none ? [] : initialBots()
+  }
 
   list(): ListBot[] {
     return this.bots.map((entry) => ({ ...entry.bot }))

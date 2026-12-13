@@ -1,6 +1,7 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
+import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
 import type {
@@ -70,6 +71,8 @@ export interface FakeConnectionOptions {
   phoneJoined?: boolean
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
   uploadMs?: number
+  /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
+  usageDemo?: boolean
 }
 
 export const FAKE_PASSWORD_REJECTED = 'wrong'
@@ -255,7 +258,9 @@ export class FakeSession implements ComputerSession {
   /** The computer's speech models (dictation and read aloud). */
   readonly speech = new FakeComputerSpeech()
   /** The owner's bots on this computer. */
-  readonly bots = new FakeBots(() => this.emitLists())
+  readonly bots: FakeBots
+  /** The computer's limits (`usage.limits`), in the Usage tab's demo. */
+  readonly usageLimits?: FakeUsageLimits
   /** The thread menu: rename, pin, archive, regenerate title, delete after. */
   readonly threadMenu: FakeThreadMenu
   /** The threads' terminals; the redesign thread has one with a little history. */
@@ -281,6 +286,8 @@ export class FakeSession implements ComputerSession {
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
+    this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
+    if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
@@ -754,8 +761,10 @@ export class FakeMousseConnection implements MousseConnection {
       tickMs: options.tickMs ?? 60,
       latencyMs: options.latencyMs ?? 250,
       googleSignIn: options.googleSignIn ?? 'ok',
-      uploadMs: options.uploadMs ?? 0
+      uploadMs: options.uploadMs ?? 0,
+      usageDemo: options.usageDemo ?? false
     }
+    if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
     if (this.opts.signedIn) this.setSignedIn(options.email === undefined ? 'demo@mousse.dev' : options.email)
   }
 

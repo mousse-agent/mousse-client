@@ -7,7 +7,7 @@ import { BotPage, type BotPageTab } from '../../src/ui/bots/BotPage'
 import { runsOnRows } from '../../src/ui/bots/BotRunsOn'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
-import { agoWords, untilWords, usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
+import { agoWords, botSource, untilWords, usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type LimitSource, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
 import { snapshotBodies } from '../connection/helpers'
 
 afterEach(() => {
@@ -170,25 +170,26 @@ describe('talk.usage', () => {
   })
 })
 
-describe('usage across computers', () => {
+describe('usage across computers, through bots (a computer from before usage.limits)', () => {
   const usage = (provider: string, lefts: number[], readAt = 0): BotTalkUsage => ({ state: 'shown', provider, readAt, limits: lefts.map((left, index) => ({ label: `L${index}`, left })) })
   const reading = (nodeId: string, value: BotTalkUsage, bot = 'Pip'): UsageReading => ({ nodeId, computer: nodeId.toUpperCase(), bot, usage: value, fetchedAt: 0 })
+  const sources = (readings: UsageReading[]): LimitSource[] => readings.flatMap((entry): LimitSource[] => { const source = botSource(entry); return source ? [source] : (entry.usage.state === 'reading' ? [{ nodeId: entry.nodeId, computer: entry.computer, slot: '', provider: '', state: 'reading' as const, account: { limits: [] }, fetchedAt: 0 }] : []) })
   const botsOf = (count: number, from = 0) => Array.from({ length: count }, (_, index) => ({ id: `b${index + from}`, name: `Bot ${index + from}` }))
   const computer = (nodeId: string, api: ComputerBots | undefined, bots: Array<{ id: string; name: string }>, key = 's1'): UsageComputer =>
     ({ nodeId, name: nodeId.toUpperCase(), bots, ...(api ? { session: { key, api } } : {}) })
 
-  it('groups by provider, keeps one newest reading per computer and sorts tightest first', () => {
-    const view = usageView([
+  it('keeps each computer’s bot reading apart (it names no account), sorts tightest first and says who told nothing', () => {
+    const view = usageView(sources([
       reading('a', usage('claude', [70, 50], 1)),
-      reading('a', usage('claude', [60, 40], 2), 'Juno'),
       reading('b', usage('claude', [90], 5)),
       reading('a', usage('codex', [12])),
       reading('c', { state: 'no_model', limits: [] }),
       reading('d', { state: 'reading', limits: [] }),
-    ], new Map([['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D']]), 9)
-    expect(view.providers.map((provider) => [provider.name, provider.tightest?.left, provider.readings.map((r) => `${r.nodeId}:${r.bot}`)])).toEqual([
-      ['Codex', 12, ['a:Pip']],
-      ['Claude', 40, ['b:Pip', 'a:Juno']],
+    ]), new Map([['a', 'A'], ['b', 'B'], ['c', 'C'], ['d', 'D']]), 9)
+    expect(view.cards.map((card) => [card.name, card.tightest?.left, card.email, card.devices.map((d) => `${d.nodeId}:${d.via}`)])).toEqual([
+      ['Codex', 12, undefined, ['a:Pip']],
+      ['Claude', 50, undefined, ['a:Pip']],
+      ['Claude', 90, undefined, ['b:Pip']],
     ])
     expect(view.silent).toEqual(['C'])
     expect(view.pending).toEqual(['D'])
@@ -204,8 +205,8 @@ describe('usage across computers', () => {
     const store = new UsageStore(20)
     const view = await store.read([computer('a', api, botsOf(9))], { now: () => 1 })
     expect(talkUsage).toHaveBeenCalledTimes(USAGE_BOTS_PER_COMPUTER)
-    expect(view.providers[0]!.readings).toHaveLength(1)
-    expect(view.providers[0]!.tightest?.left).toBe(0)
+    expect(view.cards).toHaveLength(1)
+    expect(view.cards[0]!.devices).toHaveLength(1)
     // The list's order changes and new bots appear: the same six are read, not others.
     talkUsage.mockClear()
     await store.read([computer('a', api, [...botsOf(3, 9), ...botsOf(9)].reverse())], { force: true, now: () => 2 })
@@ -236,18 +237,19 @@ describe('usage across computers', () => {
     await store.read([computer('a', api, botsOf(1)), computer('b', api, botsOf(1)), computer('c', api, botsOf(1))], { now: () => 5 })
     // A goes offline, B is removed, C stops sharing its bots.
     const view = await store.read([computer('a', undefined, []), computer('c', api, [])], { now: () => 9 })
-    expect(view.providers[0]!.readings.map((r) => [r.nodeId, r.offline, r.fetchedAt])).toEqual([['a', true, 5]])
+    expect(view.cards.flatMap((card) => card.devices.map((d) => [d.nodeId, d.offline]))).toEqual([['a', true]])
+    expect(view.cards[0]!.offline).toBe(true)
     expect(view.silent).toEqual(['C'])
     // B comes back: nothing of its old readings is left.
     const back = await store.read([computer('a', undefined, []), computer('b', undefined, [])], { now: () => 10 })
-    expect(back.providers[0]!.readings.map((r) => r.nodeId)).toEqual(['a'])
+    expect(back.cards.flatMap((card) => card.devices.map((d) => d.nodeId))).toEqual(['a'])
     // A reconnects and refuses its bot: its reading goes.
     const refused = { talkUsage: async () => { throw new BotUsageRefusedError('b0') } } as unknown as ComputerBots
     const lost = await store.read([computer('a', refused, botsOf(1), 's9')], { now: () => 11 })
-    expect(lost.providers).toEqual([])
+    expect(lost.cards).toEqual([])
   })
 
-  it('shows each provider with spoken percentages, the age of each reading and the computers that told nothing', async () => {
+  it('shows each card with spoken percentages, the computer and bot it came through and the computers that told nothing', async () => {
     const fake = new FakeBots(() => undefined)
     const computers = [
       computer('studio', fake, fake.list().map((entry) => ({ id: entry.id, name: entry.name }))),
@@ -256,20 +258,20 @@ describe('usage across computers', () => {
     render(<UsageTab account="acc-1" computers={computers} refresh={0} />)
     const chatgpt = await screen.findByRole('article', { name: 'ChatGPT' })
     const claude = screen.getByRole('article', { name: 'Claude' })
-    // Tightest provider first.
+    // Tightest first.
     expect(chatgpt.compareDocumentPosition(claude) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const meter = within(chatgpt).getByRole('meter', { name: '5-hour' })
     expect(meter).toHaveAttribute('aria-valuenow', '18')
     expect(meter.getAttribute('aria-valuetext')).toMatch(/^5-hour: 18 percent left, resets in 1 h 30 min$/)
-    // As on the native app: the read time is the computer's own, the source line under the cards, then who told nothing.
-    expect(within(claude).getByText(/Studio Mac · via Juno/)).toHaveTextContent(/^Studio Mac · via Juno · read (just now|1m ago)$/)
-    expect(screen.getByText('From the bots each computer shares with this phone.')).toBeInTheDocument()
+    // A bot's reading names no account; its line says the computer and bot once, then the reading's age.
+    expect(within(claude).getByText('Account not named by the provider')).toBeInTheDocument()
+    expect(within(claude).getByText(/^Studio Mac via Juno/)).toHaveTextContent(/^Studio Mac via Juno · read (just now|1m ago)$/)
     expect(screen.getByText('Nothing from Old PC')).toBeInTheDocument()
     // The panel takes keyboard focus.
     expect(screen.getByRole('region', { name: 'Usage left' })).toHaveAttribute('tabindex', '0')
   })
 
-  it('draws each provider as the native app does: least left in its tone, limit rows, state words and other computers', async () => {
+  it('draws the least left in its tone, limit rows, a budget, a stale reading and a failed read', async () => {
     const now = Date.now()
     const api = (value: BotTalkUsage) => ({ talkUsage: async () => value }) as unknown as ComputerBots
     const claude: BotTalkUsage = {
@@ -282,23 +284,23 @@ describe('usage across computers', () => {
       computer('b', api({ ...claude, readAt: now - 3 * 60 * 60_000, limits: [{ label: 'Weekly', left: 20 }] }), botsOf(1)),
       computer('c', api({ state: 'read_failed', provider: 'codex', limits: [] }), botsOf(1)),
     ]} />)
-    const card = await screen.findByRole('article', { name: 'Claude' })
-    expect(within(card).getByText('8% left', { selector: '.usage-card__tightest' })).toHaveAttribute('data-tone', 'low')
-    expect(within(card).getByText('· resets in 40m')).toBeInTheDocument()
-    expect(within(card).getByRole('meter', { name: 'Budget' })).toHaveAttribute('aria-valuenow', '30')
-    expect(within(card).getByText('A · via Bot 0 · read 5m ago')).toBeInTheDocument()
-    expect(within(card).getByText('B · via Bot 0 · read 3h ago · Weekly 20% left')).toBeInTheDocument()
-    expect(within(screen.getByRole('article', { name: 'Codex' })).getByText('Couldn’t read it last time.')).toBeInTheDocument()
+    const [first, second] = await screen.findAllByRole('article', { name: 'Claude' })
+    expect(within(first!).getByText('8% left', { selector: '.usage-card__tightest' })).toHaveAttribute('data-tone', 'low')
+    expect(within(first!).getByText('· resets in 40m')).toBeInTheDocument()
+    expect(within(first!).getByRole('meter', { name: 'Budget' })).toHaveAttribute('aria-valuenow', '30')
+    expect(within(first!).getByText(/^A via Bot 0/)).toHaveTextContent('A via Bot 0 · read 5m ago')
+    // Three hours old: its age is marked.
+    expect(within(second!).getByText(/^B via Bot 0/).closest('.usage-devices')).toHaveAttribute('data-stale', 'true')
+    expect(screen.getByText('Couldn’t read: Codex (C)')).toBeInTheDocument()
   })
 
-  it('shows placeholder rows while reading, then the native empty state', async () => {
+  it('shows placeholder rows while reading, then the empty state', async () => {
     let answer: (value: BotTalkUsage) => void = () => undefined
     const api = { talkUsage: () => new Promise<BotTalkUsage>((resolve) => { answer = resolve }) } as unknown as ComputerBots
     render(<UsageTab account="acc-1" computers={[computer('a', api, botsOf(1))]} refresh={0} />)
     expect(screen.getByRole('status', { name: 'Reading usage' })).toBeInTheDocument()
     await act(async () => answer({ state: 'no_model', limits: [] }))
     expect(await screen.findByRole('heading', { name: 'No usage to show yet' })).toBeInTheDocument()
-    expect(screen.getByText('Limits show here from the bots your computers share with this phone.')).toBeInTheDocument()
     expect(screen.queryByRole('status', { name: 'Reading usage' })).toBeNull()
   })
 
@@ -317,14 +319,18 @@ describe('usage across computers', () => {
     expect(agoWords(now - 9 * 24 * 60 * 60_000, now)).toMatch(/^on /)
   })
 
-  it('keeps a newer reading over an older one with limits; on a tie, prefers limits', () => {
-    const view = usageView([
-      reading('a', usage('claude', [5], 100)),
-      reading('a', { state: 'shown', provider: 'claude', readAt: 200, limits: [] }, 'Juno'),
-      reading('b', { state: 'shown', provider: 'claude', readAt: 50, limits: [] }),
-      reading('b', usage('claude', [9], 50), 'Juno'),
-    ], new Map([['a', 'A'], ['b', 'B']]), 300)
-    expect(view.providers[0]!.readings.map((r) => `${r.nodeId}:${r.bot}`)).toEqual(['a:Juno', 'b:Juno'])
+  it('keeps one reading per provider of a computer’s bots: the newer, and on a tie the one with limits', async () => {
+    const byBot: Record<string, BotTalkUsage> = {
+      b0: usage('claude', [5], 100),
+      b1: { state: 'shown', provider: 'claude', readAt: 200, limits: [] },
+    }
+    const api = { talkUsage: async (id: string) => byBot[id] } as unknown as ComputerBots
+    const view = await new UsageStore(20).read([computer('a', api, botsOf(2))], { now: () => 300 })
+    // The newer reading has no numbers, so the computer's Claude shows nothing to draw: it reads as a failure, not a card.
+    expect(view.cards.map((card) => card.devices.map((d) => d.via))).toEqual([])
+    byBot.b1 = usage('claude', [9], 100)
+    const tie = await new UsageStore(20).read([computer('a', api, botsOf(2))], { now: () => 300 })
+    expect(tie.cards).toHaveLength(1)
   })
 
   it('never shows one account’s readings to another account', async () => {
