@@ -194,6 +194,18 @@ describe('secret request card', () => {
     expect(box().value).toBe('')
   })
 
+  it('retires the box of a refused card once the computer no longer lists its request', async () => {
+    let listed = [request()]
+    setup({ list: () => listed, send: async () => ({ ok: false, code: 'invalid', message: 'Not accepted.' }) })
+    await screen.findByTestId('secret-request-card')
+    // Answered on another device meanwhile: the read after this refusal no longer lists it.
+    listed = []
+    typeAndSave()
+    await screen.findByText('No longer waiting.')
+    expect(screen.queryByPlaceholderText('Paste or type the secret')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save securely' })).toBeNull()
+  })
+
   it('keeps a card in its own thread: never shown in another, never answered with its thread id', async () => {
     const { sends, sender, session, view } = setup({ list: (threadId) => (threadId === THREAD ? [request()] : [request({ requestId: 'r-b', threadId: 't-2', label: 'GitHub token', name: 'GH_TOKEN' })]) })
     await screen.findByText('Resend API key', { selector: '.m-tl-question__title' })

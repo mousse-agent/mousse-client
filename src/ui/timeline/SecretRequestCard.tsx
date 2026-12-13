@@ -27,6 +27,8 @@ export interface SecretRequestCardProps {
   useSaved?: boolean
   computerName?: string
   onAnswer(choice: SecretChoice): void
+  /** A fresh read of the computer's list no longer has it (answered elsewhere, or ended): nothing more can be typed. */
+  gone?: boolean
 }
 
 function delayText(delay: NonNullable<SecretAnswerStatus['delay']>, computer: string): string {
@@ -62,15 +64,18 @@ export function secretStatusLine(request: SecretRequestView, status: SecretAnswe
 const settled = (status: SecretAnswerStatus | undefined): boolean =>
   !!status?.outcome && (status.outcome.ok || status.outcome.reason === 'closed' || status.outcome.reason === 'answer_on_computer')
 
-export function SecretRequestCard({ request, status, useSaved, computerName, onAnswer }: SecretRequestCardProps) {
+export function SecretRequestCard({ request, status, useSaved, computerName, onAnswer, gone = false }: SecretRequestCardProps) {
   const [value, setValue] = useState('')
   const [shown, setShown] = useState(false)
   const [keep, setKeep] = useState<SecretKeep>(DEFAULT_SECRET_KEEP)
   const [problem, setProblem] = useState<string>()
   const ids = useId()
   const sending = !!status?.sending
-  const done = settled(status)
-  const line = secretStatusLine(request, status, computerName)
+  // Settled here, or gone from the computer's list since (answered on another device): the box and actions retire,
+  // while a line this card already said stays readable.
+  const done = settled(status) || (gone && !status?.sending)
+  const said = secretStatusLine(request, status, computerName)
+  const line = gone && !status?.sending && !settled(status) ? { text: 'No longer waiting.', tone: 'status' as const } : said
   const canReveal = revealAllowed()
   // Each clear (Save, Decline, leaving the app) starts a new paste generation: a clipboard read still running then is
   // dropped when it finishes, so it can't put the secret back.
@@ -256,7 +261,7 @@ export function ThreadSecretRequests({ requests, status, support, elsewhere, com
   return (
     <>
       {shown.map((request) => (
-        <SecretRequestCard key={request.requestId} request={request} status={status[request.requestId]} useSaved={support?.useSaved} computerName={computerName}
+        <SecretRequestCard key={request.requestId} request={request} status={status[request.requestId]} useSaved={support?.useSaved} computerName={computerName} gone={!open.has(request.requestId)}
           onAnswer={(choice) => onAnswer(request, choice)}
         />
       ))}
