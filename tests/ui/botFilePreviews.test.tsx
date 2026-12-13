@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
-import { MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { BotsUnsupportedError, MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { BotFilesComputer, BotImageFiles, BotOtherFiles, GIF_ANIMATED_BYTES, resetBotFileImages } from '../../src/ui/bots/BotImages'
@@ -631,4 +631,16 @@ describe('an attached picture too large to hand over as the message’s file', (
     await screen.findByRole('button', { name: 'Open image: shot.png' })
     expect(filePicture).toHaveBeenCalledWith('bot-1', 'out/shot.png', expect.any(Number))
   })
+
+  it('shows only that picture by name when the computer doesn’t hand over its files folder', async () => {
+    const { bots, file } = folderBots({}, { attachment: vi.fn(async (_botId: string, _messageId: string, index: number) => {
+      if (index === 0) throw tooLarge()
+      return { mimeType: 'image/png', bytes: new Uint8Array([1]) }
+    }) })
+    file.mockRejectedValue(new BotsUnsupportedError())
+    render(<BotImageFiles files={[{ name: 'big.png', image: true, path: 'big.png' }, { name: 'small.png', image: true }]} bots={bots} botId="bot-1" messageId="m1" />)
+    await screen.findByRole('img', { name: 'big.png (can\'t be shown)' })
+    await screen.findByRole('button', { name: 'Open image: small.png' })
+  })
 })
+

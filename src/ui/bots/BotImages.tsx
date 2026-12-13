@@ -440,7 +440,8 @@ export function attachedPictureReads(bots: ComputerBots, botId: string, messageI
       return await bots.attachment(botId, messageId, index)
     } catch (error) {
       if (!folder || !isTooLarge(error)) throw error
-      const file = await read()
+      // A computer that doesn't hand over its files folder: only this picture shows its name, never every picture.
+      const file = await read().catch((readError: unknown) => { throw isBotsUnsupported(readError) ? error : readError })
       if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
       return { mimeType: file.mime, bytes: file.bytes, ...(drawn ? { drawn: true } : {}) }
     }
