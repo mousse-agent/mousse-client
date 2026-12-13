@@ -55,9 +55,9 @@ struct Span {
     marks: Vec<(String, u32)>,
     end: Option<[u64; 3]>,
     note: Option<String>,
-    /// A repeat of the last span with the same action, key and kind folds into
-    /// it ([`Timer::repeating`]); `None`: never folds.
-    repeat: Option<&'static str>,
+    /// A repeat of the last span with the same action, key, kind and group
+    /// folds into it ([`Timer::repeating`]); `None`: never folds.
+    repeat: Option<(&'static str, String)>,
     /// How many spans this row stands for, and when the first began (Unix ms).
     times: u32,
     first_wall_ms: u64,
@@ -108,11 +108,14 @@ impl Timer {
     }
 
     /// Fold this span, when it ends, into the last one with the same action and
-    /// key if that one was marked with the same `kind` too: a retry that keeps
-    /// failing stays one row with a count instead of filling the log, and
-    /// misses of another kind (a wait, a busy answer) keep their own row.
-    pub fn repeating(&self, kind: &'static str) {
-        with_span(self.0, |span| span.repeat = Some(kind));
+    /// key if that one was marked with the same `kind` and `group` too: a retry
+    /// that keeps failing stays one row with a count instead of filling the log,
+    /// and misses of another kind (a wait, a busy answer) keep their own row.
+    /// `group` is the full id behind the short key (never shown), so two
+    /// computers whose keys look alike are not folded together.
+    pub fn repeating(&self, kind: &'static str, group: &str) {
+        let group = group.to_string();
+        with_span(self.0, |span| span.repeat = Some((kind, group)));
     }
 }
 
@@ -135,7 +138,9 @@ fn begin_ago(action: &str, key: &str, ago: Duration) -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
         .saturating_sub(ago.as_millis() as u64);
     let mut spans = SPANS.lock().unwrap();
-    if spans.len() == KEEP {
+    // Rows are trimmed to KEEP when a span ends, after a repeat may have folded
+    // (and freed a row); this only bounds spans that never end.
+    if spans.len() >= 2 * KEEP {
         spans.pop_front();
     }
     spans.push_back(Span {
@@ -195,6 +200,7 @@ pub(crate) fn end(id: u64) {
                 if let Some(span) = spans.iter().find(|span| span.id == id) {
                     line = Some(render(&public(span)));
                 }
+                trim(&mut spans);
             }
         }
     }
@@ -203,12 +209,27 @@ pub(crate) fn end(id: u64) {
     }
 }
 
+/// Keep at most KEEP rows, dropping the oldest finished ones first (a span still
+/// running keeps its row until it ends).
+fn trim(spans: &mut VecDeque<Span>) {
+    while spans.len() > KEEP {
+        match spans.iter().position(|span| span.end.is_some()) {
+            Some(oldest) => {
+                spans.remove(oldest);
+            }
+            None => {
+                spans.pop_front();
+            }
+        }
+    }
+}
+
 /// The span at `at` just ended. If it repeats, and the last earlier span with its
 /// action and key ended as a repeat of the same kind, that one is dropped and
 /// counted in this one, which keeps the newer place in the log (so it is not the
 /// next to go).
 fn fold_repeat(spans: &mut VecDeque<Span>, at: usize) {
-    let Some(kind) = spans[at].repeat else {
+    let Some(repeat) = spans[at].repeat.clone() else {
         return;
     };
     let (action, key) = (spans[at].action.clone(), spans[at].key.clone());
@@ -219,7 +240,7 @@ fn fold_repeat(spans: &mut VecDeque<Span>, at: usize) {
     else {
         return;
     };
-    if spans[before].repeat != Some(kind) || spans[before].end.is_none() {
+    if spans[before].repeat.as_ref() != Some(&repeat) || spans[before].end.is_none() {
         return;
     }
     if let Some(old) = spans.remove(before) {
@@ -405,10 +426,14 @@ mod tests {
     }
 
     fn attempt(action: &str, key: &str, note: &str, kind: Option<&'static str>) {
+        attempt_of(action, key, &format!("{key}-full-id"), note, kind);
+    }
+
+    fn attempt_of(action: &str, key: &str, group: &str, note: &str, kind: Option<&'static str>) {
         let timer = Timer::start(action, key);
         timer.note(note);
         if let Some(kind) = kind {
-            timer.repeating(kind);
+            timer.repeating(kind, group);
         }
     }
 
@@ -484,6 +509,88 @@ mod tests {
         );
     }
 
+    fn row(id: u64, key: &str, repeat: Option<&'static str>) -> Span {
+        Span {
+            id,
+            action: "quic".into(),
+            key: key.into(),
+            started: Instant::now(),
+            wall_ms: 0,
+            base: [0; 3],
+            marks: Vec::new(),
+            end: Some([0; 3]),
+            note: None,
+            repeat: repeat.map(|kind| (kind, format!("{key}-full"))),
+            times: 1,
+            first_wall_ms: 0,
+        }
+    }
+
+    /// With the log full, a repeat that folds takes no other row: the oldest
+    /// unrelated row stays, and the run keeps its count.
+    #[test]
+    fn a_fold_in_a_full_log_drops_no_other_row() {
+        let mut spans: VecDeque<Span> = (0..KEEP as u64 - 1)
+            .map(|i| row(i, "other", None))
+            .collect();
+        spans.push_back(row(1_000, "mac", Some("failed")));
+        let mut new = row(1_001, "mac", Some("failed"));
+        new.end = None;
+        spans.push_back(new);
+        let at = spans.len() - 1;
+        spans[at].end = Some([0; 3]);
+        fold_repeat(&mut spans, at);
+        trim(&mut spans);
+        assert_eq!(spans.len(), KEEP);
+        assert_eq!(
+            spans.front().map(|s| s.id),
+            Some(0),
+            "an unrelated row was dropped"
+        );
+        assert_eq!(spans.back().map(|s| (s.id, s.times)), Some((1_001, 2)));
+    }
+
+    /// Past KEEP without a fold, the oldest finished row goes, not a running one.
+    #[test]
+    fn trimming_drops_the_oldest_finished_row() {
+        let mut running = row(0, "open", None);
+        running.end = None;
+        let mut spans: VecDeque<Span> = std::iter::once(running)
+            .chain((1..=KEEP as u64).map(|i| row(i, "other", None)))
+            .collect();
+        trim(&mut spans);
+        assert_eq!(spans.len(), KEEP);
+        assert_eq!(spans.front().map(|s| s.id), Some(0));
+        assert_eq!(spans.get(1).map(|s| s.id), Some(2));
+    }
+
+    /// Two computers whose short keys are the same keep their own rows.
+    #[test]
+    fn computers_with_the_same_short_key_do_not_fold_together() {
+        attempt_of(
+            "quic-twins",
+            "abcd1234",
+            "abcd1234-mac",
+            "unanswered",
+            FAILED,
+        );
+        attempt_of(
+            "quic-twins",
+            "abcd1234",
+            "abcd1234-pc",
+            "unanswered",
+            FAILED,
+        );
+        attempt_of(
+            "quic-twins",
+            "abcd1234",
+            "abcd1234-mac",
+            "unanswered",
+            FAILED,
+        );
+        assert_eq!(rows("quic-twins", "abcd1234").len(), 3);
+    }
+
     /// The count says over how long the repeats ran.
     #[test]
     fn a_repeat_note_names_the_time_it_covers() {
@@ -497,7 +604,7 @@ mod tests {
             marks: Vec::new(),
             end: None,
             note: None,
-            repeat: Some("failed"),
+            repeat: Some(("failed", "k".into())),
             times: 8,
             first_wall_ms: 60_000,
         };
