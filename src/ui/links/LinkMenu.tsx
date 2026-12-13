@@ -97,15 +97,20 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
   const self = useRef({}).current
   // A menu left open when its link goes (another thread or screen came up) would act for a view no longer shown.
   useEffect(() => () => closeLinkMenu(self), [self])
+  /** The link element the last press or key reached. */
+  const node = useRef<Element | null>(null)
   const press = useLongPress(() => {
     const { href: now, open: opener } = latest.current
     // Not a link the finger chose: the hold ends with nothing opened.
     if (pressed.current !== undefined && pressed.current !== now) return
+    // Messages selected, or words picked, while the finger rested: the press is theirs by now.
+    if (node.current && standsAside(node.current)) return
     openLinkMenu({ href: now, open: opener, owner: self })
   })
   return {
     ...press,
     onPointerDown(event: PointerEvent<HTMLElement>) {
+      node.current = event.currentTarget
       // Only a press that can become a hold records its address: a second finger or another mouse button is no press
       // of its own, so a hold already under way keeps the address it started on.
       if (event.isPrimary !== false && (event.pointerType !== 'mouse' || event.button === 0)) {
@@ -127,6 +132,7 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
       press.onPointerLeave()
     },
     onContextMenu(event: MouseEvent<HTMLElement>) {
+      node.current = event.currentTarget
       // Android sends this for its own long press, within the hold; on its own (a right-click) it acts on the link as
       // it is now, as the menu key does.
       if (!holding.current) pressed.current = undefined
@@ -134,6 +140,7 @@ export function useLinkHold(href: string, open: () => void): LongPressHandlers {
       if (!standsAside(event.currentTarget)) press.onContextMenu(event)
     },
     onKeyDown(event: KeyboardEvent<HTMLElement>) {
+      node.current = event.currentTarget
       // The menu key acts on the link as it is now; any other key leaves a held finger's address as it was.
       if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) pressed.current = undefined
       if (!standsAside(event.currentTarget)) press.onKeyDown(event)

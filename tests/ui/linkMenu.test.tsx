@@ -170,6 +170,20 @@ describe('a held link in a message', () => {
     expect(screen.getByRole('toolbar', { name: 'Selected messages' })).toBeInTheDocument()
   })
 
+  it('opens nothing when messages get selected while the finger rests on the link', () => {
+    renderThread()
+    const link = screen.getByRole('link', { name: 'the docs' })
+    vi.useFakeTimers()
+    fireEvent.pointerDown(link, { pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 80 })
+    // Another message is selected from its Select action meanwhile (a mouse or a keyboard).
+    fireEvent.click(within(row('u1')).getByRole('button', { name: 'Select message' }))
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS + 10) })
+    fireEvent.pointerUp(link)
+    vi.useRealTimers()
+    expect(menu()).toBeNull()
+    expect(screen.getByRole('toolbar', { name: 'Selected messages' })).toBeInTheDocument()
+  })
+
   it('offers the same menu in a bot chat', async () => {
     const bot: ListBot = { id: 'bot-links', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
     const message: BotChatMessage = { seq: 1, id: 'm1', at: '2026-12-13T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Statements are on https://bank.example.com/statements now.', chips: [] }
