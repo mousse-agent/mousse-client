@@ -133,3 +133,23 @@ describe('steers drawn by the queue hook', () => {
     expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['item:q'])
   })
 })
+
+describe('a message sent now again after an earlier try came back to the queue', () => {
+  it('keeps the new try drawn while the queue still lists the message as waiting', async () => {
+    let listing: QueuedMessage[] = [queued('q', 'Go on')]
+    const steerQueued = vi.fn(() => new Promise<void>(() => undefined))
+    const session = { nodeId: 'node', listQueue: vi.fn(async () => listing), steerQueued, state: () => 'open' } as unknown as ComputerSession
+    const hook = renderHook(() => useThreadQueue(session, 't', true, null, { items: thread, takesSteer: true }))
+    await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
+    // An earlier try: seen moving into the reply, then put back in the queue.
+    listing = [queued('q', 'Go on', 'steering')]
+    await act(async () => { hook.result.current.refresh(); await Promise.resolve(); await Promise.resolve() })
+    listing = [queued('q', 'Go on')]
+    await act(async () => { hook.result.current.refresh(); await Promise.resolve(); await Promise.resolve() })
+    await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
+
+    act(() => hook.result.current.steer('q'))
+    await act(async () => { await Promise.resolve() })
+    expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['item:q'])
+  })
+})

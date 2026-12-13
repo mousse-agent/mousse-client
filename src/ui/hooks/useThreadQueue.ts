@@ -266,6 +266,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     // once its copy, which has them, arrives. A reply that has not started its turn yet takes the message once it
     // runs: it stays in the list, saying so, and is moved in quietly then, never shown as an error.
     const key = `item:${itemId}`
+    // What an earlier try was seen doing (moved in, then put back) says nothing about this one.
+    seenSteering.current.delete(itemId)
     const item = listed.find((entry) => entry.id === itemId)
     const wordsOnly = !!item && item.imageCount === 0 && !splitAppendedFiles(item.content).line
     const drawn = wordsOnly && drawSteer(key, item.content, itemId)
