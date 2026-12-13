@@ -253,22 +253,31 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     if (key) router.push({ name: 'new', nodeId: key.nodeId, projectId: key.id })
   }, [router])
 
-  // The Usage tab reads the bots of each connected computer that shares them with this phone.
+  // The Usage tab reads each connected computer itself, or an older one through the bots it shares with this phone.
   const [usageRead, setUsageRead] = useState(0)
-  // Connectivity and readable bots are told apart: a computer counts as connected only once its open session has
-  // listed its bots, so an offline or still-loading computer keeps its readings rather than losing them.
+  // A computer counts as connected only once its open session has listed, so an offline or still-loading computer
+  // keeps its readings rather than losing them. One with no bots is read all the same.
   const accountState = useAccount()
   const usageAccount = accountState.status === 'signed-in' ? accountState.account.id : ''
-  const usageComputers = useMemo((): UsageComputer[] => enrolled.map((computer) => {
+  // A computer that removed this phone leaves the tab at once, with everything it told, before the inventory catches up.
+  const usageComputers = useMemo((): UsageComputer[] => enrolled.filter((computer) => views.get(computer.nodeId)?.link !== 'removed').map((computer) => {
     const view = views.get(computer.nodeId)
-    const api = view?.session?.bots
+    const session = view?.session
     const bots = view?.lists?.bots
-    const connected = api && view.session && view.link === 'open' && bots
+    const connected = session && view.link === 'open' && bots
     return {
       nodeId: computer.nodeId,
       name: computer.name,
-      ...(connected ? { session: { key: sessionKey(view.session!), api } } : {}),
+      ...(connected ? {
+        session: {
+          key: sessionKey(session),
+          ...(session.usageLimits ? { limits: session.usageLimits } : {}),
+          ...(session.bots ? { api: session.bots } : {}),
+        },
+      } : {}),
       bots: (bots ?? []).map((bot) => ({ id: bot.id, name: bot.name })),
+      // Offline only once the link is down for real: a quiet reconnect keeps the readings as they were.
+      ...(isOffline(computer, view) ? { away: true } : {}),
     }
   }), [enrolled, views])
 

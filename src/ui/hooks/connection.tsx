@@ -7,6 +7,7 @@ import type { ComputerSpeech } from '../../connection/speech'
 import type { AccountState, Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { defaultDeviceName } from '../lib/deviceName'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { forgetUsage } from '../usage/UsageTab'
 import { errorMessage } from './useAsync'
 
 /** The account's computers as last read, kept between app starts so saved lists show before Mousse ID answers. */
@@ -206,7 +207,8 @@ export function ConnectionProvider({ connection, listsCache, computersCache, joi
       if (state.status === 'signed-out') {
         closeAll()
         computers.reset()
-        // Lists belong to the account: a signed-out phone keeps none of them.
+        // Lists and usage readings belong to the account: a signed-out phone keeps none of them.
+        forgetUsage()
         if (accountId) {
           cache.clearAccount(accountId)
           savedComputers.remove(accountId)
