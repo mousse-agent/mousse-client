@@ -16,7 +16,7 @@ import { useBackHandler } from '../state/router'
 import { MAX_IMAGES, readImage, type PendingImage } from '../lib/images'
 import { pendingFile, releaseFile, sendableName, type PendingFile } from '../lib/pendingFiles'
 import { videoPreviewOf } from '../lib/videoPreview'
-import { fullSizePhoto, isShrinkablePhoto, shrinkPhoto } from '../lib/photoShrink'
+import { withoutLocation } from '../lib/photoLocation'
 import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type FileRefusal, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { AttachmentTile } from './AttachmentTile'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -306,18 +306,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }, [files])
   useEffect(() => () => filesRef.current.forEach(releaseFile), [])
-  // A bot message's photos go smaller unless Full size is on (`photoShrink.ts`). Each is made smaller as soon as it is
-  // in the draft, so Send seldom waits for it.
-  const [fullSize, setFullSize] = useState(false)
-  const shrunk = useRef(new Map<string, Promise<File>>())
-  useEffect(() => {
-    if (!fileOptions) return
-    for (const entry of files) {
-      if (!shrunk.current.has(entry.id) && isShrinkablePhoto(entry.file)) shrunk.current.set(entry.id, shrinkPhoto(entry.file).catch(() => entry.file))
-    }
-    for (const id of [...shrunk.current.keys()]) if (!files.some((entry) => entry.id === id)) shrunk.current.delete(id)
-  }, [files, fileOptions])
-  const hasPhotos = !!fileOptions && files.some((entry) => isShrinkablePhoto(entry.file))
+  // A bot message's JPEGs go without their location (an edit of their EXIF only); every file keeps its own bytes.
+  const hasPhotos = !!fileOptions && files.some((entry) => entry.file.type === 'image/jpeg')
   // The skill, images and files wait with the draft, so they are still here when the app comes back or the page
   // reloads (the text and quotes are kept the same way). Nothing is saved until the kept ones are read back.
   const [skill, setSkill] = useState<ComposerSkill | undefined>(() => (draftKey && !startEmpty ? loadDraftSkill(draftKey) : undefined))
@@ -352,6 +342,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const camera = useRef<HTMLInputElement>(null)
   const photos = useRef<HTMLInputElement>(null)
   const videoCamera = useRef<HTMLInputElement>(null)
+  const photoCamera = useRef<HTMLInputElement>(null)
   const [attaching, setAttaching] = useState(false)
   // Android's camera in the app takes a photo or records a video, not both: Camera asks which first.
   const [cameraChoice, setCameraChoice] = useState(false)
@@ -574,17 +565,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }
 
-  /** A bot message's files as they go: each photo smaller, or at full size without its location. */
-  async function sendableFiles(payload: SendExtras, entries: readonly PendingFile[]): Promise<SendExtras> {
-    if (!fileOptions || !payload.files?.length || !entries.some((entry) => isShrinkablePhoto(entry.file))) return payload
-    const sent = await Promise.all(payload.files.map(async (file, index) => {
-      const entry = entries[index]
-      if (!entry || !isShrinkablePhoto(entry.file)) return file
-      const ready = fullSize ? await fullSizePhoto(file) : await (shrunk.current.get(entry.id) ?? shrinkPhoto(entry.file))
-      // A photo drawn again is named for its new type; one that goes as it is keeps the draft's name.
-      return ready.type === file.type ? (ready.name === file.name ? ready : new File([ready], file.name, { type: ready.type })) : ready
-    }))
-    return { ...payload, files: sent }
+  /** A bot message's files as they go: each as it is, a JPEG without its location. */
+  async function sendableFiles(payload: SendExtras): Promise<SendExtras> {
+    if (!payload.files?.length) return payload
+    return { ...payload, files: await Promise.all(payload.files.map((file) => withoutLocation(file).catch(() => file))) }
   }
 
   async function submit(event?: FormEvent, invert = false) {
@@ -623,8 +607,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const sentImages = images
     const sentFiles = files
     const sentSkill = skill
-    // Only a bot message with photos waits for them (usually made smaller already, as they were picked).
-    const payload = hasPhotos ? await sendableFiles(extras(), files) : extras()
+    // Only a bot message with JPEGs waits, for their location to be left out.
+    const payload = hasPhotos ? await sendableFiles(extras()) : extras()
     setText('')
     setQuotes([])
     setImages([])
@@ -646,7 +630,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       setSkill((current) => current ?? sentSkill)
     } else {
       sentFiles.forEach(releaseFile)
-      setFullSize(false)
       // A bot's own command typed out counts as run, as one picked from the list does.
       const typedCommand = slashCommands ? parseCommand(draft, commands) : undefined
       if (typedCommand) rememberCommand(typedCommand.name)
@@ -1131,12 +1114,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           ))}
         </div>
       )}
-      {hasPhotos && (
-        <button type="button" className="m-composer__fullsize" aria-pressed={fullSize} onClick={() => setFullSize((on) => !on)}>
-          {fullSize ? <Check size={14} aria-hidden="true" /> : <Image size={14} aria-hidden="true" />}
-          <span>Full size</span>
-        </button>
-      )}
       {limits}
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
@@ -1306,6 +1283,19 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         />
         {threadTakesVideos && native.videoChoice && (
           <input
+            ref={photoCamera}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            aria-hidden
+            tabIndex={-1}
+            data-testid="composer-photo-camera-input"
+            onChange={(event) => onPicked(event.target)}
+          />
+        )}
+        {threadTakesVideos && native.videoChoice && (
+          <input
             ref={videoCamera}
             type="file"
             accept="video/*"
@@ -1333,7 +1323,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       <Sheet open={attaching} title={cameraChoice ? 'Camera' : 'Attach'} onClose={() => { setAttaching(false); setCameraChoice(false) }}>
         {cameraChoice ? (
           <div className="m-list">
-            <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Photo" detail="Take a photo" onClick={() => fromNative('camera')} />
+            <ListRow leading={<span className="m-row__icon"><Camera /></span>} title="Photo" detail="Take a photo" onClick={() => (native.camera ? fromNative('camera') : choose(photoCamera))} />
             <ListRow leading={<span className="m-row__icon"><HugeiconsIcon icon={Video01Icon} size={20} strokeWidth={1.5} aria-hidden /></span>} title="Video" detail="Record a video" onClick={() => choose(videoCamera)} />
           </div>
         ) : threadFiles ? (

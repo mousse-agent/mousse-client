@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isShrinkablePhoto, shrinkPhoto, stripJpegLocation } from '../../src/ui/lib/photoShrink'
+import { stripJpegLocation, withoutLocation } from '../../src/ui/lib/photoLocation'
 
 /**
  * A JPEG with an EXIF block (little-endian): IFD0 holds Orientation (6) and a pointer to a GPS directory with
@@ -54,21 +54,20 @@ describe('photos sent to a bot', () => {
     expect(stripJpegLocation(new Uint8Array([1, 2, 3]))).toBeUndefined()
   })
 
-  it('sends a small picture as it is, a JPEG without its location', async () => {
+  it('sends a photo as its own bytes: a JPEG without its location, anything else untouched', async () => {
     const { bytes, latitudeAt } = jpegWithGps()
-    const sent = await shrinkPhoto(new File([bytes], 'small.jpg', { type: 'image/jpeg' }))
-    expect(sent.name).toBe('small.jpg')
-    expect(new Uint8Array(await sent.arrayBuffer())[latitudeAt]).toBe(0)
-    const gif = new File([new Uint8Array([71, 73, 70])], 'cat.gif', { type: 'image/gif' })
-    expect(await shrinkPhoto(gif)).toBe(gif)
-  })
-
-  it('makes photos smaller but never GIFs or SVGs', () => {
-    expect(isShrinkablePhoto({ type: 'image/jpeg' })).toBe(true)
-    expect(isShrinkablePhoto({ type: 'image/png' })).toBe(true)
-    expect(isShrinkablePhoto({ type: 'image/heic' })).toBe(true)
-    expect(isShrinkablePhoto({ type: 'image/gif' })).toBe(false)
-    expect(isShrinkablePhoto({ type: 'image/svg+xml' })).toBe(false)
-    expect(isShrinkablePhoto({ type: 'application/pdf' })).toBe(false)
+    const sent = await withoutLocation(new File([bytes], 'photo.jpg', { type: 'image/jpeg' }))
+    const out = new Uint8Array(await sent.arrayBuffer())
+    expect(sent.name).toBe('photo.jpg')
+    expect(sent.type).toBe('image/jpeg')
+    expect(out.length).toBe(bytes.length)
+    expect(out[latitudeAt]).toBe(0)
+    // Only the GPS bytes differ.
+    const changed = [...out].flatMap((byte, index) => (byte === bytes[index] ? [] : [index]))
+    expect(changed.every((index) => index >= 4 + 2 + 6 + 38)).toBe(true)
+    const png = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'clear.png', { type: 'image/png' })
+    expect(await withoutLocation(png)).toBe(png)
+    const plain = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xd9])], 'plain.jpg', { type: 'image/jpeg' })
+    expect(await withoutLocation(plain)).toBe(plain)
   })
 })
