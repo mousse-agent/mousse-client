@@ -1,19 +1,33 @@
 /** Caps how many calls run at once across several reads (one computer's bot pages, say). */
 export class Gate {
+  /** Calls marked first that take a freed place in a row while others wait: then the oldest other goes, so none starves. */
+  static readonly FIRST_IN_A_ROW = 4
   private running = 0
-  private readonly waiting: Array<() => void> = []
+  private readonly firsts: Array<() => void> = []
+  private readonly others: Array<() => void> = []
+  private inARow = 0
   constructor(readonly limit: number) {}
 
-  async run<T>(work: () => Promise<T>): Promise<T> {
-    if (this.running >= this.limit) await new Promise<void>((resolve) => this.waiting.push(resolve))
+  /** `first`: waits ahead of calls queued without it (a picture someone tapped, ahead of thumbnails), within `FIRST_IN_A_ROW`. */
+  async run<T>(work: () => Promise<T>, first = false): Promise<T> {
+    if (this.running >= this.limit) await new Promise<void>((go) => (first ? this.firsts : this.others).push(go))
     else this.running++
     try {
       return await work()
     } finally {
       // The place goes straight to the next waiter, so the count never drops below what runs.
-      const next = this.waiting.shift()
+      const next = this.next()
       if (next) next()
       else this.running--
     }
+  }
+
+  private next(): (() => void) | undefined {
+    if (this.firsts.length && (!this.others.length || this.inARow < Gate.FIRST_IN_A_ROW)) {
+      if (this.others.length) this.inARow++
+      return this.firsts.shift()
+    }
+    this.inARow = 0
+    return this.others.shift()
   }
 }

@@ -78,10 +78,90 @@ const fileImages = new Map<string, FileImage>()
 const loading = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
 /**
- * At most this many thumbnails and this many bytes; the least recently shown go first. Full-size
- * pictures are not kept: the lightbox reads one when it opens and lets it go when it closes.
+ * At most this many thumbnails and this many bytes; the least recently shown go first. Full-size pictures are kept
+ * apart, fewer of them (`FULL_IMAGE_LIMITS`).
  */
 export const BOT_IMAGE_LIMITS = { entries: 60, bytes: 24 * 1024 * 1024 } as const
+/**
+ * Full-size pictures kept for the viewer, by their thumbnail's key: the last few opened (or read whole for their
+ * thumbnail), within a byte budget, so opening one again is instant. One alone over the budget is not kept.
+ */
+export const FULL_IMAGE_LIMITS = { entries: 4, bytes: 32 * 1024 * 1024 } as const
+/** Most recently used last. */
+const fullImages = new Map<string, Blob>()
+let fullBytes = 0
+/** Full-size reads under way, by key: a viewer closed and opened again meanwhile joins the read, never starts another. */
+interface FullReading { done: Promise<Blob>; progress?: [number, number]; listeners: Set<(received: number, size: number) => void> }
+const fullReads = new Map<string, FullReading>()
+
+function keepFull(key: string, blob: Blob): void {
+  const old = fullImages.get(key)
+  if (old) { fullBytes -= old.size; fullImages.delete(key) }
+  if (blob.size > FULL_IMAGE_LIMITS.bytes) return
+  fullImages.set(key, blob)
+  fullBytes += blob.size
+  for (const [oldest, kept] of fullImages) {
+    if (fullImages.size <= FULL_IMAGE_LIMITS.entries && fullBytes <= FULL_IMAGE_LIMITS.bytes) break
+    fullImages.delete(oldest)
+    fullBytes -= kept.size
+  }
+}
+
+/** Lets go of the kept full-size picture under `key`; with `only`, just when that is the one kept (a newer stays). */
+function dropFull(key: string, only?: Blob): void {
+  const kept = fullImages.get(key)
+  if (!kept || (only && kept !== only)) return
+  fullImages.delete(key)
+  fullBytes -= kept.size
+}
+
+/**
+ * The picture under `key` was read again for its thumbnail, so it may have changed: the kept full picture goes, and a
+ * full read still under way is no longer joined or kept (a viewer showing it gets its result all the same).
+ */
+function supersedeFull(key: string): void {
+  dropFull(key)
+  fullReads.delete(key)
+  fullVersions.set(key, (fullVersions.get(key) ?? 0) + 1)
+}
+
+/** How many times each key's picture was read again for its thumbnail (`supersedeFull`): a read from before is out of date. */
+const fullVersions = new Map<string, number>()
+
+/** A viewer drew `blob`, read while the picture under `key` was at `version`: kept, unless out of date meanwhile. */
+function drawnFull(key: string, version: number, blob: Blob): void {
+  if ((fullVersions.get(key) ?? 0) === version) keepFull(key, blob)
+}
+
+/** The kept full-size picture under `key`, now the most recently used. */
+function keptFull(key: string): Blob | undefined {
+  const blob = fullImages.get(key)
+  if (blob) { fullImages.delete(key); fullImages.set(key, blob) }
+  return blob
+}
+
+/** Reads the full-size picture under `key`, or joins the read already under way; `onProgress` hears how far it got. */
+function readFullImage(key: string, read: FullRead, onProgress: (received: number, size: number) => void): { done: Promise<Blob>; stop: () => void } {
+  let entry = fullReads.get(key)
+  if (!entry) {
+    const made: FullReading = { done: undefined as unknown as Promise<Blob>, listeners: new Set() }
+    made.done = read((received, size) => {
+      made.progress = [received, size]
+      for (const listener of made.listeners) listener(received, size)
+    }).then(
+      // Kept only once a viewer has drawn it (`drawnFull`): bytes nobody saw drawn may not be a picture at all.
+      (blob) => { if (fullReads.get(key) === made) fullReads.delete(key); return blob },
+      (error: unknown) => { if (fullReads.get(key) === made) fullReads.delete(key); throw error },
+    )
+    fullReads.set(key, made)
+    entry = made
+  }
+  const joined = entry
+  joined.listeners.add(onProgress)
+  if (joined.progress) onProgress(...joined.progress)
+  return { done: joined.done, stop: () => joined.listeners.delete(onProgress) }
+}
+
 /** Thumbnails are decoded no larger than this on their longer side, in pixels (twice the largest shown box). */
 const THUMB_EDGE = 480
 let keptBytes = 0
@@ -200,8 +280,13 @@ async function oneAtATime<T>(work: () => Promise<T>, wanted: () => boolean): Pro
 }
 
 /** Reads a picture from the computer: an attached image, or a picture in the bot's files folder. */
-/** A picture read from the computer; `drawn`: drawn smaller there, so viewing it large reads it again whole. */
-type PictureRead = () => Promise<{ mimeType: string; bytes: Uint8Array; drawn?: boolean }>
+/**
+ * A picture read from the computer; `drawn`: drawn smaller there, so viewing it large reads it again whole.
+ * `onProgress` hears the bytes read so far and the picture's size, where the read can tell.
+ */
+type PictureRead = (onProgress?: (received: number, size: number) => void) => Promise<{ mimeType: string; bytes: Uint8Array; drawn?: boolean }>
+/** A full-size picture read for the viewer. */
+type FullRead = (onProgress: (received: number, size: number) => void) => Promise<Blob>
 
 /** `unsupported`: the computer has no method to read this kind of picture. */
 function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () => void): Promise<void> {
@@ -220,6 +305,10 @@ function loadFileImage(key: string, readPicture: PictureRead, unsupported?: () =
         const thumb = gif && small ? undefined : await scaledThumbnail(blob, THUMB_EDGE, gif)
         // A large GIF is only ever its first frame: never the animated original held whole.
         if (gif && !small && !thumb) throw new Error('This GIF can’t be drawn on this phone.')
+        // The whole picture, read for its thumbnail: the viewer shows it at once, while it is among the last few.
+        // Read again (let go, or written again at its place under the same key): a full picture kept from before goes.
+        supersedeFull(key)
+        if (thumb && !image.drawn) keepFull(key, blob)
         return { blob: thumb ?? blob, original: !thumb && !image.drawn, animated: gif && !thumb, still: gif && !!thumb }
       }, () => mounted.has(key))
       remember(key, {
@@ -324,37 +413,65 @@ export function resetBotFileImages(): void {
   for (const entry of earlyThumbs.values()) clearTimeout(entry.expiry)
   earlyThumbs.clear()
   earlyThumbsRunning = 0
+  fullImages.clear()
+  fullBytes = 0
+  fullReads.clear()
+  fullVersions.clear()
+  tooLargeAttachments.clear()
 }
 
 /**
- * The full-size picture for the lightbox, read when it opens and let go when it closes. The lightbox opens at once
- * with its spinner while the file is read, and says so in place when it can't be read.
+ * The full-size picture for the lightbox. One kept (`FULL_IMAGE_LIMITS`) shows at once; else the lightbox opens at once
+ * on the thumbnail (`preview`) with how far the read got, and the full picture takes its place once read and decoded.
+ * One that can't be read says so in place.
  */
-function FullImage({ read, name, onClose }: { read: () => Promise<Blob>; name: string; onClose: () => void }) {
+function FullImage({ cacheKey, read, preview, name, onClose }: { cacheKey: string; read: FullRead; preview?: string; name: string; onClose: () => void }) {
   const [url, setUrl] = useState<string>()
   const [failed, setFailed] = useState(false)
+  const [progress, setProgress] = useState<number>()
+  /** The bytes shown: let go of if the webview can't draw them, so the next open reads the picture again. */
+  const shown = useRef<Blob | undefined>(undefined)
+  /** The picture's version when its read began: a result out of date by the time it is drawn is not kept. */
+  const version = useRef(0)
   useEffect(() => {
     let live = true
     let made: string | undefined
-    setUrl(undefined)
-    setFailed(false)
-    read().then((blob) => {
-      if (!live) return
+    const show = (blob: Blob) => {
       made = URL.createObjectURL(blob)
+      shown.current = blob
       setUrl(made)
-    }, () => { if (live) setFailed(true) })
+    }
+    setFailed(false)
+    setProgress(undefined)
+    version.current = fullVersions.get(cacheKey) ?? 0
+    const kept = keptFull(cacheKey)
+    let stop: (() => void) | undefined
+    if (kept) show(kept)
+    else {
+      setUrl(undefined)
+      const reading = readFullImage(cacheKey, read, (received, size) => { if (live && size > 0) setProgress(Math.min(received / size, 1)) })
+      stop = reading.stop
+      reading.done.then((blob) => { if (live) show(blob) }, () => { if (live) setFailed(true) })
+    }
     return () => {
       live = false
+      stop?.()
+      shown.current = undefined
       if (made) URL.revokeObjectURL(made)
     }
-  }, [read])
-  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} />
+  }, [cacheKey, read])
+  const unreadable = useCallback(() => { if (shown.current) dropFull(cacheKey, shown.current) }, [cacheKey])
+  // Only the read this viewer showed, from the version it began at.
+  const drawn = useCallback(() => { if (shown.current) drawnFull(cacheKey, version.current, shown.current) }, [cacheKey])
+  return <ImageLightbox src={url} failed={failed} name={name} onClose={onClose} preview={preview} progress={url ? undefined : progress} onUnreadable={unreadable} onDrawn={drawn} />
 }
 
 /** One thumbnail: the picture once there is one, an empty box while it loads, the name when it can't be shown. */
-function Thumb({ url, readFull, name, failed, className, rootRef, animated, still }: {
+function Thumb({ url, readFull, fullKey, name, failed, className, rootRef, animated, still }: {
   url?: string
-  readFull?: () => Promise<Blob>
+  /** How the full-size picture is read for the viewer, and the key it is kept under. */
+  readFull?: FullRead
+  fullKey?: string
   name?: string
   failed?: boolean
   className?: string
@@ -386,8 +503,8 @@ function Thumb({ url, readFull, name, failed, className, rootRef, animated, stil
         {(!animated || onScreen) && <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} />}
         {still && <span className="bot-media__play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.52.85l11.2-7.2a1 1 0 0 0 0-1.7L8.52 3.95A1 1 0 0 0 7 4.8z" fill="currentColor" /></svg></span>}
       </button>
-      {open && (readFull
-        ? <FullImage read={readFull} name={label ?? 'Image'} onClose={close} />
+      {open && (readFull && fullKey !== undefined
+        ? <FullImage cacheKey={fullKey} read={readFull} preview={url} name={label ?? 'Image'} onClose={close} />
         : <ImageLightbox src={url} name={label ?? 'Image'} onClose={close} />)}
     </>
   )
@@ -414,8 +531,8 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, pill,
   const near = onScreen || tapped
   // A tap reads it at once, even before what it is is known.
   const image = useFileImage(cacheKey, read, onScreen ? near && !hold : near, unsupported)
-  const readFull = useCallback(async () => {
-    const full = await (readWhole ?? read)()
+  const readFull = useCallback<FullRead>(async (onProgress) => {
+    const full = await (readWhole ?? read)(onProgress)
     return new Blob([full.bytes as BlobPart], { type: full.mimeType })
   }, [read, readWhole])
   if (pill?.()) return <span className="bot-file-pill"><Paperclip size={12} aria-hidden />{name}</span>
@@ -426,8 +543,11 @@ function ReadThumb({ cacheKey, read, readFull: readWhole, name, className, pill,
       </button>
     )
   }
-  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} name={name} failed={image?.failed} className={className} animated={image?.animated} still={image?.still} />
+  return <Thumb rootRef={rootRef} url={image?.url} readFull={image?.original ? undefined : readFull} fullKey={cacheKey} name={name} failed={image?.failed} className={className} animated={image?.animated} still={image?.still} />
 }
+
+/** Attached pictures (`mediaKey`) the computer refused as too large to hand over as the message's file. */
+const tooLargeAttachments = new Set<string>()
 
 /** The computer hands an attached picture over whole only up to `MAX_BOT_IMAGE_BYTES`: a larger one says `too_large`. */
 const isTooLarge = (error: unknown): boolean => (error as { code?: unknown } | undefined)?.code === 'too_large'
@@ -438,21 +558,27 @@ const isTooLarge = (error: unknown): boolean => (error as { code?: unknown } | u
  */
 export function attachedPictureReads(bots: ComputerBots, botId: string, messageId: string, index: number, path?: string): { thumb: PictureRead; full: PictureRead } {
   const folder = path && bots.file ? bots as ComputerBots & { file: NonNullable<ComputerBots['file']> } : undefined
-  const fallBack = (read: () => Promise<BotFile>): PictureRead => async () => {
+  const large = mediaKey(bots, botId, messageId, index)
+  // `first`: read whole for the person (to view, open or share), ahead of thumbnails still being read.
+  const fallBack = (read: (onProgress?: (received: number, size: number) => void) => Promise<BotFile>, first = false): PictureRead => async (onProgress) => {
     try {
-      return await bots.attachment(botId, messageId, index)
+      // One already refused as too large is read from its place straight away, never asked for again.
+      if (folder && tooLargeAttachments.has(large)) throw Object.assign(new Error('Too large.'), { code: 'too_large' })
+      return await bots.attachment(botId, messageId, index, onProgress, first ? { first } : undefined)
     } catch (error) {
       if (!folder || !isTooLarge(error)) throw error
+      tooLargeAttachments.add(large)
       // A computer that doesn't hand over its files folder: only this picture shows its name, never every picture.
-      const file = await read().catch((readError: unknown) => { throw isBotsUnsupported(readError) ? error : readError })
+      const file = await read(onProgress).catch((readError: unknown) => { throw isBotsUnsupported(readError) ? error : readError })
       if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
       return { mimeType: file.mime, bytes: file.bytes, ...(file.drawn ? { drawn: true } : {}) }
     }
   }
-  const whole = () => folder!.file(botId, path!, SHOWN_IMAGE_TYPES)
+  const whole = (onProgress?: (received: number, size: number) => void, first = false) =>
+    folder!.file(botId, path!, SHOWN_IMAGE_TYPES, onProgress, undefined, first ? { first } : undefined)
   return {
     thumb: fallBack(() => (folder!.filePicture ? folder!.filePicture(botId, path!, THUMB_EDGE) : whole())),
-    full: fallBack(whole),
+    full: fallBack((onProgress) => whole(onProgress, true), true),
   }
 }
 
@@ -514,9 +640,9 @@ function FolderThumb({ bots, botId, fileRef, name, className, message, version, 
 }) {
   const shownIn = useContext(BotImageMessage)
   const messageId = message ?? shownIn ?? ''
-  const read = useCallback(async () => {
-    // A file of another type is refused after its first page, not read whole.
-    const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES)
+  const read = useCallback<PictureRead>(async (onProgress) => {
+    // A file of another type is refused after its first page, not read whole. Read for the person: ahead of thumbnails.
+    const file = await bots.file(botId, fileRef, SHOWN_IMAGE_TYPES, onProgress, undefined, { first: true })
     if (!SHOWN_IMAGE_TYPES.has(file.mime)) throw new Error('This file can’t be shown here.')
     return { mimeType: file.mime, bytes: file.bytes }
   }, [bots, botId, fileRef])

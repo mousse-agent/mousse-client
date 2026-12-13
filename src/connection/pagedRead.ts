@@ -13,7 +13,7 @@ export async function readInOrder<P>(
   offsets: readonly number[],
   get: (offset: number) => Promise<P>,
   use: (page: P, offset: number) => Promise<void> | void,
-  options: { atOnce: number; gate?: Gate; signal?: AbortSignal; stopped?: () => Error },
+  options: { atOnce: number; gate?: Gate; first?: boolean; signal?: AbortSignal; stopped?: () => Error },
 ): Promise<void> {
   // Only the pages on their way are kept: one handed over is let go, so a long read holds no more than its window.
   const asked = new Map<number, Promise<P>>()
@@ -38,7 +38,7 @@ export async function readInOrder<P>(
             fail(error)
             throw error
           })
-    const page = options.gate ? options.gate.run(fetch) : fetch()
+    const page = options.gate ? options.gate.run(fetch, options.first) : fetch()
     // Read in order below: one that fails before its turn is not left unheard.
     page.catch(() => undefined)
     asked.set(index, page)

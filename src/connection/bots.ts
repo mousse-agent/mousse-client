@@ -871,13 +871,14 @@ export interface ComputerBots {
   forgetMemory(botId: string, id: string): Promise<void>
   editMemory?(botId: string, id: string, text: string): Promise<BotMemoryItem | undefined>
   /** The image at `index` of message `messageId`'s files. */
-  attachment(botId: string, messageId: string, index: number): Promise<BotAttachmentImage>
+  /** `onProgress` hears the bytes read so far and the picture's size after each part. */
+  attachment(botId: string, messageId: string, index: number, onProgress?: (received: number, size: number) => void, options?: BotReadOptions): Promise<BotAttachmentImage>
   /**
    * The file at `path` in the bot's files folder (`bots.chat.file`), whole. `types`: only a file the computer calls one
    * of these types is read; any other is refused after its first page.
    */
   /** `onProgress` hears the bytes read so far and the file's size after each page. */
-  file?(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit?: number): Promise<BotFile>
+  file?(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit?: number, options?: BotReadOptions): Promise<BotFile>
   /**
    * What the file at `path` in the bot's files folder is, from its first page alone: its size and the type the computer
    * names. A chip shows the size, and a preview decides whether to read the file, without reading it whole.
@@ -1863,19 +1864,24 @@ export function parsePage(value: unknown, limit: number): { size: number; offset
 
 /**
  * Pages of one file asked for at once once the first names the size, as the desktop reads them
- * (`REMOTE_BOT_FILE_PAGES_AT_ONCE`, here more: a phone is on a relay more often).
+ * (`REMOTE_BOT_FILE_PAGES_AT_ONCE`, here more: a phone is on a relay more often). Twelve 40 KiB pages cover a 120 ms
+ * relay round trip at about 30 Mbit/s.
  */
-export const BOT_PAGES_AT_ONCE = 8
+export const BOT_PAGES_AT_ONCE = 12
 /** How long a file's first page, once read, serves the next read of the file (`firstPage`). */
 export const BOT_FIRST_PAGE_REUSE_MS = 5_000
 /**
- * Bot pages one computer is asked for at once, over every file read together: well within the bot calls a connection
- * may have open (16, with the bot streams that stay open).
+ * Bot pages one computer is asked for at once, over every file read together: within the bot calls a connection may
+ * have open (16, the desktop's `botStreamsPerConnection`), leaving room for the bots feed, the open chat and a send.
+ * A call refused for room meanwhile is tried again quietly (`EngineClient`).
  */
-export const BOT_PAGES_IN_FLIGHT = 8
+export const BOT_PAGES_IN_FLIGHT = 12
 
-/** How a read asks for its pages: how many at once, within which gate. */
-export interface PageReads { atOnce?: number; gate?: Gate }
+/** How a read asks for its pages: how many at once, within which gate, and whether ahead of other reads (`first`). */
+export interface PageReads { atOnce?: number; gate?: Gate; first?: boolean }
+
+/** How a read the person waits on is asked for: `first`, its pages go ahead of other reads' (thumbnails). */
+export interface BotReadOptions { first?: boolean }
 
 /**
  * Reads pages from the start to the size the first one names; `read` asks for the page at an offset. `refused`: why a
@@ -1891,7 +1897,7 @@ async function readPages(
   onProgress?: (received: number, size: number) => void,
   reads: PageReads = {},
 ): Promise<{ mime?: string; bytes: Uint8Array }> {
-  const raw = await (reads.gate ? reads.gate.run(() => read(0)) : read(0))
+  const raw = await (reads.gate ? reads.gate.run(() => read(0), reads.first) : read(0))
   if (isObject(raw) && typeof raw.size === 'number' && raw.size > limit) throw new Error(tooLarge)
   const page = parsePage(raw, limit)
   if (!page || page.offset !== 0) throw new Error(broken)
@@ -1913,7 +1919,7 @@ async function readPages(
       bytes.set(next.bytes, offset)
       onProgress?.(offset + next.bytes.length, first.size)
     },
-    { atOnce: reads.atOnce ?? BOT_PAGES_AT_ONCE, ...(reads.gate ? { gate: reads.gate } : {}) },
+    { atOnce: reads.atOnce ?? BOT_PAGES_AT_ONCE, ...(reads.gate ? { gate: reads.gate } : {}), ...(reads.first ? { first: true } : {}) },
   )
   return { mime: first.mime, bytes }
 }
@@ -2761,12 +2767,12 @@ export class SessionBots implements ComputerBots {
     return isObject(value) ? parseMemoryEntry(value.entry) : undefined
   }
 
-  async attachment(botId: string, messageId: string, index: number): Promise<BotAttachmentImage> {
+  async attachment(botId: string, messageId: string, index: number, onProgress?: (received: number, size: number) => void, options: BotReadOptions = {}): Promise<BotAttachmentImage> {
     // Read in parts that each fit one reply: the first names the size and the part length, the rest are asked for
     // several at once.
     const broken = () => new Error('This file can’t be shown here.')
     const part = (offset: number) => this.call('bots.chat.attachment', { botId, messageId, index, ...(offset ? { offset } : {}) }, false)
-    const first = parseAttachmentPart(await this.pages.run(() => part(0)))
+    const first = parseAttachmentPart(await this.pages.run(() => part(0), options.first))
     if (!first || first.offset !== 0) throw broken()
     const { size: total, mime } = first
     const step = first.bytes.length
@@ -2775,6 +2781,7 @@ export class SessionBots implements ComputerBots {
     if (step && Math.ceil(total / step) > 64) throw broken()
     const bytes = new Uint8Array(total)
     bytes.set(first.bytes, 0)
+    onProgress?.(first.bytes.length, total)
     await readInOrder(
       restOffsets(step, total),
       part,
@@ -2782,8 +2789,9 @@ export class SessionBots implements ComputerBots {
         const next = parseAttachmentPart(raw)
         if (!next || next.offset !== offset || next.size !== total || next.mime !== mime || next.bytes.length !== Math.min(step, total - offset)) throw broken()
         bytes.set(next.bytes, offset)
+        onProgress?.(offset + next.bytes.length, total)
       },
-      { atOnce: BOT_PAGES_AT_ONCE, gate: this.pages },
+      { atOnce: BOT_PAGES_AT_ONCE, gate: this.pages, ...(options.first ? { first: true } : {}) },
     )
     return { mimeType: mime, bytes }
   }
@@ -2809,7 +2817,7 @@ export class SessionBots implements ComputerBots {
     return page
   }
 
-  async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit = MAX_BOT_READ_BYTES): Promise<BotFile> {
+  async file(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit = MAX_BOT_READ_BYTES, options: BotReadOptions = {}): Promise<BotFile> {
     if (!isBotFileRef(path)) throw new Error('This file isn’t in the bot’s files folder. Open it on the computer.')
     const read = await readPages(
       (offset) => (offset ? this.call('bots.chat.file', { botId, path, offset }, false) : this.firstPage(botId, path)),
@@ -2818,7 +2826,7 @@ export class SessionBots implements ComputerBots {
       'This file couldn’t be read. Try again.',
       types ? (mime) => (mime && types.has(mime) ? undefined : 'This file can’t be shown here.') : undefined,
       onProgress,
-      { gate: this.pages },
+      { gate: this.pages, ...(options.first ? { first: true } : {}) },
     )
     return { mime: read.mime ?? 'application/octet-stream', bytes: read.bytes }
   }

@@ -2,7 +2,8 @@
 // Back (Escape) closes it. Focus moves to Close and returns to the opener. Previous and Next step through
 // every image the thread shows (image-gallery.tsx), with a swipe, the arrow keys and a "3 / 12" counter. Like the phone
 // apps' picture viewer, a pinch or a double tap zooms in and a drag moves the zoomed picture; Zoom does it from a key.
-// While a picture loads (fetched, read from a bot or decoded) a spinner shows in its place; one that fails says so.
+// While a picture loads (fetched, read from a bot or decoded) a spinner shows in its place, or the small copy already
+// on the phone with how far the read got; one that fails says so.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes, type TouchEvent } from 'react'
 import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
@@ -61,9 +62,21 @@ export type LightboxImageStatus = 'loading' | 'loaded' | 'error'
 
 /**
  * `src` is undefined while the caller still fetches the picture (a bot's full-size file), and `failed` says that
- * fetch failed: the viewer opens at once and shows the spinner, then the picture or the error, in place.
+ * fetch failed: the viewer opens at once and shows the spinner, then the picture or the error, in place. `preview`: a
+ * small copy shown meanwhile, in the spinner's place, until the picture is decoded; `progress` (0 to 1): how far the
+ * fetch got, shown as a bar. `onUnreadable`: `src` came but can't be drawn (the caller lets go of any copy it kept); `onDrawn`: it was decoded and
+ * drawn (the caller may keep it).
  */
-export function ImageLightbox({ src, name, onClose, failed = false }: { src: string | undefined; name: string; onClose: () => void; failed?: boolean }) {
+export function ImageLightbox({ src, name, onClose, failed = false, preview, progress, onUnreadable, onDrawn }: {
+  src: string | undefined
+  name: string
+  onClose: () => void
+  failed?: boolean
+  preview?: string
+  progress?: number
+  onUnreadable?: () => void
+  onDrawn?: () => void
+}) {
   useBackLayer(true, onClose)
   const close = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
@@ -102,10 +115,17 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
   const outcome = settled?.visit === visit.count ? settled.state : undefined
   const status: LightboxImageStatus = failed ? 'error' : (current.src && outcome) || 'loading'
   const ready = status === 'loaded'
+  /** The small copy shows only for the picture it is of (the one opened), until that one is decoded. */
+  const previewShown = !!preview && status !== 'loaded' && start === -1 && index === 0
   /** A loaded picture shows once decoded, so it never appears half drawn; a decode that fails still shows what loaded. */
   const loaded = (element: HTMLImageElement, at: number) => {
-    if (typeof element.decode !== 'function') return settle(at, 'loaded')
-    void element.decode().catch(() => undefined).then(() => settle(at, 'loaded'))
+    // Heard only for the caller's own picture, while it is still the one on screen and the viewer is open.
+    const drawn = () => { if (current.src === src && open.current && at === shown.current) onDrawn?.() }
+    if (typeof element.decode !== 'function') {
+      drawn()
+      return settle(at, 'loaded')
+    }
+    void element.decode().then(drawn, () => undefined).then(() => settle(at, 'loaded'))
   }
   // A picture already in the cache may be complete before its load event is heard: it shows at once, never stuck.
   useLayoutEffect(() => {
@@ -158,6 +178,12 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
     setGesturing(false)
     setZoom((value) => bounded(value))
   }
+  /** Whether the viewer is still open: a decode that ends after it closed reports nothing. */
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => { open.current = false }
+  }, [])
   useEffect(() => () => window.clearTimeout(closing.current), [])
   // Another picture starts unzoomed.
   useEffect(() => setZoom(UNZOOMED), [index])
@@ -288,6 +314,12 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
         else if (begun.zoom.scale <= 1 && Math.abs(dx) >= SWIPE_PX) step(dx < 0 ? 1 : -1)
       }}
     >
+      {/* The small copy, under where the picture comes: it goes once the picture is decoded. */}
+      {previewShown && (
+        <div className="m-tl-lightbox__preview" aria-hidden="true">
+          <img src={preview} alt="" draggable={false} decoding="async" />
+        </div>
+      )}
       {current.src && status !== 'error' && (
         // Its own element per picture, so one load's events never land on the next.
         <img
@@ -295,18 +327,34 @@ export function ImageLightbox({ src, name, onClose, failed = false }: { src: str
           ref={image}
           src={current.src}
           alt={current.name}
+          decoding="async"
           draggable={false}
           data-gesturing={gesturing || undefined}
           data-loading={!ready || undefined}
           onLoad={(event) => loaded(event.currentTarget, visit.count)}
-          onError={() => settle(visit.count, 'error')}
+          onError={() => {
+            if (current.src === src) onUnreadable?.()
+            settle(visit.count, 'error')
+          }}
           style={zoomed ? { transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` } : undefined}
         />
       )}
-      {status !== 'loaded' && (
-        <div className={`m-tl-lightbox__state m-tl-lightbox__state--${status}`} aria-hidden="true">
+      {status !== 'loaded' && !(previewShown && status === 'loading') && (
+        <div className={`m-tl-lightbox__state m-tl-lightbox__state--${status}${previewShown ? ' is-over' : ''}`} aria-hidden="true">
           {status === 'loading' ? <Spinner size={28} /> : <ImageIcon size={28} />}
           {status === 'error' && <span>{CANT_SHOW}</span>}
+        </div>
+      )}
+      {status === 'loading' && progress !== undefined && (
+        <div
+          className="m-tl-lightbox__progress"
+          role="progressbar"
+          aria-label="Loading full picture"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress * 100)}
+        >
+          <span style={{ width: `${Math.round(progress * 100)}%` }} />
         </div>
       )}
       {/* Always there, so a screen reader hears the change even when a picture fails before the spinner shows. */}

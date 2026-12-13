@@ -877,6 +877,17 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-tl-lightbox img[data-loading] { opacity: 0; }
 .m-tl-lightbox__state { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 32px; color: rgba(255, 255, 255, 0.72); font-size: 14px; text-align: center; pointer-events: none; }
 .m-tl-lightbox__state--loading { animation: m-late 0s linear 200ms both; }
+/* A bot's full-size picture on its way: the small copy already on the phone fills the picture's place, the picture fades
+   in over it once decoded, and a thin bar at the bottom says how far the read got. */
+.m-tl-lightbox__preview { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: calc(16px + var(--safe-top)) 16px calc(16px + var(--safe-bottom)); pointer-events: none; }
+.m-tl-lightbox__preview img { width: 100%; height: 100%; object-fit: contain; border-radius: 0; }
+.m-tl-lightbox > img { position: relative; }
+.m-tl-lightbox__state.is-over span { padding: 6px 12px; border-radius: 999px; background: rgba(0, 0, 0, 0.66); color: #fff; }
+.m-tl-lightbox__progress { position: absolute; left: 24px; right: 24px; bottom: calc(20px + var(--safe-bottom)); height: 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; pointer-events: none; }
+.m-tl-lightbox__progress > span { display: block; height: 100%; background: #fff; border-radius: inherit; }
+@media (prefers-reduced-motion: no-preference) {
+  .m-tl-lightbox__progress > span { transition: width 160ms linear; }
+}
 .m-tl-lightbox__zoom[aria-disabled='true'] { opacity: 0.4; }
 .m-tl-lightbox__zoom { position: absolute; top: calc(12px + var(--safe-top)); right: 64px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.12); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-lightbox__zoom[aria-pressed='true'] { background: rgba(255, 255, 255, 0.28); }
