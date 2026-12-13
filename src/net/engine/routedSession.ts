@@ -53,20 +53,28 @@ export function sendIdOf(method: string, idem: string): string {
 }
 
 /** A staged value as the computer reads it back: the JSON text of the value, and its size and digest. */
-export function stagedValueOf(value: unknown): StagedValue {
+export function stagedValueOf(value: unknown): StagedValue & { bytes: Uint8Array } {
   return stagedBytesOf(utf8(JSON.stringify(value)))
 }
 
-/** One value of a send: its bytes, and their size and digest as the computer checks them. */
+/**
+ * One value of a send: its size and digest as the computer checks them, and how to read its bytes. A file's bytes are
+ * read only while it goes up, so a message's files are never all in memory at once.
+ */
 export interface StagedValue {
-  bytes: Uint8Array
   size: number
   blob: string
+  read(): Promise<Uint8Array>
 }
 
-/** Raw bytes (a file) as a value of a send. */
-export function stagedBytesOf(bytes: Uint8Array): StagedValue {
-  return { bytes, size: bytes.byteLength, blob: `blb_${hexOf(sha256(bytes))}` }
+/** Bytes already in memory as a value of a send. */
+export function stagedBytesOf(bytes: Uint8Array): StagedValue & { bytes: Uint8Array } {
+  return { bytes, size: bytes.byteLength, blob: `blb_${hexOf(sha256(bytes))}`, read: () => Promise.resolve(bytes) }
+}
+
+/** The digest the computer checks a value's bytes against (`blb_` and their SHA-256). */
+export function blobIdOf(bytes: Uint8Array): string {
+  return `blb_${hexOf(sha256(bytes))}`
 }
 
 /** A write the computer took no part of, or found damaged: opening the send again says where it stands. */
@@ -400,7 +408,9 @@ export class RoutedSessionLink implements SessionLink {
           for (const [index, value] of values.entries()) {
             const from = answered[index]!.received as number
             if (from >= value.size) continue
-            const held = await this.client.putStaged(stages[index]!, from, value.bytes.subarray(from), {
+            const bytes = await value.read()
+            if (bytes.byteLength !== value.size) throw new NetError('bad_request', `The ${one} changed while it was sent. Send it again.`)
+            const held = await this.client.putStaged(stages[index]!, from, bytes.subarray(from), {
               // Only what the computer says it holds counts: bytes written out of this phone may still be on their way.
               // A resumed value starts from what the computer already had (`from`).
               onHeld: (received) => { holds[index] = Math.max(from, Math.min(value.size, received)); report() },
