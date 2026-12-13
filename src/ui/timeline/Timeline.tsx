@@ -45,6 +45,7 @@ import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder
 import { Markdown } from './Markdown'
 import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
 import { PersonMarkdown } from './PersonText'
+import { FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
@@ -120,35 +121,15 @@ function MetadataButton({ item }: { item: ChatItem }) {
 
 const REFERENCE_ICONS = { file: FileText, project: Folder, thread: MessageSquare, terminal: Monitor, browser: Globe, agent: Bot } as const
 
-/** A long prompt shows this much (px) until "Show full message" is tapped (user-message.tsx). */
-export const PROMPT_FOLD_HEIGHT = 176
-
-/** True when the text is at least twice the fold height, so folding it hides enough to matter. */
-function useTallEnoughToFold(ref: RefObject<HTMLElement | null>, text: string): boolean {
-  const [tall, setTall] = useState(false)
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (!element) return
-    const measure = () => setTall(element.scrollHeight >= PROMPT_FOLD_HEIGHT * 2)
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [ref, text])
-  return tall
-}
-
 /** A message in a user's place: yours, another thread's agent's, or Mousse's notice to the agent. */
 function UserMessage({ item }: { item: ChatItem }) {
   return isNoticeItem(item) ? <NoticeMessage item={item} /> : <PersonMessage item={item} />
 }
 
+const personTail = (text: string) => <PersonMarkdown text={text} />
+const replyTail = (text: string) => <div className="m-tl-assistant__text"><Markdown text={text} /></div>
+
 const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) {
-  const [expanded, setExpanded] = useState(false)
-  const textRef = useRef<HTMLDivElement>(null)
-  const foldable = useTallEnoughToFold(textRef, item.text)
-  const folded = foldable && !expanded
   const images = item.images ?? []
   const references = item.references ?? []
   const files = item.files ?? []
@@ -182,14 +163,11 @@ const PersonMessage = memo(function PersonMessage({ item }: { item: ChatItem }) 
           {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
           {attached && <SentAttachments messageId={item.id} images={images} files={files} />}
           {hasText && (
-            <div ref={textRef} className={`m-tl-user__text${folded ? ' m-tl-user__text--folded' : ''}`}>
-              <WithSentQuotes text={item.text} render={(part) => <PersonMarkdown text={part} />} />
+            <div className="m-tl-user__text">
+              <FoldedText text={item.text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
+                <WithSentQuotes text={item.text} render={(part) => <PersonMarkdown text={part} />} />
+              </FoldedText>
             </div>
-          )}
-          {hasText && foldable && (
-            <button type="button" className="m-tl-user__fold" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-              {expanded ? 'Show less' : 'Show full message'}
-            </button>
           )}
         </div>
       )}
@@ -243,22 +221,26 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
     <ReplyImageMessage.Provider value={item.id}>
     <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
-      {item.parts ? (
-        item.parts.map((part, index) =>
-          part.type === 'applet' ? (
-            <AppletCard key={`a${index}`} applet={part.applet} />
-          ) : part.type === 'applet-pending' ? (
-            <AppletPending key={`p${index}`} />
-          ) : part.text.trim() ? (
-            <div key={`t${index}`} className="m-tl-assistant__text">
-              <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
+      {(item.parts?.length || item.text.trim()) && (
+        <FoldedText text={item.text} shape={REPLY_FOLD} live={streaming} reveal={row.picking} renderTail={replyTail}>
+          {item.parts ? (
+            item.parts.map((part, index) =>
+              part.type === 'applet' ? (
+                <AppletCard key={`a${index}`} applet={part.applet} />
+              ) : part.type === 'applet-pending' ? (
+                <AppletPending key={`p${index}`} />
+              ) : part.text.trim() ? (
+                <div key={`t${index}`} className="m-tl-assistant__text">
+                  <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
+                </div>
+              ) : null,
+            )
+          ) : item.text.trim() && (
+            <div className="m-tl-assistant__text">
+              <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
             </div>
-          ) : null,
-        )
-      ) : item.text.trim() && (
-        <div className="m-tl-assistant__text">
-          <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
-        </div>
+          )}
+        </FoldedText>
       )}
       {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
       {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}

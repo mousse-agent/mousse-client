@@ -3,6 +3,7 @@
 // moves when the computer's copy takes its place, and the upload's mark on each tile. One that was not sent stays with
 // why, Retry and Delete, and never goes back into the composer over what the person is writing.
 import { AttachmentTile } from '../components/AttachmentTile'
+import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { UploadMark, type UploadPhase } from '../components/UploadMark'
 import { useMemo } from 'react'
 import type { ChatItem } from '../../connection/types'
@@ -12,6 +13,8 @@ import './sentFiles.css'
 
 /** The words an image-only message carries for the agent: never shown as the person's. */
 const IMAGE_ONLY = '[Image attachment]'
+
+const plainTail = (text: string) => text
 
 function phaseOf(message: OutgoingMessage): UploadPhase {
   if (message.state === 'failed') return { kind: 'failed', ...(message.retry ? { onRetry: message.retry } : {}) }
@@ -34,7 +37,7 @@ function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage 
             </span>
           ))}
         </div>
-        {text && <div className="m-tl-user__text">{text}</div>}
+        {text && <div className="m-tl-user__text"><FoldedText text={text} shape={PERSON_FOLD} renderTail={plainTail}>{text}</FoldedText></div>}
       </div>
       <div className="m-tl-toolbar m-tl-toolbar--user m-tl-outgoing__status" role={failed ? 'status' : undefined}>
         {failed ? (

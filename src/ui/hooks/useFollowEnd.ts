@@ -11,6 +11,7 @@
 // then, and Go to latest shows.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { replyTop } from '../lib/replyTop'
+import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 
 /** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
 export const END_SLACK = 2
@@ -186,6 +187,9 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
       if (!following.current && down && atEnd(element) && !watch.pulling()) setFollowing(true)
     }
     element.addEventListener('scroll', onScroll, { passive: true })
+    // A long message opened with Show more grows from where the reader is: they read on from there, not from the end.
+    const onFoldOpen = () => { if (following.current) setFollowing(false) }
+    element.addEventListener(FOLD_OPEN_EVENT, onFoldOpen)
     // The view shrinks (the composer grows, the keyboard opens) or the conversation grows after it is drawn (a turn
     // drawn at its real height, a picture, a card opening): a view that follows the end stays on it.
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => land())
@@ -194,6 +198,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     return () => {
       watch.stop()
       element.removeEventListener('scroll', onScroll)
+      element.removeEventListener(FOLD_OPEN_EVENT, onFoldOpen)
       observer?.disconnect()
     }
   }, [scroller, content, land, setFollowing])

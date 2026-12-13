@@ -181,6 +181,7 @@
 .bot-msg__gutter { flex: none; width: 32px; }
 .bot-msg__body { flex: 1; min-width: 0; position: relative; }
 .bot-msg__text { font-size: var(--bot-text); line-height: var(--chat-line-height); }
+.bot-msg__fold-tail { font-size: var(--bot-text); line-height: var(--chat-line-height); }
 .bot-msg__meta { display: flex; align-items: center; gap: 6px; min-height: 22px; margin-bottom: 3px; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); }
 .bot-msg__meta strong { font-weight: 600; color: var(--text-primary); }
 /* Read aloud, Copy, React, Reply and Select. A phone has no hover, so on every message they were noise: hidden, they take no space

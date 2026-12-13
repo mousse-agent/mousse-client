@@ -67,6 +67,7 @@ import { TimelineActionsContext, type TimelineActions } from '../timeline/contex
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, useSoleSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { PersonMarkdown } from '../timeline/PersonText'
+import { FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
@@ -395,6 +396,9 @@ function computerTag(bots: ComputerBots): number {
 /** A pick still waiting for the computer dims the badge; a confirmed one shows as the computer's. */
 const waitingPhase = (phase: PendingPhase | undefined) => (phase === 'confirmed' ? undefined : phase)
 
+const personTail = (text: string) => <PersonMarkdown text={text} />
+const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
+
 const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.message === b.message && a.asked === b.asked && a.marks === b.marks && a.quote === b.quote &&
   a.starts === b.starts && a.pending === b.pending && a.repeats === b.repeats && a.settled === b.settled && a.found === b.found &&
@@ -513,7 +517,11 @@ const Message = memo(function Message({
             {images && <BotImageFiles files={files} skipIndices={skipImages} bots={bots} botId={bot.id} messageId={message.id} {...(message.clientRequestId ? { clientRequestId: message.clientRequestId } : {})} />}
             {message.text && (
               <div className="bot-you-bubble">
-                <BotImageMessage.Provider value={message.id}><WithSentQuotes text={message.text} render={(part) => <PersonMarkdown text={part} />} /></BotImageMessage.Provider>
+                <BotImageMessage.Provider value={message.id}>
+                  <FoldedText text={message.text} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
+                    <WithSentQuotes text={message.text} render={(part) => <PersonMarkdown text={part} />} />
+                  </FoldedText>
+                </BotImageMessage.Provider>
                 {marks?.reaction && (
                   <span className="bot-reaction" role="img" aria-label={`${bot.name} reacted ${marks.reaction}`}>{marks.reaction}</span>
                 )}
@@ -602,7 +610,18 @@ const Message = memo(function Message({
         ) : message.actionSentAt ? (
           <p className="bot-question-settled" role="note">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p>
         ) : (
-          words && <BotImageMessage.Provider value={message.id}><Markdown text={words} className="bot-msg__text" /></BotImageMessage.Provider>
+          words && (
+            <BotImageMessage.Provider value={message.id}>
+              {/* Another bot's message is already folded in its run, behind one line: it opens whole. */}
+              {from
+                ? <Markdown text={words} className="bot-msg__text" />
+                : (
+                  <FoldedText text={words} shape={REPLY_FOLD} reveal={found || selectable.picking} renderTail={botTail}>
+                    <Markdown text={words} className="bot-msg__text" />
+                  </FoldedText>
+                )}
+            </BotImageMessage.Provider>
+          )
         )}
         {cards && (
           <BotCards

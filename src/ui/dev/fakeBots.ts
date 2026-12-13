@@ -3,6 +3,7 @@
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
+import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
@@ -150,6 +151,10 @@ function initialBots(): FakeBot[] {
       reminders: [],
       memory: [],
       messages: [
+        // Long messages, a few hours back: a pasted log with a question under it, a long reply and a long unbroken string.
+        { seq: 1, id: 'r-log', at: minutesAgo(60 * 4), author: 'owner', kind: 'text', text: DEMO_PASTED_LOG, chips: [] },
+        { seq: 1, id: 'r-long', at: minutesAgo(60 * 4 - 2), author: 'bot', kind: 'text', text: DEMO_LONG_REPLY, chips: [{ icon: 'web', text: 'Read', highlight: 'example.com' }] },
+        { seq: 1, id: 'r-token', at: minutesAgo(60 * 4 - 5), author: 'owner', kind: 'text', text: DEMO_UNBROKEN, chips: [] },
         { seq: 1, id: 'r1', at: minutesAgo(5), author: 'owner', kind: 'text', text: 'Did the nightly pass?', chips: [] },
         { seq: 2, id: 'r2', at: minutesAgo(3), author: 'bot', kind: 'text', text: 'Checking the nightly now. I’ll tell you here when I know.', chips: [{ icon: 'think', text: 'Started work', highlight: 'Check tonight’s nightly' }] },
         { seq: 3, id: 'r0', at: minutesAgo(60 * 20), author: 'bot', kind: 'run_report', text: '**Nightly 20261110 passed.** 2,814 tests, 0 failures. The Windows build took 4 minutes longer than usual.\n\n_Applet: Nightly test times. It opens on the computer._', plainFrom: 105, applets: [DEMO_APPLET_REF], chips: [{ icon: 'web', text: 'Read', highlight: 'github.com' }] },
