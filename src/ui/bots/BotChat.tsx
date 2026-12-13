@@ -311,6 +311,17 @@ function useTurnStatus(turn: string | undefined, said: string | undefined): stri
   return turn ? held.current.text : undefined
 }
 
+/** Whether the app is on screen: false while it is in the background (the page hidden). */
+function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
+  useEffect(() => {
+    const changed = () => setVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', changed)
+    return () => document.removeEventListener('visibilitychange', changed)
+  }, [])
+  return visible
+}
+
 /** While the lists are not current, how often a running turn's chat is read again, so its end and reply show. */
 export const TURN_RECHECK_MS = 3_000
 
@@ -1401,7 +1412,9 @@ export function BotChat({
   const pageStatus = pageLive && pageLive.activationId === turn ? pageLive.status : undefined
   const turnStatus = useTurnStatus(turn ?? (working ? 'legacy' : undefined), (listsCurrent ? bot.status : undefined) ?? pageStatus)
   // Saved lists may never say the turn ended: its page is read again until it does, so the reply shows.
-  const recheck = live && !listsCurrent && Boolean(pageLive)
+  // Only while the chat is on screen: in the background, or once the chat closes, nothing is read.
+  const pageVisible = usePageVisible()
+  const recheck = pageVisible && live && !listsCurrent && Boolean(pageLive)
   useEffect(() => {
     if (!recheck) return
     const timer = setTimeout(() => void loadLatestRef.current?.(), TURN_RECHECK_MS)

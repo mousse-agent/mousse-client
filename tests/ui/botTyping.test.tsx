@@ -1,7 +1,7 @@
 // The typing bubble of a bot chat, as the desktop draws it: it shows while the chat's turn runs, says what the bot says
 // it is doing (one line, "Working…" when it says nothing), joins the bot's group above it, and still shows (and ends)
 // while the lists are saved ones the computer has not replaced yet.
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
@@ -82,5 +82,47 @@ describe('the bot\'s status words', () => {
     expect(parseBot({ id: 'b', name: 'Chat', status: '   ' })).not.toHaveProperty('status')
     expect(parseBot({ id: 'b', name: 'Chat', status: 7 })).not.toHaveProperty('status')
     expect(parseChatPage({ messages: [], live: { activationId: 'a1', status: 'Reading' } })?.live).toEqual({ activationId: 'a1', status: 'Reading' })
+  })
+})
+
+describe('reading a running turn again', () => {
+  const runningPage: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1' } }
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  it('stops while the app is in the background and goes on when it is back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const bots = botsReading(runningPage)
+      render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+      await waitFor(() => expect(bubble()).not.toBeNull())
+      const reads = bots.chat.mock.calls.length
+      act(() => setHidden(true))
+      await act(async () => { await vi.advanceTimersByTimeAsync(TURN_RECHECK_MS * 3) })
+      expect(bots.chat.mock.calls.length).toBe(reads)
+      act(() => setHidden(false))
+      await act(async () => { await vi.advanceTimersByTimeAsync(TURN_RECHECK_MS + 100) })
+      expect(bots.chat.mock.calls.length).toBeGreaterThan(reads)
+    } finally {
+      setHidden(false)
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops once the chat closes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const bots = botsReading(runningPage)
+      const view = render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
+      await waitFor(() => expect(bubble()).not.toBeNull())
+      view.unmount()
+      const reads = bots.chat.mock.calls.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(TURN_RECHECK_MS * 3) })
+      expect(bots.chat.mock.calls.length).toBe(reads)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
