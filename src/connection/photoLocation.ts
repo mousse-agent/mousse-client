@@ -24,7 +24,7 @@ export async function withoutLocation<T extends LocatedFile>(file: T, read: (par
   if (!isJpegFile(file)) return file
   const bytes = await read(file.slice(0, file.size))
   const scrubbed = stripJpegLocation(bytes)
-  return scrubbed ? new File([scrubbed], file.name, { type: 'image/jpeg' }) : file
+  return scrubbed ? new File([scrubbed as Uint8Array<ArrayBuffer>], file.name, { type: 'image/jpeg' }) : file
 }
 
 const TYPE_BYTES: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 }
@@ -34,8 +34,9 @@ const GPS_POINTER = 0x8825
  * Blanks the GPS entries of a JPEG's EXIF (APP1) in a copy: the GPS directory's entries and values are zeroed and its
  * count set to 0, and the pointer to it zeroed, so no reader finds a location. Everything else stays byte for byte, so
  * the orientation and the picture are unchanged. Undefined when there is no location to remove or the EXIF is unreadable.
+ * `inPlace`: blank them in `input` itself (bytes the caller just read and owns), with no copy.
  */
-export function stripJpegLocation(input: Uint8Array): Uint8Array<ArrayBuffer> | undefined {
+export function stripJpegLocation(input: Uint8Array, inPlace = false): Uint8Array | undefined {
   if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) return undefined
   let at = 2
   while (at + 4 <= input.length) {
@@ -50,7 +51,7 @@ export function stripJpegLocation(input: Uint8Array): Uint8Array<ArrayBuffer> | 
     if (length < 2 || at + 2 + length > input.length) return undefined
     const start = at + 4
     if (marker === 0xe1 && length >= 16 && String.fromCharCode(...input.subarray(start, start + 4)) === 'Exif' && input[start + 4] === 0 && input[start + 5] === 0) {
-      const out = input.slice()
+      const out = inPlace ? input : input.slice()
       return blankGps(out, start + 6, at + 2 + length) ? out : undefined
     }
     at += 2 + length
