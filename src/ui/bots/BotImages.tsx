@@ -321,6 +321,7 @@ export function resetBotFileImages(): void {
   keptBytes = 0
   sentVideos.clear()
   justSent.clear()
+  for (const entry of earlyThumbs.values()) clearTimeout(entry.expiry)
   earlyThumbs.clear()
   earlyThumbsRunning = 0
 }
@@ -544,7 +545,7 @@ const folderThumbKey = (bots: ComputerBots, botId: string, messageId: string, pa
   `file\n${computerId(bots)}\n${botId}\n${messageId}\n${path}${version ? `\n${version}` : ''}`
 
 /** A folder picture's thumbnail read early (`readFolderThumbEarly`), by computer, bot and place, until it is taken. */
-const earlyThumbs = new Map<string, { read: Promise<BotFile>; info: Promise<BotFileInfo> }>()
+const earlyThumbs = new Map<string, { read: Promise<BotFile>; info: Promise<BotFileInfo>; expiry?: ReturnType<typeof setTimeout> }>()
 /** Early reads at once, at most: a chat opened at once does not read every picture together (as `MAX_READS`). */
 const MAX_EARLY_THUMBS = 3
 let earlyThumbsRunning = 0
@@ -557,6 +558,8 @@ function folderThumbRead(bots: ComputerBots & { file: NonNullable<ComputerBots['
   const key = earlyKey(bots, botId, path)
   const early = earlyThumbs.get(key)
   earlyThumbs.delete(key)
+  // Taken: its bytes are not held on for the time an unused one waits.
+  clearTimeout(early?.expiry)
   // Only while what the file is still comes from the ask it was read alongside: after the chat opened again (the
   // file may be another now), it is read again.
   if (early && early.info === currentBotFileInfo(bots, botId, path)) return early.read
@@ -573,13 +576,13 @@ function readFolderThumbEarly(bots: ComputerBots & { file: NonNullable<ComputerB
   if (!bots.filePicture || earlyThumbs.has(key) || earlyThumbsRunning >= MAX_EARLY_THUMBS) return
   earlyThumbsRunning++
   const read = bots.filePicture(botId, path, THUMB_EDGE)
-  const entry = { read, info }
+  const entry: { read: Promise<BotFile>; info: Promise<BotFileInfo>; expiry?: ReturnType<typeof setTimeout> } = { read, info }
   earlyThumbs.set(key, entry)
   const mine = () => earlyThumbs.get(key) === entry
   read.then(
     () => {
       earlyThumbsRunning = Math.max(0, earlyThumbsRunning - 1)
-      setTimeout(() => { if (mine()) earlyThumbs.delete(key) }, EARLY_THUMB_KEPT_MS)
+      if (mine()) entry.expiry = setTimeout(() => { if (mine()) earlyThumbs.delete(key) }, EARLY_THUMB_KEPT_MS)
     },
     () => {
       earlyThumbsRunning = Math.max(0, earlyThumbsRunning - 1)
