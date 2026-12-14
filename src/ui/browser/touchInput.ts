@@ -1,11 +1,12 @@
 // One finger on the Browser screen's page, turned into input for the agent's browser (plan section 1.3 and decision 5):
 //
-// - Tap: down and up within `TAP_MS`, moved less than `SLOP_PX`: a click, sent at once.
+// - Tap: lifted before the long-press, moved less than `SLOP_PX`: a click, sent at once. Real taps often last 250 to
+//   400 ms, so any release before `LONG_PRESS_MS` counts.
 // - Long-press: held `LONG_PRESS_MS`, moved less than `SLOP_PX`: a left button goes down then, and up on release. A
 //   cancel (a second finger, a rotation, the keyboard resizing the box) always sends the up.
 // - Drag: the page scrolls with the finger. `useZoomPan` says how much of each move is the page's to scroll (all of it at
 //   zoom 1; at a closer zoom only what the local pan can't take at its edge); it is sent merged per animation frame as
-//   `-finger / (s0 * z)` page pixels, and a short fling follows the release.
+//   `-finger / (s0 * z)` page pixels, and a short fling follows a release made while the finger still moved.
 // - Two fingers: the local pinch alone, never sent.
 //
 // Every input names the picture under the finger when it went down, and the page point is pinned then, through the same
@@ -13,6 +14,7 @@
 // picture), sends nothing; a tap then asks the person to take control. Nothing here ever takes control by itself.
 import type { BrowserAck, BrowserInput } from '../../connection/browserInput'
 
+/** A quick tap; any release before the long-press is a tap too. */
 export const TAP_MS = 250
 export const LONG_PRESS_MS = 500
 export const SLOP_PX = 8
@@ -20,6 +22,8 @@ export const FLING_MS = 400
 export const FLING_DECAY = 0.95
 /** A fling slower than this (page pixels a frame) stops. */
 const FLING_MIN = 0.5
+/** A release this long after the last scroll frame is of a finger at rest: no fling. */
+export const FLING_RECENT_MS = 80
 
 type Timer = { clear(): void }
 
@@ -142,23 +146,23 @@ export class PageTouch {
     const elapsed = this.clock.now() - (phase.kind === 'pending' || phase.kind === 'ignored' ? phase.at : 0)
     this.phase = { kind: 'idle' }
     if (phase.kind === 'ignored') {
-      if (phase.tap && elapsed < TAP_MS) this.sink.hint()
+      if (phase.tap && elapsed < LONG_PRESS_MS) this.sink.hint()
       return
     }
     if (phase.kind === 'pending') {
-      if (elapsed < TAP_MS) {
-        const sent = this.sink.send({ kind: 'click', x: phase.x, y: phase.y }, phase.picture)
-        this.sink.mark(phase.startX, phase.startY, sent.done)
-      }
+      // Still pending: lifted before the long-press, within the slop. A tap, however slow.
+      const sent = this.sink.send({ kind: 'click', x: phase.x, y: phase.y }, phase.picture)
+      this.sink.mark(phase.startX, phase.startY, sent.done)
       return
     }
     if (phase.kind === 'held') {
       this.sink.send({ kind: 'pointer', type: 'up', x: phase.x, y: phase.y, button: 'left', buttons: 0 }, phase.picture)
       return
     }
-    // A drag: what is left goes now, then the fling.
+    // A drag: what is left goes now, at this drag's own point and picture, then the fling.
+    this.flingAt = { x: phase.x, y: phase.y, ...(phase.picture !== undefined ? { picture: phase.picture } : {}) }
     this.flushScroll()
-    this.fling(phase)
+    this.fling(this.flingAt)
   }
 
   /** A second finger, a rotation, or the keyboard resizing the box: the gesture ends, and a held button goes up. */
@@ -171,6 +175,7 @@ export class PageTouch {
     this.frameTimer = undefined
     this.flingTimer = undefined
     this.pendingX = this.pendingY = this.lastX = this.lastY = 0
+    this.lastScrollAt = -Infinity
     if (phase.kind === 'held') this.sink.send({ kind: 'pointer', type: 'up', x: phase.x, y: phase.y, button: 'left', buttons: 0 }, phase.picture)
   }
 
@@ -193,12 +198,14 @@ export class PageTouch {
     if (!dx && !dy) return
     this.lastX = dx
     this.lastY = dy
+    this.lastScrollAt = this.clock.now()
     const at = phase.kind === 'drag' ? phase : this.flingAt
     if (!at) return
     this.sink.send({ kind: 'scroll', x: at.x, y: at.y, deltaX: round(dx), deltaY: round(dy) }, at.picture)
   }
 
   private flingAt?: { x: number; y: number; picture?: number }
+  private lastScrollAt = -Infinity
 
   /** After a drag: the page keeps scrolling a little, slowing each frame, for at most `FLING_MS`. */
   private fling(from: { x: number; y: number; picture?: number }): void {
@@ -214,7 +221,9 @@ export class PageTouch {
       this.sink.send({ kind: 'scroll', x: from.x, y: from.y, deltaX: round(vx), deltaY: round(vy) }, from.picture)
       this.flingTimer = this.clock.frame(step)
     }
-    if (Math.hypot(vx, vy) >= FLING_MIN) this.flingTimer = this.clock.frame(step)
+    // A finger that rested before it lifted flings nothing.
+    const moving = this.clock.now() - this.lastScrollAt <= FLING_RECENT_MS
+    if (moving && Math.hypot(vx, vy) >= FLING_MIN) this.flingTimer = this.clock.frame(step)
   }
 }
 

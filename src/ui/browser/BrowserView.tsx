@@ -442,8 +442,13 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
       )}
       {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={decoded !== undefined && !drawing} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} touch={touch.hooks} marks={touch.marks} hint={touch.hint} {...(onBox ? { onBox } : {})} />}
       <DialogSheet dialog={dialog} onAnswer={(accept, text) => {
-        setAnswered(dialogKey)
-        controller?.send({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })
+        const key = dialogKey
+        setAnswered(key)
+        const sent = controller?.send({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })
+        // Refused or lost on the way: the dialog is still open on the page, so the sheet shows again.
+        void sent?.done.then((ack) => {
+          if (ack.status === 'refused') setAnswered((now) => (now === key ? undefined : now))
+        })
       }} />
       <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
       {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} />}{fullscreenButton}</div>}

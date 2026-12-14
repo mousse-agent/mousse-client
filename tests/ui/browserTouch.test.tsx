@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { FLING_MS, LONG_PRESS_MS, PageTouch, TAP_MS, type TouchClock, type TouchTarget } from '../../src/ui/browser/touchInput'
 import { pageAt, type ViewTransform } from '../../src/ui/browser/viewTransform'
 import { markState } from '../../src/ui/browser/PageTouchLayer'
@@ -39,7 +39,7 @@ function setup(options: { view?: ViewTransform; usable?: boolean } = {}) {
 }
 
 beforeEach(() => vi.useFakeTimers())
-afterEach(() => vi.useRealTimers())
+afterEach(() => { cleanup(); vi.useRealTimers() })
 
 describe('a finger on the thread browser’s page', () => {
   it('lands a tap within 2 page px at zoom 1 and at zoom 3 with a pan', () => {
@@ -68,11 +68,13 @@ describe('a finger on the thread browser’s page', () => {
     expect(tap.sent.map((s) => s.input.kind)).toEqual(['click'])
     expect(tap.marks).toEqual([[10, 10]])
 
+    // A real tap often lasts 250 to 400 ms: any release before the long-press is a tap.
     const slow = setup()
     slow.touch.down(1, 10, 10)
-    await vi.advanceTimersByTimeAsync(TAP_MS + 50)
+    await vi.advanceTimersByTimeAsync(TAP_MS + 100)
     slow.touch.up(1)
-    expect(slow.sent).toEqual([])
+    expect(slow.sent.map((s) => s.input.kind)).toEqual(['click'])
+    expect(slow.marks).toEqual([[10, 10]])
 
     const press = setup()
     press.touch.down(1, 10, 10)
@@ -111,6 +113,51 @@ describe('a finger on the thread browser’s page', () => {
     expect(fling[0]).toBeCloseTo(10 * 0.95, 1)
     for (let i = 1; i < fling.length; i++) expect(fling[i]!).toBeLessThan(fling[i - 1]!)
     expect(fling.length).toBeLessThanOrEqual(Math.ceil(FLING_MS / 16) + 1)
+  })
+
+  it('asks to take control on a slow tap too', async () => {
+    const { touch, hints } = setup({ usable: false })
+    touch.down(1, 10, 10)
+    await vi.advanceTimersByTimeAsync(TAP_MS + 100)
+    touch.up(1)
+    expect(hints()).toBe(1)
+  })
+
+  it('sends the last scroll at this drag’s own point and picture', async () => {
+    let picture = 1
+    const sent: Array<{ input: BrowserInput; picture?: number }> = []
+    const view = { z: 1, panX: 0, panY: 0 }
+    const touch = new PageTouch({ pageAt: (x, y) => pageAt(BOX, PAGE, view, x, y), frameId: () => picture, scale: () => 1 }, {
+      usable: () => true,
+      send: (input, at) => { sent.push({ input, ...(at !== undefined ? { picture: at } : {}) }); return { done: Promise.resolve<BrowserAck>({ seq: 1, status: 'applied' }) } },
+      hint: () => undefined,
+      mark: () => undefined,
+    }, clock)
+    // First drag: lifted before any frame ran, so all of it is the remainder.
+    touch.down(1, 100, 300)
+    touch.move(1, 100, 280, { dx: 0, dy: -20 })
+    touch.up(1)
+    expect(sent[0]).toEqual({ input: { kind: 'scroll', x: 100, y: 300, deltaX: 0, deltaY: 20 }, picture: 1 })
+    await vi.advanceTimersByTimeAsync(1000)
+    // A second drag elsewhere, on a newer picture: its remainder goes there, not at the first drag's point.
+    sent.length = 0
+    picture = 2
+    touch.down(1, 50, 500)
+    touch.move(1, 50, 490, { dx: 0, dy: -10 })
+    touch.up(1)
+    expect(sent[0]).toEqual({ input: { kind: 'scroll', x: 50, y: 500, deltaX: 0, deltaY: 10 }, picture: 2 })
+  })
+
+  it('does not fling when the finger rested before it lifted', async () => {
+    const { touch, sent } = setup()
+    touch.down(1, 100, 300)
+    touch.move(1, 100, 280, { dx: 0, dy: -20 })
+    await vi.advanceTimersByTimeAsync(16)
+    expect(sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    touch.up(1)
+    await vi.advanceTimersByTimeAsync(FLING_MS + 200)
+    expect(sent).toHaveLength(1)
   })
 
   it('sends nothing without control or a fresh picture, and asks to take control on a tap', async () => {
@@ -164,5 +211,31 @@ describe('the page’s dialog and dropdown sheets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Japan' }))
     expect(screen.getByRole('button', { name: 'Gone' })).toBeDisabled()
     expect(picks).toEqual([[1, 'Japan']])
+  })
+})
+
+describe('the dialog sheet in the Browser screen', () => {
+  it('shows the dialog again when its answer is refused', async () => {
+    vi.useRealTimers()
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    let answer: (ack: BrowserAck) => void = () => undefined
+    const sent: BrowserInput[] = []
+    const control = {
+      send: (input: BrowserInput) => {
+        sent.push(input)
+        return { seq: 1, done: new Promise<BrowserAck>((resolve) => { answer = resolve }) }
+      },
+      setInputReady: () => undefined,
+      current: { phase: 'held', health: 'ok', usable: true },
+    }
+    const handle = { state: { phase: 'held' as const, health: 'ok' as const, usable: true }, control: control as never }
+    const state = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, dialog: { type: 'confirm' as const, message: 'Leave?' } }
+    render(<BrowserView state={state} live control={handle} />)
+    expect(await screen.findByText('Leave?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    expect(sent).toEqual([{ kind: 'dialog', accept: true }])
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'OK' })).toBeNull())
+    answer({ seq: 1, status: 'refused', reason: 'not-held' })
+    expect(await screen.findByRole('button', { name: 'OK' })).toBeInTheDocument()
   })
 })
