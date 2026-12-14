@@ -28,6 +28,7 @@ import type {
 } from './types'
 import { isUnreachable } from './types'
 import { NetError } from '../net/errors'
+import { detectPlusLink, type PlusLinkClient } from '../plus/plusLink'
 
 const REMOVED_CODES = new Set(['revoked', 'not_member'])
 
@@ -339,6 +340,11 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   // --- Engine extras ---
+
+  /** Mousse Plus sign-in, when this build's engine has it (it asks the engine; see detectPlusLink). */
+  plusLink(): Promise<PlusLinkClient | undefined> {
+    return detectPlusLink(this.plugin)
+  }
 
   async engineProtocol(): Promise<{ protocol: string; minor: number }> {
     return this.plugin.engineProtocol()

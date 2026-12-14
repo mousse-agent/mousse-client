@@ -185,13 +185,17 @@ export interface MousseNetPluginInterface {
   onNetworkChange(): Promise<void>
   perfSpans(): Promise<{ spans: EnginePerfSpan[] }>
   /**
-   * Mousse Plus device link (mousse-net helper `plus.link.*`). Optional: no native build ships it
-   * yet, and the app shows Plus sign-in as unavailable until it does. The engine polls Plus itself;
+   * Mousse Plus device link (mousse-net helper `plus.link.*`). Optional: a build without it
+   * answers unimplemented, and the app then shows Plus sign-in as unavailable. The engine polls Plus itself;
    * the app reads the result with plusLinkStatus().
    */
   plusLinkStart?(): Promise<PlusLinkStart>
   plusLinkStatus?(): Promise<PlusLinkStatus>
   plusLinkCancel?(): Promise<void>
+  /** Unlink this phone from its Mousse Plus account. */
+  plusUnlink?(): Promise<void>
+  /** The account and usage, fresh from Plus (the helper's `plus.status` shape). */
+  plusAccount?(): Promise<Record<string, unknown>>
   addListener(
     eventName: 'computersChanged',
     listener: (event: EngineComputersChangedEvent) => void,

@@ -16,8 +16,7 @@ import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
-import { nativeMousseNet } from '../net/engine/plugin'
-import { detectPlusLink, type PlusLinkClient } from '../plus/plusLink'
+import type { PlusLinkClient } from '../plus/plusLink'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -92,10 +91,18 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   // undefined while the engine is asked whether it has Plus sign-in, null when it has none.
   const [plus, setPlus] = useState<PlusLinkClient | null>()
   useEffect(() => {
+    if (!isEngineConnection(connection)) return
     let live = true
-    void detectPlusLink(nativeMousseNet()).then((client) => { if (live) setPlus(client ?? null) })
+    void connection.plusLink().then(async (client) => {
+      if (!live) return
+      // A phone already linked to Mousse Plus goes straight in, as after a pairing.
+      const linked = client ? await client.status().then((s) => s.linked, () => false) : false
+      if (!live) return
+      if (linked) setEntered(true)
+      setPlus(client ?? null)
+    })
     return () => { live = false }
-  }, [])
+  }, [connection])
   useVisualViewport()
 
   if (isEngineConnection(connection)) {
