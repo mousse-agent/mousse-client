@@ -32,6 +32,18 @@ export function isWideNow(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.(WIDE_QUERY).matches === true && !isPhoneScreen()
 }
 
-export const useIsWide = () => useMediaQuery(WIDE_QUERY) && !isPhoneScreen()
+/** The wide query's changes, and the window's resizes: a fold or a display change can cross the phone line alone. */
+function subscribeWide(notify: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  const list = window.matchMedia?.(WIDE_QUERY)
+  list?.addEventListener?.('change', notify)
+  window.addEventListener('resize', notify)
+  return () => {
+    list?.removeEventListener?.('change', notify)
+    window.removeEventListener('resize', notify)
+  }
+}
+
+export const useIsWide = () => useSyncExternalStore(subscribeWide, isWideNow, () => false)
 export const useReducedMotion = () => useMediaQuery('(prefers-reduced-motion: reduce)')
 export const useFinePointer = () => useMediaQuery('(pointer: fine)')

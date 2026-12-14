@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { isPhoneScreen, isWideNow } from '../../src/ui/hooks/useMediaQuery'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -48,6 +48,20 @@ describe('a phone turned sideways', () => {
     expect(isWideNow()).toBe(true)
     renderApp({ signedIn: true, routes: threadRoutes })
     await screen.findByLabelText('Message')
+    await waitFor(() => expect(document.querySelector('.m-split__list')).not.toBeNull())
+    expect(document.documentElement).toHaveAttribute('data-wide')
+  })
+
+  it('follows a fold that crosses the phone line while the window stays past 768 px', async () => {
+    // Folded, on its side: a phone's screen.
+    screenOf(780, 360)
+    installMatchMedia((query) => query.includes('min-width: 768px'))
+    renderApp({ signedIn: true, routes: threadRoutes })
+    await screen.findByLabelText('Message')
+    expect(document.querySelector('.m-split__list')).toBeNull()
+    // Unfolded: a bigger screen, the window still wide, so the query's match does not change; the resize says it.
+    screenOf(841, 673)
+    act(() => { window.dispatchEvent(new Event('resize')) })
     await waitFor(() => expect(document.querySelector('.m-split__list')).not.toBeNull())
     expect(document.documentElement).toHaveAttribute('data-wide')
   })
