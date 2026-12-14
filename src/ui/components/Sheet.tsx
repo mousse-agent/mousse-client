@@ -7,7 +7,7 @@ import { IconButton } from './primitives'
 
 export interface SheetProps {
   open: boolean
-  title: string
+  title: ReactNode
   onClose(): void
   children: ReactNode
   /** Stays under the scrolling body, like the desktop picker's footer. */
