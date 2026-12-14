@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
+- Terminal tabs show when they are closing and disappear as soon as the computer confirms.
 - Anything waiting on you leads the chips above the message box, one tap away.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.

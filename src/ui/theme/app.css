@@ -1707,6 +1707,7 @@ html[data-keyboard='open'] .m-new-thread__logo { width: 48px; height: 48px; marg
   padding: 0 10px 0 4px;
   color: var(--ui-faint);
 }
+.m-terminal__tab > .m-terminal__close:disabled { color: inherit; }
 .m-terminal__body {
   flex: 1;
   min-height: 0;

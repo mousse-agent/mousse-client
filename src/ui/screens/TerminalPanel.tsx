@@ -66,13 +66,13 @@ function useAttachedTerminal(terminals: ThreadTerminals, threadId: string, ptyId
   return { text, state, write, resize }
 }
 
-function TerminalView({ terminals, threadId, row }: { terminals: ThreadTerminals; threadId: string; row: TerminalRow }) {
+function TerminalView({ terminals, threadId, row, closing }: { terminals: ThreadTerminals; threadId: string; row: TerminalRow; closing: boolean }) {
   const { text, state, write, resize } = useAttachedTerminal(terminals, threadId, row.id)
   const [draft, setDraft] = useState('')
   const screen = useRef<HTMLPreElement>(null)
   const measure = useRef<HTMLSpanElement>(null)
   const stick = useRef(true)
-  const ready = state.kind === 'ready'
+  const ready = !closing && state.kind === 'ready'
 
   // Follow the output while the reader is at the end.
   useLayoutEffect(() => {
@@ -107,7 +107,7 @@ function TerminalView({ terminals, threadId, row }: { terminals: ThreadTerminals
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (write(`${draft}\r`)) setDraft('')
+    if (ready && write(`${draft}\r`)) setDraft('')
   }
 
   return (
@@ -140,7 +140,7 @@ function TerminalView({ terminals, threadId, row }: { terminals: ThreadTerminals
       <form className="m-terminal__input" onSubmit={submit}>
         <input
           aria-label={`Type into ${row.label}`}
-          placeholder={ready ? 'Type a command' : 'Not connected'}
+          placeholder={closing ? 'Closing…' : ready ? 'Type a command' : 'Not connected'}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           autoCapitalize="off"
@@ -178,16 +178,28 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  /** Reads the terminals again; `keepError` keeps a refusal just shown (a close the computer refused). */
-  const load = useCallback(async (keepError = false) => {
+  const [closing, setClosing] = useState<string[]>([])
+  // Keep the latest list useful for other tabs, even if a close finishes while it is in flight.
+  const closedDuringList = useRef<Set<string>>()
+
+  const load = useCallback(async ({ keepError = false, created }: { keepError?: boolean; created?: string } = {}) => {
     if (!terminals) return
     if (!keepError) setError(undefined)
+    const closed = new Set<string>()
+    closedDuringList.current = closed
     try {
-      const listed = await terminals.list(threadId)
+      const rows = await terminals.list(threadId)
+      if (closedDuringList.current !== closed) return
+      const listed = rows.filter((entry) => !closed.has(entry.id))
+      if (created && !closed.has(created) && !listed.some((entry) => entry.id === created)) {
+        listed.push({ id: created, label: `Terminal ${rows.length + 1}` })
+      }
       setRows(listed)
       setSelected((current) => (current && listed.some((entry) => entry.id === current) ? current : listed[0]?.id))
     } catch (failure) {
-      setError(terminalMessage(failure))
+      if (!keepError && closedDuringList.current === closed) setError(terminalMessage(failure))
+    } finally {
+      if (closedDuringList.current === closed) closedDuringList.current = undefined
     }
   }, [terminals, threadId])
   useEffect(() => { void load() }, [load])
@@ -208,30 +220,28 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
     // pressed again for it.
     setRows((current) => (current?.some((entry) => entry.id === id) ? current : [...(current ?? []), { id, label: `Terminal ${(current?.length ?? 0) + 1}` }]))
     setSelected(id)
-    try {
-      const listed = await terminals.list(threadId)
-      setRows(listed.some((entry) => entry.id === id) ? listed : [...listed, { id, label: `Terminal ${listed.length + 1}` }])
-    } catch (failure) {
-      setError(terminalMessage(failure))
-    } finally {
-      setBusy(false)
-    }
+    await load({ created: id })
+    setBusy(false)
   }
 
   const close = async (row: TerminalRow) => {
-    if (!terminals) return
+    if (!terminals || closing.includes(row.id)) return
+    setClosing((ids) => [...ids, row.id])
     setError(undefined)
-    let refused = false
     try {
       await terminals.kill(threadId, row.id)
+      closedDuringList.current?.add(row.id)
+      setRows((current) => current?.filter((entry) => entry.id !== row.id))
     } catch (failure) {
-      refused = true
       setError(terminalMessage(failure))
+      // A lost reply may still mean the shell exited. Reconcile without replaying the close.
+      void load({ keepError: true })
+    } finally {
+      setClosing((ids) => ids.filter((id) => id !== row.id))
     }
-    await load(refused)
   }
 
-  const active = rows?.find((entry) => entry.id === selected)
+  const active = rows?.find((entry) => entry.id === selected) ?? rows?.[0]
   const add = terminals && <IconButton label="New terminal" onClick={() => void create()} disabled={busy}>{busy ? <Spinner size={18} /> : <Plus />}</IconButton>
 
   let body
@@ -265,14 +275,22 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
         <>
           <div className="m-terminal__tabs" role="tablist" aria-label="Terminals">
             {rows!.map((row) => (
-              <span key={row.id} className="m-terminal__tab" data-active={row.id === selected || undefined}>
-                <button type="button" role="tab" aria-selected={row.id === selected} onClick={() => setSelected(row.id)}>{row.label}</button>
-                <button type="button" className="m-terminal__close" aria-label={`Close ${row.label}`} onClick={() => void close(row)}><X size={14} /></button>
+              <span key={row.id} className="m-terminal__tab" data-active={row.id === active?.id || undefined}>
+                <button type="button" role="tab" aria-selected={row.id === active?.id} onClick={() => setSelected(row.id)}>{row.label}</button>
+                <button
+                  type="button"
+                  className="m-terminal__close"
+                  aria-label={`${closing.includes(row.id) ? 'Closing' : 'Close'} ${row.label}`}
+                  disabled={closing.includes(row.id)}
+                  onClick={() => void close(row)}
+                >
+                  {closing.includes(row.id) ? <Spinner size={14} /> : <X size={14} />}
+                </button>
               </span>
             ))}
           </div>
           {error && <Notice>{error}</Notice>}
-          {active && <TerminalView key={active.id} terminals={terminals!} threadId={threadId} row={active} />}
+          {active && <TerminalView key={active.id} terminals={terminals!} threadId={threadId} row={active} closing={closing.includes(active.id)} />}
         </>
       )}
     </div>
