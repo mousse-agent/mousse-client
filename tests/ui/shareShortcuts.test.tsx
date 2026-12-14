@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerLists } from '../../src/connection/types'
 import type { ListBot } from '../../src/connection/bots'
 import {
+  clearShareShortcuts,
+  forgetShareComputer,
   noteSentTo,
+  saveRecentDestinations,
+  ShortcutPublisher,
   parseRecent,
   pruneRecent,
   recentDestinations,
@@ -23,6 +27,7 @@ const lists = (threads: ReturnType<typeof thread>[], bots: ListBot[] = [], chats
 const studio: ShareSource = {
   nodeId: 'node-studio',
   name: 'Studio Mac',
+  complete: { threads: true, bots: true },
   lists: lists([thread('t-redesign', 'Phone app redesign'), thread('t-old', 'Old work', { settled: true }), thread('t-bot', 'Chat backing')], [bot('bot-chat', 'Chat')], [{ threadId: 't-bot' }])
 }
 const laptop: ShareSource = { nodeId: 'node-laptop', name: 'Laptop' }
@@ -135,5 +140,97 @@ describe('keeping the shortcuts in step', () => {
     ])
     const many = Array.from({ length: 8 }, (_, i) => entry(`s${(i + 1).toString(16).padStart(16, '0')}`, { kind: 'thread', nodeId: 'node-laptop', threadId: `t${i}` }, `T${i}`, i))
     expect(shortcutPlan(many, [laptop]).map((item) => item.label)).toEqual(['T7', 'T6', 'T5', 'T4'].slice(0, SHORTCUTS_MAX))
+  })
+})
+
+describe('lists that may be cut short', () => {
+  const recent = [
+    entry('s0000000000000001', { kind: 'thread', nodeId: 'node-studio', threadId: 't-unpinned' }, 'Unpinned work'),
+    entry('s0000000000000002', { kind: 'bot', nodeId: 'node-studio', botId: 'bot-chat' }, 'Chat')
+  ]
+
+  it('keeps a destination saved lists leave out: they hold only a few hundred threads', () => {
+    const saved: ShareSource = { nodeId: 'node-studio', name: 'Studio Mac', lists: lists([thread('t-pinned', 'Pinned')], [bot('bot-chat', 'Chat')]) }
+    expect(pruneRecent(recent, [saved])).toBe(recent)
+    expect(resolveShortcut('s0000000000000001', recent, [saved])).toEqual({ state: 'waiting' })
+    expect(shortcutPlan(recent, [saved]).map((item) => item.label)).toEqual(['Unpinned work', 'Chat'])
+  })
+
+  it('keeps bot chats while polled lists carry no bots, and drops a thread they do not list', () => {
+    const polled: ShareSource = { nodeId: 'node-studio', name: 'Studio Mac', lists: lists([thread('t-pinned', 'Pinned')], []), complete: { threads: true, bots: false } }
+    expect(pruneRecent(recent, [polled]).map((item) => item.id)).toEqual(['s0000000000000002'])
+  })
+
+  it('drops a thread archived even in saved lists, and anything whole live lists leave out', () => {
+    const archived: ShareSource = { nodeId: 'node-studio', name: 'Studio Mac', lists: lists([thread('t-unpinned', 'Unpinned work', { settled: true })], [bot('bot-chat', 'Chat')]) }
+    expect(pruneRecent(recent, [archived]).map((item) => item.id)).toEqual(['s0000000000000002'])
+    const live: ShareSource = { nodeId: 'node-studio', name: 'Studio Mac', lists: lists([], []), complete: { threads: true, bots: true } }
+    expect(pruneRecent(recent, [live])).toEqual([])
+  })
+})
+
+describe('sign-out and forgetting computers', () => {
+  it('clears every shortcut and the recent list', async () => {
+    noteSentTo({ kind: 'bot', nodeId: 'node-studio', botId: 'bot-chat' }, 'Chat')
+    const published: unknown[] = []
+    await clearShareShortcuts(async (shortcuts) => { published.push(shortcuts); return true })
+    expect(published).toEqual([[]])
+    expect(recentDestinations()).toEqual([])
+    expect(localStorage.getItem('mousse.shareShortcuts.v1')).toBe('[]')
+  })
+
+  it('drops a forgotten computer’s destinations, and everything with the last computer', async () => {
+    noteSentTo({ kind: 'thread', nodeId: 'node-laptop', threadId: 't1' }, 'Laptop work')
+    noteSentTo({ kind: 'thread', nodeId: 'node-studio', threadId: 't2' }, 'Studio work')
+    const published: unknown[] = []
+    const publish = async (shortcuts: unknown) => { published.push(shortcuts); return true }
+    await forgetShareComputer('node-laptop', false, publish)
+    expect(recentDestinations().map((item) => item.name)).toEqual(['Studio work'])
+    expect(published).toEqual([])
+    await forgetShareComputer('node-studio', true, publish)
+    expect(recentDestinations()).toEqual([])
+    expect(published).toEqual([[]])
+  })
+})
+
+describe('publishing', () => {
+  const plan = [{ id: 's0000000000000001', label: 'Chat', kind: 'bot' as const }]
+
+  it('publishes a plan once while it stands', async () => {
+    const publish = vi.fn(async () => true)
+    const publisher = new ShortcutPublisher(publish, async () => 'icon')
+    await publisher.update(plan)
+    await publisher.update(plan)
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(publish).toHaveBeenCalledWith([{ id: 's0000000000000001', label: 'Chat', icon: 'icon' }])
+  })
+
+  it('tries a refused plan again on the next update', async () => {
+    const publish = vi.fn(async () => publish.mock.calls.length > 1)
+    const publisher = new ShortcutPublisher(publish, async () => undefined)
+    await publisher.update(plan)
+    await publisher.update(plan)
+    await publisher.update(plan)
+    expect(publish).toHaveBeenCalledTimes(2)
+  })
+
+  it('never puts back a plan cleared while its icons were drawn', async () => {
+    let draw: (value: string) => void = () => undefined
+    const publish = vi.fn(async () => true)
+    let first = true
+    const publisher = new ShortcutPublisher(publish, () => {
+      if (!first) return Promise.resolve('icon')
+      first = false
+      return new Promise<string>((resolve) => { draw = resolve })
+    })
+    const pending = publisher.update(plan)
+    saveRecentDestinations([])
+    await clearShareShortcuts(async () => true)
+    draw('icon')
+    await pending
+    expect(publish).not.toHaveBeenCalled()
+    // The share sheet holds none now, so the same plan is published again.
+    await publisher.update(plan)
+    expect(publish).toHaveBeenCalledTimes(1)
   })
 })

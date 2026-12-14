@@ -69,12 +69,18 @@ export function parseShare(raw: unknown): PendingShare | undefined {
   return typeof shortcutId === 'string' && /^s[0-9a-f]{16}$/.test(shortcutId) ? { id, items: kept, shortcutId } : { id, items: kept }
 }
 
-/** Puts these shortcuts in the share sheet, replacing the ones there before (none drops them all). */
-export async function publishShareShortcuts(shortcuts: NativeShortcut[]): Promise<void> {
+/**
+ * Puts these shortcuts in the share sheet, replacing the ones there before (none drops them all). False when they were
+ * not put there: Android refused (it limits how often), or an older native build; true off Android, where there are none.
+ */
+export async function publishShareShortcuts(shortcuts: NativeShortcut[]): Promise<boolean> {
+  const native = sharePlugin()
+  if (!native) return true
   try {
-    await sharePlugin()?.setShortcuts({ shortcuts })
+    await native.setShortcuts({ shortcuts })
+    return true
   } catch {
-    // An older native build, or Android refused: the share sheet keeps its plain Mousse entry.
+    return false
   }
 }
 

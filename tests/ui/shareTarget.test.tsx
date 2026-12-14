@@ -39,6 +39,7 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
   }
 })
 
+const { setSendModeWhileReplying } = await import('../../src/ui/lib/composerPrefs')
 const { recentDestinations, resetRecentDestinations } = await import('../../src/ui/share/shareShortcuts')
 const { appendSharedText, handToComposer, loadSharedFile: _mocked, parseShare, sharedLoadNote, shareSubtitle } = await import('../../src/ui/lib/sharedItems')
 const realItems = await vi.importActual<typeof import('../../src/ui/lib/sharedItems')>('../../src/ui/lib/sharedItems')
@@ -328,6 +329,21 @@ describe('a share through a direct-share shortcut', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(recentDestinations()[0]).toMatchObject({ destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-voices' }, name: 'Fetch extra Kokoro voices on first use' }))
     expect(JSON.stringify(recentDestinations())).not.toContain('Hello')
+  })
+
+  it('a steer into a running reply puts its thread first too, once', async () => {
+    setSendModeWhileReplying('steer')
+    try {
+      renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' }] })
+      const box = await screen.findByLabelText('Message')
+      await waitFor(() => expect(box).toHaveAttribute('placeholder', 'Steer the reply'))
+      fireEvent.change(box, { target: { value: 'Use the smaller one' } })
+      fireEvent.click(await screen.findByRole('button', { name: 'Steer message' }))
+      await waitFor(() => expect(recentDestinations().map((e) => e.destination)).toContainEqual({ kind: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' }))
+      expect(recentDestinations().filter((entry) => entry.destination.kind === 'thread' && entry.destination.threadId === 't-showcase-live')).toHaveLength(1)
+    } finally {
+      setSendModeWhileReplying('queue')
+    }
   })
 
   it('shows the picker for an id it does not know', async () => {

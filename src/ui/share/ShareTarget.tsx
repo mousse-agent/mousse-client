@@ -5,14 +5,14 @@ import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter, type Route } from '../state/router'
 import { threadComputers } from '../lib/newThread'
-import { clearShare, handToComposer, onShareReceived, pendingShare, publishShareShortcuts, shareSubtitle, type NativeShortcut, type PendingShare } from '../lib/sharedItems'
+import { clearShare, handToComposer, onShareReceived, pendingShare, publishShareShortcuts, shareSubtitle, type PendingShare } from '../lib/sharedItems'
 import { Sheet } from '../components/Sheet'
 import { showToast } from '../toast/toastStore'
 import { Button, SearchField } from '../components/primitives'
 import { MessageSquare } from '../components/icons'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
 import { shareTargets, type ShareSource, type ShareTargetRow } from './shareTargets'
-import { pruneRecent, recentDestinations, resolveShortcut, saveRecentDestinations, shortcutPlan, subscribeRecentDestinations } from './shareShortcuts'
+import { pruneRecent, recentDestinations, resolveShortcut, saveRecentDestinations, shortcutPlan, ShortcutPublisher, subscribeRecentDestinations } from './shareShortcuts'
 import { botShortcutIcon, threadShortcutIcon } from './shortcutIcons'
 import './shareTarget.css'
 
@@ -48,7 +48,8 @@ function useShareSources(): ShareSource[] | undefined {
   return useMemo<ShareSource[] | undefined>(() => (loaded ? enrolled.flatMap((computer) => {
     const view = views.get(computer.nodeId)
     if (view?.link === 'removed') return []
-    return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}) }]
+    const complete = view?.listsState === 'live' ? { threads: true, bots: true } : view?.listsState === 'polling' ? { threads: true, bots: false } : undefined
+    return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}), ...(complete ? { complete } : {}) }]
   }) : undefined), [loaded, enrolled, views])
 }
 
@@ -122,7 +123,8 @@ function SharePicker({ share, onDone }: { share: PendingShare; onDone(): void })
 export function ShareShortcuts() {
   const known = useShareSources()
   const recent = useSyncExternalStore(subscribeRecentDestinations, recentDestinations, recentDestinations)
-  const published = useRef<string>()
+  const publisher = useMemo(() => new ShortcutPublisher(publishShareShortcuts, (entry) => (entry.kind === 'bot' ? botShortcutIcon(entry.look) : Promise.resolve(threadShortcutIcon()))), [])
+  useEffect(() => () => publisher.stop(), [publisher])
   useEffect(() => {
     if (!known) return
     const kept = pruneRecent(recent, known)
@@ -131,22 +133,7 @@ export function ShareShortcuts() {
       return
     }
     if (Capacitor.getPlatform() !== 'android') return
-    const plan = shortcutPlan(kept, known)
-    const signature = JSON.stringify(plan)
-    if (signature === published.current) return
-    published.current = signature
-    let live = true
-    let sent = false
-    void Promise.all(plan.map(async (entry): Promise<NativeShortcut> => {
-      const icon = entry.kind === 'bot' ? await botShortcutIcon(entry.look) : threadShortcutIcon()
-      return { id: entry.id, label: entry.label, ...(icon ? { icon } : {}) }
-    })).then((shortcuts) => {
-      if (!live) return
-      sent = true
-      void publishShareShortcuts(shortcuts)
-    })
-    // Superseded before its icons were drawn: the next run publishes instead.
-    return () => { live = false; if (!sent && published.current === signature) published.current = undefined }
-  }, [known, recent])
+    void publisher.update(shortcutPlan(kept, known))
+  }, [known, recent, publisher])
   return null
 }

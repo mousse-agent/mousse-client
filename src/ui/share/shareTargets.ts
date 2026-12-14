@@ -6,6 +6,11 @@ export interface ShareSource {
   nodeId: string
   name: string
   lists?: ComputerLists
+  /**
+   * Which of the lists are whole, so a thread or bot missing there is removed: both when live from the computer,
+   * threads alone when polled (an older computer lists no bots). Saved lists are cut short, so neither.
+   */
+  complete?: { threads: boolean; bots: boolean }
 }
 
 export type ShareTargetRow =

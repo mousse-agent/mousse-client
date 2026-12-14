@@ -1,6 +1,7 @@
 // The account-free connection: paired computers come from the mousse-net engine (via the
 // MousseNetPlugin control plane), and each opened computer rides a SessionLink built by an
 // injected factory. Mousse ID stays reachable through an optional legacy connection.
+import { forgetShareComputer } from '../ui/share/shareShortcuts'
 import type {
   EngineComputerStatus,
   EngineConnectionInfo,
@@ -395,5 +396,7 @@ export class EngineMousseConnection implements MousseConnection {
       }, this.storage)
       for (const listener of this.computerListeners) listener()
     }
+    // Its chats leave Android's share sheet; with the last computer, every shortcut goes.
+    await forgetShareComputer(identity, this.computers.size === 0)
   }
 }

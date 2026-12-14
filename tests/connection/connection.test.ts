@@ -20,6 +20,12 @@ import { streamPair } from '../../src/net/stream'
 import { delegate, roster, testComputer, testUser, type TestComputer, type TestUser } from '../net/fixtures'
 import { channelOf, fakeComputer, until } from './helpers'
 
+const shortcuts = vi.hoisted(() => ({ cleared: 0 }))
+vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
+  ...(await original<typeof import('../../src/ui/share/shareShortcuts')>()),
+  clearShareShortcuts: async () => { shortcuts.cleared += 1 },
+}))
+
 const ORIGIN = 'https://id.test'
 const RELAY = 'wss://id.test/v1/net/relay'
 const CONFIG = { protocol: 'mousse-plus/net-control/v1', installationId: 'inst_1', gatewayId: 'gw_1', relayAudience: RELAY, approvalOrigin: 'https://dash.test' }
@@ -737,6 +743,13 @@ describe('real connection', () => {
     await threadCache.settle()
     expect(backend.data.size).toBe(0)
     expect(threadCache.scope('acct_1', w.computer.node).peek('t1')).toBeUndefined()
+  })
+
+  it('takes the account’s chats out of the share sheet on sign-out, before it finishes', async () => {
+    const { connection } = await enrolled(() => undefined)
+    shortcuts.cleared = 0
+    await connection.signOut()
+    expect(shortcuts.cleared).toBe(1)
   })
 
   it('clears saved threads on sign-out', async () => {

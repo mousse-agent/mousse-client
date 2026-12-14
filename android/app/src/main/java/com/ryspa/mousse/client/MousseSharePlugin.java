@@ -160,8 +160,8 @@ public class MousseSharePlugin extends Plugin {
             specs.add(ShareShortcuts.spec(entry.optString("id", null), entry.optString("label", null), entry.optString("icon", null)));
         }
         try {
-            ShareShortcuts.publish(getContext(), specs);
-            call.resolve();
+            if (ShareShortcuts.publish(getContext(), specs)) call.resolve();
+            else call.reject("Android refused the shortcuts for now");
         } catch (Exception error) {
             call.reject("Shortcuts were not published");
         }

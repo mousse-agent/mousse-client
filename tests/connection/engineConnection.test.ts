@@ -10,6 +10,12 @@ import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { BOOT_CACHE_KEY, BOOT_CACHE_MAX_BYTES, encodeBootCache, readBootCache, writeBootCache, type BootStorage } from '../../src/connection/bootCache'
 import type { MousseConnection } from '../../src/connection/types'
 
+const shortcuts = vi.hoisted(() => ({ forgotten: [] as Array<[string, boolean]> }))
+vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
+  ...(await original<typeof import('../../src/ui/share/shareShortcuts')>()),
+  forgetShareComputer: async (nodeId: string, last: boolean) => { shortcuts.forgotten.push([nodeId, last]) },
+}))
+
 function memoryStorage(): BootStorage & { data: Map<string, string> } {
   const data = new Map<string, string>()
   return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) }
@@ -88,9 +94,12 @@ describe('EngineMousseConnection', () => {
     await first.start()
     const second = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage })
     expect((await second.listComputers()).map((c) => c.name)).toEqual(['Studio'])
+    shortcuts.forgotten = []
     await first.forgetComputer('id-studio')
     expect(plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
     expect(readBootCache(storage).computers).toEqual([])
+    // Its chats leave the share sheet, and as the last computer, every shortcut goes.
+    expect(shortcuts.forgotten).toEqual([['id-studio', true]])
   })
 
   it('merges legacy Mousse ID computers when signed in', async () => {

@@ -92,22 +92,61 @@ final class ShareShortcuts {
         return kept;
     }
 
-    /** Replaces the published shortcuts with these; the ones left out are removed, also from the share sheet's cache. */
-    static void publish(Context context, List<Spec> specs) {
-        List<ShortcutInfoCompat> shortcuts = new ArrayList<>();
+    /** What publishing needs from Android's shortcut manager; a test stands in for it. */
+    interface Manager {
+        /** The ids published now, dynamic or cached by the share sheet. */
+        List<String> publishedIds();
+        void remove(List<String> ids);
+        void removeAll();
+        /** False when Android refused the set (it limits how often an app may change them). */
+        boolean set(List<Spec> specs);
+    }
+
+    /**
+     * Replaces the published shortcuts with these; the ones left out are removed, also from the share sheet's cache.
+     * False when Android refused the new set: the page tries the same set again later.
+     */
+    static boolean publish(Manager manager, List<Spec> specs) {
+        List<Spec> kept = plan(specs);
         Set<String> ids = new HashSet<>();
-        int rank = 0;
-        for (Spec spec : plan(specs)) {
-            shortcuts.add(build(context, spec, rank++));
-            ids.add(spec.id);
-        }
+        for (Spec spec : kept) ids.add(spec.id);
         List<String> gone = new ArrayList<>();
-        for (ShortcutInfoCompat shortcut : ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_DYNAMIC | ShortcutManagerCompat.FLAG_MATCH_CACHED)) {
-            if (!ids.contains(shortcut.getId())) gone.add(shortcut.getId());
+        for (String id : manager.publishedIds()) if (!ids.contains(id)) gone.add(id);
+        if (!gone.isEmpty()) manager.remove(gone);
+        if (kept.isEmpty()) {
+            manager.removeAll();
+            return true;
         }
-        if (!gone.isEmpty()) ShortcutManagerCompat.removeLongLivedShortcuts(context, gone);
-        if (shortcuts.isEmpty()) ShortcutManagerCompat.removeAllDynamicShortcuts(context);
-        else ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts);
+        return manager.set(kept);
+    }
+
+    static boolean publish(Context context, List<Spec> specs) {
+        return publish(new Manager() {
+            @Override
+            public List<String> publishedIds() {
+                List<String> ids = new ArrayList<>();
+                for (ShortcutInfoCompat shortcut : ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_DYNAMIC | ShortcutManagerCompat.FLAG_MATCH_CACHED)) ids.add(shortcut.getId());
+                return ids;
+            }
+
+            @Override
+            public void remove(List<String> ids) {
+                ShortcutManagerCompat.removeLongLivedShortcuts(context, ids);
+            }
+
+            @Override
+            public void removeAll() {
+                ShortcutManagerCompat.removeAllDynamicShortcuts(context);
+            }
+
+            @Override
+            public boolean set(List<Spec> kept) {
+                List<ShortcutInfoCompat> shortcuts = new ArrayList<>();
+                int rank = 0;
+                for (Spec spec : kept) shortcuts.add(build(context, spec, rank++));
+                return ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts);
+            }
+        }, specs);
     }
 
     private static ShortcutInfoCompat build(Context context, Spec spec, int rank) {

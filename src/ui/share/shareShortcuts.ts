@@ -7,6 +7,7 @@
  * with the items in it, ready to send. An id this phone does not know, or a chat that is gone, opens the normal picker.
  */
 import type { BotLook } from '../bots/look'
+import { publishShareShortcuts, type NativeShortcut } from '../lib/sharedItems'
 import { sourceTargets, type ShareSource, type ShareTargetRow } from './shareTargets'
 
 export type ShareDestination =
@@ -74,20 +75,30 @@ export function withSent(list: readonly RecentDestination[], destination: ShareD
 
 export type DestinationState =
   | { state: 'found'; row: ShareTargetRow }
-  /** Its computer's lists are not known yet. */
+  /** Its computer's lists are not known yet, or they do not show it but may be cut short (saved or polled lists). */
   | { state: 'waiting' }
-  /** Removed, archived or hidden, or its computer is forgotten. */
+  /** Archived, hidden or removed, or its computer is forgotten. */
   | { state: 'gone' }
 
-/** Where a destination stands against the computers' lists. */
+/**
+ * Where a destination stands against the computers' lists. Missing from a list counts as removed only when that list
+ * is complete (`ShareSource.complete`): saved lists are cut to a few hundred threads and polled ones carry no bots.
+ */
 export function destinationState(destination: ShareDestination, sources: readonly ShareSource[]): DestinationState {
   const source = sources.find((candidate) => candidate.nodeId === destination.nodeId)
   if (!source) return { state: 'gone' }
-  if (!source.lists) return { state: 'waiting' }
+  const lists = source.lists
+  if (!lists) return { state: 'waiting' }
   const row = sourceTargets(source).find((candidate) => candidate.kind === destination.kind && (candidate.route.name === 'thread'
     ? destination.kind === 'thread' && candidate.route.threadId === destination.threadId
     : destination.kind === 'bot' && candidate.route.botId === destination.botId))
-  return row ? { state: 'found', row } : { state: 'gone' }
+  if (row) return { state: 'found', row }
+  // Listed but not a place to share to: archived or hidden.
+  const listed = destination.kind === 'thread'
+    ? lists.threads.some((thread) => thread.id === destination.threadId)
+    : lists.bots.some((bot) => bot.id === destination.botId)
+  if (listed) return { state: 'gone' }
+  return source.complete?.[destination.kind === 'thread' ? 'threads' : 'bots'] ? { state: 'gone' } : { state: 'waiting' }
 }
 
 export type ShortcutResolution = DestinationState | { state: 'unknown' }
@@ -181,4 +192,61 @@ export function noteSentTo(destination: ShareDestination, name = ''): void {
 /** Tests: forget what was read. */
 export function resetRecentDestinations(): void {
   cached = undefined
+}
+
+// Bumped when the shortcuts are cleared: a publish started before then must not put them back.
+let epoch = 0
+
+/** Signed out, or the last computer forgotten: no shortcut and no recent destination is left on this phone. */
+export async function clearShareShortcuts(publish: (shortcuts: NativeShortcut[]) => Promise<boolean> = publishShareShortcuts): Promise<void> {
+  epoch += 1
+  saveRecentDestinations([])
+  await publish([])
+}
+
+/** A computer was forgotten: its destinations go, and with the last computer every shortcut goes. */
+export async function forgetShareComputer(nodeId: string, last: boolean, publish?: (shortcuts: NativeShortcut[]) => Promise<boolean>): Promise<void> {
+  if (last) return clearShareShortcuts(publish)
+  const list = recentDestinations()
+  const kept = list.filter((entry) => entry.destination.nodeId !== nodeId)
+  if (kept.length !== list.length) saveRecentDestinations(kept)
+}
+
+/**
+ * Publishes a plan once: the same plan again does nothing while the last publish of it stands. A publish Android
+ * refused (it limits how often an app may change them) is not taken as done, so the same plan is tried again on the
+ * next update. A plan overtaken while its icons are drawn, or by a clear, is dropped.
+ */
+export class ShortcutPublisher {
+  private published?: string
+  private publishedEpoch = -1
+  private run = 0
+
+  constructor(
+    private readonly publish: (shortcuts: NativeShortcut[]) => Promise<boolean>,
+    private readonly icon: (entry: ShortcutPlan) => Promise<string | undefined>
+  ) {}
+
+  async update(plan: readonly ShortcutPlan[]): Promise<void> {
+    const signature = JSON.stringify(plan)
+    if (signature === this.published && this.publishedEpoch === epoch) return
+    const run = ++this.run
+    const started = epoch
+    // Taken as published while it is on its way, so an update meanwhile does not start it twice.
+    this.published = signature
+    this.publishedEpoch = started
+    const shortcuts = await Promise.all(plan.map(async (entry): Promise<NativeShortcut> => {
+      const icon = await this.icon(entry)
+      return { id: entry.id, label: entry.label, ...(icon ? { icon } : {}) }
+    }))
+    if (run !== this.run || started !== epoch) return
+    const ok = await this.publish(shortcuts)
+    if (!ok && run === this.run) this.published = undefined
+  }
+
+  /** The component went: the plan in progress is dropped and the next one is published again. */
+  stop(): void {
+    this.run += 1
+    this.published = undefined
+  }
 }

@@ -75,4 +75,58 @@ public class ShareShortcutsTest {
         assertEquals("One", plan.get(0).label);
         assertEquals("Four", plan.get(3).label);
     }
+
+    /** Records what publishing asked of Android; `accepts` is Android's answer to a new set. */
+    private static final class FakeManager implements ShareShortcuts.Manager {
+        final List<String> published = new ArrayList<>();
+        final List<String> removed = new ArrayList<>();
+        boolean accepts = true;
+        boolean clearedAll;
+
+        @Override
+        public List<String> publishedIds() {
+            return new ArrayList<>(published);
+        }
+
+        @Override
+        public void remove(List<String> ids) {
+            removed.addAll(ids);
+            published.removeAll(ids);
+        }
+
+        @Override
+        public void removeAll() {
+            clearedAll = true;
+            published.clear();
+        }
+
+        @Override
+        public boolean set(List<ShareShortcuts.Spec> specs) {
+            if (!accepts) return false;
+            published.clear();
+            for (ShareShortcuts.Spec spec : specs) published.add(spec.id);
+            return true;
+        }
+    }
+
+    @Test
+    public void aRefusedSetIsReportedSoThePageTriesAgain() {
+        FakeManager android = new FakeManager();
+        android.accepts = false;
+        assertFalse(ShareShortcuts.publish(android, Arrays.asList(ShareShortcuts.spec(ID, "Chat", null))));
+        android.accepts = true;
+        assertTrue(ShareShortcuts.publish(android, Arrays.asList(ShareShortcuts.spec(ID, "Chat", null))));
+        assertEquals(Arrays.asList(ID), android.published);
+    }
+
+    @Test
+    public void shortcutsLeftOutAreRemovedAndNoneClearsThemAll() {
+        FakeManager android = new FakeManager();
+        android.published.addAll(Arrays.asList(ID, "s00000000000000ff"));
+        assertTrue(ShareShortcuts.publish(android, Arrays.asList(ShareShortcuts.spec(ID, "Chat", null))));
+        assertEquals(Arrays.asList("s00000000000000ff"), android.removed);
+        assertTrue(ShareShortcuts.publish(android, new ArrayList<>()));
+        assertTrue(android.clearedAll);
+        assertTrue(android.published.isEmpty());
+    }
 }
