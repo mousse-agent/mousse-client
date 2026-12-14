@@ -39,7 +39,7 @@ import type {
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
-import { BotsFullNeededError, BotStaleError, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
+import { botFolderListingOf, BotsFullNeededError, BotStaleError, type BotFolderEntry, type BotFolderListing, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
 import type {
   BotFileAccessChange,
   BotFileAccessEntry,
@@ -279,6 +279,20 @@ export class FakeBots implements ComputerBots {
     browserFocusChecks: () => this.browserFixture.browserFocusChecks(),
     holdBrowser: (botId, viewId, request) => this.browserFixture.holdBrowser(botId, viewId, request),
     sendBrowser: (botId, viewId, holdId, inputs) => this.browserFixture.sendBrowser(botId, viewId, holdId, inputs),
+  }
+
+  /** A folder of a bot's files folder, from the demo files (Pip's alone have any). */
+  async folder(botId: string, path = ''): Promise<BotFolderListing | undefined> {
+    if (botId !== 'bot-inbox') return { entries: [] }
+    const prefix = path ? `${path}/` : ''
+    const seen = new Map<string, BotFolderEntry>()
+    for (const [place, file] of Object.entries(DEMO_FILES)) {
+      if (!place.startsWith(prefix)) continue
+      const [first, ...rest] = place.slice(prefix.length).split('/')
+      if (!first || seen.has(first)) continue
+      seen.set(first, rest.length ? { name: first, kind: 'directory' } : { name: first, kind: 'file', size: file.bytes.length })
+    }
+    return botFolderListingOf({ entries: [...seen.values()] })
   }
 
   /** `none`: a computer with no bots. */

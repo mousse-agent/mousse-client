@@ -1680,3 +1680,31 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-same-file__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
 .bot-same-file__note { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
 .bot-same-file:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The bot page's Panels tab (BotPanelsTab.tsx): its browser as a live preview card, then its files. */
+.bot-panels { display: flex; flex-direction: column; gap: 4px; }
+.bot-panels__heading { margin: 10px 0 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.bot-panels__browser { border-radius: 18px; overflow: hidden; background: var(--surface-strong, var(--app-window-bg)); box-shadow: inset 0 0 0 1px var(--border); }
+.bot-panels__browser[data-needs] { background: color-mix(in srgb, var(--warning) 10%, var(--surface-strong, var(--app-window-bg))); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent); }
+.bot-panels__preview { position: relative; display: block; width: 100%; padding: 0; border: 0; background: color-mix(in srgb, var(--ui-ink) 6%, transparent); color: inherit; aspect-ratio: 16 / 10; }
+.bot-panels__preview img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.bot-panels__chip { position: absolute; top: 10px; left: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; background: var(--app-window-bg, var(--bg-primary)); color: var(--text-primary); box-shadow: 0 0 0 1px var(--border); }
+.bot-panels__chip::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); }
+.bot-panels__chip[data-kind='live']::before { background: var(--success); }
+.bot-panels__chip[data-kind='needs'] { color: var(--warning); box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 55%, transparent); }
+/* Needs you is marked by its solid label and accent text alone, never a dot. */
+.bot-panels__chip[data-kind='needs']::before { content: none; }
+.bot-panels__body { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px 14px; }
+.bot-panels__body p { margin: 0; }
+.bot-panels__title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bot-panels__site { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.bot-panels__ask { margin-top: 4px !important; margin-bottom: 8px !important; font-size: 14px; }
+.bot-panels__rows { list-style: none; margin: 0; padding: 0; border-radius: 16px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--border); }
+.bot-panels__rows li + li { border-top: 1px solid var(--border); }
+.bot-panels__row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 12px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+.bot-panels__row-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: color-mix(in srgb, var(--ui-ink) 7%, transparent); flex: none; }
+.bot-panels__row-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+.bot-panels__row-chev { color: var(--text-secondary); flex: none; }
+.bot-open-page { margin: 8px 0 2px; }
+.bot-panels__problem { margin: 0; padding: 0 12px 10px 58px; font-size: 13px; color: var(--text-secondary); }
+.bot-panels__failed { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }

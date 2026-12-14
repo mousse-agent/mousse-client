@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your recent threads and bot chats show in Android's share sheet, so a share goes straight to one.
 - When you remove a shared file before it's added, the other shared files get its room.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
+- A bot's page has a Panels tab with its live browser and its files. Open page takes you to a page it needs you in.
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
 - The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.
 - A pasted key or token shows in your sent message exactly as pasted, with no italics or strikethrough.

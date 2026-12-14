@@ -875,6 +875,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
                 onOpenMemory={() => openMemory()}
                 onRename={() => setMenu({ open: true, view: 'rename' })}
                 onLook={() => setMenu({ open: true, view: 'look' })}
+                onOpenBrowser={() => openPage('browser')}
               />}
             </Suspense>
           </BotBoundary>
@@ -898,6 +899,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             speech={speech}
             computerName={name}
             nodeId={nodeId}
+            onOpenBrowser={() => openPage('browser')}
             pastedKeys={pastedKeys}
             findSignal={findSignal}
             prefill={prefill}
