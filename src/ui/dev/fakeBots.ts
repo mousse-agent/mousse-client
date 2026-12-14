@@ -5,6 +5,8 @@ import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
+import type { BotBrowsers } from '../../connection/botBrowser'
+import { FakeThreadPanels } from './fakePanels'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
   BotFileInfo,
@@ -263,6 +265,21 @@ export class FakeBots implements ComputerBots {
 
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
+
+  /**
+   * Each bot's own browser: the thread panels' fixture page and its fake computer (`FakeThreadPanels`), named by the bot's
+   * id, with control offered. Tests may set its flags.
+   */
+  readonly browserFixture = Object.assign(new FakeThreadPanels(), { controlOffered: true })
+  readonly browsers: BotBrowsers = {
+    offered: async () => true,
+    browser: (botId) => this.browserFixture.browser(botId),
+    watchBrowser: (botId, need, listener) => this.browserFixture.watchBrowser(botId, need, listener),
+    browserControl: () => this.browserFixture.browserControl(),
+    browserFocusChecks: () => this.browserFixture.browserFocusChecks(),
+    holdBrowser: (botId, viewId, request) => this.browserFixture.holdBrowser(botId, viewId, request),
+    sendBrowser: (botId, viewId, holdId, inputs) => this.browserFixture.sendBrowser(botId, viewId, holdId, inputs),
+  }
 
   /** `none`: a computer with no bots. */
   constructor(private readonly changed: () => void, private readonly replyMs = 1200, none = false) {

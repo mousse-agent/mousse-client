@@ -5,7 +5,7 @@
 // on the page is input to it (PageTouchLayer.tsx), and the page's dialogs and dropdowns are answered in sheets.
 import { AskTakeControl, BrowserControlButton, BrowserControlChip, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
-import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, BrowserSource } from '../../connection/threadPanels'
 import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
 import { Maximize, Minimize, PictureInPicture } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
@@ -71,9 +71,9 @@ function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrow
  * The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again.
  * The page is sized to `box`, and asked again once the box keeps a new size for `PAGE_RESIZE_MS`.
  */
-export function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false) {
+export function useLiveBrowser(panels: BrowserSource, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false) {
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
-  const [held, setHeld] = useState<{ panels: ThreadPanelsApi; threadId: string; live: LiveBrowser }>()
+  const [held, setHeld] = useState<{ panels: BrowserSource; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
   const [viewId, setViewId] = useState<string>()
   const onResize = useRef<() => void>(() => undefined)
@@ -184,6 +184,12 @@ function browserStatus(state: BrowserState, live: boolean | undefined, current: 
   // Live only over a current picture: a watch can be answered before any picture comes (or before a new one after the
   // view opened again), and on a still page none may come for a while.
   return live && current ? 'Live' : ''
+}
+
+/** The page asks for files: only Mousse on the computer answers that, from its own file dialog. */
+export function chooserText(chooser: { multiple: boolean; site?: string }): string {
+  const who = chooser.site ? `${chooser.site} asks` : 'The page asks'
+  return `${who} for ${chooser.multiple ? 'files' : 'a file'}. Choose ${chooser.multiple ? 'them' : 'it'} in Mousse on the computer.`
 }
 
 /** How long the panel waits for the first picture before it says why there is none yet. */
@@ -487,6 +493,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}{control && <AskTakeControl handle={control} />}</Notice>}
           {state.dialog && !held && <p className="m-pr__meta m-browser__note">The page shows a dialog. Take control to answer it.</p>}
           {state.problem && <Notice tone="info">{state.problem}</Notice>}
+          {state.chooser && <p className="m-pr__meta m-browser__note" role="status">{chooserText(state.chooser)}</p>}
           {state.stalled && <Notice tone="info">{state.stalled}</Notice>}
           {error && <Notice>{error}</Notice>}
           {note && <p className="m-pr__meta m-browser__note">{note}</p>}

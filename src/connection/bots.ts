@@ -18,6 +18,7 @@ import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
 import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
 import type { BotChatCacheScope } from './botChatCache'
+import { SessionBotBrowsers, type BotBrowsers, type OpenBotView } from './botBrowser'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
 import { endUpload, reportUpload, startUpload } from './uploadProgress'
 import type { HandedFilePiece } from './handedFiles'
@@ -798,6 +799,8 @@ export class BotStaleError extends Error {
 export interface ComputerBots {
   /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
   readonly saved?: BotChatCacheScope
+  /** The bots' own browsers, watched and used as a thread's (`SessionBotBrowsers`); absent where the phone has none. */
+  readonly browsers?: BotBrowsers
   chat(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotChatPage>
   /**
    * `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds
@@ -2353,7 +2356,13 @@ export class SessionBots implements ComputerBots {
     ) => Promise<string[]>,
     /** A bot's file in one stream (`SessionLink.readBotFile`); absent on a link without it. */
     private readonly readBotFile?: BotFileStream,
-  ) {}
+    /** A bot's browser's live view (`SessionLink.openBotView`); absent on a link without it. */
+    openBotView?: OpenBotView,
+  ) {
+    this.browsers = new SessionBotBrowsers((method, params) => this.rpc(method, params), () => this.botVersions(), openBotView)
+  }
+
+  readonly browsers: BotBrowsers
 
   /** The computer's whole `net.info` answer, once in. */
   private netInfoKnown?: Record<string, unknown>

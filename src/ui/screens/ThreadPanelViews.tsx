@@ -5,7 +5,7 @@
 // chats (the thread's side chats, each opened as a thread).
 import { useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
 import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'
@@ -381,8 +381,8 @@ function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (o
 }
 
 /** Whether the computer lets this phone use the page, not only watch it; undefined until it says. */
-function useBrowserControl(panels: ThreadPanelsApi): boolean | undefined {
-  const [held, setHeld] = useState<{ panels: ThreadPanelsApi; control: boolean }>()
+function useBrowserControl(panels: BrowserSource): boolean | undefined {
+  const [held, setHeld] = useState<{ panels: BrowserSource; control: boolean }>()
   useEffect(() => {
     let current = true
     panels.browserControl().then(
@@ -394,7 +394,7 @@ function useBrowserControl(panels: ThreadPanelsApi): boolean | undefined {
   return held?.panels === panels ? held.control : undefined
 }
 
-export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; computerName?: string; bar: PanelBar }) {
+export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar }: { panels: BrowserSource; threadId: string; threadTitle: string; computerName?: string; bar: PanelBar }) {
   // The box the page fills: the page is laid out at its size.
   const box = useRef<HTMLDivElement>(null)
   const shown = usePageShown()

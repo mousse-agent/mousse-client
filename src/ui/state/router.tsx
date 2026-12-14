@@ -9,6 +9,8 @@ import type { PullRequestIdentity } from '../../connection/threadPanels'
 
 /** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
 export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
+/** What opens over a bot's chat: a tab of its page, or its own browser (`browser`). */
+export type BotPanel = BotPageTab | 'browser'
 
 /** A panel of a thread's page (ThreadPanels.tsx), as the desktop's Add a panel. */
 export type ThreadPanelKind = 'browser' | 'terminal' | 'files' | 'changes' | 'pullRequest' | 'sideChats' | 'actions'
@@ -26,7 +28,7 @@ export type Route =
    */
   | { name: 'thread'; nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest }
   /** A bot's chat on its computer, with its page open over it at `panel` (BotPage.tsx). */
-  | { name: 'bot'; nodeId: string; botId: string; panel?: BotPageTab }
+  | { name: 'bot'; nodeId: string; botId: string; panel?: BotPanel }
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
   | { name: 'settings' }
