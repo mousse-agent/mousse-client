@@ -906,6 +906,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         if why == MobilePathChange::NetworkChanged {
             // A hold earned on the last network does not carry over.
             ahead.probes.clear_hold();
+            ahead.probes.network_changed(time::Instant::now());
             ahead.punches.rearm(0);
         }
         update(book, link, Link::down(Connecting));
@@ -1138,6 +1139,7 @@ async fn online(
             // A punched address is never kept as a route.
             Via::Quic => {
                 live.quic = true;
+                probes.on_quic();
                 MobileDirectKind::Quic
             }
         };
@@ -1207,14 +1209,20 @@ async fn upgrade(
     lan_only: bool,
 ) -> Found {
     let kicked = |kick: &mut watch::Receiver<bool>, probes: &mut Probes| {
-        if *kick.borrow_and_update() {
+        let asked = *kick.borrow_and_update();
+        if asked {
             probes.clear_hold();
         }
-        probes.kick(time::Instant::now());
+        probes.kick(time::Instant::now(), asked);
     };
     loop {
         tokio::select! {
-            _ = time::sleep_until(probes.due()) => {}
+            _ = async {
+                match probes.due() {
+                    Some(due) => time::sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
             changed = kick.changed() => {
                 if changed.is_err() {
                     std::future::pending::<()>().await;
@@ -1236,6 +1244,7 @@ async fn upgrade(
             &crate::perf::short(&peer.record.identity),
             &peer.record.identity,
         );
+        let mut no_address = false;
         match probe(peer, pin, current, learned, lan_only, &timer).await {
             Ok(found) => {
                 timer.note(match found.2.class {
@@ -1255,6 +1264,7 @@ async fn upgrade(
             }
             Err(Miss::Busy) => timer.note("busy"),
             Err(Miss::Problem(problem)) => {
+                no_address = problem == MobileDirectProblem::NoAddress;
                 timer.note(match problem {
                     MobileDirectProblem::NoAnswer => "no answer",
                     MobileDirectProblem::RelayFaster => "relay faster",
@@ -1266,7 +1276,7 @@ async fn upgrade(
                 peer.problem(problem);
             }
         }
-        probes.failed(time::Instant::now(), direct::random());
+        probes.failed(time::Instant::now(), direct::random(), no_address);
         if probes.holding(time::Instant::now()) {
             peer.problem(MobileDirectProblem::Unstable);
         }

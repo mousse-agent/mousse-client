@@ -53,6 +53,8 @@ pub(crate) const FLAP_HOLD_MAX: Duration = Duration::from_secs(30 * 60);
 /// A direct path that is not on the same network must not be slower than the relay
 /// by more than this.
 pub(crate) const RELAY_SWITCH_MARGIN: Duration = Duration::from_millis(20);
+/// The shortest wait after a probe that had no address to try at all.
+pub(crate) const NO_ADDRESS_WAIT: Duration = Duration::from_secs(60);
 /// How long one probe may search.
 pub(crate) const PROBE_WITHIN: Duration = Duration::from_secs(10);
 /// How long a browse listens.
@@ -432,6 +434,9 @@ pub(crate) struct Probes {
     due: Instant,
     hold_until: Option<Instant>,
     hold_next: Duration,
+    /// On direct QUIC: no probe runs unless one is asked for (`once`).
+    quiet: bool,
+    once: bool,
 }
 
 impl Probes {
@@ -441,34 +446,66 @@ impl Probes {
             due: now + PROBE_FIRST,
             hold_until: None,
             hold_next: FLAP_HOLD_FIRST,
+            quiet: false,
+            once: false,
         }
     }
 
     /// Reached through the relay (again): the first probe comes soon.
     pub fn start(&mut self, now: Instant) {
+        self.quiet = false;
+        self.once = false;
         self.wait = PROBE_FIRST;
         self.due = now + PROBE_FIRST;
     }
 
-    /// Foreground, a network change or the person asking: probe now.
-    pub fn kick(&mut self, now: Instant) {
+    /// Moved to direct QUIC: probes stop, as the desktop helper stops upgrading
+    /// once QUIC replaces the relay. Only a network change or the person asking
+    /// starts one search.
+    pub fn on_quic(&mut self) {
+        self.quiet = true;
+        self.once = false;
+    }
+
+    /// The network changed: probe now, once if on direct QUIC.
+    pub fn network_changed(&mut self, now: Instant) {
+        self.kick(now, true);
+    }
+
+    /// Foreground (`asked` false), or the person asking (`asked`): probe now. On
+    /// direct QUIC, only an ask starts a search, and only one.
+    pub fn kick(&mut self, now: Instant, asked: bool) {
+        if self.quiet {
+            if !asked {
+                return;
+            }
+            self.once = true;
+        }
         self.wait = PROBE_FIRST;
         self.due = now;
     }
 
     /// A probe found nothing to move to: wait longer, within a fifth either way
-    /// (`random` picks where).
-    pub fn failed(&mut self, now: Instant, random: u64) {
+    /// (`random` picks where). With no address to try at all (`no_address`), the
+    /// wait is at least [`NO_ADDRESS_WAIT`]. On direct QUIC, probes stop again.
+    pub fn failed(&mut self, now: Instant, random: u64, no_address: bool) {
+        self.once = false;
+        if no_address {
+            self.wait = self.wait.max(NO_ADDRESS_WAIT);
+        }
         self.due = now + upgrade::jitter_with(self.wait, random);
         self.wait = upgrade::next_wait(self.wait, PROBE_MAX);
     }
 
-    /// When the next probe may run.
-    pub fn due(&self) -> Instant {
-        match self.hold_until {
+    /// When the next probe may run; `None` on direct QUIC with none asked for.
+    pub fn due(&self) -> Option<Instant> {
+        if self.quiet && !self.once {
+            return None;
+        }
+        Some(match self.hold_until {
             Some(hold) => hold.max(self.due),
             None => self.due,
-        }
+        })
     }
 
     /// The person asked, or the network changed: a hold earned on a direct path
@@ -509,26 +546,93 @@ mod tests {
     async fn probes_back_off_to_five_minutes_and_a_kick_starts_over() {
         let start = Instant::now();
         let mut probes = Probes::new(start);
-        assert_eq!(probes.due(), start + PROBE_FIRST);
+        assert_eq!(probes.due().unwrap(), start + PROBE_FIRST);
         let mut now = start;
         let mut waits = Vec::new();
         for _ in 0..12 {
             // 20 of 0..=40 picks the middle of the spread.
-            probes.failed(now, 20);
-            waits.push((probes.due() - now).as_secs());
-            now = probes.due();
+            probes.failed(now, 20, false);
+            waits.push((probes.due().unwrap() - now).as_secs());
+            now = probes.due().unwrap();
         }
         assert_eq!(waits[..10], [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
         assert_eq!(waits[11], 300);
         // Within a fifth either way.
-        probes.failed(now, 0);
-        assert_eq!(probes.due() - now, PROBE_MAX * 4 / 5);
-        probes.failed(now, 40);
-        assert_eq!(probes.due() - now, PROBE_MAX * 6 / 5);
-        probes.kick(now);
-        assert_eq!(probes.due(), now);
-        probes.failed(now, 20);
-        assert_eq!(probes.due() - now, PROBE_FIRST);
+        probes.failed(now, 0, false);
+        assert_eq!(probes.due().unwrap() - now, PROBE_MAX * 4 / 5);
+        probes.failed(now, 40, false);
+        assert_eq!(probes.due().unwrap() - now, PROBE_MAX * 6 / 5);
+        probes.kick(now, false);
+        assert_eq!(probes.due().unwrap(), now);
+        probes.failed(now, 20, false);
+        assert_eq!(probes.due().unwrap() - now, PROBE_FIRST);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn on_direct_quic_no_probe_runs_until_the_network_changes() {
+        let start = Instant::now();
+        let mut probes = Probes::new(start);
+        probes.on_quic();
+        // A long window, with the app coming back to the foreground now and then.
+        for minute in 0..120u64 {
+            let now = start + Duration::from_secs(60 * minute);
+            probes.kick(now, false);
+            assert_eq!(probes.due(), None);
+        }
+        // A network change starts one search, then probes stop again.
+        let now = start + Duration::from_secs(7200);
+        probes.network_changed(now);
+        assert_eq!(probes.due(), Some(now));
+        probes.failed(now, 20, false);
+        assert_eq!(probes.due(), None);
+        // The person asking also starts one.
+        probes.kick(now, true);
+        assert_eq!(probes.due(), Some(now));
+        probes.failed(now, 20, true);
+        assert_eq!(probes.due(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn when_quic_drops_probes_go_on_with_their_backoff() {
+        let now = Instant::now();
+        let mut probes = Probes::new(now);
+        probes.on_quic();
+        assert_eq!(probes.due(), None);
+        // Back through the relay.
+        probes.start(now);
+        assert_eq!(probes.due(), Some(now + PROBE_FIRST));
+        probes.failed(now, 20, false);
+        assert_eq!(probes.due(), Some(now + PROBE_FIRST));
+        probes.failed(now, 20, false);
+        assert_eq!(probes.due(), Some(now + 2 * PROBE_FIRST));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_address_backs_off() {
+        let start = Instant::now();
+        let mut probes = Probes::new(start);
+        let mut now = start;
+        let mut waits = Vec::new();
+        for _ in 0..4 {
+            probes.failed(now, 20, true);
+            let due = probes.due().unwrap();
+            waits.push((due - now).as_secs());
+            now = due;
+        }
+        assert_eq!(waits, [60, 120, 240, 300]);
+        // The app coming back does not make it spin: the next one still waits.
+        probes.kick(now, false);
+        probes.failed(now, 20, true);
+        assert_eq!(probes.due().unwrap() - now, NO_ADDRESS_WAIT);
+        // 300 s in an hour's window at most: well under one a minute.
+        let mut count = 0;
+        let end = now + Duration::from_secs(3600);
+        while now < end {
+            now = probes.due().unwrap();
+            probes.failed(now, 20, true);
+            count += 1;
+        }
+        assert!(count <= 15, "{count} probes in an hour");
     }
 
     #[tokio::test(start_paused = true)]
@@ -537,27 +641,27 @@ mod tests {
         let mut probes = Probes::new(now);
         probes.direct_ended(now, Duration::from_secs(5));
         assert!(probes.holding(now));
-        assert_eq!(probes.due(), now + FLAP_HOLD_FIRST);
+        assert_eq!(probes.due().unwrap(), now + FLAP_HOLD_FIRST);
         // A kick (foreground, network change) does not cut the hold short.
-        probes.kick(now);
-        assert_eq!(probes.due(), now + FLAP_HOLD_FIRST);
+        probes.kick(now, false);
+        assert_eq!(probes.due().unwrap(), now + FLAP_HOLD_FIRST);
         let mut holds = Vec::new();
         for _ in 0..7 {
             probes.direct_ended(now, Duration::from_secs(5));
-            holds.push((probes.due() - now).as_secs() / 60);
+            holds.push((probes.due().unwrap() - now).as_secs() / 60);
         }
         assert_eq!(holds, [2, 4, 8, 16, 30, 30, 30]);
         // The person asking clears it, but the next flap still holds longer.
         probes.clear_hold();
         assert!(!probes.holding(now));
         probes.direct_ended(now, Duration::from_secs(5));
-        assert_eq!(probes.due() - now, FLAP_HOLD_MAX);
+        assert_eq!(probes.due().unwrap() - now, FLAP_HOLD_MAX);
         // One that lasts clears it.
         probes.direct_ended(now, DIRECT_STABLE);
         assert!(!probes.holding(now));
-        assert_eq!(probes.due(), now);
+        assert_eq!(probes.due().unwrap(), now);
         probes.direct_ended(now, Duration::from_secs(1));
-        assert_eq!(probes.due(), now + FLAP_HOLD_FIRST);
+        assert_eq!(probes.due().unwrap(), now + FLAP_HOLD_FIRST);
     }
 
     #[test]
