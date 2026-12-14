@@ -85,8 +85,16 @@ impl InvitationRoute {
             Self::Direct(route) => caller.open_route(route).await.map(|(pipe, _)| pipe),
             Self::Relay(route) => {
                 let tag = invitation_tag(&ticket.invitation, &ticket.secret);
-                let pipe =
-                    dial_relay(caller.addr_policy(), route, None, Some(tag), false, 0).await?;
+                let pipe = dial_relay(
+                    caller.addr_policy(),
+                    route,
+                    None,
+                    Some(tag),
+                    false,
+                    0,
+                    DialBudget::PAIRING,
+                )
+                .await?;
                 Ok(Box::new(pipe))
             }
         }
@@ -251,9 +259,16 @@ impl RelayState {
             let credentials = &credentials;
             async move {
                 let policy = caller.addr_policy();
-                let mut pipe =
-                    dial_relay(policy, &route, Some(key), credentials.tag, observe, attempt)
-                        .await?;
+                let mut pipe = dial_relay(
+                    policy,
+                    &route,
+                    Some(key),
+                    credentials.tag,
+                    observe,
+                    attempt,
+                    DialBudget::SESSION,
+                )
+                .await?;
                 let token = pipe.take_observe_token();
                 match tokio::time::timeout(WITHIN, caller.dial(pipe, pin)).await {
                     Ok(Ok(connection)) => Ok((connection, token)),
@@ -360,8 +375,9 @@ async fn dial_relay(
     tag: Option<[u8; 32]>,
     observe: bool,
     attempt: usize,
+    budget: DialBudget,
 ) -> Result<mousse_net_io::relay::WsPipe, NetError> {
-    let deadline = tokio::time::Instant::now() + WITHIN;
+    let deadline = tokio::time::Instant::now() + budget.total;
     let endpoint = &route.endpoint;
     let name = match &endpoint.host {
         EndpointHost::Dns(name) => Some(name.clone()),
@@ -385,48 +401,77 @@ async fn dial_relay(
             name: name.clone(),
         })
         .collect();
-    let tried = by_address(&allowed, attempt, deadline, |addr, budget| {
-        let addr = addr.clone();
-        async move {
-            let addr = &addr;
-            let failure = match key {
-                Some(key) => match dial_call_as(
-                    addr,
-                    route.relay,
-                    route.handle,
-                    key,
-                    Class::Interactive,
-                    budget,
-                    observe,
-                )
-                .await
-                {
-                    Ok(pipe) => return Ok(pipe),
-                    Err(error) => error,
-                },
-                None => RelayError::Unreachable,
-            };
-            match tag {
-                Some(tag) if matches!(failure, RelayError::Unreachable | RelayError::Timeout) => {
-                    dial_join(addr, route.relay, route.handle, tag, budget).await
+    let tried = by_address(
+        &allowed,
+        attempt,
+        deadline,
+        budget.per_address,
+        |addr, budget| {
+            let addr = addr.clone();
+            async move {
+                let addr = &addr;
+                let failure = match key {
+                    Some(key) => match dial_call_as(
+                        addr,
+                        route.relay,
+                        route.handle,
+                        key,
+                        Class::Interactive,
+                        budget,
+                        observe,
+                    )
+                    .await
+                    {
+                        Ok(pipe) => return Ok(pipe),
+                        Err(error) => error,
+                    },
+                    None => RelayError::Unreachable,
+                };
+                match tag {
+                    Some(tag)
+                        if matches!(failure, RelayError::Unreachable | RelayError::Timeout) =>
+                    {
+                        dial_join(addr, route.relay, route.handle, tag, budget).await
+                    }
+                    _ => Err(failure),
                 }
-                _ => Err(failure),
             }
-        }
-    })
+        },
+    )
     .await;
     tried.map_err(NetError::Relay)
 }
 
-/// How long one address of a relay may take, at most.
+/// How long one address of a relay may take in a session connect, at most.
 pub(crate) const ADDRESS_WITHIN: Duration = Duration::from_secs(2);
 
+/// How long one relay dial may take, in all and per address.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DialBudget {
+    pub total: Duration,
+    pub per_address: Duration,
+}
+
+impl DialBudget {
+    /// A session connect: inside the phone's 5 s attempt.
+    pub const SESSION: Self = Self {
+        total: WITHIN,
+        per_address: ADDRESS_WITHIN,
+    };
+    /// Pairing: a one-off the person is watching, often on a slow first network.
+    pub const PAIRING: Self = Self {
+        total: Duration::from_secs(10),
+        per_address: WITHIN,
+    };
+}
+
 /// Try `addresses` one at a time, starting at `attempt` (mod their count), each
-/// for [`ADDRESS_WITHIN`] or the time left before `deadline`, whichever is less.
+/// for `per_address` or the time left before `deadline`, whichever is less.
 pub(crate) async fn by_address<A, T, F, Fut>(
     addresses: &[A],
     attempt: usize,
     deadline: tokio::time::Instant,
+    per_address: Duration,
     mut dial: F,
 ) -> Result<T, RelayError>
 where
@@ -440,7 +485,7 @@ where
         if left.is_zero() {
             return Err(RelayError::Timeout);
         }
-        let budget = left.min(ADDRESS_WITHIN);
+        let budget = left.min(per_address);
         let addr = &addresses[(attempt + step) % count];
         match tokio::time::timeout(budget, dial(addr, budget)).await {
             Ok(Ok(value)) => return Ok(value),
@@ -522,7 +567,7 @@ mod by_address_tests {
         let deadline = started + WITHIN;
         let got = timeout(
             WITHIN,
-            by_address(&["dead", "live"], 0, deadline, |addr, _| {
+            by_address(&["dead", "live"], 0, deadline, ADDRESS_WITHIN, |addr, _| {
                 let addr = *addr;
                 async move {
                     if addr == "dead" {
@@ -541,27 +586,80 @@ mod by_address_tests {
         );
         // The next attempt starts at the second address.
         let started = Instant::now();
-        let got = by_address(&["dead", "live"], 1, started + WITHIN, |addr, _| {
-            let addr = *addr;
-            async move {
-                if addr == "dead" {
-                    std::future::pending::<()>().await;
+        let got = by_address(
+            &["dead", "live"],
+            1,
+            started + WITHIN,
+            ADDRESS_WITHIN,
+            |addr, _| {
+                let addr = *addr;
+                async move {
+                    if addr == "dead" {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok::<_, RelayError>(addr)
                 }
-                Ok::<_, RelayError>(addr)
-            }
-        })
+            },
+        )
         .await;
         assert_eq!(got.ok(), Some("live"));
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
+    async fn with(budget: DialBudget, first_needs: Duration) -> Result<&'static str, RelayError> {
+        let started = Instant::now();
+        by_address(
+            &["slow", "other"],
+            0,
+            started + budget.total,
+            budget.per_address,
+            |addr, _| {
+                let addr = *addr;
+                async move {
+                    if addr == "slow" {
+                        sleep(first_needs).await;
+                        return Ok(addr);
+                    }
+                    std::future::pending().await
+                }
+            },
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pairing_keeps_its_old_budget_and_a_session_its_caps() {
+        // Pairing: a first address that needs 3 s still connects.
+        assert_eq!(
+            with(DialBudget::PAIRING, Duration::from_secs(3)).await.ok(),
+            Some("slow")
+        );
+        assert_eq!(DialBudget::PAIRING.total, Duration::from_secs(10));
+        assert_eq!(DialBudget::PAIRING.per_address, Duration::from_secs(5));
+        // A session attempt: 2 s per address within 5 s, unchanged, so the slow
+        // address is cut at 2 s and the other at 2 s more.
+        let started = Instant::now();
+        assert!(with(DialBudget::SESSION, Duration::from_secs(3))
+            .await
+            .is_err());
+        assert_eq!(started.elapsed(), 2 * ADDRESS_WITHIN);
+        assert_eq!(DialBudget::SESSION.total, WITHIN);
+        assert_eq!(DialBudget::SESSION.per_address, ADDRESS_WITHIN);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn every_address_dead_ends_at_the_deadline() {
         let started = Instant::now();
-        let got = by_address(&[1, 2, 3, 4], 0, started + WITHIN, |_, budget| async move {
-            assert!(budget <= ADDRESS_WITHIN);
-            std::future::pending::<Result<(), RelayError>>().await
-        })
+        let got = by_address(
+            &[1, 2, 3, 4],
+            0,
+            started + WITHIN,
+            ADDRESS_WITHIN,
+            |_, budget| async move {
+                assert!(budget <= ADDRESS_WITHIN);
+                std::future::pending::<Result<(), RelayError>>().await
+            },
+        )
         .await;
         assert!(got.is_err());
         // 2 s, 2 s, then the 1 s left; the fourth never starts.
