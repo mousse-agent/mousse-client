@@ -410,36 +410,72 @@ async fn dial_relay(
             let addr = addr.clone();
             async move {
                 let addr = &addr;
-                let failure = match key {
-                    Some(key) => match dial_call_as(
-                        addr,
-                        route.relay,
-                        route.handle,
-                        key,
-                        Class::Interactive,
-                        budget,
-                        observe,
-                    )
-                    .await
-                    {
-                        Ok(pipe) => return Ok(pipe),
-                        Err(error) => error,
+                call_then_join(
+                    budget,
+                    tag,
+                    |within| async move {
+                        match key {
+                            Some(key) => {
+                                dial_call_as(
+                                    addr,
+                                    route.relay,
+                                    route.handle,
+                                    key,
+                                    Class::Interactive,
+                                    within,
+                                    observe,
+                                )
+                                .await
+                            }
+                            None => Err(RelayError::Unreachable),
+                        }
                     },
-                    None => RelayError::Unreachable,
-                };
-                match tag {
-                    Some(tag)
-                        if matches!(failure, RelayError::Unreachable | RelayError::Timeout) =>
-                    {
-                        dial_join(addr, route.relay, route.handle, tag, budget).await
-                    }
-                    _ => Err(failure),
-                }
+                    |tag, within| async move {
+                        dial_join(addr, route.relay, route.handle, tag, within).await
+                    },
+                )
+                .await
             }
         },
     )
     .await;
     tried.map_err(NetError::Relay)
+}
+
+/// One address: CALL with the caller key, and JOIN with the saved tag when CALL
+/// could not get through. With a tag, CALL gets at most half of `budget` so JOIN
+/// has the rest; without one, CALL gets all of it.
+pub(crate) async fn call_then_join<T, C, CF, J, JF>(
+    budget: Duration,
+    tag: Option<[u8; 32]>,
+    call: C,
+    join: J,
+) -> Result<T, RelayError>
+where
+    C: FnOnce(Duration) -> CF,
+    CF: std::future::Future<Output = Result<T, RelayError>>,
+    J: FnOnce([u8; 32], Duration) -> JF,
+    JF: std::future::Future<Output = Result<T, RelayError>>,
+{
+    let started = tokio::time::Instant::now();
+    let call_within = if tag.is_some() { budget / 2 } else { budget };
+    let failure = match tokio::time::timeout(call_within, call(call_within)).await {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(error)) => error,
+        Err(_) => RelayError::Timeout,
+    };
+    match tag {
+        Some(tag) if matches!(failure, RelayError::Unreachable | RelayError::Timeout) => {
+            let left = budget.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(RelayError::Timeout);
+            }
+            tokio::time::timeout(left, join(tag, left))
+                .await
+                .unwrap_or(Err(RelayError::Timeout))
+        }
+        _ => Err(failure),
+    }
 }
 
 /// How long one address of a relay may take in a session connect, at most.
@@ -664,6 +700,66 @@ mod by_address_tests {
         assert!(got.is_err());
         // 2 s, 2 s, then the 1 s left; the fourth never starts.
         assert_eq!(started.elapsed(), WITHIN);
+    }
+}
+
+#[cfg(test)]
+mod call_then_join_tests {
+    use super::*;
+    use tokio::time::{sleep, Instant};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_call_leaves_time_for_join() {
+        let started = Instant::now();
+        let got = call_then_join(
+            ADDRESS_WITHIN,
+            Some([7; 32]),
+            |_| std::future::pending::<Result<&str, RelayError>>(),
+            |_, left| async move {
+                assert_eq!(left, ADDRESS_WITHIN / 2);
+                sleep(Duration::from_millis(300)).await;
+                Ok("join")
+            },
+        )
+        .await;
+        assert_eq!(got.ok(), Some("join"));
+        assert_eq!(
+            started.elapsed(),
+            ADDRESS_WITHIN / 2 + Duration::from_millis(300)
+        );
+        assert!(started.elapsed() <= ADDRESS_WITHIN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_tag_call_keeps_the_whole_budget() {
+        let started = Instant::now();
+        let got = call_then_join(
+            ADDRESS_WITHIN,
+            None,
+            |within| async move {
+                assert_eq!(within, ADDRESS_WITHIN);
+                sleep(ADDRESS_WITHIN - Duration::from_millis(100)).await;
+                Ok("call")
+            },
+            |_, _| async { Err::<&str, _>(RelayError::Unreachable) },
+        )
+        .await;
+        assert_eq!(got.ok(), Some("call"));
+        assert_eq!(
+            started.elapsed(),
+            ADDRESS_WITHIN - Duration::from_millis(100)
+        );
+        // A call that hangs ends with the budget, and no JOIN runs.
+        let started = Instant::now();
+        let got = call_then_join(
+            ADDRESS_WITHIN,
+            None,
+            |_| std::future::pending::<Result<&str, RelayError>>(),
+            |_, _| async { panic!("no JOIN without a tag") },
+        )
+        .await;
+        assert!(got.is_err());
+        assert_eq!(started.elapsed(), ADDRESS_WITHIN);
     }
 }
 
