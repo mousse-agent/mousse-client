@@ -121,3 +121,10 @@ describe('secrets.keepPasted', () => {
     expect(calls[1]!.params).not.toHaveProperty('requestId')
   })
 })
+
+it('sends a bot pasted key with its bot id and no thread', async () => {
+  const rpc = vi.fn(async () => ({ ok: true, name: 'RESEND_API_KEY' }))
+  const api = new SessionSecretRequests(rpc as never)
+  await api.send({ threadId: '', requestId: 'pasted:y', choice: { kind: 'pasted', value: 're_x', keep: 'day', botId: 'bot-1' } }, { key: 'rpc_k2', sentBefore: false })
+  expect(rpc).toHaveBeenCalledWith('secrets.keepPasted', { botId: 'bot-1', value: 're_x', keep: 'day' }, expect.anything())
+})

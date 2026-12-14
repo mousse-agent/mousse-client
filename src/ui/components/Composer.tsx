@@ -232,7 +232,7 @@ export interface ComposerProps {
 export interface ComposerKeyHint {
   /** This chat on this computer (`threadKeyChat`, `botKeyChat`). */
   chat: string
-  /** Keeps the key as a secret; without it the hint offers Send as is only. Never rejects with the value in its words. */
+  /** Keeps the key (as pasted) as a secret; without it the hint offers Send as is only. Never rejects with the value in its words. */
   save?(value: string, name: string): Promise<KeySaveResult>
 }
 
@@ -324,16 +324,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const save = keyHint?.save
     if (!keyShape || !save || keySaving) return
     const span = text.slice(keyShape.start, keyShape.end)
-    const value = pastedSecretValue(span)
     setKeySaving(true)
     setKeyError(undefined)
-    const result: KeySaveResult = await save(value, keyShape.name).catch(() => ({ ok: false, message: SECRET_NOT_SAVED }))
+    const result: KeySaveResult = await save(span, keyShape.name).catch(() => ({ ok: false, message: SECRET_NOT_SAVED }))
     setKeySaving(false)
     if (result.ok) {
       // The key's span is replaced where it still stands; words typed meanwhile stay.
       setText((current) => (current.includes(span) ? current.replace(span, pastedSecretReplacement(span, result.name)) : current))
     } else {
-      setKeyError(withoutSecret(result.message, value))
+      const words = withoutSecret(withoutSecret(result.message, span), pastedSecretValue(span))
+      setKeyError(pastedSecretShape(words) ? SECRET_NOT_SAVED : words)
     }
   }
   // The emoji panel takes the keyboard's place under the composer. 'leaving': the keyboard is coming back into its
@@ -1523,13 +1523,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       {keyShape && (
         <div className="m-composer__note m-composer__note--info m-composer__key-hint" role="status" data-testid="key-hint">
           <Lock size={16} aria-hidden="true" />
-          <p>Looks like a key.{keyError && <span className="m-composer__note-why"> {keyError}</span>}</p>
+          {/* As on the desktop, a refusal takes the words' place. */}
+          <p className={keyError ? undefined : 'm-composer__key-hint-words'}>{keyError ?? 'Looks like a key.'}</p>
           {keyHint?.save && (
-            <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { void saveKey() }}>
-              {keySaving ? 'Saving…' : 'Save as secret'}
-            </button>
+            <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { void saveKey() }}>Save as secret</button>
           )}
-          <button type="button" className="m-composer__note-action" onPointerDown={(event) => event.preventDefault()} onClick={sendAsIs}>Send as is</button>
+          <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>Send as is</button>
         </div>
       )}
       <Sheet open={attaching} title={cameraChoice ? 'Camera' : 'Attach'} onClose={() => { setAttaching(false); setCameraChoice(false) }}>

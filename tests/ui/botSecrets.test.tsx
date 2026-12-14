@@ -28,6 +28,7 @@ import { BotSecretsSection } from '../../src/ui/bots/BotSecretsSection'
 import { privateScreenForTests } from '../../src/ui/lib/privateScreen'
 import { botChatCache } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
+import { SecretAnswerSender, type SecretAnswer } from '../../src/connection/secretRequests'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { chatRows } from '../../src/ui/bots/botChatShape'
 import { parseBotCommand } from '../../src/ui/bots/botCommands'
@@ -785,5 +786,24 @@ describe('key hint in a bot chat', () => {
     const hint = screen.getByTestId('key-hint')
     expect(within(hint).queryByRole('button', { name: 'Save as secret' })).toBeNull()
     expect(within(hint).getByRole('button', { name: 'Send as is' })).toBeInTheDocument()
+  })
+})
+
+describe('key hint in a bot chat, kept by the computer', () => {
+  const KEY = `ghp_${'C'.repeat(36)}`
+
+  it('uses secrets.keepPasted with the bot id where the computer offers it, not the bot share', async () => {
+    const attempt = vi.fn(async () => ({ ok: true as const, name: 'GITHUB_TOKEN' }))
+    const secrets = new SecretAnswerSender({ attempt })
+    const shareSecrets = vi.fn(async (): Promise<SecretShareView> => SHARE)
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares: vi.fn(async () => []) })} nodeId="node-studio" pastedKeys={{ secrets, offered: async () => true }} />)
+    await screen.findByText('Hello')
+    const box = screen.getByPlaceholderText('Message Pip')
+    fireEvent.change(box, { target: { value: `token ${KEY}` } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+    await waitFor(() => expect(box).toHaveValue('token the secret GITHUB_TOKEN'))
+    expect(attempt).toHaveBeenCalledTimes(1)
+    expect((attempt.mock.calls[0] as unknown as [SecretAnswer])[0].choice).toEqual({ kind: 'pasted', value: KEY, keep: 'day', botId: 'bot-1' })
+    expect(shareSecrets).not.toHaveBeenCalled()
   })
 })

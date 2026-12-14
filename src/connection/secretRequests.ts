@@ -48,7 +48,7 @@ export const SECRET_REQUEST_METHODS = {
 
 /**
  * Keeps a key pasted into a thread's composer as a secret of that thread (the desktop's key plan):
- * `{ threadId, value, keep }` → `{ ok: true, name }`, or `{ ok: false, code: 'invalid' | 'not_found' | 'forbidden', error }`.
+ * `{ threadId, value, keep }` or `{ botId, value, keep }` → `{ ok: true, name }`, or `{ ok: false, code: 'invalid' | 'not_found' | 'forbidden', error }`.
  */
 export const KEEP_PASTED_METHOD = 'secrets.keepPasted'
 
@@ -89,7 +89,7 @@ export interface SecretRequestElsewhere {
 }
 
 /** What the person answered on a card, or a key pasted in the composer kept (`pasted`). Only `value` and `pasted` carry a secret. */
-export type SecretChoice = { kind: 'value'; value: string; keep: SecretKeep } | { kind: 'pasted'; value: string; keep: SecretKeep } | { kind: 'use_saved' } | { kind: 'decline' }
+export type SecretChoice = { kind: 'value'; value: string; keep: SecretKeep } | { kind: 'pasted'; value: string; keep: SecretKeep; botId?: string } | { kind: 'use_saved' } | { kind: 'decline' }
 
 /** The secret a choice carries, if any. */
 export const secretOfChoice = (choice: SecretChoice): string | undefined => (choice.kind === 'value' || choice.kind === 'pasted' ? choice.value : undefined)
@@ -383,8 +383,10 @@ export class SessionSecretRequests implements SecretRequestsApi {
         if (isLinkDown(error)) throw error
       }
     }
-    // A pasted key belongs to the thread, not to a request: its call names no request.
-    const params: Record<string, unknown> = answer.choice.kind === 'pasted' ? { threadId: answer.threadId } : { threadId: answer.threadId, requestId: answer.requestId }
+    // A pasted key belongs to the thread or the bot, not to a request: its call names no request.
+    const params: Record<string, unknown> = answer.choice.kind === 'pasted'
+      ? (answer.choice.botId ? { botId: answer.choice.botId } : { threadId: answer.threadId })
+      : { threadId: answer.threadId, requestId: answer.requestId }
     if (answer.choice.kind === 'value' || answer.choice.kind === 'pasted') {
       params.value = answer.choice.value
       params.keep = answer.choice.keep

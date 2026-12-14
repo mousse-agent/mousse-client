@@ -30,8 +30,9 @@ import {
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
-import { withoutSecret } from '../../connection/secretRequests'
-import { botKeyChat, type KeySaveResult } from '../lib/keyHint'
+import { withoutSecret, type SecretAnswerSender } from '../../connection/secretRequests'
+import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
+import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import type { Outbox, OutboxItem } from '../../connection/outbox'
@@ -930,6 +931,8 @@ export interface BotChatProps {
   computerName?: string
   /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
   nodeId?: string
+  /** Keys pasted in the composer kept by the computer (`secrets.keepPasted` with `botId`), where it offers it. */
+  pastedKeys?: { secrets: SecretAnswerSender; offered(): Promise<boolean | undefined> }
 }
 
 const NO_WORK: BotWorkItem[] = []
@@ -971,6 +974,7 @@ export function BotChat({
   speech,
   computerName,
   nodeId,
+  pastedKeys,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
@@ -1817,7 +1821,18 @@ export function BotChat({
   }, [bot.id, bots, answerOf, shared])
 
   // Looks like a key: Save as secret shares it with this bot (`bots.secrets.share`, as `/secform` does), kept a day.
-  const saveKey = useCallback(async (value: string, name: string): Promise<KeySaveResult> => {
+  // Where the computer offers `secrets.keepPasted` for bots, the key goes there as pasted (as at a window); otherwise
+  // it is shared with the bot through `bots.secrets.share`, as `/secform` does.
+  const [keepsPasted, setKeepsPasted] = useState(false)
+  useEffect(() => {
+    if (!pastedKeys) return undefined
+    let live = true
+    pastedKeys.offered().then((offered) => { if (live) setKeepsPasted(!!offered) }, () => undefined)
+    return () => { live = false }
+  }, [pastedKeys])
+  const saveKey = useCallback(async (pasted: string, name: string): Promise<KeySaveResult> => {
+    if (pastedKeys && keepsPasted) return keepPastedKey(pastedKeys.secrets, { botId: bot.id }, pasted)
+    const value = pastedSecretValue(pasted)
     const requestId = newSecretShareRequestId()
     try {
       if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
@@ -1832,14 +1847,14 @@ export function BotChat({
       void loadLatest()
       return { ok: true, name: share.names[0] ?? name }
     } catch (failure) {
-      const plain = withoutValues(failure, [value])
+      const plain = withoutValues(failure, [value, pasted])
       return { ok: false, message: withoutSecret(plain instanceof Error ? plain.message : undefined, value) }
     }
-  }, [bot.id, bots, answerOf, secretShares, loadLatest])
+  }, [bot.id, bots, answerOf, secretShares, loadLatest, pastedKeys, keepsPasted])
   const keyHint = useMemo<ComposerKeyHint>(() => ({
     chat: botKeyChat(nodeId ?? '', bot.id),
-    ...(bots.shareSecrets ? { save: saveKey } : {}),
-  }), [nodeId, bot.id, bots, saveKey])
+    ...(bots.shareSecrets || keepsPasted ? { save: saveKey } : {}),
+  }), [nodeId, bot.id, bots, saveKey, keepsPasted])
 
   // Check again, once the values of a submission whose answer was lost are gone: its answer, by its id.
   const checkShared = useCallback(async (sent: SecformSent, opened: number): Promise<boolean> => {

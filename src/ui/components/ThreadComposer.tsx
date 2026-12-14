@@ -50,7 +50,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   // Looks like a key: Save as secret keeps it in this thread where the computer offers `secrets.keepPasted`.
   const keyHint = useMemo<ComposerKeyHint>(() => ({
     chat: threadKeyChat(session.nodeId, threadId),
-    ...(secrets && keepPasted ? { save: (value: string) => keepPastedKey(secrets, threadId, value) } : {}),
+    ...(secrets && keepPasted ? { save: (value: string) => keepPastedKey(secrets, { threadId }, value) } : {}),
   }), [session.nodeId, threadId, secrets, keepPasted])
   useEffect(() => {
     if (addition) setPrefill({ ...addition, append: true })

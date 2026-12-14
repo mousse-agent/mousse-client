@@ -54,12 +54,14 @@ describe('key hint', () => {
     type(KEY)
     expect(screen.queryByTestId('key-hint')).toBeNull()
     again.unmount()
-    renderComposer('node-a:thread:t2')
+    const other = renderComposer('node-a:thread:t2')
     type(KEY)
     expect(screen.getByTestId('key-hint')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Send as is' }))
+    // Send as is sends the message as it is, as on the desktop.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send as is' })) })
     expect(screen.queryByTestId('key-hint')).toBeNull()
-    expect(screen.getByLabelText('Message')).toHaveValue(KEY)
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(other.onSend).toHaveBeenCalledWith(KEY, expect.anything())
   })
 
   it('saves a key in a thread with one call and one key, and puts "the secret NAME" in its place', async () => {

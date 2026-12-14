@@ -52,12 +52,14 @@ export function keySaveWords(outcome: Exclude<SecretAnswerOutcome, { ok: true }>
 }
 
 /**
- * Keeps a key pasted in a thread's composer as a secret of that thread (`secrets.keepPasted`), through the computer's
- * secret sender: one idempotency key for every try, retried quietly while the computer is busy or offline.
+ * Keeps a key pasted in a thread's or a bot's composer as its secret (`secrets.keepPasted`), through the computer's
+ * secret sender: one idempotency key for every try, retried quietly while the computer is busy or offline. `value` is
+ * the key as pasted (an AWS pair whole): the computer picks the secret out of it, as at a window.
  */
-export async function keepPastedKey(sender: SecretAnswerSender, threadId: string, value: string): Promise<KeySaveResult> {
+export async function keepPastedKey(sender: SecretAnswerSender, of: { threadId: string } | { botId: string }, value: string): Promise<KeySaveResult> {
   const requestId = `pasted:${newId('rpc')}`
-  const outcome = await sender.send({ threadId, requestId, choice: { kind: 'pasted', value, keep: DEFAULT_SECRET_KEEP } })
+  const choice = { kind: 'pasted' as const, value, keep: DEFAULT_SECRET_KEEP, ...('botId' in of ? { botId: of.botId } : {}) }
+  const outcome = await sender.send({ threadId: 'threadId' in of ? of.threadId : '', requestId, choice })
   sender.forget(requestId)
   if (outcome.ok) return outcome.name ? { ok: true, name: outcome.name } : { ok: false, message: 'This may have been saved. Check the secrets on the computer before you try again.' }
   return { ok: false, message: keySaveWords(outcome) }
