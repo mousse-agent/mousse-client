@@ -85,7 +85,10 @@ it.each(['#access_token=','?X-Amz-Signature=','?X-Goog-Signature='])('keeps the 
 })
 
 it('scales the long URL token walk across two sizes',()=>{
- const measure=(n:number)=>{const text='https://example.com/'+'.'.repeat(n)+'x';const start=performance.now();for(let i=0;i<5;i++) pastedSecretShape(text);return performance.now()-start}
+ const once=(n:number)=>{const text='https://example.com/'+'.'.repeat(n)+'x';const start=performance.now();for(let i=0;i<5;i++) pastedSecretShape(text);return performance.now()-start}
+ // Warmed up, then the best of three runs of each size: a busy machine slows one run, not the shape of the walk.
+ const measure=(n:number)=>Math.min(once(n),once(n),once(n))
+ once(32000)
  const small=measure(32000),large=measure(64000)
  expect(large).toBeLessThan(1000)
  expect(large).toBeLessThan(Math.max(small,1)*3)
