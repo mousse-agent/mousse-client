@@ -162,7 +162,11 @@ function limitItems(threadId: string): ChatItem[] {
 
 function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === LIMIT_THREAD_ID || threadId === LIMIT_OLD_THREAD_ID) return limitItems(threadId)
-  if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
+  if (threadId === SHOWCASE_THREAD_ID) {
+    // `?pageAsk`: the agent also handed the person a page in its browser (a dummy code to type), for the page chip.
+    const pageAsk = typeof location !== 'undefined' && new URLSearchParams(location.search).has('pageAsk')
+    return pageAsk ? [...showcaseItems(BASE_TIME), { id: 'page-ask', role: 'tool', kind: 'tool', text: '', createdAt: BASE_TIME, status: 'done', tool: { name: 'Mcp', rawName: 'mcp__mousse__browser_request_human', title: 'Browser', summary: '', details: [], input: { reason: 'example.com: type the 6-digit code' } } }] : showcaseItems(BASE_TIME)
+  }
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
   if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
   if (threadId === LONG_MESSAGES_THREAD_ID) return longMessageItems(BASE_TIME)
