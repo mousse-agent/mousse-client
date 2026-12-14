@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { BotBrowserPage, botBrowserUnavailableText } from '../../src/ui/bots/BotBrowserPage'
+import { BotBrowserPage, botBrowserCheckFailedText, botBrowserUnavailableText, OFFER_RETRY_MS } from '../../src/ui/bots/BotBrowserPage'
+import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { demoRoutesFromQuery } from '../../src/ui/dev/demoRoutes'
 import { act } from '@testing-library/react'
@@ -113,5 +114,27 @@ describe('a bot’s browser on the phone', () => {
     await waitFor(() => expect(screen.queryByText(/Studio Mac is offline/)).toBeNull())
     expect(screen.getByRole('img', { name: /The page/ })).toBeInTheDocument()
     expect(await screen.findByText('Live')).toBeInTheDocument()
+  })
+
+  it('tries a first check that timed out on an open link again quietly, then offers Retry, never an endless spinner', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const bot = { id: 'b1', name: 'Chat' } as ListBot
+      let answer: () => Promise<boolean> = () => Promise.reject(new Error('deadline_exceeded'))
+      const offered = vi.fn(() => answer())
+      const bots = { browsers: { offered } } as unknown as ComputerBots
+      render(<BotBrowserPage bot={bot} bots={bots} computerName="Studio Mac" view={OPEN} onRetry={() => undefined} onClose={() => undefined} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(OFFER_RETRY_MS * 2 + 100) })
+      expect(offered.mock.calls.length).toBeGreaterThanOrEqual(3)
+      expect(screen.queryByText(botBrowserCheckFailedText('Studio Mac'))).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(QUIET_RECONNECT_MS) })
+      expect(screen.getByText(botBrowserCheckFailedText('Studio Mac'))).toBeInTheDocument()
+      expect(screen.queryByText(botBrowserUnavailableText('Studio Mac', 'Chat'))).toBeNull()
+      answer = () => Promise.resolve(false)
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText(botBrowserUnavailableText('Studio Mac', 'Chat'))).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
