@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isPlausibleEmail, plusLinkClient, plusLinkPageUrl, plusLinkResult } from '../../src/plus/plusLink'
+import { detectPlusLink, isPlausibleEmail, plusLinkPageUrl, plusLinkResult } from '../../src/plus/plusLink'
 import type { MousseNetPluginInterface } from '../../src/net/engine/contract'
 
 describe('plusLinkPageUrl', () => {
@@ -21,24 +21,31 @@ describe('plusLinkPageUrl', () => {
   })
 })
 
-describe('plusLinkClient', () => {
-  it('is undefined without a plugin or without the Plus link calls', () => {
-    expect(plusLinkClient(undefined)).toBeUndefined()
-    expect(plusLinkClient({} as MousseNetPluginInterface)).toBeUndefined()
+describe('detectPlusLink', () => {
+  it('is undefined without a plugin or without the Plus link calls', async () => {
+    expect(await detectPlusLink(undefined)).toBeUndefined()
+    expect(await detectPlusLink({} as MousseNetPluginInterface)).toBeUndefined()
+  })
+
+  it('is undefined for a Capacitor-style proxy whose native side lacks the calls', async () => {
+    // registerPlugin() answers every property with a function that rejects as unimplemented.
+    const proxy = new Proxy({}, { get: () => async () => { throw Object.assign(new Error('"MousseNet.plusLinkStatus()" is not implemented on android'), { code: 'UNIMPLEMENTED' }) } })
+    expect(await detectPlusLink(proxy as MousseNetPluginInterface)).toBeUndefined()
   })
 
   it('calls the plugin when the build has the Plus link calls', async () => {
     const plugin = {
       plusLinkStart: vi.fn(async () => ({ userCode: 'C', verifyUrl: 'https://x/link', expiresAt: 1, pollMs: 1000 })),
-      plusLinkStatus: vi.fn(async () => ({ linked: false, pending: true })),
+      plusLinkStatus: vi.fn(async () => ({ linked: false, pending: false })),
       plusLinkCancel: vi.fn(async () => undefined),
     } as unknown as MousseNetPluginInterface
-    const client = plusLinkClient(plugin)!
+    const client = (await detectPlusLink(plugin))!
+    expect(client).toBeDefined()
     await client.start()
     await client.status()
     await client.cancel()
     expect(plugin.plusLinkStart).toHaveBeenCalled()
-    expect(plugin.plusLinkStatus).toHaveBeenCalled()
+    expect(plugin.plusLinkStatus).toHaveBeenCalledTimes(2)
     expect(plugin.plusLinkCancel).toHaveBeenCalled()
   })
 })

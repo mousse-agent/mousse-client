@@ -73,6 +73,12 @@ describe('PlusSignInScreen', () => {
     expect(onUseRelay).toHaveBeenCalled()
   })
 
+  it('waits without a notice while the engine is asked whether it has Plus', () => {
+    render(<PlusSignInScreen checking onSignedIn={vi.fn()} />)
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeDisabled()
+  })
+
   it('points the web build at the app', () => {
     render(<PlusSignInScreen unavailable="web" onSignedIn={vi.fn()} />)
     expect(screen.getByText('Mousse Plus sign-in is available in the Mousse app for Android and iOS.')).toBeInTheDocument()

@@ -137,7 +137,9 @@ describe('Entry screen', () => {
     await conn.start()
     render(<App connection={conn} />)
     expect(await screen.findByRole('heading', { name: 'Sign in to Mousse' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Continue with email' })).toBeInTheDocument()
+    // No engine in the test has Plus sign-in, so the screen says so once it has asked.
+    expect(await screen.findByText('Mousse Plus sign-in isn’t in this version of the app yet. Use a self-hosted relay for now.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with email' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID (legacy)' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Use a self-hosted relay' }))
