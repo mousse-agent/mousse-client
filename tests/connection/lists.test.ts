@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
-import { LISTS_THREAD_ID, ListsWatch, parseLists } from '../../src/connection/lists'
+import { LISTS_THREAD_ID, ListsWatch, listThread, parseLists, withSecretWaits } from '../../src/connection/lists'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isUnreachable, unreachable } from '../../src/connection/types'
@@ -872,5 +872,24 @@ describe('a computer removed with a save waiting', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('open secret requests', () => {
+  const row = (openSecretRequests?: unknown) => listThread({ id: 't', name: 'T', updatedAt: 1, ...(openSecretRequests !== undefined ? { openSecretRequests } : {}) })
+
+  it('reads a positive count and leaves out absent, zero or junk', () => {
+    expect(row(2)?.openSecretRequests).toBe(2)
+    for (const junk of [undefined, 0, -1, 1.5, '1', null, true]) expect(row(junk)).not.toHaveProperty('openSecretRequests')
+  })
+
+  it('shows the thread waiting for a secret over a plain Waiting or Working', () => {
+    const lists = parseLists({ kind: 'mousse.lists', version: 1, threads: [
+      { id: 'a', name: 'A', openSecretRequests: 1 }, { id: 'b', name: 'B', openSecretRequests: 1 }, { id: 'c', name: 'C' },
+    ], status: { a: { state: 'awaiting_input', since: 5 }, b: { state: 'processing' }, c: { state: 'awaiting_input' } } })!
+    const shown = withSecretWaits(lists).status
+    expect(shown.a).toEqual({ state: 'awaiting_input', since: 5, secret: true })
+    expect(shown.b).toEqual({ state: 'awaiting_input', secret: true })
+    expect(shown.c).toEqual({ state: 'awaiting_input' })
   })
 })

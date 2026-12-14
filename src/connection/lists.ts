@@ -64,7 +64,25 @@ export function listThread(value: unknown): ListThread | undefined {
     ...rowExtras(value),
     ...expiryOf(value),
     ...botsOf(value),
+    ...(typeof value.openSecretRequests === 'number' && Number.isInteger(value.openSecretRequests) && value.openSecretRequests > 0
+      ? { openSecretRequests: value.openSecretRequests }
+      : {}),
   }
+}
+
+/**
+ * The lists with every thread that has an open secret request shown as waiting for it. That wins over a plain Waiting
+ * or Working, and stays after the agent stopped waiting, so every row and header says the same thing.
+ */
+export function withSecretWaits(lists: ComputerLists): ComputerLists {
+  const waiting = lists.threads.filter((thread) => thread.openSecretRequests)
+  if (!waiting.length) return lists
+  const status = { ...lists.status }
+  for (const thread of waiting) {
+    const since = status[thread.id]?.since
+    status[thread.id] = { state: 'awaiting_input', ...(since !== undefined ? { since } : {}), secret: true }
+  }
+  return { ...lists, status }
 }
 
 /** Whether a thread is hidden or the Automation manager's, and the bots it was started by or is answered as. */
@@ -425,7 +443,8 @@ export class ListsWatch {
     this.poll = setTimeout(() => this.reload(), this.pollMs)
   }
 
-  private publish(lists: ComputerLists): void {
+  private publish(parsed: ComputerLists): void {
+    const lists = withSecretWaits(parsed)
     this.current = lists
     for (const listener of this.listeners) listener.lists(lists)
   }

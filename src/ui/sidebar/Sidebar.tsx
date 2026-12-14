@@ -68,6 +68,7 @@ import {
 } from './model'
 import { Sheet } from '../components/Sheet'
 import './sidebar.css'
+import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
 
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
@@ -76,7 +77,7 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
     case 'processing':
       return <Loader2 size={15} className="m-sb-status m-sb-status--running m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label="Needs you" />
+      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label={status.secret ? SECRET_WAIT : 'Needs you'} />
     case 'completed':
       return <CircleCheck size={15} className="m-sb-status m-sb-status--done" aria-label="Agent finished" />
     case 'failed':
@@ -96,7 +97,7 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
     case 'processing':
       return <Loader2 size={15} strokeWidth={1.75} className="m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <CircleAlert size={15} strokeWidth={1.75} aria-label="Needs you" />
+      return <CircleAlert size={15} strokeWidth={1.75} aria-label={status.secret ? SECRET_WAIT : 'Needs you'} />
     case 'completed':
       return <CircleCheck size={15} strokeWidth={1.75} aria-label="Done" />
     case 'failed':
@@ -200,7 +201,8 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
   const since = status?.state === 'processing' ? status.since ?? thread.updatedAt : thread.updatedAt
   const age = threadAge(since, now)
   const tone = status ? STATUS_TONES[status.state] : undefined
-  const third = !!computer || !!thread.worktree || !!thread.prCount
+  const secret = !!status?.secret
+  const third = secret || !!computer || !!thread.worktree || !!thread.prCount
   return (
     <div className="m-sb-swipe">
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
@@ -234,6 +236,7 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
         <span className="m-sb-card__title">{thread.title}</span>
         {third && (
           <span className="m-sb-card__sub">
+            {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
             {computer && <ComputerMark computer={computer} />}
             {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
             {!!thread.prCount && (

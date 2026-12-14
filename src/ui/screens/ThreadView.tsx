@@ -94,11 +94,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // The title bar's state: a running reply; else a question or approval waiting (here, or in the computer's lists); else
   // a failed last turn as the lists say it.
   const liveState = useMemo((): ThreadLiveState | undefined => {
+    if (header?.status?.secret) return { kind: 'waiting', secret: true }
     if (thread.active) return { kind: 'working' }
     if (thread.display.questions.length > 0 || header?.status?.state === 'awaiting_input') return { kind: 'waiting' }
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
-  }, [thread.active, thread.display.questions.length, header?.status?.state, header?.status?.error])
+  }, [thread.active, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
   // While a compaction runs it holds the queue; Send now on the first message skips it.
   const compacting = thread.active && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming')
   const hold = useMemo(() => (compacting ? {} : null), [compacting])

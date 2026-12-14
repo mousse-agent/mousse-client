@@ -47,10 +47,13 @@ function launchedWords(status: BotLaunchedThreadStatus | undefined): { status?: 
   }
 }
 
+/** A thread's status while a secret request is still open on it. */
+export const SECRET_WAIT = 'Waiting for your secret'
+
 function statusWords(status: ThreadStatus | undefined): { status?: string; tone: LinkTone } {
   switch (status?.state) {
     case 'processing': return { status: 'Working', tone: 'working' }
-    case 'awaiting_input': return { status: 'Waiting', tone: 'waiting' }
+    case 'awaiting_input': return { status: status.secret ? SECRET_WAIT : 'Waiting', tone: 'waiting' }
     case 'completed': return { status: 'Done', tone: 'done' }
     case 'failed': return { status: 'Failed', tone: 'failed' }
     case 'waiting': return { status: 'Working', tone: 'working' }

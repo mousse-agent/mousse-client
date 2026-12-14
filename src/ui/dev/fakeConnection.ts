@@ -4,6 +4,7 @@
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
+import { withSecretWaits } from '../../connection/lists'
 import type {
   AccountState,
   ChatItem,
@@ -105,6 +106,9 @@ const PROJECTS: Project[] = [
   { id: 'p-client', name: 'mousse-client', path: '~/code/mousse-client' },
   { id: 'p-site', name: 'website', path: '~/code/website' }
 ]
+
+/** Demo threads with a secret request still open after the agent stopped waiting for it. */
+const SECRET_WAITING = new Set(['t-voices'])
 
 function initialThreads(): ThreadSummary[] {
   return [
@@ -321,6 +325,10 @@ export class FakeSession implements ComputerSession {
   }
 
   private lists(): ComputerLists {
+    return withSecretWaits(this.rawLists())
+  }
+
+  private rawLists(): ComputerLists {
     const status: Record<string, ThreadStatus> = {}
     for (const thread of this.threads) {
       if (this.isActive(thread.id)) status[thread.id] = { state: 'processing', since: thread.updatedAt }
@@ -342,7 +350,8 @@ export class FakeSession implements ComputerSession {
         pinned: !!thread.pinned,
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
-        ...this.threadMenu.expiryOf(thread.id)
+        ...this.threadMenu.expiryOf(thread.id),
+        ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
         ? [{ id: 't-redesign-side', title: 'Try a bottom tab bar', projectId: 'p-client', createdAt: BASE_TIME - 9 * 60_000, updatedAt: BASE_TIME - 9 * 60_000, order: this.threads.length, pinned: false, settled: false, started: true, sideChat: true, sideOf: 't-redesign' }]

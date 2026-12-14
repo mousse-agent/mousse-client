@@ -26,7 +26,10 @@ describe('sidebar', () => {
       const working = screen.getByText('Phone app redesign').closest('button')!
       expect(within(working).getByLabelText('Working')).toBeInTheDocument()
       expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
-      expect(within(screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!).getByLabelText('Needs you')).toBeInTheDocument()
+      // An open secret request wins over a plain Waiting, in words on the card.
+      const secret = screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!
+      expect(within(secret).getByLabelText('Waiting for your secret')).toBeInTheDocument()
+      expect(within(secret).getByText('Waiting for your secret')).toBeInTheDocument()
       expect(screen.queryByText('Swap lucide for Hugeicons')).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
       expect(screen.getByText('Swap lucide for Hugeicons')).toBeInTheDocument()
