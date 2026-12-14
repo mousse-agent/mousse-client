@@ -42,6 +42,11 @@ export interface ControlState {
   health: InputHealth
   /** Input goes to the page now: held, and a fresh picture is on screen. */
   usable: boolean
+  /**
+   * Text and keys go to the page now: held, and a fresh picture was on screen since this hold began. Unlike `usable`
+   * it holds through the moment each new picture takes to show, so typing (which a new picture follows) isn't cut.
+   */
+  typable: boolean
   /** The latest focus report an answer to this hold's input carried; dropped with the hold or the link. */
   focus?: BrowserFocus
 }
@@ -84,7 +89,7 @@ const defaultTimer = (fn: () => void, ms: number) => {
 }
 
 export class BrowserControl {
-  private state: ControlState = { phase: 'view', health: 'ok', usable: false }
+  private state: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
   private hold?: BrowserHold
   private sender?: BrowserInputSender
   /** Bumped on every disconnect, take and end: an answer of an older generation changes nothing. */
@@ -93,6 +98,8 @@ export class BrowserControl {
   private idle?: { clear(): void }
   private asks = false
   private inputReady = false
+  /** A fresh picture was on screen since this hold began (or since the link came back). */
+  private readyOnce = false
   /** The person wants control: kept through a dropped link, so it is taken again once back. */
   private wanted = false
   private disposed = false
@@ -149,6 +156,7 @@ export class BrowserControl {
   setInputReady(ready: boolean): void {
     if (this.inputReady === ready) return
     this.inputReady = ready
+    if (ready && this.hold) this.readyOnce = true
     this.publish({})
   }
 
@@ -176,6 +184,7 @@ export class BrowserControl {
     this.sender = undefined
     this.hold = undefined
     this.inputReady = false
+    this.readyOnce = false
     if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok', focus: undefined })
     else if (this.state.focus) this.publish({ focus: undefined })
   }
@@ -241,6 +250,8 @@ export class BrowserControl {
 
   private adopt(hold: BrowserHold, generation: number): void {
     this.hold = hold
+    // A picture already on screen counts for a fresh hold; after a drop, `inputReady` was reset and waits for a new one.
+    this.readyOnce = this.inputReady
     this.sender = new BrowserInputSender({
       lastSeq: hold.lastSeq,
       send: (inputs) => this.options.transport.send(hold.id, inputs),
@@ -296,6 +307,7 @@ export class BrowserControl {
   /** Control ends: the sender closes, timers stop, and (`tell`) the computer is told the hold is given back. */
   private end(reason: ControlEnd | undefined, tell: boolean): void {
     const hold = this.hold
+    this.readyOnce = false
     this.generation += 1
     this.stopTimers()
     this.sender?.close()
@@ -317,6 +329,7 @@ export class BrowserControl {
     const next = { ...this.state, ...patch }
     for (const key of Object.keys(patch) as Array<keyof ControlState>) if (patch[key] === undefined) delete next[key]
     next.usable = next.phase === 'held' && this.inputReady
+    next.typable = next.phase === 'held' && this.readyOnce
     this.state = next as ControlState
     this.options.listener(this.state)
   }

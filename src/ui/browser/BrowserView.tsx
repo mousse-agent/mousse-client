@@ -488,7 +488,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
         })
       }} />
       <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
-      {showsPage && control && <BrowserKeyboard control={controller} usable={Boolean(held && inputReady && control.state.usable)} focus={currentFocus(state.focus, control.state.focus)} focusChecks={control.focusChecks} />}
+      {showsPage && control && <BrowserKeyboard control={controller} usable={Boolean(held && control.state.typable)} focus={currentFocus(state.focus, control.state.focus)} focusChecks={control.focusChecks} />}
       {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} />}{fullscreenButton}</div>}
     </div>
   )

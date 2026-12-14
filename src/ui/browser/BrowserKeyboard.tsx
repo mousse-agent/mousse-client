@@ -96,7 +96,6 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks }: { contr
   }, [typing, keyboard])
   useEffect(() => { if (!usable) setSecure(false) }, [usable])
 
-  if (!usable) return null
   const openKeyboard = () => {
     // Focused inside the tap, so Android opens the keyboard.
     const field = usePassword ? password.current : text.current
@@ -108,15 +107,16 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks }: { contr
     <div className="m-browser__keyboard">
       <textarea ref={text} className="m-browser__keys" {...fieldProps} onBlur={() => setOpen(false)} />
       <input ref={password} type="password" className="m-browser__keys" {...fieldProps} onBlur={() => setOpen(false)} />
+      {/* The fields stay mounted while the page blips (a resize, a new picture): the keyboard listens on these two. */}
       {typing && !open && (
         <button type="button" className="m-browser__control" onClick={openKeyboard}>
           {mode === 'secure' ? 'Secure keyboard' : focus?.kind === 'password' ? 'Type password' : 'Keyboard'}
         </button>
       )}
-      {!typing && !(focusChecks && focus) && (
+      {usable && !typing && !(focusChecks && focus) && (
         <button type="button" className="m-browser__secure" aria-pressed={secure} onClick={() => setSecure(true)}>Secure keyboard</button>
       )}
-      {(mode === 'secure' || (!typing && !(focusChecks && focus))) && <p className="m-browser__note m-pr__meta">{SECURE_NOTE}</p>}
+      {usable && (mode === 'secure' || (!typing && !(focusChecks && focus))) && <p className="m-browser__note m-pr__meta">{SECURE_NOTE}</p>}
       {note && <p className="m-browser__note m-pr__meta" role="status">{note}</p>}
     </div>
   )

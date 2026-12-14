@@ -245,7 +245,7 @@ describe('the dialog sheet in the Browser screen', () => {
       setInputReady: () => undefined,
       current: { phase: 'held', health: 'ok', usable: true },
     }
-    const handle = { state: { phase: 'held' as const, health: 'ok' as const, usable: true }, control: control as never }
+    const handle = { state: { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }, control: control as never }
     const state = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, dialog: { type: 'confirm' as const, message: 'Leave?' } }
     render(<BrowserView state={state} live control={handle} />)
     expect(await screen.findByText('Leave?')).toBeInTheDocument()

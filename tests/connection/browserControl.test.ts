@@ -189,6 +189,25 @@ describe('taking control of the browser', () => {
     expect(sent[1]).toEqual([{ seq: 8, input: click(5) }])
   })
 
+  it('keeps typing through a new picture’s moment to show, but not after a drop until a fresh picture', async () => {
+    const { control, sent } = setup()
+    await control.take()
+    expect((await control.send({ kind: 'type', text: 'a' }).done).reason).toBe('not-held')
+    control.setInputReady(true)
+    control.setInputReady(false)
+    control.send({ kind: 'type', text: 'b' })
+    expect((await control.send(click()).done).reason).toBe('not-held')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.flat().map((s) => ('input' in s ? s.input.kind : 'skip'))).toEqual(['type'])
+    control.disconnected()
+    control.reconnected('bot')
+    await flush()
+    expect(control.current.phase).toBe('held')
+    expect((await control.send({ kind: 'type', text: 'c' }).done).reason).toBe('not-held')
+    control.setInputReady(true)
+    expect(control.current.typable).toBe(true)
+  })
+
   it('after a drop stays view only when someone else has it', async () => {
     const { control, holds, last } = setup()
     await control.take()

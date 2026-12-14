@@ -209,6 +209,17 @@ describe('the keyboard bar', () => {
     expect(sent.length).toBe(before)
   })
 
+  it('keeps typing after the page blips unusable and back (the fields it listens on stay)', () => {
+    const { control, sent } = fakeControl()
+    const focus = { kind: 'text' as const, generation: 1 }
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={focus} focusChecks />)
+    rerender(<BrowserKeyboard control={control} usable={false} focus={focus} focusChecks />)
+    rerender(<BrowserKeyboard control={control} usable focus={focus} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    before(container.querySelector('textarea')!, 'insertText', 'h')
+    expect(sent).toEqual([{ input: { kind: 'type', text: 'h' }, focus: 1 }])
+  })
+
   it('never puts a typed password in logs, toasts or the line it shows', async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((name) => vi.spyOn(console, name).mockImplementation(() => undefined))
     const toast = vi.spyOn(toasts, 'showToast')

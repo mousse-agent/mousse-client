@@ -11,7 +11,7 @@ export interface BrowserControlHandle {
   focusChecks?: boolean
 }
 
-const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false }
+const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
 
 /**
  * The control of the browser this Browser screen watches as `viewId`, while it is shown and the computer offers it. The
