@@ -58,7 +58,7 @@ describe('the secret demo thread', () => {
     session.openThread('t-secret', (items) => { last = items })
     await new Promise((resolve) => setTimeout(resolve, 1500))
     expect(last.find((item) => item.id === 'sq-c1')?.status).toBe('streaming')
-    expect(last.at(-1)?.id).toBe('sq-c1')
+    expect(last.at(-1)?.id).toBe('sq-c2')
   })
 })
 
@@ -70,6 +70,7 @@ describe('the secret demo thread, answered', () => {
     const session = await connection.openComputer('node-studio') as unknown as { enqueue(t: string, x: string): Promise<string>; sent: Array<{ kind: string; text: string }>; secretRequests: { send(a: SecretAnswer, t: { key: string; sentBefore: boolean }): Promise<unknown> } }
     await session.enqueue('t-secret', 'Then deploy it.')
     await session.secretRequests.send({ threadId: 't-secret', requestId: 'sr-demo-1', choice: { kind: 'decline' } }, { key: 'k1', sentBefore: false })
+    await session.secretRequests.send({ threadId: 't-secret', requestId: 'sr-demo-2', choice: { kind: 'decline' } }, { key: 'k2', sentBefore: false })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(session.sent.some((entry) => entry.kind === 'send' && entry.text === 'Then deploy it.')).toBe(true)
   })

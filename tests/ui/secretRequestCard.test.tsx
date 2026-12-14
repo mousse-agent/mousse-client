@@ -13,7 +13,7 @@ import {
 } from '../../src/connection/secretRequests'
 import type { ChatItem, ComputerSession } from '../../src/connection/types'
 import { useSecretRequests } from '../../src/ui/hooks/useSecretRequests'
-import { ThreadSecretRequests } from '../../src/ui/timeline/SecretRequestCard'
+import { DECLINE_UNDO_MS, ThreadSecretRequests } from '../../src/ui/timeline/SecretRequestCard'
 import { privateScreenForTests } from '../../src/ui/lib/privateScreen'
 
 const VALUE = 're_dummy-value-123456'
@@ -58,46 +58,118 @@ function setup(options: { send?: (answer: SecretAnswer, attempt: SecretTry) => P
   return { sends, sender, view, session }
 }
 
-const box = () => screen.getByPlaceholderText('Paste or type the secret') as HTMLInputElement
+const box = () => screen.getByLabelText('Resend API key', { selector: 'input' }) as HTMLInputElement
 
-function typeAndSave(): void {
-  fireEvent.change(box(), { target: { value: VALUE } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save securely' }))
+async function openSheet(): Promise<void> {
+  fireEvent.click(await screen.findByTestId('secret-request-card'))
+  await screen.findByTestId('secret-request-sheet')
 }
 
-afterEach(() => { cleanup(); privateScreenForTests(() => undefined) })
+async function typeAndSave(): Promise<void> {
+  await openSheet()
+  fireEvent.change(box(), { target: { value: VALUE } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+}
 
-describe('secret request card', () => {
-  it('shows what is asked, with a private box, and keeps 24 hours by default', async () => {
+/** Everything the value could leak into: the page, the console, and toasts (rendered in the page). */
+function spyConsole(): () => string {
+  const logged: string[] = []
+  for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+  return () => logged.join('\n')
+}
+
+afterEach(() => { cleanup(); privateScreenForTests(() => undefined); vi.restoreAllMocks(); vi.useRealTimers() })
+
+describe('secret request row and sheet', () => {
+  it('shows a slim row: the label, a muted line, and Enter', async () => {
     setup()
-    await screen.findByTestId('secret-request-card')
-    expect(screen.getByText('To send the sign-up emails.')).toBeTruthy()
-    expect(screen.getByText('Kept as RESEND_API_KEY')).toBeTruthy()
-    expect(screen.getByText('Expected: starts with re_')).toBeTruthy()
-    expect(screen.getByRole('link', { name: /Create one/ }).getAttribute('href')).toBe('https://resend.com/api-keys')
+    const row = await screen.findByTestId('secret-request-card')
+    expect(row.querySelector('.m-secret-row__label')?.textContent).toBe('Resend API key')
+    expect(row.querySelector('.m-secret-row__sub')?.textContent).toBe('The agent is waiting for it')
+    expect(row.querySelector('.m-secret-row__enter')?.textContent).toBe('Enter')
+    // The long text and the field are in the sheet, not in the chat.
+    expect(screen.queryByText('To send the sign-up emails.')).toBeNull()
+    expect(document.querySelector('input')).toBeNull()
+  })
+
+  it('opens a sheet on a tap: the full reason, the expected format as placeholder, and where it stays', async () => {
+    setup({ list: () => [request({ reason: 'A long reason. '.repeat(20).trim() })] })
+    await openSheet()
+    expect(screen.getByText('A long reason. '.repeat(20).trim())).toBeTruthy()
     const input = box()
+    expect(input.getAttribute('placeholder')).toBe('starts with re_')
+    expect(screen.queryByText(/Expected:/)).toBeNull()
     expect(input.type).toBe('password')
     expect(input.getAttribute('autocomplete')).toBe('off')
     expect(input.getAttribute('autocorrect')).toBe('off')
     expect(input.getAttribute('autocapitalize')).toBe('off')
     expect(input.getAttribute('spellcheck')).toBe('false')
-    expect(screen.getByRole('radio', { name: '24 hours' }).getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('button', { name: 'Use saved RESEND_API_KEY' })).toBeTruthy()
+    expect(screen.getByTestId('secret-request-sheet').textContent).toContain('Stays on studio as RESEND_API_KEY. The agent never sees it.')
     fireEvent.click(screen.getByRole('button', { name: 'Show the secret' }))
     expect(box().type).toBe('text')
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeTruthy()
   })
 
-  it('Save sends once with one key, empties the box, then says Saved', async () => {
+  it('Save sends once with one key, empties the box, and collapses to "<label> saved"', async () => {
+    const logs = spyConsole()
     const { sends } = setup()
-    await screen.findByTestId('secret-request-card')
-    typeAndSave()
-    expect(box().value).toBe('')
-    expect(await screen.findByText('Saved. Kept out of the chat as RESEND_API_KEY.')).toBeTruthy()
+    await typeAndSave()
+    expect(screen.queryByTestId('secret-request-sheet')).toBeNull()
+    const done = await screen.findByTestId('secret-request-done')
+    expect(done.textContent).toBe('Resend API key saved')
+    expect(done.querySelector('.m-secret-row__check')).toBeTruthy()
     expect(sends).toEqual([{ key: 'key-1', kind: 'value' }])
-    expect(document.body.textContent).not.toContain(VALUE)
+    expect(document.body.innerHTML).not.toContain(VALUE)
+    expect(logs()).not.toContain(VALUE)
   })
 
-  it('while offline says so calmly, keeps trying under the same key, and is taken once', async () => {
+  it('Decline collapses at once to "<label> · declined"; Undo reopens the row and nothing is sent', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { sends } = setup()
+    await openSheet()
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(screen.getByTestId('secret-request-done').textContent).toBe('Resend API key · declinedUndo')
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByTestId('secret-request-card')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(sends).toEqual([])
+  })
+
+  it('a Decline goes after its few seconds, without a value, and the line stays without Undo', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { sends } = setup()
+    await openSheet()
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(DECLINE_UNDO_MS + 100) })
+    await waitFor(() => expect(sends).toEqual([{ key: 'key-1', kind: 'decline' }]))
+    await waitFor(() => expect(screen.getByTestId('secret-request-done').textContent).toBe('Resend API key · declined'))
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('collapses when the request was answered elsewhere or expired (no longer listed)', async () => {
+    let open = true
+    let changed: () => void = () => undefined
+    const api: SecretRequestsApi = {
+      support: async () => ({ offered: true, useSaved: false }),
+      list: async () => (open ? [request()] : []),
+      send: async () => ({ ok: true }),
+      watch: (_threadId, listener) => { changed = listener; return () => undefined },
+    }
+    render(<Harness session={{ nodeId: 'n', secretRequests: api } as unknown as ComputerSession} sender={new SecretAnswerSender({ attempt: (answer, attempt) => api.send(answer, attempt) })} />)
+    await screen.findByTestId('secret-request-card')
+    open = false
+    act(() => changed())
+    expect((await screen.findByTestId('secret-request-done')).textContent).toBe('Resend API key · no longer waiting')
+    expect(screen.queryByTestId('secret-request-card')).toBeNull()
+  })
+
+  it('collapses to "no longer waiting" when the computer answers not_found', async () => {
+    setup({ send: async () => ({ ok: false, code: 'not_found', message: 'gone' }) })
+    await typeAndSave()
+    expect((await screen.findByTestId('secret-request-done')).textContent).toBe('Resend API key · no longer waiting')
+  })
+
+  it('while offline says so calmly in the row, keeps the same key, and is taken once', async () => {
     let tries = 0
     const { sends } = setup({
       quietMs: 20,
@@ -107,142 +179,56 @@ describe('secret request card', () => {
         return { ok: true, name: 'RESEND_API_KEY' }
       },
     })
-    await screen.findByTestId('secret-request-card')
-    typeAndSave()
-    expect(screen.getByText('Sending…')).toBeTruthy()
-    const calm = await screen.findByText('Not sent yet: studio is offline, Mousse keeps trying.')
-    expect(calm.getAttribute('role')).toBe('status')
-    await screen.findByText('Saved. Kept out of the chat as RESEND_API_KEY.')
+    await typeAndSave()
+    await screen.findByText('Not sent yet: studio is offline, Mousse keeps trying.')
+    await screen.findByText('Resend API key saved')
     expect(new Set(sends.map((entry) => entry.key))).toEqual(new Set(['key-1']))
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('says "No longer waiting" when the computer answers not_found', async () => {
-    setup({ send: async () => ({ ok: false, code: 'not_found', message: 'gone' }) })
-    await screen.findByTestId('secret-request-card')
-    typeAndSave()
-    expect(await screen.findByText('No longer waiting.')).toBeTruthy()
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('Decline sends a decline without a value', async () => {
-    const { sends } = setup()
-    await screen.findByTestId('secret-request-card')
-    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    expect(await screen.findByText('Declined. Nothing was stored.')).toBeTruthy()
-    expect(sends).toEqual([{ key: 'key-1', kind: 'decline' }])
   })
 
   it('a computer without the calls says to answer it there', async () => {
     setup({ offered: false })
-    expect(await screen.findByText('Answer it on studio.')).toBeTruthy()
-    expect(screen.queryByTestId('secret-request-card')).toBeNull()
+    expect((await screen.findByTestId('secret-request-elsewhere')).textContent).toContain('Answer it on studio.')
   })
 
-  it('never shows the value in a refusal, and only a real refusal is red', async () => {
+  it('never shows the value in a refusal, the console or a thrown error', async () => {
+    const logs = spyConsole()
     setup({ send: async () => ({ ok: false, code: 'invalid', message: `Bad key ${VALUE}` }) })
-    await screen.findByTestId('secret-request-card')
-    typeAndSave()
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toBe('The secret could not be saved. Nothing was stored.')
-    expect(document.body.textContent).not.toContain(VALUE)
-  })
-
-  it('never puts the value in a thrown error', async () => {
-    setup({ send: async () => { throw new Error(`boom ${VALUE}`) } })
-    await screen.findByTestId('secret-request-card')
-    typeAndSave()
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).not.toContain(VALUE)
+    await typeAndSave()
+    await waitFor(() => expect(screen.getByTestId('secret-request-card').textContent).toContain('The secret could not be saved. Nothing was stored.'))
     expect(document.body.innerHTML).not.toContain(VALUE)
+    cleanup()
+    setup({ send: async () => { throw new Error(`boom ${VALUE}`) } })
+    await typeAndSave()
+    await waitFor(() => expect(screen.getByTestId('secret-request-card').querySelector('.m-secret-row__sub--alert')).toBeTruthy())
+    expect(document.body.innerHTML).not.toContain(VALUE)
+    expect(logs()).not.toContain(VALUE)
   })
 
-  it('marks the screen secure while a box is shown, once for two cards, and clears it after', async () => {
+  it('marks the screen secure only while the sheet’s box is shown', async () => {
     const calls: boolean[] = []
     const counter = privateScreenForTests((secure) => calls.push(secure))
-    const first = setup()
-    const second = render(<Harness session={{ nodeId: 'n', secretRequests: { support: async () => ({ offered: true, useSaved: false }), list: async () => [request({ requestId: 'r-2' })], send: async () => ({ ok: true }) } } as unknown as ComputerSession} sender={first.sender} />)
-    await waitFor(() => expect(screen.getAllByTestId('secret-request-card')).toHaveLength(2))
-    expect(counter.holds()).toBe(2)
-    expect(calls).toEqual([true])
-    second.unmount()
-    expect(calls).toEqual([true])
-    act(() => { first.view.unmount() })
-    expect(counter.holds()).toBe(0)
+    setup()
+    await screen.findByTestId('secret-request-card')
+    expect(calls).toEqual([])
+    await openSheet()
+    expect(counter.holds()).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(counter.holds()).toBe(0))
     expect(calls).toEqual([true, false])
   })
 
-  it('keeps a pasted value exactly as copied, as a typed one', async () => {
-    const readText = vi.fn(async () => '  re_dummy-with-spaces  ')
-    Object.defineProperty(navigator, 'clipboard', { value: { readText }, configurable: true })
-    setup()
-    await screen.findByTestId('secret-request-card')
-    fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
-    await waitFor(() => expect(box().value).toBe('  re_dummy-with-spaces  '))
-  })
-
-  it('drops a clipboard read that finishes after the app was left', async () => {
-    let finish: (text: string) => void = () => undefined
-    Object.defineProperty(navigator, 'clipboard', { value: { readText: () => new Promise<string>((resolve) => { finish = resolve }) }, configurable: true })
-    setup()
-    await screen.findByTestId('secret-request-card')
-    fireEvent.click(screen.getByRole('button', { name: 'Paste' }))
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
-    await act(async () => { finish(VALUE) })
-    expect(box().value).toBe('')
-  })
-
-  it('retires the box of a refused card once the computer no longer lists its request', async () => {
-    let listed = [request()]
-    setup({ list: () => listed, send: async () => ({ ok: false, code: 'invalid', message: 'Not accepted.' }) })
-    await screen.findByTestId('secret-request-card')
-    // Answered on another device meanwhile: the read after this refusal no longer lists it.
-    listed = []
-    typeAndSave()
-    await screen.findByText('No longer waiting.')
-    expect(screen.queryByPlaceholderText('Paste or type the secret')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Save securely' })).toBeNull()
-  })
-
-  it('forgets what was typed when its box retires, so a request listed again starts empty', async () => {
-    let listed = [request()]
-    const { sender } = setup({ list: () => listed, send: async () => ({ ok: false, code: 'invalid', message: 'Not accepted.' }) })
-    await screen.findByTestId('secret-request-card')
-    // A refused answer keeps the card on screen; a replacement is typed.
-    typeAndSave()
-    await screen.findByRole('alert')
-    fireEvent.change(box(), { target: { value: VALUE } })
-    // The computer stops listing it (answered elsewhere): the box retires; then it is listed again.
-    listed = []
-    await act(async () => { await sender.send({ threadId: THREAD, requestId: 'other', choice: { kind: 'decline' } }) })
-    await waitFor(() => expect(screen.queryByPlaceholderText('Paste or type the secret')).toBeNull())
-    listed = [request()]
-    await act(async () => { await sender.send({ threadId: THREAD, requestId: 'other-2', choice: { kind: 'decline' } }) })
-    await waitFor(() => expect(box()).toBeInTheDocument())
-    expect(box().value).toBe('')
-  })
-
-  it('keeps a card in its own thread: never shown in another, never answered with its thread id', async () => {
+  it('keeps a card in its own thread and answers with its own thread id', async () => {
     const { sends, sender, session, view } = setup({ list: (threadId) => (threadId === THREAD ? [request()] : [request({ requestId: 'r-b', threadId: 't-2', label: 'GitHub token', name: 'GH_TOKEN' })]) })
-    await screen.findByText('Resend API key', { selector: '.m-tl-question__title' })
-    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    await screen.findByText('Declined. Nothing was stored.')
+    await typeAndSave()
+    await screen.findByText('Resend API key saved')
     view.rerender(<Harness session={session} sender={sender} threadId="t-2" />)
-    await screen.findByText('GitHub token', { selector: '.m-tl-question__title' })
-    expect(screen.queryByText('Resend API key', { selector: '.m-tl-question__title' })).toBeNull()
-    expect(screen.queryByText('Declined. Nothing was stored.')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    await screen.findByText('Declined. Nothing was stored.')
-    expect(sends.map((entry) => entry.threadId)).toEqual([THREAD, 't-2'])
+    await screen.findByText('GitHub token')
+    expect(screen.queryByText('Resend API key saved')).toBeNull()
+    expect(sends.map((entry) => entry.threadId)).toEqual([THREAD])
   })
+})
 
-  it('shows a request whose agent stopped waiting', async () => {
-    setup({ list: () => [request({ detached: true })] })
-    expect(await screen.findByText('Waiting for your secret: Resend API key')).toBeTruthy()
-  })
-
+describe('secret request reads', () => {
   describe('when support or the list cannot be read', () => {
     afterEach(() => { vi.useRealTimers() })
 

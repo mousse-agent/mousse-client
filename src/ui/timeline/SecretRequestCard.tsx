@@ -1,21 +1,20 @@
-// The card an agent's `secret_request` puts in the thread, after the desktop's (mousse
-// `src/renderer/components/secrets/SecretRequestCard.tsx`): what is asked and why, a masked box, how long it is kept,
-// and Save securely or Decline. The value lives only in this card's box until Save, which empties the box at once; it
+// What an agent's `secret_request` puts in the thread: a slim row ("Enter"), and a sheet with what is asked and why, one
+// masked box whose placeholder is the expected format, and Decline or Save. Once answered (here or on any device) the
+// row collapses to one quiet line. The value lives only in the sheet's box until Save, which empties the box at once; it
 // then lives only in the sender's try (`SecretAnswerSender`) and is never drawn, put in a status, toast or error. While
-// the box is on screen the app is kept out of screenshots and the app switcher (`holdPrivateScreen`).
-import { useEffect, useId, useRef, useState } from 'react'
+// the box is on screen the app is kept out of screenshots and the app switcher (`holdPrivateScreen`). It is kept for
+// 24 hours, the desktop's default.
+import { useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_SECRET_KEEP,
-  SECRET_KEEPS,
-  secretKeepLabel,
-  secretKeepLine,
   secretValueProblem,
   type SecretAnswerStatus,
   type SecretChoice,
-  type SecretKeep,
   type SecretRequestView,
 } from '../../connection/secretRequests'
-import { ExternalLink, Eye, EyeOff, Lock } from '../components/icons'
+import { Check, ExternalLink, Eye, EyeOff, Lock, X } from '../components/icons'
+import { Button } from '../components/primitives'
+import { Sheet } from '../components/Sheet'
 import { holdPrivateScreen, onAppHidden, revealAllowed } from '../lib/privateScreen'
 
 export const answerSecretOn = (computer?: string): string => `Answer it on ${computer?.trim() || 'the computer'}.`
@@ -64,35 +63,68 @@ export function secretStatusLine(request: SecretRequestView, status: SecretAnswe
 const settled = (status: SecretAnswerStatus | undefined): boolean =>
   !!status?.outcome && (status.outcome.ok || status.outcome.reason === 'closed' || status.outcome.reason === 'answer_on_computer')
 
+/** How long a Decline waits before it goes, so Undo can take it back while the agent still waits. */
+export const DECLINE_UNDO_MS = 5_000
+
+/** The one quiet line a settled request leaves in the chat. */
+function collapsedLine(request: SecretRequestView, status: SecretAnswerStatus | undefined, gone: boolean, declining: boolean, computerName?: string): { text: string; mark: 'check' | 'x' | 'none' } | undefined {
+  if (declining) return { text: `${request.label} · declined`, mark: 'x' }
+  const outcome = status?.outcome
+  if (outcome?.ok) {
+    if (outcome.kind === 'decline') return { text: `${request.label} · declined`, mark: 'x' }
+    return { text: `${request.label} saved`, mark: 'check' }
+  }
+  if (outcome && !outcome.ok && outcome.reason === 'answer_on_computer') return { text: `${request.label} · ${answerSecretOn(computerName)}`, mark: 'none' }
+  if ((outcome && !outcome.ok && outcome.reason === 'closed') || (gone && !status?.sending)) return { text: `${request.label} · no longer waiting`, mark: 'none' }
+  return undefined
+}
+
 export function SecretRequestCard({ request, status, useSaved, computerName, onAnswer, gone = false }: SecretRequestCardProps) {
+  const [open, setOpen] = useState(false)
   const [value, setValue] = useState('')
   const [shown, setShown] = useState(false)
-  const [keep, setKeep] = useState<SecretKeep>(DEFAULT_SECRET_KEEP)
   const [problem, setProblem] = useState<string>()
-  const ids = useId()
+  // A Decline waiting its few seconds before it goes: Undo cancels it, and nothing was sent.
+  const [declining, setDeclining] = useState(false)
+  const declineTimer = useRef<ReturnType<typeof setTimeout>>()
   const sending = !!status?.sending
-  // Settled here, or gone from the computer's list since (answered on another device): the box and actions retire,
-  // while a line this card already said stays readable.
-  const done = settled(status) || (gone && !status?.sending)
-  const said = secretStatusLine(request, status, computerName)
-  const line = gone && !status?.sending && !settled(status) ? { text: 'No longer waiting.', tone: 'status' as const } : said
+  const collapsed = collapsedLine(request, status, gone, declining, computerName)
   const canReveal = revealAllowed()
-  // Each clear (Save, Decline, leaving the app) starts a new paste generation: a clipboard read still running then is
-  // dropped when it finishes, so it can't put the secret back.
-  const pasteGeneration = useRef(0)
+  const computer = computerName?.trim() || 'the computer'
   const clear = (): void => {
-    pasteGeneration.current += 1
     setValue('')
     setShown(false)
   }
-  // The box retires (settled, or gone from the computer's list): what was typed goes with it, and a clipboard read
-  // still on its way is dropped, so nothing of a secret stays behind a card that only shows its last line.
+  // Settled, or gone from the computer's list: the sheet closes and what was typed goes with it.
+  const done = settled(status) || (gone && !sending)
   useEffect(() => {
     if (!done) return
-    pasteGeneration.current += 1
-    setValue('')
-    setShown(false)
+    setOpen(false)
+    clear()
   }, [done])
+  // Leaving the thread while a Decline waits sends it now: it was chosen, only Undo takes it back.
+  const answerRef = useRef(onAnswer)
+  answerRef.current = onAnswer
+  useEffect(() => () => {
+    if (declineTimer.current === undefined) return
+    clearTimeout(declineTimer.current)
+    declineTimer.current = undefined
+    answerRef.current({ kind: 'decline' })
+  }, [])
+  // The request went away while a Decline waited (answered elsewhere): nothing to send.
+  useEffect(() => {
+    if (gone && declining) {
+      clearTimeout(declineTimer.current)
+      declineTimer.current = undefined
+      setDeclining(false)
+    }
+  }, [gone, declining])
+
+  const close = (): void => {
+    setOpen(false)
+    clear()
+    setProblem(undefined)
+  }
 
   const save = (): void => {
     const why = secretValueProblem(value)
@@ -102,86 +134,94 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     }
     const given = value
     // The box empties and masks again before anything is sent.
-    clear()
-    setProblem(undefined)
-    onAnswer({ kind: 'value', value: given, keep })
+    close()
+    onAnswer({ kind: 'value', value: given, keep: DEFAULT_SECRET_KEEP })
   }
 
-  const paste = async (): Promise<void> => {
-    const generation = pasteGeneration.current
-    try {
-      const text = await navigator.clipboard.readText()
-      if (generation !== pasteGeneration.current) return
-      // Kept exactly as copied, as a typed value is (the desktop's rule): the computer checks it.
-      if (text) setValue(text)
-      setProblem(undefined)
-    } catch {
-      if (generation !== pasteGeneration.current) return
-      setProblem('Mousse can’t read the clipboard. Press and hold the box to paste.')
-    }
+  const decline = (): void => {
+    close()
+    setDeclining(true)
+    declineTimer.current = setTimeout(() => {
+      declineTimer.current = undefined
+      setDeclining(false)
+      onAnswer({ kind: 'decline' })
+    }, DECLINE_UNDO_MS)
+  }
+
+  const undo = (): void => {
+    clearTimeout(declineTimer.current)
+    declineTimer.current = undefined
+    setDeclining(false)
+  }
+
+  const said = secretStatusLine(request, status, computerName)
+  // Only lines about an answer on its way or one that did not get through; settled ones collapse instead.
+  const note = !collapsed && said ? said : undefined
+
+  if (collapsed) {
+    return (
+      <p className="m-secret-row m-secret-row--done" data-testid="secret-request-done" role="status">
+        {collapsed.mark === 'check' && <Check size={13} className="m-secret-row__check" aria-hidden />}
+        {collapsed.mark === 'x' && <X size={13} aria-hidden />}
+        <span className="m-secret-row__done-text">{collapsed.text}</span>
+        {declining && <button type="button" className="m-secret-row__undo" onClick={undo}>Undo</button>}
+      </p>
+    )
   }
 
   return (
-    <section className="m-tl-question m-secret-card" aria-labelledby={`${ids}-title`} aria-describedby={`${ids}-reason`} data-testid="secret-request-card">
-      <header className="m-tl-question__header">
-        <Lock size={14} aria-hidden />
-        <span className="m-tl-question__title" id={`${ids}-title`}>{request.detached ? `Waiting for your secret: ${request.label}` : request.label}</span>
-      </header>
-      <p className="m-secret-card__name">Kept as {request.name}</p>
-      {request.reason && <p className="m-secret-card__reason" id={`${ids}-reason`}>{request.reason}</p>}
-      {(request.format || request.link) && (
-        <p className="m-secret-card__meta">
-          {request.format && <span>Expected: {request.format}</span>}
+    <>
+      <button type="button" className="m-secret-row" data-testid="secret-request-card" onClick={() => setOpen(true)} aria-haspopup="dialog">
+        <Lock size={16} className="m-secret-row__lock" aria-hidden />
+        <span className="m-secret-row__text">
+          <span className="m-secret-row__label">{request.label}</span>
+          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{note ? note.text : 'The agent is waiting for it'}</span>
+        </span>
+        <span className="m-secret-row__enter">Enter</span>
+      </button>
+      <Sheet
+        open={open}
+        onClose={close}
+        swipeToClose
+        title={<span className="m-secret-sheet__title"><Lock size={16} className="m-secret-row__lock" aria-hidden />{request.label}</span>}
+        footer={
+          <div className="m-secret-sheet__actions">
+            <Button variant="ghost" block onClick={decline} disabled={sending}>Decline</Button>
+            <Button variant="primary" block onClick={save} disabled={sending || value.length === 0}>Save</Button>
+          </div>
+        }
+      >
+        <div className="m-secret-sheet" data-testid="secret-request-sheet">
+          {request.reason && <p className="m-secret-sheet__reason">{request.reason}</p>}
           {request.link && (
-            <a href={request.link} target="_blank" rel="noopener noreferrer">
+            <a className="m-secret-sheet__link" href={request.link} target="_blank" rel="noopener noreferrer">
               Create one <ExternalLink size={12} aria-hidden />
             </a>
           )}
-        </p>
-      )}
-      {!done && (
-        <>
-          <SecretBox
-            value={value}
-            shown={shown && canReveal}
-            label={request.label}
-            disabled={sending}
-            canReveal={canReveal}
-            onChange={(next) => { setValue(next); setProblem(undefined) }}
-            onToggle={() => setShown((current) => !current)}
-            onPaste={() => void paste()}
-            onSubmit={save}
-            onLeave={clear}
-          />
-          <div className="m-secret-card__keep" role="radiogroup" aria-label="Keep it for">
-            {SECRET_KEEPS.map((option) => (
-              <button key={option} type="button" role="radio" aria-checked={keep === option} disabled={sending}
-                className={`m-secret-card__keep-option${keep === option ? ' m-secret-card__keep-option--on' : ''}`}
-                onClick={() => setKeep(option)}
-              >
-                {secretKeepLabel(option)}
-              </button>
-            ))}
-          </div>
-          <p className="m-secret-card__note">{secretKeepLine(keep, computerName)}</p>
+          {open && (
+            <SecretBox
+              value={value}
+              shown={shown && canReveal}
+              label={request.label}
+              placeholder={request.format || 'Paste or type the secret'}
+              disabled={sending}
+              canReveal={canReveal}
+              onChange={(next) => { setValue(next); setProblem(undefined) }}
+              onToggle={() => setShown((current) => !current)}
+              onSubmit={save}
+              onLeave={clear}
+            />
+          )}
+          <p className="m-secret-sheet__note">Stays on {computer} as <code>{request.name}</code>. The agent never sees it.</p>
           {problem && <p className="m-tl-question__notice m-tl-question__notice--alert" role="alert">{problem}</p>}
           {request.savedExists && useSaved && (
-            <button type="button" className="m-tl-question__back m-secret-card__use-saved" disabled={sending} onClick={() => { clear(); onAnswer({ kind: 'use_saved' }) }}>
+            <button type="button" className="m-secret-sheet__saved" disabled={sending} onClick={() => { close(); onAnswer({ kind: 'use_saved' }) }}>
               Use saved {request.name}
             </button>
           )}
-          <div className="m-tl-question__nav">
-            <button type="button" className="m-tl-question__back" disabled={sending} onClick={() => { clear(); onAnswer({ kind: 'decline' }) }}>
-              Decline
-            </button>
-            <button type="button" className="m-tl-question__submit" disabled={sending || value.length === 0} onClick={save}>
-              Save securely
-            </button>
-          </div>
-        </>
-      )}
-      {line && <p className={`m-tl-question__notice m-tl-question__notice--${line.tone}`} role={line.tone}>{line.text}</p>}
-    </section>
+        </div>
+      </Sheet>
+    </>
   )
 }
 
@@ -189,30 +229,30 @@ interface SecretBoxProps {
   value: string
   shown: boolean
   label: string
+  placeholder: string
   disabled: boolean
   canReveal: boolean
   onChange(value: string): void
   onToggle(): void
-  onPaste(): void
   onSubmit(): void
   onLeave(): void
 }
 
 /** The masked box. While it is on screen the window is secure; leaving the app empties it. */
-function SecretBox({ value, shown, label, disabled, canReveal, onChange, onToggle, onPaste, onSubmit, onLeave }: SecretBoxProps) {
+function SecretBox({ value, shown, label, placeholder, disabled, canReveal, onChange, onToggle, onSubmit, onLeave }: SecretBoxProps) {
   const leave = useRef(onLeave)
   leave.current = onLeave
   useEffect(() => holdPrivateScreen(), [])
   useEffect(() => onAppHidden(() => leave.current()), [])
   return (
-    <form className="m-secret-card__field" onSubmit={(event) => { event.preventDefault(); onSubmit() }}>
+    <form className="m-secret-sheet__field" onSubmit={(event) => { event.preventDefault(); onSubmit() }}>
       <input
-        className="m-tl-question__custom m-secret-card__input"
+        className="m-secret-sheet__input"
         type={shown ? 'text' : 'password'}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-label={label}
-        placeholder="Paste or type the secret"
+        placeholder={placeholder}
         autoComplete="off"
         autoCorrect="off"
         autoCapitalize="off"
@@ -221,11 +261,10 @@ function SecretBox({ value, shown, label, disabled, canReveal, onChange, onToggl
         disabled={disabled}
       />
       {canReveal && (
-        <button type="button" className="m-secret-card__icon" onClick={onToggle} aria-label={shown ? 'Hide the secret' : 'Show the secret'} aria-pressed={shown}>
+        <button type="button" className="m-secret-sheet__eye" onClick={onToggle} aria-label={shown ? 'Hide the secret' : 'Show the secret'} aria-pressed={shown}>
           {shown ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
         </button>
       )}
-      <button type="button" className="m-secret-card__paste" onClick={onPaste} disabled={disabled}>Paste</button>
     </form>
   )
 }
@@ -256,16 +295,18 @@ export function ThreadSecretRequests({ requests, status, support, elsewhere, com
     return (
       <>
         {elsewhere.map((call) => (
-          <section key={call.id} className="m-tl-question m-secret-card" data-testid="secret-request-elsewhere">
-            <header className="m-tl-question__header"><Lock size={14} aria-hidden /><span className="m-tl-question__title">Asked for {call.label}</span></header>
-            <p className="m-tl-question__note">{answerSecretOn(computerName)}</p>
-          </section>
+          <p key={call.id} className="m-secret-row m-secret-row--done" data-testid="secret-request-elsewhere">
+            <Lock size={13} className="m-secret-row__lock" aria-hidden />
+            <span className="m-secret-row__done-text">{call.label} · {answerSecretOn(computerName)}</span>
+          </p>
         ))}
       </>
     )
   }
   const open = new Set(own.map((request) => request.requestId))
-  const shown = [...seen.current.cards.values()].filter((request) => request.threadId === threadId).filter((request) => open.has(request.requestId) || status[request.requestId]?.outcome || status[request.requestId]?.sending)
+  // Every request seen in this thread stays: open ones as a row, ended ones (here, on another device, or expired) as one
+  // quiet line.
+  const shown = [...seen.current.cards.values()].filter((request) => request.threadId === threadId)
   return (
     <>
       {shown.map((request) => (

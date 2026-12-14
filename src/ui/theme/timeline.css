@@ -926,20 +926,28 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-paused__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .m-paused__error { color: var(--danger); }
 
-/* A secret request's card (SecretRequestCard): the question card's frame, a masked box, and how long it is kept. */
-.m-secret-card__name { margin: -4px 0 0; color: var(--an-foreground-muted); font-size: 12.5px; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-secret-card__reason { margin: 0; color: var(--text-primary); font-size: 15px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.m-secret-card__meta { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--an-foreground-muted); font-size: 13px; }
-.m-secret-card__meta a { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); text-decoration: none; }
-.m-secret-card__field { display: flex; gap: 6px; align-items: stretch; }
-.m-secret-card__input { flex: 1; min-width: 0; font-family: var(--font-mono); }
-.m-secret-card__icon, .m-secret-card__paste { flex: none; min-height: var(--touch-target); min-width: var(--touch-target); padding: 0 10px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--ui-inset); color: var(--text-secondary); font: inherit; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; }
-.m-secret-card__keep { display: flex; gap: 6px; flex-wrap: wrap; }
-.m-secret-card__keep-option { flex: 1 1 auto; min-height: 36px; padding: 0 10px; border: 1px solid var(--ui-line-strong); border-radius: 999px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; }
-.m-secret-card__keep-option--on { border-color: var(--accent); background: var(--accent-tint); color: var(--text-primary); }
-.m-secret-card__note { margin: 0; color: var(--an-foreground-muted); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.m-secret-card__input::placeholder { font-family: var(--font-sans, inherit); font-size: 14px; }
-.m-secret-card .m-tl-question__nav { justify-content: flex-start; }
-.m-secret-card .m-tl-question__nav > :last-child { margin-left: auto; }
-.m-secret-card .m-tl-question__nav > button { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.m-secret-card__use-saved { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A secret request (SecretRequestCard): a slim row in the chat, a sheet to answer, then one quiet line. */
+.m-secret-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; border: 1px solid var(--an-tool-border-color); border-radius: var(--ui-card-radius); background: var(--ui-raised); color: var(--text-primary); font: inherit; text-align: left; }
+.m-secret-row__lock { flex: none; color: var(--status-waiting); }
+.m-secret-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.m-secret-row__label { font-size: 14.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-secret-row__sub { color: var(--an-foreground-muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-secret-row__sub--alert { color: var(--danger-text); white-space: normal; }
+.m-secret-row__enter { flex: none; color: var(--accent); font-size: 14px; font-weight: 500; }
+.m-secret-row--done { min-height: 0; margin: 0; padding: 2px 2px; border: 0; background: transparent; color: var(--an-foreground-muted); font-size: 13px; gap: 6px; }
+.m-secret-row__done-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-secret-row__check { color: var(--success); flex: none; }
+.m-secret-row__undo { flex: none; margin-left: 4px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--accent); font: inherit; font-size: 13px; font-weight: 500; }
+.m-secret-sheet__title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.m-secret-sheet { display: flex; flex-direction: column; gap: 12px; }
+.m-secret-sheet__reason { margin: 0; color: var(--text-primary); font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-secret-sheet__link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-size: 13px; text-decoration: none; }
+.m-secret-sheet__field { position: relative; display: flex; }
+.m-secret-sheet__input { flex: 1; min-width: 0; min-height: var(--touch-target); padding: 0 44px 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--ui-inset); color: var(--text-primary); font-family: var(--font-mono); font-size: 14px; }
+.m-secret-sheet__input::placeholder { color: var(--an-foreground-muted); font-size: 13px; }
+.m-secret-sheet__input:focus { outline: none; border-color: var(--accent); box-shadow: var(--ui-focus-ring); }
+.m-secret-sheet__eye { position: absolute; right: 2px; top: 0; bottom: 0; width: 40px; border: 0; background: transparent; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; }
+.m-secret-sheet__note { margin: 0; color: var(--an-foreground-muted); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.m-secret-sheet__note code { font-family: var(--font-mono); font-size: 12px; }
+.m-secret-sheet__saved { align-self: flex-start; padding: 4px 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 13px; }
+.m-secret-sheet__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
