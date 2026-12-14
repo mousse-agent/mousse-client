@@ -90,4 +90,28 @@ describe('a bot’s browser on the phone', () => {
       { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox', panel: 'browser' },
     ])
   })
+
+  it('keeps the open browser and its picture through a dropped link, with the store’s notice beside it', async () => {
+    const bots = new FakeBots(() => undefined)
+    const pip = bots.list().find((entry) => entry.id === 'bot-inbox')!
+    let reachable = true
+    const offered = vi.spyOn(bots.browsers, 'offered').mockImplementation(() => (reachable ? Promise.resolve(true) : Promise.reject(new Error('Studio Mac is offline.'))))
+    const page = (view: { link: 'open' | 'error'; error?: string }) => <BotBrowserPage bot={pip} bots={bots} computerName="Studio Mac" view={view} onRetry={() => undefined} onClose={() => undefined} />
+    const screenView = render(page(OPEN))
+    const picture = await screen.findByRole('img', { name: /The page/ })
+    // The link drops for real: the offer read fails, the page and its picture stay, the notice shows.
+    reachable = false
+    screenView.rerender(page({ link: 'error', error: 'Studio Mac is offline.' }))
+    await waitFor(() => expect(offered).toHaveBeenCalledTimes(2))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('img', { name: /The page/ })).toBe(picture)
+    expect(screen.getByText(/Studio Mac is offline/)).toBeInTheDocument()
+    expect(screen.queryByText(botBrowserUnavailableText('Studio Mac', 'Pip'))).toBeNull()
+    // Back: the same page, live again, no notice.
+    reachable = true
+    screenView.rerender(page(OPEN))
+    await waitFor(() => expect(screen.queryByText(/Studio Mac is offline/)).toBeNull())
+    expect(screen.getByRole('img', { name: /The page/ })).toBeInTheDocument()
+    expect(await screen.findByText('Live')).toBeInTheDocument()
+  })
 })

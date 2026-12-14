@@ -33,7 +33,9 @@ function useOffer(bots: ComputerBots, link: ComputerView['link']): Offer {
     setOffer((now) => (now === 'offered' || now === 'not-offered' ? now : 'asking'))
     browsers.offered().then(
       (yes) => { if (current) setOffer(yes ? 'offered' : 'not-offered') },
-      () => { if (current) setOffer('failed') },
+      // Once offered, the browser stays on screen through a dropped link (its own watch reconnects quietly); only a
+      // first read that never answered is a failure.
+      () => { if (current) setOffer((now) => (now === 'offered' ? now : 'failed')) },
     )
     return () => { current = false }
   }, [browsers, open])
@@ -55,6 +57,8 @@ export function BotBrowserPage({ bot, bots, computerName, view, onRetry, onClose
   if (offer === 'offered' && bots.browsers) {
     return (
       <div className="m-thread-page" role="region" aria-label={`${bot.name}: Browser`}>
+        {/* A real outage shows beside the page, which keeps its last picture. */}
+        <ConnectionNotice name={computerName} view={view} onRetry={onRetry} />
         {/* One bot's browser per screen: another bot's starts afresh, never with this one's control. */}
         <BrowserPanel key={bot.id} panels={bots.browsers} threadId={bot.id} threadTitle={bot.name} computerName={computerName} bar={{ leading: back, trailing: null }} />
       </div>
