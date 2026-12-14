@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 import type { BrowserNeed, BrowserPageSize } from '../../connection/threadPanels'
-import { BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, panelMessage, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
+import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, panelMessage, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
 import { decodePicture, decodesBitmaps, LatestPictureDecoder } from '../browser/frameDecoder'
 import { useComputer } from '../hooks/connection'
 import { Check, CircleDotDashed, CircleX, ExternalLink, GitCompare, GitPullRequest, Globe, MessagesSquare, RefreshCw } from '../components/icons'
@@ -340,7 +340,9 @@ class PageSizer {
     const box = { width: scroller?.clientWidth || width, height: scroller?.clientHeight || window.innerHeight || 640 }
     const page = pageWhileTyping(this.asked, browserPageSize(box, window.devicePixelRatio || 1, layout), keyboardShown(visible, tallest))
     this.asked = page
-    return { width: page.width * page.scale, fps: BROWSER_VIEW_FPS, page }
+    // The picture keeps to the relay's cap even when the page is laid out wider (Wider page on a wide screen): the page
+    // width sets the layout, the picture width only what is sent.
+    return { width: Math.min(page.width * page.scale, BROWSER_PICTURE_CAP.relay), fps: BROWSER_VIEW_FPS, page }
   }
 }
 
@@ -508,11 +510,16 @@ function BitmapPicture({ bitmap, label }: { bitmap: ImageBitmap; label: string }
 function BrowserView({ state, live, picture, stale, note, error, layout, onLayout }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string; layout?: BrowserLayout; onLayout?: (layout: BrowserLayout) => void }) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const shown = useShownPicture(picture)
-  // A picture once stale stays so (only a newer picture is current), so the one on screen is judged by what was said of
-  // it, not of a fresh one of the same page still on its way.
-  const [stalePictures] = useState(() => new WeakSet<BrowserPicture>())
-  if (stale && picture) stalePictures.add(picture)
-  const shownStale = shown !== undefined && stalePictures.has(shown.picture)
+  // Every picture seen before the watch went stale is stale for good: the one received last, and an older one the
+  // decoder may still show or hold. Only a picture that arrived after (from the stream now open) is current, so "Live"
+  // and input readiness come back only once one of those is on screen.
+  const [epochs] = useState(() => ({ now: 0, staleUpTo: -1, of: new WeakMap<BrowserPicture, number>() }))
+  if (picture && !epochs.of.has(picture)) epochs.of.set(picture, epochs.now)
+  if (stale && picture) {
+    epochs.staleUpTo = epochs.now
+    epochs.now += 1
+  }
+  const shownStale = shown !== undefined && (epochs.of.get(shown.picture) ?? epochs.now) <= epochs.staleUpTo
   const otherPage = shown !== undefined && showsOtherPage(state, shown.picture)
   const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
   // Input may be aimed at the picture on screen only once its number and the page's size it shows are known. Nothing
