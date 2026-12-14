@@ -280,7 +280,8 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
   }, [])
   const zoom = useZoomPan(stage, page, draw, onBox)
   const shownUrl = shown?.url
-  useLayoutEffect(() => { draw() }, [bitmap, shownUrl, draw])
+  // The image is made anew when it shows again after another page's picture: placed again before it paints.
+  useLayoutEffect(() => { draw() }, [bitmap, shownUrl, otherPage, draw])
   useEffect(() => () => { if (frame.current !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame.current) }, [])
   useEffect(() => {
     if (!handle) return undefined

@@ -107,6 +107,20 @@ describe('the Browser screen’s view', () => {
     expect([-200 + 2 * point.x, -200 + 2 * point.y]).toEqual([300, 200])
   })
 
+  it('places the image fallback again when it shows again after another page’s picture', async () => {
+    vi.stubGlobal('createImageBitmap', undefined)
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:page', revokeObjectURL: () => undefined }))
+    const view = render(<BrowserView state={state} live picture={pictureOf(1)} />)
+    await waitFor(() => expect(document.querySelector('.m-browser__frame img')).not.toBeNull())
+    // The browser moved to page B: A's picture hides until the state is back on A.
+    view.rerender(<BrowserView state={{ ...state, tab: { ...state.tab!, pageKey: 'b' } }} live picture={pictureOf(1)} />)
+    expect(document.querySelector('.m-browser__frame img')).toBeNull()
+    view.rerender(<BrowserView state={state} live picture={pictureOf(1)} />)
+    const image = document.querySelector<HTMLImageElement>('.m-browser__frame img')!
+    expect(image.style.transform).toBe('translate(0px, 0px) scale(1)')
+    expect(image.style.transformOrigin).toBe('0 0')
+  })
+
   it('gives the image fallback’s style from the draw matrix', () => {
     const box = { width: 400, height: 400 }
     const page = { width: 400, height: 400 }
