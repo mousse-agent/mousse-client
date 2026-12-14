@@ -7,6 +7,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_SECRET_KEEP,
+  SECRET_DAY_MS,
+  keepDurationText,
   secretValueProblem,
   type SecretAnswerStatus,
   type SecretChoice,
@@ -212,7 +214,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
               onLeave={clear}
             />
           )}
-          <p className="m-secret-sheet__note">Stays on {computer} as <code>{request.name}</code>. The agent never sees it.</p>
+          <p className="m-secret-sheet__note">Kept on {computer} for {keepDurationText(SECRET_DAY_MS)} as <code>{request.name}</code>. The agent never sees it.</p>
           {problem && <p className="m-tl-question__notice m-tl-question__notice--alert" role="alert">{problem}</p>}
           {request.savedExists && useSaved && (
             <button type="button" className="m-secret-sheet__saved" disabled={sending} onClick={() => { close(); onAnswer({ kind: 'use_saved' }) }}>

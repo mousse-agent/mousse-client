@@ -32,6 +32,19 @@ export const SECRET_KEEPS: readonly SecretKeep[] = ['thread', 'day', 'saved']
 /** What the card selects first, as the desktop's does. */
 export const DEFAULT_SECRET_KEEP: SecretKeep = 'day'
 
+/**
+ * How long a `day` secret is kept before the computer deletes it (the desktop's `SECRET_DAY_MS`). The computer sends no
+ * duration with a request, so the phone's sheet says this one.
+ */
+export const SECRET_DAY_MS = 24 * 60 * 60 * 1000
+
+/** A keep time in plain words: "24 hours", "1 hour", "7 days". */
+export function keepDurationText(ms: number): string {
+  const hours = Math.round(ms / 3_600_000)
+  if (hours >= 48 && hours % 24 === 0) return `${hours / 24} days`
+  return hours === 1 ? '1 hour' : `${hours} hours`
+}
+
 /** The shortest value the computer keeps (the desktop's `MIN_SECRET_VALUE_LENGTH`). */
 export const MIN_SECRET_VALUE_LENGTH = 4
 

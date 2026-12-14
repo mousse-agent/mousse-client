@@ -129,3 +129,12 @@ it('sends a bot pasted key with its bot id and no thread', async () => {
   await api.send({ threadId: '', requestId: 'pasted:y', choice: { kind: 'pasted', value: 're_x', keep: 'day', botId: 'bot-1' } }, { key: 'rpc_k2', sentBefore: false })
   expect(rpc).toHaveBeenCalledWith('secrets.keepPasted', { botId: 'bot-1', value: 're_x', keep: 'day' }, expect.anything())
 })
+
+describe('keepDurationText', () => {
+  it('says a keep time in plain words', async () => {
+    const { keepDurationText, SECRET_DAY_MS } = await import('../../src/connection/secretRequests')
+    expect(keepDurationText(SECRET_DAY_MS)).toBe('24 hours')
+    expect(keepDurationText(3_600_000)).toBe('1 hour')
+    expect(keepDurationText(7 * SECRET_DAY_MS)).toBe('7 days')
+  })
+})

@@ -104,7 +104,7 @@ describe('secret request row and sheet', () => {
     expect(input.getAttribute('autocorrect')).toBe('off')
     expect(input.getAttribute('autocapitalize')).toBe('off')
     expect(input.getAttribute('spellcheck')).toBe('false')
-    expect(screen.getByTestId('secret-request-sheet').textContent).toContain('Stays on studio as RESEND_API_KEY. The agent never sees it.')
+    expect(screen.getByTestId('secret-request-sheet').textContent).toContain('Kept on studio for 24 hours as RESEND_API_KEY. The agent never sees it.')
     fireEvent.click(screen.getByRole('button', { name: 'Show the secret' }))
     expect(box().type).toBe('text')
     expect(screen.getByRole('button', { name: 'Decline' })).toBeTruthy()
