@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useAccount, useConnection, type ConnectionProviderProps } from './hooks/connection'
@@ -15,6 +15,9 @@ import { SettingsScreen } from './screens/SettingsScreen'
 import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
+import { PlusSignInScreen } from './screens/PlusSignInScreen'
+import { nativeMousseNet } from '../net/engine/plugin'
+import { plusLinkClient } from '../plus/plusLink'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -84,21 +87,17 @@ function RouteScreen({ route }: { route: Route }) {
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
   const account = useAccount()
-  const [legacySignIn, setLegacySignIn] = useState(false)
+  const [useRelay, setUseRelay] = useState(false)
   const [entered, setEntered] = useState(false)
+  const plus = useMemo(() => plusLinkClient(nativeMousseNet()), [])
   useVisualViewport()
 
   if (isEngineConnection(connection)) {
     const ready = entered || connection.hasPairedComputers() || account.status === 'signed-in'
     if (!ready) {
-      if (legacySignIn) return <SignInScreen />
-      return (
-        <PairComputerScreen
-          connection={connection}
-          onPaired={() => setEntered(true)}
-          onLegacySignIn={() => setLegacySignIn(true)}
-        />
-      )
+      // Mousse Plus is the main way in; pairing with a computer or a self-hosted relay sits behind a link.
+      if (useRelay) return <PairComputerScreen connection={connection} onPaired={() => setEntered(true)} onClose={() => setUseRelay(false)} />
+      return <PlusSignInScreen plus={plus} unavailable="build" onSignedIn={() => setEntered(true)} onUseRelay={() => setUseRelay(true)} />
     }
     return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /></MousseLinksProvider></RouterProvider>
   }
