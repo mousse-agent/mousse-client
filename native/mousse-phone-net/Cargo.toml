@@ -23,12 +23,14 @@ bindgen = ["uniffi/cli"]
 quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at c9d71d6:
-# the observation fixes (#90), per-attempt punch reports (#91, #92) and the mux
-# liveness fix (#93), same wire. Move the phone and the desktop to a new engine
-# together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "c9d71d6dd92d37fc0de06861fd2c5ead84557c1c" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "c9d71d6dd92d37fc0de06861fd2c5ead84557c1c" }
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net 5b50337 (the
+# desktop's engine) plus the shared Plus client (refactor/plus-client, not on
+# main yet): same wire. Move the phone and the desktop to a new engine
+# together; move this pin to main once that branch lands.
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "43b318bbf2ba47369638a53401f2b7d0ac229554" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "43b318bbf2ba47369638a53401f2b7d0ac229554" }
+# Mousse Plus sign-in: the device link, token and account (src/plus.rs).
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "43b318bbf2ba47369638a53401f2b7d0ac229554" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -45,6 +47,8 @@ if-addrs = { version = "=0.15.0", optional = true }
 tracing = { version = "=0.1.44", default-features = false, features = ["release_max_level_off"], optional = true }
 
 [dev-dependencies]
+# The Plus test stand-in for src/plus.rs.
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "43b318bbf2ba47369638a53401f2b7d0ac229554", features = ["standin"] }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
