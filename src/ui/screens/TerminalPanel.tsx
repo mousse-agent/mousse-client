@@ -179,21 +179,27 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
   const [busy, setBusy] = useState(false)
 
   const [closing, setClosing] = useState<string[]>([])
-  // A list fetched before a close succeeded could put its tab back.
-  const listVersion = useRef(0)
+  // Keep the latest list useful for other tabs, even if a close finishes while it is in flight.
+  const closedDuringList = useRef<Set<string>>()
 
-  /** Reads the terminals again; `keepError` keeps a refusal just shown (a close the computer refused). */
-  const load = useCallback(async (keepError = false) => {
+  const load = useCallback(async ({ keepError = false, created }: { keepError?: boolean; created?: string } = {}) => {
     if (!terminals) return
     if (!keepError) setError(undefined)
-    const version = ++listVersion.current
+    const closed = new Set<string>()
+    closedDuringList.current = closed
     try {
-      const listed = await terminals.list(threadId)
-      if (version !== listVersion.current) return
+      const rows = await terminals.list(threadId)
+      if (closedDuringList.current !== closed) return
+      const listed = rows.filter((entry) => !closed.has(entry.id))
+      if (created && !closed.has(created) && !listed.some((entry) => entry.id === created)) {
+        listed.push({ id: created, label: `Terminal ${rows.length + 1}` })
+      }
       setRows(listed)
       setSelected((current) => (current && listed.some((entry) => entry.id === current) ? current : listed[0]?.id))
     } catch (failure) {
-      if (!keepError && version === listVersion.current) setError(terminalMessage(failure))
+      if (!keepError && closedDuringList.current === closed) setError(terminalMessage(failure))
+    } finally {
+      if (closedDuringList.current === closed) closedDuringList.current = undefined
     }
   }, [terminals, threadId])
   useEffect(() => { void load() }, [load])
@@ -214,16 +220,8 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
     // pressed again for it.
     setRows((current) => (current?.some((entry) => entry.id === id) ? current : [...(current ?? []), { id, label: `Terminal ${(current?.length ?? 0) + 1}` }]))
     setSelected(id)
-    const version = ++listVersion.current
-    try {
-      const listed = await terminals.list(threadId)
-      if (version !== listVersion.current) return
-      setRows(listed.some((entry) => entry.id === id) ? listed : [...listed, { id, label: `Terminal ${listed.length + 1}` }])
-    } catch (failure) {
-      if (version === listVersion.current) setError(terminalMessage(failure))
-    } finally {
-      setBusy(false)
-    }
+    await load({ created: id })
+    setBusy(false)
   }
 
   const close = async (row: TerminalRow) => {
@@ -232,12 +230,12 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
     setError(undefined)
     try {
       await terminals.kill(threadId, row.id)
-      listVersion.current++
+      closedDuringList.current?.add(row.id)
       setRows((current) => current?.filter((entry) => entry.id !== row.id))
     } catch (failure) {
       setError(terminalMessage(failure))
       // A lost reply may still mean the shell exited. Reconcile without replaying the close.
-      void load(true)
+      void load({ keepError: true })
     } finally {
       setClosing((ids) => ids.filter((id) => id !== row.id))
     }

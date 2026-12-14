@@ -99,6 +99,34 @@ describe('the terminal screen', () => {
     expect(screen.getByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
   })
 
+  it('reconciles a lost close reply even if another tab closes during the list request', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
+    await screen.findByRole('tab', { name: 'Terminal 1' })
+    const add = screen.getByRole('button', { name: 'New terminal' })
+    fireEvent.click(add)
+    await screen.findByRole('tab', { name: 'Terminal 2' })
+    await waitFor(() => expect(add).toBeEnabled())
+    const { terminals } = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    const rows = await terminals.list('t-redesign')
+    let confirmSecond!: () => void
+    vi.spyOn(terminals, 'kill')
+      .mockRejectedValueOnce(new Error('Lost reply'))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { confirmSecond = resolve }))
+    let finishList!: () => void
+    const list = vi.spyOn(terminals, 'list').mockImplementationOnce(() => new Promise((resolve) => {
+      finishList = () => resolve(rows.slice(1))
+    }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 2' }))
+    await waitFor(() => expect(list).toHaveBeenCalledOnce())
+    confirmSecond()
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Terminal 2' })).toBeNull())
+    finishList()
+    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+    expect(screen.getByText('Lost reply')).toBeInTheDocument()
+  })
+
   it('keeps the reason a close was refused on screen', async () => {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
     await screen.findByRole('tab', { name: 'Terminal 1' })
