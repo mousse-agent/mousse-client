@@ -21,7 +21,8 @@ import {
 import { EngineMousseConnection } from './engineConnection'
 import { unreachable, type MousseConnection } from './types'
 
-const CONNECT_WAIT_MS = 5_000
+// The engine's connect attempt is bounded at 10 s (OPEN_WITHIN): never give up inside one.
+const CONNECT_WAIT_MS = 10_000
 
 /**
  * Whether the app is on screen. A wait for a computer runs its clock only while it is: in the background Android

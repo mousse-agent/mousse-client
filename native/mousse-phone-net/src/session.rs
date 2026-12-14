@@ -120,11 +120,11 @@ const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 const QUIET_RETRY: Duration = Duration::from_millis(500);
 /// The longest one connect attempt may take before it counts as a miss and is
 /// tried again. A socket frozen while the app was away must not hold it for minutes.
-const OPEN_WITHIN: Duration = Duration::from_secs(5);
+const OPEN_WITHIN: Duration = Duration::from_secs(10);
 
 /// With direct held: how long the relay alone may take, so the direct search
 /// still has [`OPEN_WITHIN`] minus this in the same attempt.
-const HELD_RELAY_WITHIN: Duration = Duration::from_secs(3);
+const HELD_RELAY_WITHIN: Duration = Duration::from_secs(8);
 
 /// The relay alone, for at most [`HELD_RELAY_WITHIN`]; `None` if it failed or
 /// took longer.

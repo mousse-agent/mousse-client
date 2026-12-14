@@ -14,12 +14,12 @@ function quietPipe(): LoopbackPipeClient {
 describe('waiting for a computer', () => {
   afterEach(() => vi.useRealTimers())
 
-  it('fails within the short wait when the computer cannot be reached', async () => {
+  it('fails at the 10 s wait, the bound of one engine attempt, when the computer cannot be reached', async () => {
     vi.useFakeTimers()
-    const waiting = waitForPeerConnection(quietPipe(), 'peer-a', 5_000)
+    const waiting = waitForPeerConnection(quietPipe(), 'peer-a', 10_000)
     const settled = vi.fn()
     waiting.catch(settled)
-    await vi.advanceTimersByTimeAsync(4_999)
+    await vi.advanceTimersByTimeAsync(9_999)
     expect(settled).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(settled).toHaveBeenCalledOnce()
@@ -29,7 +29,7 @@ describe('waiting for a computer', () => {
   it('runs no clock in the background and starts fresh on return', async () => {
     vi.useFakeTimers()
     const gate = new ForegroundGate()
-    const waiting = waitForPeerConnection(quietPipe(), 'peer-a', 5_000, gate)
+    const waiting = waitForPeerConnection(quietPipe(), 'peer-a', 10_000, gate)
     const settled = vi.fn()
     waiting.catch(settled)
     await vi.advanceTimersByTimeAsync(3_000)
@@ -39,7 +39,7 @@ describe('waiting for a computer', () => {
     expect(settled).not.toHaveBeenCalled()
     gate.set(true)
     // A full, fresh wait on return, not what was left before leaving.
-    await vi.advanceTimersByTimeAsync(4_999)
+    await vi.advanceTimersByTimeAsync(9_999)
     expect(settled).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(settled).toHaveBeenCalledOnce()
@@ -49,7 +49,7 @@ describe('waiting for a computer', () => {
     vi.useFakeTimers()
     const gate = new ForegroundGate(false)
     const settled = vi.fn()
-    waitForPeerConnection(quietPipe(), 'peer-a', 5_000, gate).catch(settled)
+    waitForPeerConnection(quietPipe(), 'peer-a', 10_000, gate).catch(settled)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(settled).not.toHaveBeenCalled()
   })
