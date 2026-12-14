@@ -26,10 +26,13 @@ quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 # Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at c9d71d6:
 # the observation fixes (#90), per-attempt punch reports (#91, #92) and the mux
 # liveness fix (#93), same wire; at 5b50337 (#96) QUIC keeps a path alive every
-# 20 s within a 60 s idle timeout. Move the phone and the desktop to a new engine
-# together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "5b50337ba1110bc76cdd1df1b4477bad7c7680d0" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "5b50337ba1110bc76cdd1df1b4477bad7c7680d0" }
+# 20 s within a 60 s idle timeout. At fc793fb (#98) the Plus client is shared
+# with the phone (mousse-plus-client), same wire. Move the phone and the
+# desktop to a new engine together.
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "fc793fbd909d2830e4b74ca8ce65c36c83db5793" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "fc793fbd909d2830e4b74ca8ce65c36c83db5793" }
+# Mousse Plus sign-in: the device link, token and account (src/plus.rs).
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "fc793fbd909d2830e4b74ca8ce65c36c83db5793" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -46,6 +49,8 @@ if-addrs = { version = "=0.15.0", optional = true }
 tracing = { version = "=0.1.44", default-features = false, features = ["release_max_level_off"], optional = true }
 
 [dev-dependencies]
+# The Plus test stand-in for src/plus.rs.
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "fc793fbd909d2830e4b74ca8ce65c36c83db5793", features = ["standin"] }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

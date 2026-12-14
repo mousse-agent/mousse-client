@@ -21,10 +21,7 @@ import uniffi.mousse_phone_net.PlatformIdentitySigner
 internal class MousseNetKeys(alias: String = "com.ryspa.mousse.client.identity.v1") : PlatformIdentitySigner {
     private val entry = loadOrCreate(alias)
 
-    override fun publicKeySec1(): ByteArray {
-        val point = (entry.certificate.publicKey as ECPublicKey).w
-        return byteArrayOf(4) + coordinate(point.affineX) + coordinate(point.affineY)
-    }
+    override fun publicKeySec1(): ByteArray = sec1(entry.certificate.publicKey as ECPublicKey)
 
     override fun signDer(record: ByteArray): ByteArray = try {
         Signature.getInstance("SHA256withECDSA").run {
@@ -41,6 +38,10 @@ internal class MousseNetKeys(alias: String = "com.ryspa.mousse.client.identity.v
     }
 
     companion object {
+        /** A P-256 public key as SEC1 uncompressed bytes (65). */
+        internal fun sec1(key: ECPublicKey): ByteArray =
+            byteArrayOf(4) + coordinate(key.w.affineX) + coordinate(key.w.affineY)
+
         /** A 32-byte big-endian field element, dropping a sign byte and left-padding with zeros. */
         private fun coordinate(value: BigInteger): ByteArray = fixed(value.toByteArray())
 
@@ -81,7 +82,7 @@ internal class MousseNetKeys(alias: String = "com.ryspa.mousse.client.identity.v
         }
 
         @Synchronized
-        private fun loadOrCreate(alias: String): KeyStore.PrivateKeyEntry {
+        internal fun loadOrCreate(alias: String): KeyStore.PrivateKeyEntry {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (!store.containsAlias(alias)) {
                 if (Build.VERSION.SDK_INT >= 28) {
