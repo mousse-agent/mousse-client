@@ -160,26 +160,56 @@ export function BrowserTabs({ state, ops }: { state: BrowserState; ops?: TabOpsH
       </section>
     )
   }
+  return <TabPicker state={state} ops={ops!} offered={offered} />
+}
+
+/**
+ * The picker: the tabs scroll sideways in their strip; New sits outside it. When the shown tab changes (Show, New,
+ * Close, or the computer's word), that tab and its Close are scrolled fully into the strip's view: only the strip
+ * moves, never the page, and nothing moves while the person browses the strip with the same tab shown.
+ */
+function TabPicker({ state, ops, offered }: { state: BrowserState; ops: TabOpsHandle; offered: ReadonlySet<BrowserTabOp> }) {
+  const strip = useRef<HTMLUListElement>(null)
+  const shown = state.tabId
+  const count = state.tabs.length
+  const seen = useRef<{ shown?: string; count: number } | undefined>(undefined)
+  useEffect(() => {
+    const before = seen.current
+    seen.current = { ...(shown !== undefined ? { shown } : {}), count }
+    if (before && before.shown === shown && before.count === count) return
+    const list = strip.current
+    if (!list || shown === undefined) return
+    const item = [...list.querySelectorAll<HTMLElement>('li[data-tab-id]')].find((li) => li.dataset.tabId === shown)
+    if (!item) return
+    // In the strip's own scrolled coordinates.
+    const left = item.getBoundingClientRect().left - list.getBoundingClientRect().left + list.scrollLeft
+    const right = left + item.getBoundingClientRect().width
+    let next = list.scrollLeft
+    if (left < next) next = left
+    else if (right > next + list.clientWidth) next = right - list.clientWidth
+    if (next !== list.scrollLeft) list.scrollLeft = next
+  }, [shown, count])
   const pending = ops?.pending
   const disabled = Boolean(pending || ops?.blocked)
   // An answer to the page's dialog comes first: the page takes nothing else meanwhile.
   const dialog = Boolean(state.dialog)
   return (
     <section className="m-browser__tabs" data-picker="" aria-label="Tabs" aria-busy={pending ? true : undefined}>
-      <ul>
+      <div className="m-browser__tab-row">
+      <ul ref={strip}>
         {state.tabs.map((tab) => {
           const name = tabName(tab)
           const current = tab.id === state.tabId
           return (
-            <li key={tab.id} className="m-browser__tab" aria-current={current || undefined}>
+            <li key={tab.id} className="m-browser__tab" data-tab-id={tab.id} aria-current={current || undefined}>
               {offered.has('show')
                 ? (
                   <button type="button" className="m-browser__tab-show" title={tab.url} aria-pressed={current} disabled={disabled || dialog}
                     aria-label={current ? `${name}, shown` : `Show ${name}`} onClick={() => { if (!current) ops?.run({ op: 'show', tabId: tab.id }) }}>
-                    {pending?.op === 'show' && pending.tabId === tab.id ? 'Opening…' : name}
+                    <span className="m-browser__tab-name">{pending?.op === 'show' && pending.tabId === tab.id ? 'Opening…' : name}</span>
                   </button>
                 )
-                : <span className="m-browser__tab-show" title={tab.url}>{name}</span>}
+                : <span className="m-browser__tab-show" title={tab.url}><span className="m-browser__tab-name">{name}</span></span>}
               {offered.has('close') && (
                 <button type="button" className="m-browser__tab-close" disabled={disabled} aria-label={`Close ${name}`} onClick={() => ops?.run({ op: 'close', tabId: tab.id })}>
                   <X size={14} aria-hidden="true" />
@@ -188,14 +218,14 @@ export function BrowserTabs({ state, ops }: { state: BrowserState; ops?: TabOpsH
             </li>
           )
         })}
-        {offered.has('new') && (
-          <li className="m-browser__tab m-browser__tab--new">
-            <button type="button" className="m-browser__tab-close" disabled={disabled || dialog} aria-label="Open a new tab" onClick={() => ops?.run({ op: 'new', platform: 'other' })}>
-              <Plus size={16} aria-hidden="true" />
-            </button>
-          </li>
-        )}
       </ul>
+      {/* Outside the scrolling strip: New stays at its edge, always in view. */}
+      {offered.has('new') && (
+        <button type="button" className="m-browser__tab-new" disabled={disabled || dialog} aria-label="Open a new tab" onClick={() => ops?.run({ op: 'new', platform: 'other' })}>
+          <Plus size={16} aria-hidden="true" />
+        </button>
+      )}
+      </div>
       {(ops?.error || pending) && (
         <p className="m-pr__meta m-browser__note" role="status">{pending ? (pending.op === 'close' ? 'Closing the tab…' : pending.op === 'new' ? 'Opening a tab…' : 'Showing the tab…') : ops?.error}</p>
       )}

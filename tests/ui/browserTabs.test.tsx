@@ -6,6 +6,7 @@ import type { BrowserHold, HoldRequest } from '../../src/connection/browserContr
 import type { BrowserNeed, BrowserSource, BrowserState, BrowserTabAnswer, BrowserTabRequest, LiveBrowser } from '../../src/connection/threadPanels'
 import { BrowserPanel } from '../../src/ui/screens/ThreadPanelViews'
 import { BrowserView } from '../../src/ui/browser/BrowserView'
+import { BrowserTabs } from '../../src/ui/browser/BrowserTabs'
 import { TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
 import { installMatchMedia } from './helpers'
 
@@ -397,5 +398,33 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(takes(fake)).toBe(2))
       await screen.findByRole('button', { name: 'Hand back' })
     })
+  })
+
+  it('scrolls only the strip to bring a newly shown tab and its Close into view, and leaves manual browsing alone', () => {
+    // Each tab 150 px wide in a 200 px strip; jsdom lays nothing out, so the strip's geometry is given here.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(200)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const list = this.closest('ul')!
+      const index = this.dataset.tabId ? [...list.querySelectorAll('li[data-tab-id]')].indexOf(this) : -1
+      const left = index < 0 ? 0 : index * 150 - list.scrollLeft
+      return { left, right: left + (index < 0 ? 200 : 150), width: index < 0 ? 200 : 150, top: 0, bottom: 44, height: 44, x: left, y: 0, toJSON: () => ({}) }
+    })
+    const three = [...TABS, { id: 't3', url: 'https://c.test/', title: 'A' }]
+    const ops = { offered: new Set(['show', 'new', 'close'] as const), run: () => undefined }
+    const view = render(<BrowserTabs state={{ ...PILOT, tabs: three }} ops={ops} />)
+    const strip = document.querySelector('.m-browser__tab-row > ul') as HTMLUListElement
+    expect(strip.scrollLeft).toBe(0)
+    // New sits outside the scrolling strip.
+    expect(strip.contains(screen.getByRole('button', { name: 'Open a new tab' }))).toBe(false)
+    view.rerender(<BrowserTabs state={{ ...PILOT, tabs: three, tabId: 't3' }} ops={ops} />)
+    expect(strip.scrollLeft).toBe(250)
+    // The person browses back by hand; a new render with the same tab shown does not pull the strip back.
+    strip.scrollLeft = 0
+    view.rerender(<BrowserTabs state={{ ...PILOT, tabs: three, tabId: 't3', loading: true }} ops={ops} />)
+    expect(strip.scrollLeft).toBe(0)
+    // A tab closed changes the count: the shown one is brought into view again.
+    view.rerender(<BrowserTabs state={{ ...PILOT, tabs: [three[0]!, three[2]!], tabId: 't3' }} ops={ops} />)
+    expect(strip.scrollLeft).toBe(100)
+    expect(screen.getByRole('button', { name: 'Close A' })).toBeInTheDocument()
   })
 })
