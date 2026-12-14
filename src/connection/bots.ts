@@ -2458,7 +2458,10 @@ export class SessionBots implements ComputerBots {
 
   /** The computer takes reactions from version 1 of `bots.chat.react`. */
   async folder(botId: string, path = ''): Promise<BotFolderListing | undefined> {
-    if ((await this.botVersion('bots.files.list')) < 1) return undefined
+    // A versions read that failed says nothing of this computer: it throws, so the caller can try again.
+    const versions = await this.botVersions()
+    const version = versions['bots.files.list']
+    if (!(typeof version === 'number' && version >= 1)) return undefined
     return botFolderListingOf(await this.call('bots.files.list', { botId, ...(path ? { path } : {}) }, false))
   }
 

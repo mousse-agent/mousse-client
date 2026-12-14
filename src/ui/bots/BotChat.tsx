@@ -1475,7 +1475,8 @@ export function BotChat({
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
   // question offers Open page. Bots don't ask for a person in the browser itself; they ask in their reply.
   const waitsOnOwner = bot.needsOwner === true || messages.some((message) => message.question?.status === 'open')
-  const pageOpen = useBrowserPageOpen(bots, bot.id, waitsOnOwner)
+  // Read again as the transcript moves on, so a page the bot opened later still brings Open page.
+  const pageOpen = useBrowserPageOpen(bots, bot.id, waitsOnOwner, `${messages.length}:${messages.at(-1)?.id ?? ''}`)
   const openPage = pageOpen && onOpenBrowser ? onOpenBrowser : undefined
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
@@ -2345,7 +2346,7 @@ export function BotChat({
  * Whether the bot's browser shows a page now, read while the bot waits on its owner: its open question then offers
  * Open page (the page it means is the one open there).
  */
-export function useBrowserPageOpen(bots: ComputerBots, botId: string, waitsOnOwner: boolean): boolean {
+export function useBrowserPageOpen(bots: ComputerBots, botId: string, waitsOnOwner: boolean, refresh = ''): boolean {
   const [open, setOpen] = useState(false)
   const browsers = bots.browsers
   useEffect(() => {
@@ -2358,6 +2359,6 @@ export function useBrowserPageOpen(bots: ComputerBots, botId: string, waitsOnOwn
       .then((offered) => (offered ? browsers.browser(botId) : undefined))
       .then((state) => { if (current) setOpen(Boolean(state?.open && !state.windowed)) }, () => { if (current) setOpen(false) })
     return () => { current = false }
-  }, [browsers, botId, waitsOnOwner])
+  }, [browsers, botId, waitsOnOwner, refresh])
   return open
 }
