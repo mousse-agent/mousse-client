@@ -1,0 +1,69 @@
+# Compiles the iOS app for the simulator, twice: as shipped (the Xcode project does not link the
+# mousse-net engine yet, so its Swift code is compiled out) and with the engine linked by
+# scripts/ios-link-engine.rb, which compiles MousseNetPlugin.swift, the identity and Plus keys and the
+# UniFFI bindings against the Rust library. Nothing is signed or run on a device.
+name: iOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.0
+
+jobs:
+  ios:
+    name: iOS simulator build
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim
+          rustup override set "$RUST_VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/mousse-phone-net/target
+          key: rust-ios-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock') }}
+      - name: Build the Rust engine for iOS (XCFramework and Swift bindings)
+        run: PROFILE=debug bash scripts/build-rust-ios.sh
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+      - name: Build for the simulator, as shipped (no engine)
+        working-directory: ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-plain" \
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/plain.log" 2>&1 \
+            || { grep -E "error:|ld: " "$RUNNER_TEMP/plain.log" | sort -u | head -80; tail -n 60 "$RUNNER_TEMP/plain.log"; exit 1; }
+          tail -n 5 "$RUNNER_TEMP/plain.log"
+      - name: Link the engine into the project (CI only)
+        run: ruby scripts/ios-link-engine.rb ios/App/App.xcodeproj ios/App/MousseNet
+      - name: Build for the simulator, with the engine
+        working-directory: ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-engine" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/engine.log" 2>&1 \
+            || { grep -E "error:|ld: |Undefined symbols|referenced from" "$RUNNER_TEMP/engine.log" | sort -u | head -120; tail -n 60 "$RUNNER_TEMP/engine.log"; exit 1; }
+          tail -n 5 "$RUNNER_TEMP/engine.log"
+          # The engine's Swift code really compiled: the Plus key's file name (MousseNetPlusKey.swift,
+          # compiled only with the engine) is in the app.
+          grep -rqa "mousse-plus-key-v1" "$RUNNER_TEMP/dd-engine/Build/Products/Debug-iphonesimulator/App.app"
+          echo "The engine's Swift code is in the app"
