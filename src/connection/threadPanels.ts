@@ -106,11 +106,54 @@ export interface BrowserState {
   windowed: boolean
 }
 
-/** The picture's width in pixels and pictures a second the Browser panel asks for. */
+/** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
+export interface BrowserPageSize {
+  width: number
+  height: number
+  scale: number
+}
+
+/**
+ * The picture's width in pixels and pictures a second the Browser panel asks for, and the page's size when it is the full
+ * Browser screen. A small preview never sends `page`: only the full screen lays the agent's page out.
+ */
 export interface BrowserNeed {
   width: number
   fps: number
+  page?: BrowserPageSize
 }
+
+/** The desktop's bounds on a page size (`WATCHED_BROWSER_PAGE`). */
+export const BROWSER_PAGE_BOUNDS = { min: { width: 320, height: 240 }, max: { width: 3840, height: 2160 }, maxScale: 2 } as const
+/** The widest picture asked over the relay, and on a direct path, in pixels. */
+export const BROWSER_PICTURE_CAP = { relay: 1080, direct: 1440 } as const
+
+/**
+ * The page's size for a box of `box` CSS pixels on a screen of `pixelRatio`: as wide as the box (`layout` 1) or twice
+ * (`layout` 2, the "Wider page"), the box's shape, and a scale of the pixel ratio up to 2 in quarters, lowered so the
+ * picture (width × scale) stays within `cap`. Kept within the desktop's bounds, and the scale never below 1, as it does.
+ */
+export function browserPageSize(box: { width: number; height: number }, pixelRatio: number, layout: 1 | 2, cap: number = BROWSER_PICTURE_CAP.relay): BrowserPageSize {
+  const bounds = BROWSER_PAGE_BOUNDS
+  const clamp = (value: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, value)))
+  const width = clamp((box.width || 360) * layout, bounds.min.width, bounds.max.width)
+  const height = clamp((box.height || 640) * layout, bounds.min.height, bounds.max.height)
+  const ratio = Math.min(Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1, bounds.maxScale, cap / width, bounds.max.width / width, bounds.max.height / height)
+  return { width, height, scale: Math.max(1, Math.floor(ratio * 4) / 4) }
+}
+
+/** The soft keyboard covers the screen: the visible height is well under the tallest seen at this width. */
+export function keyboardShown(visibleHeight: number, tallestHeight: number): boolean {
+  return tallestHeight > 0 && visibleHeight < tallestHeight * 0.75
+}
+
+/** The page size to ask: the last one asked while the soft keyboard is open, so the page does not lay out again under it. */
+export function pageWhileTyping(asked: BrowserPageSize | undefined, next: BrowserPageSize, keyboard: boolean): BrowserPageSize {
+  return keyboard && asked ? asked : next
+}
+
+export const samePageSize = (a: BrowserPageSize | undefined, b: BrowserPageSize | undefined): boolean =>
+  a === b || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
 /** A whole picture of the browser's followed tab: a JPEG, and its size in pixels. */
 export interface BrowserPicture {
@@ -123,6 +166,20 @@ export interface BrowserPicture {
   at: number
   /** The page it shows (`pageIdentity`): the computer's key for it, else the page the state showed when it came. */
   pageKey?: string
+  /** The computer's number for it (`frame.id`). */
+  id?: number
+  /** The page was still when it was taken. */
+  sharp?: boolean
+  /** The page's size in CSS pixels it shows; undefined until the computer said it on this view's stream. */
+  viewport?: { width: number; height: number }
+}
+
+/**
+ * Input may be aimed at this picture: it is current (not from before the view last opened again), and its number and
+ * the page's size it shows are known. Nothing sends input yet; later work reads this.
+ */
+export function pictureTakesInput(picture: BrowserPicture | undefined, stale: boolean): boolean {
+  return Boolean(picture && !stale && picture.id !== undefined && picture.viewport)
 }
 
 /** The page the state shows, as a picture names the page it shows (the desktop's `watchedPageKey`). */
@@ -159,6 +216,8 @@ export interface LiveBrowser {
 
 /** A live watch of a thread's browser. */
 export interface BrowserWatch {
+  /** This view's own id, sent with each watch (and later with its holds and input). */
+  readonly viewId?: string
   /** The panel's size changed: the watch asks for this from now on. */
   resize(need: BrowserNeed): void
   stop(): void
@@ -196,7 +255,15 @@ export interface ThreadPanelsApi {
    * each change; `stop` ends the watch.
    */
   watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch
+  /**
+   * Whether this computer lets a device use the page (`browser.view.hold` and `browser.view.send`), apart from the rows
+   * the panel needs: a computer without them still shows the page.
+   */
+  browserControl(): Promise<boolean>
 }
+
+/** The rows a device needs to use the page, not only watch it. */
+export const BROWSER_CONTROL_ROWS = ['browser.view.hold', 'browser.view.send'] as const
 
 /** The rows each panel needs. */
 export const PANEL_ROWS = {
@@ -426,6 +493,11 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     const open = this.link.openThreadView?.bind(this.link)
     return new ThreadBrowserWatch(threadId, need, listener, open)
   }
+
+  async browserControl(): Promise<boolean> {
+    const routed = await this.routed()
+    return Boolean(routed && BROWSER_CONTROL_ROWS.every((row) => row in routed))
+  }
 }
 
 /** A tab as the computer lists it; undefined without its address. */
@@ -473,7 +545,11 @@ type OpenThreadView = (threadId: string, watchId: string, handlers: ThreadViewHa
 const clampNeed = (need: BrowserNeed): BrowserNeed => ({
   width: Math.max(1, Math.min(BROWSER_VIEW_MAX_WIDTH, Math.round(need.width))),
   fps: Math.max(1, Math.round(need.fps)),
+  ...(need.page ? { page: { ...need.page } } : {}),
 })
+const sameNeed = (a: BrowserNeed, b: BrowserNeed): boolean => a.width === b.width && a.fps === b.fps && samePageSize(a.page, b.page)
+/** A view's id, as the computer takes one (`[A-Za-z0-9_-]{1,64}`). */
+const newViewId = (): string => `v${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
 
 /** The state after one update of the browser, as the desktop's viewer applies it (`watchedBrowserStore.ts`). */
 function updatedState(state: BrowserState, event: Record<string, unknown>): BrowserState {
@@ -504,6 +580,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
  */
 export class ThreadBrowserWatch implements BrowserWatch {
   private readonly watchId = `w${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
+  /** Stays the same for this screen's whole watch, across renewals and streams opened again. */
+  readonly viewId = newViewId()
   private stream?: ThreadViewStream
   private current: LiveBrowser = { live: false }
   private need: BrowserNeed
@@ -525,7 +603,8 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   resize(need: BrowserNeed): void {
     const next = clampNeed(need)
-    if (next.width === this.need.width && next.fps === this.need.fps) return
+    // A page size alone changing is a change too: the page is laid out again.
+    if (sameNeed(next, this.need)) return
     this.need = next
     if (this.stream && this.current.state) void this.renew()
   }
@@ -569,7 +648,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (!stream || this.stopped) return
     try {
       // The answer itself is heard on the stream (`answered`), in order with the updates around it.
-      await stream.watch(this.need)
+      await stream.watch({ ...this.need, viewId: this.viewId })
     } catch (error) {
       if (this.stream === stream) this.lost(error)
       return
@@ -607,7 +686,18 @@ export class ThreadBrowserWatch implements BrowserWatch {
       // A late picture of the page before never replaces a current one of the page shown now, as on the desktop.
       const late = page !== shown && kept !== undefined && !this.current.stale && kept.pageKey === shown
       if (!late) {
-        next.picture = { bytes: picture.bytes, type: picture.type, width: picture.width, height: picture.height, at: picture.at, pageKey: page }
+        // One record: the picture with its number, page, stillness and the page's size it shows.
+        next.picture = {
+          bytes: picture.bytes,
+          type: picture.type,
+          width: picture.width,
+          height: picture.height,
+          at: picture.at,
+          pageKey: page,
+          ...(picture.id !== undefined ? { id: picture.id } : {}),
+          ...(picture.sharp ? { sharp: true } : {}),
+          ...(picture.viewport ? { viewport: { ...picture.viewport } } : {}),
+        }
         delete next.stale
       }
     }

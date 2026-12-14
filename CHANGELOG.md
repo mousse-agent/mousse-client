@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.
 - Tapping the quote in a reply jumps to the original quickly, even far back, with a button to go back.
 - A bot's picture opens full size faster, in one go, once your computer has the newer Mousse.
+- The thread browser shows the page sized for your phone, with a Wider page option.
 - Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - The thread list shows "Waiting for your secret" while a secret request is still open.
 - Share photos, videos, files, text or links from any app into a thread or bot chat.

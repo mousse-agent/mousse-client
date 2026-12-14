@@ -377,6 +377,20 @@ describe('a thread’s page', () => {
       expect(panels.calls.filter((call) => call.method === 'browser')).toEqual([])
     })
 
+    it('asks the page at the phone’s width, and twice it with Wider page', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      await screen.findByRole('img', { name: /The page/ })
+      const panels = panelsOf(connection)
+      const page = () => [...panels.watches][0]!.need.page!
+      const narrow = page().width
+      expect(narrow).toBe(Math.max(320, window.innerWidth))
+      fireEvent.click(screen.getByRole('button', { name: 'Wider page', pressed: false }))
+      await waitFor(() => expect(page().width).toBe(Math.min(3840, narrow * 2)))
+      expect(screen.getByRole('button', { name: 'Wider page' })).toHaveAttribute('aria-pressed', 'true')
+      // The page is laid out wider, but the picture sent keeps to the relay's cap.
+      expect([...panels.watches][0]!.need.width).toBeLessThanOrEqual(1080)
+    })
+
     it('keeps the picture it shows, in StrictMode as the app runs', async () => {
       renderApp({ signedIn: true, routes: pageAt('browser'), strict: true })
       const picture = await screen.findByRole('img', { name: 'The page “Mousse” in the thread’s browser' })
@@ -517,6 +531,33 @@ describe('a thread’s page', () => {
       expect(screen.getByRole('img', { name: /Page B/ }).getAttribute('src')).not.toBe(pictureOfA)
       expect(seen.some((view) => view.title === 'Page B')).toBe(true)
       expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
+    })
+
+    it('never calls a picture from before the stream was lost "Live", even one the decoder still shows', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      // A decodes at once; B's decode is still under way when the stream is lost.
+      let decodes = 0
+      vi.stubGlobal('createImageBitmap', vi.fn(() => (decodes++ === 0 ? Promise.resolve({ width: 640, height: 400, close: () => undefined }) : new Promise(() => undefined))))
+      try {
+        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+        const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
+        const b = { ...a, bytes: new Uint8Array([2]), at: 2, id: 2 }
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        await waitFor(() => expect(listeners).toHaveLength(1))
+        await act(async () => { listeners[0]!({ state, picture: a, live: true }) })
+        expect(await screen.findByText('Live')).toBeInTheDocument()
+        await act(async () => { listeners[0]!({ state, picture: b, live: true }) })
+        // Lost, then a new stream answers live before sending a picture of its own: the one before stays, stale.
+        await act(async () => { listeners[0]!({ state, picture: b, live: false, stale: true }) })
+        await act(async () => { listeners[0]!({ state, picture: b, live: true, stale: true }) })
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('keeps a stale picture dimmed and not "Live" until the fresh one of the same page shows, even for a moment', async () => {

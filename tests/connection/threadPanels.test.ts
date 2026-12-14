@@ -4,7 +4,7 @@ import { NetError } from '../../src/net/errors'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { THREAD_VIEW_RENEW_MS } from '../../src/net/engine/threadView'
-import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, pageIdentity, panelMessage, SessionThreadPanels, showsOtherPage, type LiveBrowser } from '../../src/connection/threadPanels'
+import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, browserPageSize, keyboardShown, pageIdentity, pageWhileTyping, pictureTakesInput, panelMessage, SessionThreadPanels, showsOtherPage, type LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 type Handler = (params: Record<string, unknown>) => unknown
@@ -183,7 +183,7 @@ describe('a thread’s browser, watched live', () => {
     const { panels, seen, views, listen } = computer()
     const watch = panels.watchBrowser('t1', { width: 2000, fps: 5 }, listen)
     await vi.advanceTimersByTimeAsync(0)
-    expect(views()[0]!.received[0]!.header).toEqual({ t: 'browser.watch', threadId: 't1', watchId: expect.stringMatching(/^w[a-z0-9]+$/), width: 1280, fps: 5, acks: 1 })
+    expect(views()[0]!.received[0]!.header).toEqual({ t: 'browser.watch', threadId: 't1', watchId: expect.stringMatching(/^w[a-z0-9]+$/), width: 1280, fps: 5, acks: 1, viewId: watch.viewId })
     expect(seen.at(-1)).toEqual({ state: { open: true, control: 'bot', tabs: [], loading: true, windowed: false }, live: true })
     // The computer learns the tab from a picture of it: the first one comes with it.
     views()[0]!.send({ t: 'update', event: { watchId: 'w', tab: { url: 'https://example.com/', title: 'Example Domain' }, loading: false, frame }, pieces: 1, n: 1 }, [new Uint8Array([7])])
@@ -369,5 +369,121 @@ describe('a thread’s browser, watched live', () => {
     })
     panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
     await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: 'This computer lets this phone view threads only.' }))
+  })
+})
+
+describe('the Browser screen’s page, frames and control', () => {
+  afterEach(() => vi.useRealTimers())
+
+  function computer(browser: Record<string, unknown> = { open: true, control: 'bot', loading: false }) {
+    const connection = new FakeConnection((stream, message) => {
+      if (message.header.t === 'browser.watch') stream.send({ t: 'view', browser, acks: true })
+    })
+    const panels = new SessionThreadPanels(new RoutedSessionLink(new EngineClient(connection)))
+    const seen: LiveBrowser[] = []
+    const views = () => connection.opened.filter((open) => open.label === 'mousse.rpc').map((open) => open.server)
+    return { panels, seen, views, listen: (live: LiveBrowser) => seen.push(live) }
+  }
+  const frame = { mimeType: 'image/jpeg', width: 720, height: 1280, at: 9 }
+
+  it('sends one view id on every watch, renewal and stream opened again', async () => {
+    vi.useFakeTimers()
+    const { panels, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    expect(watch.viewId).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+    await vi.advanceTimersByTimeAsync(THREAD_VIEW_RENEW_MS)
+    views()[0]!.reset('internal')
+    await vi.advanceTimersByTimeAsync(1_000)
+    const ids = views().flatMap((view) => view.received.filter((message) => message.header.t === 'browser.watch').map((message) => message.header.viewId))
+    expect(ids.length).toBeGreaterThanOrEqual(3)
+    expect(new Set(ids)).toEqual(new Set([watch.viewId]))
+    watch.stop()
+  })
+
+  it('keeps each picture’s number, page, stillness and the page’s size, and takes input only once the size is known', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', frame: { ...frame, id: 1, pageKey: 'k', sharp: true } }, pieces: 1, n: 1 }, [new Uint8Array([1])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.picture).toMatchObject({ id: 1, pageKey: 'k', sharp: true })
+    expect(seen.at(-1)!.picture!.viewport).toBeUndefined()
+    expect(pictureTakesInput(seen.at(-1)!.picture, false)).toBe(false)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', viewport: { width: 360, height: 640 }, frame: { ...frame, id: 2, pageKey: 'k' } }, pieces: 1, n: 2 }, [new Uint8Array([2])])
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', frame: { ...frame, id: 3, pageKey: 'k' } }, pieces: 1, n: 3 }, [new Uint8Array([3])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.picture).toMatchObject({ id: 3, pageKey: 'k', viewport: { width: 360, height: 640 } })
+    expect(pictureTakesInput(seen.at(-1)!.picture, seen.at(-1)!.stale === true)).toBe(true)
+    // Lost: the picture is stale, and the stream opened again knows no size until the computer says one.
+    views()[0]!.reset('internal')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pictureTakesInput(seen.at(-1)!.picture, seen.at(-1)!.stale === true)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    views()[1]!.send({ t: 'update', event: { watchId: 'w', frame: { ...frame, id: 1, pageKey: 'k' } }, pieces: 1, n: 1 }, [new Uint8Array([4])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    expect(seen.at(-1)!.picture!.viewport).toBeUndefined()
+    expect(pictureTakesInput(seen.at(-1)!.picture, false)).toBe(false)
+    watch.stop()
+  })
+
+  it('seeds the page’s size from the watch’s answer', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer({ open: true, control: 'bot', loading: false, viewport: { width: 390, height: 700 } })
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', frame: { ...frame, id: 1 } }, pieces: 1, n: 1 }, [new Uint8Array([1])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)!.picture!.viewport).toEqual({ width: 390, height: 700 })
+    watch.stop()
+  })
+
+  it('sends a change of the page’s size alone, and nothing when nothing changed', async () => {
+    vi.useFakeTimers()
+    const { panels, views, listen } = computer()
+    const page = { width: 360, height: 640, scale: 2 }
+    const watch = panels.watchBrowser('t1', { width: 720, fps: 5, page }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    const watches = () => views()[0]!.received.filter((message) => message.header.t === 'browser.watch').map((message) => message.header.page)
+    expect(watches()).toEqual([page])
+    watch.resize({ width: 720, fps: 5, page: { ...page } })
+    expect(watches()).toHaveLength(1)
+    watch.resize({ width: 720, fps: 5, page: { ...page, height: 600 } })
+    expect(watches()).toEqual([page, { ...page, height: 600 }])
+    watch.stop()
+  })
+
+  it('sizes the page as wide as the phone or twice, in quarter scales within the picture cap and the desktop’s bounds', () => {
+    // A 1440 px phone at 640 dpi: 360 CSS px at a ratio of 4.
+    expect(browserPageSize({ width: 360, height: 700 }, 4, 1)).toEqual({ width: 360, height: 700, scale: 2 })
+    expect(browserPageSize({ width: 360, height: 700 }, 4, 2)).toEqual({ width: 720, height: 1400, scale: 1.5 })
+    expect(browserPageSize({ width: 360, height: 500 }, 4, 2)).toEqual({ width: 720, height: 1000, scale: 1.5 })
+    expect(browserPageSize({ width: 360, height: 500 }, 4, 2, 1440)).toEqual({ width: 720, height: 1000, scale: 2 })
+    expect(browserPageSize({ width: 412, height: 800 }, 2.625, 1)).toEqual({ width: 412, height: 800, scale: 2 })
+    expect(browserPageSize({ width: 412, height: 800 }, 1.6, 1)).toEqual({ width: 412, height: 800, scale: 1.5 })
+    expect(browserPageSize({ width: 412, height: 800 }, 2, 2)).toEqual({ width: 824, height: 1600, scale: 1.25 })
+    // Within the bounds: never under 320x240 nor over 3840x2160, and a scale never under 1.
+    expect(browserPageSize({ width: 200, height: 100 }, 1, 1)).toEqual({ width: 320, height: 240, scale: 1 })
+    expect(browserPageSize({ width: 2400, height: 1200 }, 3, 2)).toEqual({ width: 3840, height: 2160, scale: 1 })
+  })
+
+  it('keeps the page size asked while the soft keyboard is open', () => {
+    const asked = { width: 360, height: 700, scale: 2 }
+    const under = { width: 360, height: 380, scale: 2 }
+    expect(keyboardShown(380, 760)).toBe(true)
+    expect(keyboardShown(700, 760)).toBe(false)
+    expect(pageWhileTyping(asked, under, keyboardShown(380, 760))).toBe(asked)
+    expect(pageWhileTyping(asked, under, false)).toBe(under)
+    expect(pageWhileTyping(undefined, under, true)).toBe(under)
+  })
+
+  it('tells whether the computer lets a device use the page, apart from the rows the panel needs', async () => {
+    const without = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: ALL_ROWS }) }).link)
+    expect(await without.browserControl()).toBe(false)
+    const half = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: { ...ALL_ROWS, 'browser.view.hold': 1 } }) }).link)
+    expect(await half.browserControl()).toBe(false)
+    const both = new SessionThreadPanels(fakeLink({ 'net.info': () => ({ routed: { ...ALL_ROWS, 'browser.view.hold': 1, 'browser.view.send': 1 } }) }).link)
+    expect(await both.browserControl()).toBe(true)
   })
 })
