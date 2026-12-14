@@ -84,9 +84,11 @@ export function useTabOps(
   live: LiveBrowser | undefined,
   row: boolean | undefined,
   control: BrowserControlHandle | undefined,
-  adopt: (state: BrowserState, viewId: string) => void,
+  adopt: (state: BrowserState, viewId: string, sentAt?: number) => void,
   /** This phone may use the page (the control rows): only an explicit yes lets an operation go. */
   usable: boolean | undefined,
+  /** Marks where the watch's stream is as a call goes (`BrowserWatch.mark`), so its answer leaves newer page news be. */
+  mark?: (viewId: string) => number | undefined,
 ): TabOpsHandle {
   const offered = offeredTabOps(live?.state, row)
   const [pending, setPending] = useState<TabOpsHandle['pending']>()
@@ -124,8 +126,8 @@ export function useTabOps(
     op.controller?.setSwitching(false)
     setPending(undefined)
   }, [stillOffered, allowed])
-  const latest = useRef({ control, adopt, offered, usable })
-  latest.current = { control, adopt, offered, usable }
+  const latest = useRef({ control, adopt, offered, usable, mark })
+  latest.current = { control, adopt, offered, usable, mark }
   const blocked = usable === false ? TAB_VIEW_ONLY_TEXT : usable !== true ? TAB_CHECKING_TEXT : !connected || !viewId ? TAB_NOT_LIVE_TEXT : undefined
   const now = useRef({ panels, id, viewId, blocked, pending })
   now.current = { panels, id, viewId, blocked, pending }
@@ -153,6 +155,7 @@ export function useTabOps(
       if (latest.current.control?.control?.holdId === holdId) return
       void source.holdBrowser(target, view, { op: 'release', holdId }).catch(() => undefined)
     }
+    const sentAt = latest.current.mark?.(view)
     source.tabBrowser(target, view, request).then((answer) => {
       settle()
       if (scope.current !== asked || op.obsolete) {
@@ -160,7 +163,7 @@ export function useTabOps(
         return
       }
       setPending(undefined)
-      latest.current.adopt(answer.state, view)
+      latest.current.adopt(answer.state, view, sentAt)
       if (!answer.hold) return
       // Taken only while this phone may still use the page and the computer still offers the operation: a hold the
       // answer gave after either went is handed back, never turned into control.

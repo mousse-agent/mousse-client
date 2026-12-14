@@ -158,12 +158,17 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
   const boxChanged = useCallback(() => onResize.current(), [])
   const live = held && held.panels === panels && held.threadId === threadId ? held.live : undefined
   /** A tab operation's answer, applied to the watch this screen has now (none: nothing to apply it to). */
-  const adopt = useCallback((state: BrowserState, forView: string) => {
+  const adopt = useCallback((state: BrowserState, forView: string, sentAt?: number) => {
     const watch = watchRef.current
     // Only into the watch it was asked for: never into a newer one that replaced it.
-    if (watch && watch.viewId === forView) watch.adopt?.(state)
+    if (watch && watch.viewId === forView) watch.adopt?.(state, sentAt)
   }, [])
-  return { live, restart, boxChanged, viewId, adopt }
+  /** Where the watch's stream is now, as a tab call goes (`BrowserWatch.mark`). */
+  const mark = useCallback((forView: string) => {
+    const watch = watchRef.current
+    return watch && watch.viewId === forView ? watch.mark?.() : undefined
+  }, [])
+  return { live, restart, boxChanged, viewId, adopt, mark }
 }
 
 /** A picture the panel can show: decoded to a bitmap, or (a WebView without bitmaps) the address its bytes show from. */

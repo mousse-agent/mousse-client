@@ -413,11 +413,11 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const tabRow = useTabRow(panels)
   // The watch whose page this screen may size: the one it holds, or one whose own answer named no tab operations.
   const [sizedView, setSizedView] = useState<string>()
-  const { live, restart, boxChanged, viewId, adopt } = useLiveBrowser(panels, threadId, box, shown, layout, pip, { always: tabRow === false, ...(sizedView ? { viewId: sizedView } : {}) })
+  const { live, restart, boxChanged, viewId, adopt, mark } = useLiveBrowser(panels, threadId, box, shown, layout, pip, { always: tabRow === false, ...(sizedView ? { viewId: sizedView } : {}) })
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
   const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
   const control = useBrowserControl(panels)
-  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control)
+  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control, mark)
   const holding = takeControl.state.phase === 'held' && takeControl.viewId === viewId
   // Only this watch's own answer counts: a state carried over from the watch before is not this computer's word.
   const olderAnswer = live?.connected === true && live.state !== undefined && live.state.tabOperations === undefined

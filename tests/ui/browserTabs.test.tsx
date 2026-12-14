@@ -606,4 +606,38 @@ describe('the Browser screen’s tab picker', () => {
     act(() => handlers!.update({ dialog: { type: 'alert', message: 'From Beta' } }))
     expect(screen.getByText('The page shows a dialog. Take control to answer it.')).toBeInTheDocument()
   })
+
+  it('keeps the shown tab’s alert when the Show answer comes after the stream already showed it (real watch, mounted)', async () => {
+    let handlers: ThreadViewHandlers | undefined
+    const view = (id: string, key = `doc${id}`) => ({ open: true, control: 'bot', loading: false, tabs: TABS.map((t) => ({ ...t, url: 'http://127.0.0.1/form.html' })), tabOperations: ['show', 'new', 'close'], tabId: id, tab: { url: 'http://127.0.0.1/form.html', title: id === 't1' ? 'Alpha' : 'Beta', pageKey: key } })
+    const answers: Array<(answer: BrowserTabAnswer) => void> = []
+    const panels: BrowserSource = {
+      browser: async () => browserStateOf(view('t1')),
+      watchBrowser: (id, need, listener) => new ThreadBrowserWatch(id, need, listener, (_t, _w, h) => {
+        handlers = h
+        return { watch: async () => { h.answer(view('t1')) }, close: () => undefined } as never
+      }),
+      browserControl: async () => true,
+      browserFocusChecks: async () => true,
+      holdBrowser: async () => ({}),
+      sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+      answersClosePrompts: true,
+      browserTabs: async () => true,
+      tabBrowser: () => new Promise<BrowserTabAnswer>((resolve) => answers.push(resolve)),
+    }
+    mount(panels)
+    await waitFor(() => expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled())
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+    // The stream reaches Beta and its page opens an alert before the Show's answer arrives.
+    act(() => handlers!.update({ tabId: 't2', tab: view('t2').tab }))
+    act(() => handlers!.update({ dialog: { type: 'alert', message: 'from beta' } }))
+    expect(screen.getByText('The page shows a dialog. Take control to answer it.')).toBeInTheDocument()
+    // The answer, made before, names Beta with a placeholder page and no dialog.
+    await act(async () => answers[0]!({ state: browserStateOf(view('t2', 'placeholder')) }))
+    expect(within(tabs()).getByRole('button', { name: 'Beta, shown' })).toBeInTheDocument()
+    expect(screen.getByText('The page shows a dialog. Take control to answer it.')).toBeInTheDocument()
+    // Cancelled on the page: it goes.
+    act(() => handlers!.update({ dialog: null }))
+    expect(screen.queryByText('The page shows a dialog. Take control to answer it.')).toBeNull()
+  })
 })

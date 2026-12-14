@@ -304,7 +304,12 @@ export interface BrowserWatch {
    * A tab operation's answer: the browser as the computer says it now, for this view. It replaces the state at once, so
    * a picture of the tab before is not shown (or aimed at) as the new one; the stream's next answer replaces it again.
    */
-  adopt?(state: BrowserState): void
+  adopt?(state: BrowserState, sentAt?: number): void
+  /**
+   * A mark of where the stream is now, taken as a tab call goes: its answer (`adopt`) then knows whether the stream
+   * said more of the answered tab's page since, which the answer must not undo.
+   */
+  mark?(): number
   stop(): void
 }
 
@@ -772,6 +777,8 @@ const UNCONFIRMED = '\u0000unconfirmed:'
  * it (`watchedBrowserStore.ts` PAGE_FIELDS). Tabs, holds, offers and stalls are the browser's and always apply.
  */
 const PAGE_FIELDS = ['dialog', 'chooser', 'focus', 'loading', 'problem', 'behind', 'tab'] as const
+/** What the view keeps of one page (its address too): a late answer leaves it as the stream said it. */
+const PAGE_STATE = PAGE_FIELDS
 
 /** An update without what it says of one page (set or cleared). */
 function withoutTabBound(event: Record<string, unknown>): Record<string, unknown> {
@@ -865,12 +872,32 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (this.stream && this.current.state) void this.renew()
   }
 
-  adopt(state: BrowserState): void {
+  mark(): number {
+    return ++this.clock
+  }
+
+  adopt(state: BrowserState, sentAt?: number): void {
     if (this.stopped || !this.current.state) return
-    const before = this.current.state.dialog
+    const shown = this.current.state
+    // The stream already named this tab and said more of its page after the call went (its document, picture, dialog):
+    // the answer, older than that, keeps the page as the stream left it and takes only what is the browser's. An answer
+    // without a mark counts as sent before anything the stream said (the stream is the newer word on the page).
+    const reached = state.tabId !== undefined && this.streamTab === state.tabId && this.pageAt > (sentAt ?? 0) && shown.tabId === state.tabId
+    if (reached) {
+      const merged: BrowserState = { ...state }
+      for (const key of PAGE_STATE) {
+        if (shown[key] !== undefined) (merged as unknown as Record<string, unknown>)[key] = shown[key]
+        else delete (merged as unknown as Record<string, unknown>)[key]
+      }
+      // The stream is on this tab: nothing is chosen ahead of it.
+      if (this.chosen?.tabId === state.tabId) this.chosen = undefined
+      this.set({ ...this.current, state: merged })
+      return
+    }
+    const before = shown.dialog
     const next = this.checked(state.dialog ? { ...state, dialog: numberedDialog(before, state.dialog) } : state)
     // Another tab shown: the picture on screen is of the tab before, so it takes no input until a new one comes.
-    const switched = next.tabId !== this.current.state.tabId
+    const switched = next.tabId !== shown.tabId
     // The person's choice stands over what the stream sent before the computer made it (`honoured`), until the computer
     // names this tab itself or answers a watch asked after it (the next renewal at the latest).
     // An answer that keeps the same tab (Close of another, Show of the shown one) chooses nothing new: the stream's
@@ -878,6 +905,12 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (switched) this.chosen = next.tabId !== undefined ? { tabId: next.tabId, after: this.watchesSent } : undefined
     this.set({ ...this.current, state: next, ...(switched && this.current.picture ? { stale: true } : {}) })
   }
+
+  /** A count the stream's page news and tab calls are numbered by (`mark`). */
+  private clock = 0
+  /** The tab the ordered stream last named, and when it last said something of a page. */
+  private streamTab?: string
+  private pageAt = 0
 
   /** The tab this view chose last (a tab operation's answer), and the watches asked before it. */
   private chosen?: { tabId: string; after: number }
@@ -1016,6 +1049,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const before = this.current.state?.dialog
     const whole = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
     this.lastAnswer = whole
+    if (whole.tabId !== undefined) this.streamTab = whole.tabId
     const state = this.checked(this.honoured(whole, whole.tabId))
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
@@ -1025,6 +1059,8 @@ export class ThreadBrowserWatch implements BrowserWatch {
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
     const named = typeof event.tabId === 'string' ? event.tabId : undefined
+    if (named !== undefined) this.streamTab = named
+    if (named !== undefined || picture || PAGE_FIELDS.some((key) => event[key] !== undefined)) this.pageAt = ++this.clock
     // Until the stream names the tab this view chose, what it says of one page (a dialog, a file picker, focus, loading,
     // a problem, the address, or their clearing) is of the tab the stream is still on: never applied to the chosen tab. The stream names the chosen tab once the
     // computer made the choice, and a renewal answers whole (the chosen tab's own dialog included) at the latest.
@@ -1090,6 +1126,8 @@ export class ThreadBrowserWatch implements BrowserWatch {
     }
     // What this stream said is over: the next answer is the computer's word, whole.
     this.chosen = undefined
+    this.streamTab = undefined
+    this.pageAt = 0
     this.lastAnswer = undefined
     this.pageTabs.clear()
     // Every loss, a refusal too, is told: control held through it is gone.

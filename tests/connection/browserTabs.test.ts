@@ -460,3 +460,83 @@ describe('what belongs to one tab (dialog, file picker, focus) across a Show', (
     s.watch.stop()
   })
 })
+
+describe('a Show answer that comes after the stream already reached that tab', () => {
+  const both = [{ id: 'A', url: 'http://127.0.0.1/form.html', title: 'A' }, { id: 'B', url: 'http://127.0.0.1/form.html', title: 'B' }]
+  const ops = ['show', 'new', 'close']
+  const page = (id: string, key = `doc${id}`, extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot', loading: false, tabs: both, tabOperations: ops, tabId: id, tab: { ...both.find((t) => t.id === id)!, pageKey: key }, ...extra })
+  const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: key, viewport: { width: 400, height: 300 } })
+  const alert = { type: 'alert', message: 'from beta' }
+  function open() {
+    let h: ThreadViewHandlers | undefined
+    const seen: LiveBrowser[] = []
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (l) => seen.push(l), (_t, _w, handlers) => {
+      h = handlers
+      return { watch: async () => { handlers.answer(page('A')) }, close: () => undefined } as never
+    })
+    return { watch, last: () => seen.at(-1)!, update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => h!.update(e, p), ended: (e: NetError) => h!.ended(e) }
+  }
+
+  for (const marked of [true, false]) {
+    it(`keeps B’s document, picture and alert the stream gave before the answer${marked ? '' : ' (an answer without a mark)'}, and takes its tabs and offer`, async () => {
+      const s = open()
+      await Promise.resolve()
+      s.update({}, pic('docA', 1))
+      const sentAt = marked ? s.watch.mark() : undefined
+      // The stream reaches B first: its document, a picture of it, and B's own alert.
+      s.update({ tabId: 'B', tab: page('B', 'placeholderB').tab })
+      s.update({ tab: page('B').tab })
+      s.update({}, pic('docB', 2))
+      s.update({ dialog: alert })
+      const answer = browserStateOf(page('B', 'placeholderB', { tabs: [...both, { id: 'C', url: 'http://127.0.0.1/c.html', title: 'C' }] }))
+      s.watch.adopt(answer, sentAt)
+      const state = s.last().state!
+      expect([state.tabId, state.tab?.pageKey, state.dialog?.message, state.tabs.length]).toEqual(['B', 'docB', 'from beta', 3])
+      expect(showsOtherPage(state, s.last().picture!)).toBe(false)
+      expect(s.last().stale).toBeUndefined()
+      // Nothing is left waiting on B: the stream's next news of the page applies.
+      s.update({ dialog: null })
+      expect(s.last().state!.dialog).toBeUndefined()
+      s.watch.stop()
+    })
+  }
+
+  it('does not bring back a prompt the stream cancelled before the answer, nor undo a same-tab navigation', async () => {
+    const s = open()
+    await Promise.resolve()
+    s.update({ tabId: 'B', tab: page('B').tab }, pic('docB', 2))
+    const sentAt = s.watch.mark()
+    s.update({ dialog: alert })
+    s.update({ dialog: null })
+    s.update({ tab: page('B', 'docB2').tab }, pic('docB2', 3))
+    s.watch.adopt(browserStateOf(page('B', 'docB', { dialog: alert })), sentAt)
+    const state = s.last().state!
+    expect([state.tab?.pageKey, state.dialog]).toEqual(['docB2', undefined])
+    expect(showsOtherPage(state, s.last().picture!)).toBe(false)
+    s.watch.stop()
+  })
+
+  it('takes the answer’s page when it is newer than what the stream said, and still protects a switch the stream has not reached', async () => {
+    const s = open()
+    await Promise.resolve()
+    s.update({ tabId: 'B', tab: page('B').tab, dialog: alert }, pic('docB', 2))
+    // Answered after the stream's news: the answer's own word on B's page stands (its alert was answered).
+    s.watch.adopt(browserStateOf(page('B')), s.watch.mark())
+    expect(s.last().state!.dialog).toBeUndefined()
+    // Show A, not yet on the stream: B's late page news never lands on A.
+    s.watch.adopt(browserStateOf(page('A')), s.watch.mark())
+    s.update({ dialog: alert })
+    expect([s.last().state!.tabId, s.last().state!.dialog]).toEqual(['A', undefined])
+    s.watch.stop()
+  })
+
+  it('forgets where the stream was when it drops: the next stream’s answer stands whole', async () => {
+    const s = open()
+    await Promise.resolve()
+    s.update({ tabId: 'B', tab: page('B').tab, dialog: alert }, pic('docB', 2))
+    s.ended(new NetError('peer_offline'))
+    s.watch.adopt(browserStateOf(page('B', 'docB', { dialog: { type: 'confirm', message: 'from the answer' } })), undefined)
+    expect(s.last().state!.dialog?.message).toBe('from the answer')
+    s.watch.stop()
+  })
+})
