@@ -11,6 +11,11 @@ import type { BrowserControl } from '../../connection/browserControl'
 import type { BrowserFocus, BrowserInput } from '../../connection/browserInput'
 import { PageKeyboard } from './pageKeyboard'
 
+/** What the bar says while a computer that checks focus hasn't said where it is for a while. */
+export const WAITING_TEXT = 'Waiting for the page to pick a field…'
+/** How long focus may be unknown before the bar says so and offers the Secure keyboard. */
+export const WAITING_MS = 2000
+
 export const SECURE_NOTE = 'The phone can’t see which field has focus. Typing goes wherever the page’s cursor is, with no suggestions.'
 /** How long a "Not typed" line stays. */
 export const NOTE_MS = 4000
@@ -28,8 +33,10 @@ export function currentFocus(...reports: Array<BrowserFocus | undefined>): Brows
  * What typing may do now: `none` (nothing typed), `field` (into the reported field, with its focus generation) or
  * `secure` (the Secure keyboard: no report, through the password field, without a generation).
  */
-export function typingMode(options: { usable: boolean; focusChecks: boolean | undefined; focus: BrowserFocus | undefined; secure: boolean }): 'none' | 'field' | 'secure' {
+export function typingMode(options: { usable: boolean; focusChecks: boolean | undefined; focus: BrowserFocus | undefined; secure: boolean; unknown?: boolean }): 'none' | 'field' | 'secure' {
   if (!options.usable) return 'none'
+  // Focus unknown for a while on a computer that checks it, and the person chose the Secure keyboard.
+  if (options.secure && options.unknown) return 'secure'
   if (options.focusChecks && options.focus && TEXT_KINDS.has(options.focus.kind)) return 'field'
   // Without checks, or without a report, the person's explicit Secure keyboard only.
   if (options.secure && !(options.focusChecks && options.focus)) return 'secure'
@@ -42,19 +49,32 @@ export function focusToSend(input: BrowserInput, mode: 'none' | 'field' | 'secur
   return input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' ? focus.generation : undefined
 }
 
-export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPending = false }: { control: BrowserControl | undefined; usable: boolean; focus: BrowserFocus | undefined; focusChecks: boolean | undefined; focusPending?: boolean }) {
+export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPending = false, tabEpoch }: { control: BrowserControl | undefined; usable: boolean; focus: BrowserFocus | undefined; focusChecks: boolean | undefined; focusPending?: boolean; tabEpoch?: number }) {
   const [secure, setSecure] = useState(false)
+  /** Focus has been unknown long enough to say so and offer the Secure keyboard. */
+  const [waited, setWaited] = useState(false)
   const [note, setNote] = useState<string>()
   const [open, setOpen] = useState(false)
   const text = useRef<HTMLTextAreaElement>(null)
   const password = useRef<HTMLInputElement>(null)
-  const mode = typingMode({ usable, focusChecks, focus, secure })
-  // After a tap on the page, until its answer says where focus went: the field may be a password now.
   // Where focus is isn't known (a tap's answer hasn't come, a press timed out, another tab): on a computer that checks
-  // focus, the keyboard stays open on the password field and no text goes, until a report says where it is.
-  const pending = focusPending && usable && Boolean(focusChecks) && mode !== 'secure'
-  const live = useRef({ control, mode, focus, pending })
-  live.current = { control, mode, focus, pending }
+  // focus, the keyboard stays open on the password field and no text goes, until a report says where it is. A computer
+  // without checks has no reports to wait for, so this never applies there.
+  const unknown = focusPending && Boolean(focusChecks)
+  const mode = typingMode({ usable, focusChecks, focus, secure, unknown: unknown && waited })
+  const pending = unknown && usable && mode !== 'secure'
+  const live = useRef({ control, mode, focus, pending, tabEpoch })
+  live.current = { control, mode, focus, pending, tabEpoch }
+  // Never silent: unknown for `WAITING_MS`, the bar says so and offers the Secure keyboard. A report clears both.
+  useEffect(() => {
+    if (!unknown) {
+      setWaited(false)
+      if (focusChecks) setSecure(false)
+      return undefined
+    }
+    const timer = window.setTimeout(() => setWaited(true), WAITING_MS)
+    return () => window.clearTimeout(timer)
+  }, [unknown, focusChecks])
   const noteTimer = useRef<number | undefined>(undefined)
 
   const keyboard = useMemo(() => new PageKeyboard({
@@ -70,6 +90,7 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
       const now = live.current
       return now.mode === 'field' ? now.focus?.generation : undefined
     },
+    epoch: () => live.current.tabEpoch,
     note: (line) => {
       setNote(line)
       window.clearTimeout(noteTimer.current)
@@ -84,7 +105,7 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
   // The password field while the page's field is a password, or always for the Secure keyboard.
   // Focus moved to another field: a composition under way there is cancelled, never committed into the new one.
   const generation = focus?.generation
-  useEffect(() => keyboard.focusMoved(), [generation, keyboard])
+  useEffect(() => keyboard.focusMoved(), [generation, tabEpoch, keyboard])
 
   const usePassword = mode === 'secure' || pending || (mode === 'field' && focus?.kind === 'password')
   useEffect(() => {
@@ -128,10 +149,11 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
           {mode === 'secure' ? 'Secure keyboard' : focus?.kind === 'password' ? 'Type password' : 'Keyboard'}
         </button>
       )}
-      {usable && !typing && !focusPending && !(focusChecks && focus) && (
+      {pending && waited && <p className="m-browser__note m-pr__meta" role="status">{WAITING_TEXT}</p>}
+      {usable && mode !== 'secure' && ((pending && waited) || (!typing && !(focusChecks && focus))) && (
         <button type="button" className="m-browser__secure" aria-pressed={secure} onClick={() => setSecure(true)}>Secure keyboard</button>
       )}
-      {usable && (mode === 'secure' || (!typing && !focusPending && !(focusChecks && focus))) && <p className="m-browser__note m-pr__meta">{SECURE_NOTE}</p>}
+      {usable && (mode === 'secure' || (pending && waited) || (!typing && !(focusChecks && focus))) && <p className="m-browser__note m-pr__meta">{SECURE_NOTE}</p>}
       {note && <p className="m-browser__note m-pr__meta" role="status">{note}</p>}
     </div>
   )

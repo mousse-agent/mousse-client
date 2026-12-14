@@ -37,6 +37,8 @@ export interface KeyboardSink {
   send(input: BrowserInput, focus?: number): { done: Promise<BrowserAck> }
   /** The focus generation text would be typed for now; undefined when there is none (the Secure keyboard). */
   generation?(): number | undefined
+  /** The followed tab's epoch now: a composition never goes on across a tab change, whatever the generations say. */
+  epoch?(): number | undefined
   /** Says a short line about typing that didn't go through; never the typed text. */
   note(text: string): void
   now?(): number
@@ -61,6 +63,8 @@ export class PageKeyboard {
   private composing = false
   /** The focus generation the composition began on: all of it goes with that one, never with a later field's. */
   private compositionFocus?: number
+  /** The tab epoch the composition began on. */
+  private compositionEpoch?: number
   /** The composition was cancelled (focus moved during it): its remaining events are ignored until it ends. */
   private cancelled = false
   /** An Enter went from its `keydown`: the line break the same press makes is not sent again. */
@@ -103,6 +107,7 @@ export class PageKeyboard {
     this.composing = false
     this.cancelled = false
     this.compositionFocus = undefined
+    this.compositionEpoch = undefined
     clearTimeout(this.resetTimer)
     this.toSentinel()
   }
@@ -113,7 +118,7 @@ export class PageKeyboard {
    */
   focusMoved(): void {
     if (!this.composing || this.cancelled) return
-    if (this.sink.generation?.() === this.compositionFocus) return
+    if (this.sameField()) return
     this.cancelComposition()
   }
 
@@ -121,6 +126,7 @@ export class PageKeyboard {
     this.composing = true
     this.cancelled = false
     this.compositionFocus = this.sink.generation?.()
+    this.compositionEpoch = this.sink.epoch?.()
   }
 
   private cancelComposition(): void {
@@ -129,9 +135,14 @@ export class PageKeyboard {
   }
 
   /** Whether the composition still belongs to the field it began in; if not, it is cancelled now. */
+  /** The field the composition began in still has focus: the same tab epoch and the same generation. */
+  private sameField(): boolean {
+    return this.sink.epoch?.() === this.compositionEpoch && this.sink.generation?.() === this.compositionFocus
+  }
+
   private stillSameField(): boolean {
     if (this.cancelled) return false
-    if (this.sink.generation?.() !== this.compositionFocus) {
+    if (!this.sameField()) {
       this.cancelComposition()
       return false
     }
@@ -201,6 +212,7 @@ export class PageKeyboard {
     this.composing = false
     this.cancelled = false
     this.compositionFocus = undefined
+    this.compositionEpoch = undefined
     if (keep) {
       if (event.data) this.text({ kind: 'type', text: event.data }, focus)
       else this.text({ kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 }, focus)

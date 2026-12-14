@@ -52,6 +52,8 @@ export interface ControlState {
    * moved to another field, so no text goes until it does.
    */
   focusPending?: boolean
+  /** Counts changes of the followed tab during this hold: focus generations compare only within one epoch. */
+  tabEpoch?: number
   /** The latest focus report an answer to this hold's input carried; dropped with the hold or the link. */
   focus?: BrowserFocus
 }
@@ -110,6 +112,10 @@ export class BrowserControl {
    * unknown until a fresh report comes, from the view stream (`heardFocus`) or a later answer.
    */
   private focusUnknown = false
+  /** Bumped on every change of the followed tab: an answer's focus is of the epoch its input was sent in. */
+  private tabEpoch = 0
+  /** The tab epoch each input was sent in, by its number, until its answer comes. */
+  private readonly sentEpoch = new Map<number, number>()
   /** A fresh picture was on screen since this hold began (or since the link came back). */
   private readyOnce = false
   /** The person wants control: kept through a dropped link, so it is taken again once back. */
@@ -187,7 +193,9 @@ export class BrowserControl {
    * tab's. Focus is unknown (no text, the password field) until a report for the new tab comes, whatever its generation.
    */
   focusInvalidated(): void {
-    if (!this.hold) return
+    // Inputs still out keep their epoch: their answers are of the tab they were sent on.
+    this.tabEpoch += 1
+    if (!this.hold) return this.publish({})
     this.focusUnknown = true
     this.publish({ focus: undefined })
   }
@@ -260,6 +268,7 @@ export class BrowserControl {
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
     const sent = this.sender.push(input, pictureId, focus)
+    if (sent.seq > 0) this.sentEpoch.set(sent.seq, this.tabEpoch)
     this.armIdle()
     // A press may move focus to another field (a password one): typing waits for its answer, which says where it went.
     const press = input.kind === 'click' || (input.kind === 'pointer' && input.type === 'down')
@@ -325,7 +334,11 @@ export class BrowserControl {
       // Every answer says where the keyboard is now: the newest report is kept.
       answered: (ack) => {
         const focus = ack.focus
+        const epoch = this.sentEpoch.get(ack.seq)
+        this.sentEpoch.delete(ack.seq)
         if (!focus || generation !== this.generation) return
+        // Sent on a tab followed before: its report is of that tab, never compared with this one's.
+        if (epoch !== undefined && epoch !== this.tabEpoch) return
         // A report: it says where the keyboard is now, unless a newer one came first.
         this.storeFocus(focus)
       },
@@ -334,6 +347,8 @@ export class BrowserControl {
     })
     // A new hold knows no focus yet: only a report heard from now on lets text go into a field.
     this.focusUnknown = false
+    // Its numbers start over: none of the hold before's inputs can be told apart from its own.
+    this.sentEpoch.clear()
     this.publish({ phase: 'held', health: 'ok', focus: undefined })
     this.renewLater(generation)
     this.armIdle()
@@ -397,6 +412,7 @@ export class BrowserControl {
     const next = { ...this.state, ...patch }
     for (const key of Object.keys(patch) as Array<keyof ControlState>) if (patch[key] === undefined) delete next[key]
     next.usable = next.phase === 'held' && this.inputReady
+    next.tabEpoch = this.tabEpoch
     next.typable = next.phase === 'held' && this.readyOnce
     if (this.pressesOut || this.focusUnknown) next.focusPending = true
     else delete next.focusPending

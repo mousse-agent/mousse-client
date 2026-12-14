@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { PageKeyboard, SENTINEL, notTypedText } from '../../src/ui/browser/pageKeyboard'
-import { BrowserKeyboard, currentFocus, focusToSend, SECURE_NOTE, typingMode } from '../../src/ui/browser/BrowserKeyboard'
+import { BrowserKeyboard, currentFocus, focusToSend, SECURE_NOTE, typingMode, WAITING_MS, WAITING_TEXT } from '../../src/ui/browser/BrowserKeyboard'
 import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent } from '../../src/connection/browserInput'
 import * as toasts from '../../src/ui/toast/toastStore'
 
@@ -430,5 +430,84 @@ describe('the focus the keyboard types with', () => {
     hook.rerender({ live: liveOn('B', { kind: 'text', generation: 2 }) })
     expect(hook.result.current.state.focus).toEqual({ kind: 'text', generation: 2 })
     expect(hook.result.current.state.focusPending).toBeUndefined()
+  })
+})
+
+describe('focus across tabs and while it is unknown', () => {
+  it('throws away a late answer from an earlier tab, and compares generations only within one tab', async () => {
+    const { BrowserControl } = await import('../../src/connection/browserControl')
+    let answer: (() => void) | undefined
+    const control = new BrowserControl({
+      transport: {
+        hold: async () => ({ hold: { id: 'h', lastSeq: 0 } }),
+        send: (_hold, inputs) => new Promise((resolve) => { answer = () => resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const, focus: { kind: 'text' as const, generation: 9 } })), lastSeq: inputs.at(-1)!.seq }) }),
+      },
+      listener: () => undefined,
+    })
+    await control.take()
+    control.setInputReady(true)
+    control.heardFocus({ kind: 'text', generation: 9 })
+    // Typed on tab A; before its answer the tab changes to B, which reports a password field at generation 2.
+    control.send({ kind: 'type', text: 'a' }, undefined, 9)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    control.focusInvalidated()
+    control.heardFocus({ kind: 'password', generation: 2 })
+    answer!()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(control.current.focus).toEqual({ kind: 'password', generation: 2 })
+    control.heardFocus({ kind: 'password', generation: 3 })
+    expect(control.current.focus).toEqual({ kind: 'password', generation: 3 })
+  })
+
+  it('cancels a composition when the tab changes, even if the generation matches', () => {
+    const field = document.createElement('textarea')
+    const sent: Array<{ input: BrowserInput; focus?: number }> = []
+    let epoch = 0
+    const keyboard = new PageKeyboard({
+      send: (input, focus) => { sent.push({ input, ...(focus !== undefined ? { focus } : {}) }); return { done: Promise.resolve<BrowserAck>({ seq: 1, status: 'applied' }) } },
+      generation: () => 1,
+      epoch: () => epoch,
+      note: () => undefined,
+    })
+    keyboard.attach(field)
+    compose(field, ['ha'])
+    epoch = 1
+    keyboard.focusMoved()
+    commit(field, 'hallo')
+    expect(sent.map((s) => [s.input.kind, s.input.text, s.focus])).toEqual([['compose', 'ha', 1], ['compose', '', 1]])
+  })
+
+  it('keeps the Secure keyboard on a computer without focus checks when focus goes unknown', () => {
+    const { control } = fakeControl()
+    render(<BrowserKeyboard control={control} usable focus={undefined} focusChecks={false} focusPending />)
+    expect(screen.getByRole('button', { name: 'Secure keyboard' })).toBeInTheDocument()
+    expect(screen.getByText(SECURE_NOTE)).toBeInTheDocument()
+  })
+
+  it('says it is waiting after 2 s of unknown focus, then offers the Secure keyboard; a report clears both', async () => {
+    vi.useFakeTimers()
+    const { control, sent } = fakeControl()
+    const focus = { kind: 'text' as const, generation: 1 }
+    const view = render(<BrowserKeyboard control={control} usable focus={focus} focusChecks focusPending />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAITING_MS - 100) })
+    expect(screen.queryByText(WAITING_TEXT)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Secure keyboard' })).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(screen.getByText(WAITING_TEXT)).toBeInTheDocument()
+    expect(screen.getByText(SECURE_NOTE)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Secure keyboard' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Secure keyboard' }))
+    const password = view.container.querySelector('input[type="password"]')!
+    expect(document.activeElement).toBe(password)
+    before(password, 'insertText', 'x')
+    // Through the password field, without a generation.
+    expect(sent).toEqual([{ input: { kind: 'type', text: 'x' } }])
+    // A report comes: the line and the Secure keyboard go, and typing goes into the reported field again.
+    view.rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 2 }} focusChecks />)
+    expect(screen.queryByText(WAITING_TEXT)).toBeNull()
+    expect(screen.queryByText(SECURE_NOTE)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    before(view.container.querySelector('textarea')!, 'insertText', 'y')
+    expect(sent.at(-1)).toEqual({ input: { kind: 'type', text: 'y' }, focus: 2 })
   })
 })
