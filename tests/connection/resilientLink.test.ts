@@ -23,6 +23,11 @@ class Session {
     pause: vi.fn(async () => ({})),
     markRead: vi.fn(async () => undefined),
     sandbox: vi.fn(async () => ({})),
+    browsers: {
+      offered: vi.fn(async () => true),
+      browser: vi.fn(async () => ({ open: true, control: 'bot', tabs: [], loading: false, windowed: false })),
+      holdBrowser: vi.fn(async () => ({})),
+    },
     send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
       const failure = this.sendFails.shift()
       if (failure) throw failure
@@ -189,6 +194,25 @@ describe('what screens hold across a reconnect', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     await expect(read).resolves.toEqual({})
     expect(sessions[1]!.bots.sandbox.mock.calls).toEqual([['bot-1']])
+    store.dispose()
+  })
+
+  it('waits for the link to read a bot’s browser, as other bot reads do, but takes control only on a link open now', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const browsers = store.bots()!.browsers!
+    expect(store.bots()!.browsers).toBe(browsers)
+    sessions[0]!.close('lost')
+    const offered = browsers.offered()
+    const read = browsers.browser('bot-1')
+    const hold = browsers.holdBrowser('bot-1', 'v1', { op: 'take', platform: 'other' }).catch((error: unknown) => error)
+    expect(isLinkDown(await hold)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(offered).resolves.toBe(true)
+    await expect(read).resolves.toMatchObject({ open: true })
+    expect(sessions[0]!.bots.browsers.offered).not.toHaveBeenCalled()
+    expect(sessions[1]!.bots.browsers.offered).toHaveBeenCalled()
+    expect(sessions[1]!.bots.browsers.holdBrowser).not.toHaveBeenCalled()
     store.dispose()
   })
 

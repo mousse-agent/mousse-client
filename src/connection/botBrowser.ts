@@ -35,7 +35,12 @@ const answer = (value: unknown, method: string): Record<string, unknown> => {
 /** A computer's bots' browsers, as the Browser screen reads them, and whether the computer offers them at all. */
 export interface BotBrowsers extends BrowserSource {
   offered(): Promise<boolean>
+  /** Opens a bot's view stream on this session's link; absent on a link without one. */
+  readonly openView?: OpenBotView
 }
+
+/** The reads of a bot's browser, which wait for the link while it reconnects (`liveApi`'s `waits`). */
+export const BOT_BROWSER_READS: ReadonlySet<string> = new Set(['offered', 'browser', 'browserControl', 'browserFocusChecks'])
 
 export class SessionBotBrowsers implements BotBrowsers {
   constructor(
@@ -43,7 +48,7 @@ export class SessionBotBrowsers implements BotBrowsers {
     /** The bot rows' versions (`net.info.bots`); a computer that names none is older. */
     private readonly versions: () => Promise<Record<string, unknown>>,
     /** Opens a bot's view stream; absent on a link without one (then the state is read instead). */
-    private readonly openView?: OpenBotView,
+    readonly openView?: OpenBotView,
   ) {}
 
   /** A failed read of the versions is not an older computer: `strict` lets it throw, so the caller can try again. */

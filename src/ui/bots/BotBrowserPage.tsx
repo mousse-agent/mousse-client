@@ -1,72 +1,58 @@
 // A bot's own browser on the phone: the same Browser screen as a thread's (`BrowserPanel`), fed by the bot's browser
-// (`SessionBotBrowsers`). A computer that doesn't offer it says so calmly. One that couldn't be asked (the link dropped,
-// the read timed out) is asked again quietly, as `docs/connection.md` says, and offers Retry only once that fails.
-import { useCallback, useEffect, useState } from 'react'
+// through the store's shared connection layer: its reads wait for the link while it reconnects quietly, as every bot
+// read does (`docs/connection.md`), and a real outage shows as the store says it, with `ConnectionNotice`. A computer
+// that answers and doesn't offer the browser says so calmly.
+import { useEffect, useState } from 'react'
 import type { ComputerBots, ListBot } from '../../connection/bots'
-import { QUIET_RECONNECT_MS } from '../../connection/computerStore'
+import type { ComputerView } from '../../connection/computerStore'
+import { ConnectionNotice } from '../components/ConnectionNotice'
 import { ChevronLeft, Globe } from '../components/icons'
-import { Button, IconButton, Spinner, TopBar } from '../components/primitives'
+import { IconButton, Spinner, TopBar } from '../components/primitives'
 import { BrowserPanel } from '../screens/ThreadPanelViews'
-
-/** How long between quiet tries of a capability read that failed. */
-export const OFFER_RETRY_MS = 5_000
 
 export function botBrowserUnavailableText(computerName: string, botName: string): string {
   return `Update Mousse on ${computerName} to see ${botName}’s browser from the phone.`
 }
 
-export function botBrowserUnreachableText(computerName: string): string {
-  return `Couldn’t reach ${computerName} to open the browser.`
-}
+type Offer = 'asking' | 'offered' | 'not-offered' | 'failed'
 
-type Offer = { kind: 'asking' } | { kind: 'offered' } | { kind: 'not-offered' } | { kind: 'failed' }
-
-/** Whether the computer offers this browser; a failed read is tried again quietly for a while, then waits for Retry. */
-function useOffer(bots: ComputerBots): { offer: Offer; retry(): void } {
+/**
+ * Whether the computer offers this browser. The read waits for the link while it reconnects; one that failed is asked
+ * again once the link is open again (the store's own retry, or the notice's).
+ */
+function useOffer(bots: ComputerBots, link: ComputerView['link']): Offer {
   const browsers = bots.browsers
-  const [offer, setOffer] = useState<Offer>({ kind: 'asking' })
-  const [attempt, setAttempt] = useState(0)
+  const [offer, setOffer] = useState<Offer>('asking')
+  const open = link === 'open'
   useEffect(() => {
     if (!browsers) {
-      setOffer({ kind: 'not-offered' })
+      setOffer('not-offered')
       return undefined
     }
     let current = true
-    let timer: number | undefined
-    const started = Date.now()
-    setOffer({ kind: 'asking' })
-    const ask = () => {
-      browsers.offered().then(
-        (yes) => { if (current) setOffer({ kind: yes ? 'offered' : 'not-offered' }) },
-        () => {
-          if (!current) return
-          if (Date.now() - started + OFFER_RETRY_MS > QUIET_RECONNECT_MS) setOffer({ kind: 'failed' })
-          else timer = window.setTimeout(ask, OFFER_RETRY_MS)
-        },
-      )
-    }
-    ask()
-    return () => {
-      current = false
-      window.clearTimeout(timer)
-    }
-  }, [browsers, attempt])
-  const retry = useCallback(() => setAttempt((count) => count + 1), [])
-  return { offer, retry }
+    setOffer((now) => (now === 'offered' || now === 'not-offered' ? now : 'asking'))
+    browsers.offered().then(
+      (yes) => { if (current) setOffer(yes ? 'offered' : 'not-offered') },
+      () => { if (current) setOffer('failed') },
+    )
+    return () => { current = false }
+  }, [browsers, open])
+  return offer
 }
 
-export function BotBrowserPage({ bot, bots, computerName, onClose }: { bot: ListBot; bots: ComputerBots; computerName: string; onClose(): void }) {
-  const { offer, retry } = useOffer(bots)
+export function BotBrowserPage({ bot, bots, computerName, view, onRetry, onClose }: {
+  bot: ListBot
+  bots: ComputerBots
+  computerName: string
+  /** The computer's link as the store tells it. */
+  view: Pick<ComputerView, 'link' | 'error' | 'reconnecting'>
+  /** Tries the link again now (the store's). */
+  onRetry(): void
+  onClose(): void
+}) {
+  const offer = useOffer(bots, view.link)
   const back = <IconButton label="Back to chat" onClick={onClose}><ChevronLeft size={22} /></IconButton>
-  const page = (body: JSX.Element) => (
-    <div className="m-thread-page" role="region" aria-label={`${bot.name}: Browser`}>
-      <div className="m-screen m-panel">
-        <TopBar leading={back} title="Browser" subtitle={bot.name} />
-        {body}
-      </div>
-    </div>
-  )
-  if (offer.kind === 'offered' && bots.browsers) {
+  if (offer === 'offered' && bots.browsers) {
     return (
       <div className="m-thread-page" role="region" aria-label={`${bot.name}: Browser`}>
         {/* One bot's browser per screen: another bot's starts afresh, never with this one's control. */}
@@ -74,15 +60,15 @@ export function BotBrowserPage({ bot, bots, computerName, onClose }: { bot: List
       </div>
     )
   }
-  if (offer.kind === 'asking') return page(<div className="m-loading m-loading--late"><Spinner label="Loading the browser" /></div>)
-  if (offer.kind === 'failed') {
-    return page(
-      <div className="m-files__state" role="status">
-        <Globe size={28} aria-hidden="true" />
-        <p>{botBrowserUnreachableText(computerName)}</p>
-        <Button onClick={retry}>Retry</Button>
-      </div>,
-    )
-  }
-  return page(<div className="m-files__state"><Globe size={28} aria-hidden="true" /><p>{botBrowserUnavailableText(computerName, bot.name)}</p></div>)
+  return (
+    <div className="m-thread-page" role="region" aria-label={`${bot.name}: Browser`}>
+      <div className="m-screen m-panel">
+        <TopBar leading={back} title="Browser" subtitle={bot.name} />
+        <ConnectionNotice name={computerName} view={view} onRetry={onRetry} />
+        {offer === 'not-offered'
+          ? <div className="m-files__state"><Globe size={28} aria-hidden="true" /><p>{botBrowserUnavailableText(computerName, bot.name)}</p></div>
+          : <div className="m-loading m-loading--late"><Spinner label="Loading the browser" /></div>}
+      </div>
+    </div>
+  )
 }

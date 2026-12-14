@@ -859,7 +859,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
           <BotBoundary resetKey={botId}>
             <Suspense fallback={<div className="m-loading"><Spinner label="Loading" /></div>}>
               {swipePage.shown === 'browser' ? (
-                <BotBrowserPage key={`${nodeId}/${bot.id}`} bot={bot} bots={botsApi} computerName={name} onClose={closePage} />
+                <BotBrowserPage key={`${nodeId}/${bot.id}`} bot={bot} bots={botsApi} computerName={name} view={computer} onRetry={() => store.retry()} onClose={closePage} />
               ) : <BotPage
                 bot={bot}
                 bots={botsApi}
