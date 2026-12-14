@@ -110,8 +110,8 @@ export function useTabOps(
       op?.controller?.setSwitching(false)
     }
   }, [panels, id, viewId, lost, connected])
-  const latest = useRef({ control, adopt })
-  latest.current = { control, adopt }
+  const latest = useRef({ control, adopt, offered, usable })
+  latest.current = { control, adopt, offered, usable }
   const blocked = usable === false ? TAB_VIEW_ONLY_TEXT : usable !== true ? TAB_CHECKING_TEXT : !connected || !viewId ? TAB_NOT_LIVE_TEXT : undefined
   const now = useRef({ panels, id, viewId, blocked, pending })
   now.current = { panels, id, viewId, blocked, pending }
@@ -141,7 +141,13 @@ export function useTabOps(
       }
       setPending(undefined)
       latest.current.adopt(answer.state, view)
-      if (answer.hold) latest.current.control?.control?.adoptHold(answer.hold)
+      if (!answer.hold) return
+      // Taken only while this phone may still use the page and the computer still offers the operation: a hold the
+      // answer gave after either went is handed back, never turned into control.
+      const handle = latest.current.control
+      const still = latest.current.usable === true && latest.current.offered.has(request.op) && handle?.state.phase !== 'unsupported' && handle?.control
+      if (still) still.adoptHold(answer.hold)
+      else void source.holdBrowser(target, view, { op: 'release', holdId: answer.hold.id }).catch(() => undefined)
     }, (failure: unknown) => {
       settle()
       if (scope.current !== asked) return

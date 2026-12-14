@@ -504,4 +504,18 @@ describe('the Browser screen’s tab picker', () => {
       expect(fake.tabCalls).toEqual([{ id: 'th1', viewId: 'view-1', request: { op: 'close', tabId: 't2' } }])
     })
   })
+
+  it('hands back the hold of an answer that comes after the computer stopped offering the operation', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
+    // Same stream, still connected: the computer now offers no tab operations.
+    fake.emit(answered({ ...PILOT, tabOperations: [] }))
+    await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabOperations: [] }, hold: { id: 'h-withdrawn', lastSeq: 0 } }))
+    expect(fake.holds).toEqual([{ op: 'release', holdId: 'h-withdrawn' }])
+    expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
+  })
 })

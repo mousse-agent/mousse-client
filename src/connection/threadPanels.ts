@@ -767,6 +767,9 @@ const sameNeed = (a: BrowserNeed, b: BrowserNeed): boolean => a.width === b.widt
 /** A view's id, as the computer takes one (`[A-Za-z0-9_-]{1,64}`). */
 /** The page key of a state whose own key is not known yet (`ThreadBrowserWatch.checked`): no picture names it. */
 const UNCONFIRMED = '\u0000unconfirmed:'
+/** The page keys remembered per tab, and in all (`ThreadBrowserWatch.remember`). */
+const PAGE_KEYS_PER_TAB = 4
+const PAGE_KEYS_MAX = 256
 const newViewId = (): string => `v${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
 
 /** The state after one update of the browser, as the desktop's viewer applies it (`watchedBrowserStore.ts`). */
@@ -847,11 +850,54 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const next = this.checked(state.dialog ? { ...state, dialog: numberedDialog(before, state.dialog) } : state)
     // Another tab shown: the picture on screen is of the tab before, so it takes no input until a new one comes.
     const switched = next.tabId !== this.current.state.tabId
+    // The person's choice stands over what the stream sent before the computer made it (`honoured`), until the computer
+    // names this tab itself or answers a watch asked after it (the next renewal at the latest).
+    this.chosen = next.tabId !== undefined ? { tabId: next.tabId, after: this.watchesSent } : undefined
     this.set({ ...this.current, state: next, ...(switched && this.current.picture ? { stale: true } : {}) })
+  }
+
+  /** The tab this view chose last (a tab operation's answer), and the watches asked before it. */
+  private chosen?: { tabId: string; after: number }
+  /** How many watches this stream was asked; an answer to one asked after a choice is the computer's word after it. */
+  private watchesSent = 0
+  /** The newest watch answer as the computer sent it, applied whole once the choice it was held back for is over. */
+  private lastAnswer?: BrowserState
+
+  /**
+   * The state with the person's choice kept: while it stands, a tab the stream names other than the chosen one is from
+   * before the computer made the choice, so the chosen tab stays shown (the rest of the state still applies). The
+   * computer naming the chosen tab itself ends the wait.
+   */
+  private honoured(state: BrowserState): BrowserState {
+    const chosen = this.chosen
+    if (!chosen) return state
+    if (state.tabId === chosen.tabId) {
+      this.chosen = undefined
+      return state
+    }
+    const shown = this.current.state
+    const { tab: _tab, tabId: _tabId, focus: _focus, ...rest } = state
+    return { ...rest, ...(shown?.tab ? { tab: shown.tab } : {}), ...(shown?.tabId ? { tabId: shown.tabId } : {}) }
   }
 
   /** Which tab each page key was seen with: a key the computer names for another tab is not this tab's page. */
   private readonly pageTabs = new Map<string, string>()
+
+  /** Remembers `key` as `tabId`'s, keeping the few newest keys of each listed tab only. */
+  private remember(key: string, tabId: string, tabs: BrowserTab[]): void {
+    this.pageTabs.delete(key)
+    this.pageTabs.set(key, tabId)
+    const listed = new Set(tabs.map((tab) => tab.id))
+    const perTab = new Map<string, number>()
+    // Newest first: a tab's older pages, a closed tab's, and anything past the cap are forgotten.
+    for (const [known, owner] of [...this.pageTabs].reverse()) {
+      const count = (perTab.get(owner) ?? 0) + 1
+      perTab.set(owner, count)
+      const gone = listed.size > 0 && !listed.has(owner) && owner !== tabId
+      if (gone || count > PAGE_KEYS_PER_TAB) this.pageTabs.delete(known)
+    }
+    while (this.pageTabs.size > PAGE_KEYS_MAX) this.pageTabs.delete(this.pageTabs.keys().next().value as string)
+  }
 
   /**
    * The state with a page key that belongs to it: one the computer names for a tab it named with another tab before (an
@@ -865,7 +911,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (key.startsWith(UNCONFIRMED)) return state
     const owner = this.pageTabs.get(key)
     if (owner !== undefined && owner !== tabId) return { ...state, tab: { ...state.tab, pageKey: `${UNCONFIRMED}${tabId}` } }
-    this.pageTabs.set(key, tabId)
+    this.remember(key, tabId, state.tabs)
     return state
   }
 
@@ -906,6 +952,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     clearTimeout(this.renewTimer)
     const stream = this.stream
     if (!stream || this.stopped) return
+    const asked = ++this.watchesSent
     try {
       // The answer itself is heard on the stream (`answered`), in order with the updates around it.
       await stream.watch({ ...this.need, viewId: this.viewId })
@@ -914,6 +961,12 @@ export class ThreadBrowserWatch implements BrowserWatch {
       return
     }
     if (this.stream !== stream || this.stopped) return
+    // Answered after the person's choice: the computer's word now stands, whichever tab it names.
+    if (this.chosen && asked > this.chosen.after) {
+      this.chosen = undefined
+      const answer = this.lastAnswer
+      if (answer && this.current.state && answer.tabId !== this.current.state.tabId) this.set({ ...this.current, state: this.checked(answer), ...(this.current.picture ? { stale: true } : {}) })
+    }
     // One renewal at a time, whichever watch (a resize's, the last renewal's) answered last.
     clearTimeout(this.renewTimer)
     this.renewTimer = setTimeout(() => void this.renew(), THREAD_VIEW_RENEW_MS)
@@ -929,7 +982,9 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const fresh = browserStateOf(browser)
     // A dialog still open across an answer (the watch renewed) is the same opening: it keeps its number.
     const before = this.current.state?.dialog
-    const state = this.checked(fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh)
+    const whole = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
+    this.lastAnswer = whole
+    const state = this.checked(this.honoured(whole))
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
     this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled, connected: true })
@@ -937,13 +992,13 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
-    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(updatedState(state, event)) } : {}) }
+    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(this.honoured(updatedState(state, event))) } : {}) }
     // The shown tab's key was not known (`checked`): its first picture under a key no other tab has is its page.
     const unconfirmed = next.state?.tab?.pageKey?.startsWith(UNCONFIRMED)
     if (picture?.pageKey && unconfirmed && next.state?.tab && next.state.tabId) {
       const owner = this.pageTabs.get(picture.pageKey)
       if (owner === undefined || owner === next.state.tabId) {
-        this.pageTabs.set(picture.pageKey, next.state.tabId)
+        this.remember(picture.pageKey, next.state.tabId, next.state.tabs)
         next.state = { ...next.state, tab: { ...next.state.tab, pageKey: picture.pageKey } }
       }
     }
@@ -956,7 +1011,10 @@ export class ThreadBrowserWatch implements BrowserWatch {
       const page = picture.pageKey ?? shown
       const kept = this.current.picture
       // A late picture of the page before never replaces a current one of the page shown now, as on the desktop.
-      const late = page !== shown && kept !== undefined && !this.current.stale && kept.pageKey === shown
+      // So is a picture of a page known to be another tab's (a frame that left before this view's Show was made).
+      const owner = picture.pageKey ? this.pageTabs.get(picture.pageKey) : undefined
+      const otherTab = owner !== undefined && next.state?.tabId !== undefined && owner !== next.state.tabId
+      const late = otherTab || (page !== shown && kept !== undefined && !this.current.stale && kept.pageKey === shown)
       if (!late) {
         // One record: the picture with its number, page, stillness and the page's size it shows.
         next.picture = {
@@ -992,6 +1050,10 @@ export class ThreadBrowserWatch implements BrowserWatch {
       const { focus: _focus, ...state } = this.current.state
       this.current = { ...this.current, state }
     }
+    // What this stream said is over: the next answer is the computer's word, whole.
+    this.chosen = undefined
+    this.lastAnswer = undefined
+    this.pageTabs.clear()
     // Every loss, a refusal too, is told: control held through it is gone.
     const lost = (this.current.lost ?? 0) + 1
     const { connected: _connected, ...kept } = this.current

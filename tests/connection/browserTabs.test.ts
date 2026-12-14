@@ -199,3 +199,72 @@ describe('pictures across fast tab changes', () => {
     watch.stop()
   })
 })
+
+describe('the person’s tab choice against what the stream sent before it', () => {
+  // Two tabs on the same address: only their page keys tell them apart.
+  const two = [{ id: 'A', url: 'https://same.test/', title: 'A' }, { id: 'B', url: 'https://same.test/', title: 'B' }]
+  const view = (id: string, key = id) => ({ open: true, control: 'bot', loading: false, tabOperations: ['show', 'new', 'close'], tabs: two, tabId: id, tab: { url: 'https://same.test/', title: id, pageKey: `doc${key}` } })
+  const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: `doc${key}`, viewport: { width: 400, height: 300 } })
+
+  /** A watch whose renewals are answered by hand (`answerNext`), in the stream's order. */
+  function stream() {
+    let handlers: ThreadViewHandlers | undefined
+    const waiting: Array<() => void> = []
+    const seen: LiveBrowser[] = []
+    let answer: Record<string, unknown> = view('A')
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (live) => seen.push(live), (_id, _watchId, h) => {
+      handlers = h
+      return { watch: () => new Promise<void>((done) => waiting.push(() => { h.answer(answer); done() })), close: () => undefined } as never
+    })
+    const live = () => seen.at(-1)!
+    const summary = () => [live().state!.tabId, live().picture?.pageKey, showsOtherPage(live().state!, live().picture!)]
+    return { watch, live, summary, update: (event: Record<string, unknown>, picture?: ReturnType<typeof pic>) => handlers!.update(event, picture), answerNext: async (next: Record<string, unknown>) => { answer = next; waiting.shift()!(); await Promise.resolve(); await Promise.resolve() } }
+  }
+
+  for (const late of ['metadata and picture', 'picture only', 'metadata only'] as const) {
+    it(`keeps A after Show A, B, A when B’s ${late} come late, and takes A’s next picture`, async () => {
+      const s = stream()
+      await s.answerNext(view('A'))
+      s.update({}, pic('A', 1))
+      s.watch.adopt(browserStateOf(view('B')))
+      s.watch.adopt(browserStateOf(view('A')))
+      if (late !== 'picture only') s.update({ tabId: 'B', tab: view('B').tab }, late === 'metadata and picture' ? pic('B', 2) : undefined)
+      else s.update({}, pic('B', 2))
+      expect(s.summary()).toEqual(['A', 'docA', false])
+      s.update({}, pic('A', 3))
+      expect(s.summary()).toEqual(['A', 'docA', false])
+      expect(s.live().stale).toBeUndefined()
+      s.watch.stop()
+    })
+  }
+
+  it('takes the computer’s own later selection once it caught up, by naming the chosen tab or by a renewal after it', async () => {
+    const s = stream()
+    await s.answerNext(view('A'))
+    s.watch.adopt(browserStateOf(view('B')))
+    // The computer names B: caught up. The agent then moves the view to A: that stands.
+    s.update({ tabId: 'B', tab: view('B').tab })
+    s.update({ tabId: 'A', tab: view('A').tab }, pic('A', 2))
+    expect(s.summary()).toEqual(['A', 'docA', false])
+    // A choice the stream never echoes ends at the next renewal's answer, which stands whole.
+    s.watch.adopt(browserStateOf(view('B')))
+    s.watch.resize({ width: 300, fps: 5 })
+    await s.answerNext(view('A'))
+    expect(s.live().state!.tabId).toBe('A')
+    s.watch.stop()
+  })
+
+  it('follows navigation within the shown tab, and keeps only a few page keys per listed tab', async () => {
+    const s = stream()
+    await s.answerNext(view('A'))
+    for (let i = 0; i < 1000; i++) s.update({ tabId: 'A', tab: view('A', `A${i}`).tab }, pic(`A${i}`, i + 10))
+    expect(s.summary()).toEqual(['A', 'docA999', false])
+    const remembered = (s.watch as unknown as { pageTabs: Map<string, string> }).pageTabs
+    expect(remembered.size).toBeLessThanOrEqual(4)
+    // B closes: its keys go.
+    s.update({ tabId: 'B', tab: view('B').tab })
+    s.update({ tabId: 'A', tab: view('A', 'A999').tab, tabs: [two[0]] })
+    expect([...remembered.values()]).not.toContain('B')
+    s.watch.stop()
+  })
+})
