@@ -521,6 +521,45 @@ describe('a composer already open', () => {
     expect(await screen.findByText(/stream\.mp4 wasn’t added\./)).toBeInTheDocument()
   })
 
+  it('still explains a refusal when a file its budget counted is removed during its read', async () => {
+    native.slow = true
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const big = { ...doc, name: 'big.pdf', uri: 'content://docs/41', size: 12 * 1024 * 1024 }
+    const stream = { ...video, name: 'stream.mp4', uri: 'content://media/42', size: -1 }
+    native.overBudget.add('stream.mp4')
+    act(() => handToComposer('node-studio.t-voices', [big, stream]))
+    await waitFor(() => expect(native.reads).toEqual(['big.pdf']))
+    act(() => native.releaseOne())
+    await waitFor(() => expect(native.reads).toEqual(['big.pdf', 'stream.mp4']))
+    fireEvent.click(within(screen.getByRole('status', { name: /^big\.pdf: Getting it ready/ })).getByRole('button', { name: 'Remove big.pdf' }))
+    act(() => native.release())
+    expect(await screen.findByText(/stream\.mp4 wasn’t added\./)).toBeInTheDocument()
+  })
+
+  it('keeps an unfinished share for its own chat when the composer goes away, and goes on when it comes back', async () => {
+    native.slow = true
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const first = { ...doc, name: 'first.pdf', uri: 'content://docs/51' }
+    const second = { ...doc, name: 'second.pdf', uri: 'content://docs/52' }
+    act(() => handToComposer('node-studio.t-voices', [first, second]))
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf']))
+    act(() => native.releaseOne())
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf', 'second.pdf']))
+    // Mid-read: the chat closes, so its composer goes away.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(screen.queryByLabelText('Message')).not.toBeInTheDocument())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    native.slow = false
+    act(() => native.release())
+    // Nothing for the same thread id on another computer.
+    expect(realItems.takeHandoff('node-laptop.t-voices')).toBeUndefined()
+    fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
+    expect(await attached('Remove first.pdf')).toBeInTheDocument()
+    expect(await attached('Remove second.pdf')).toBeInTheDocument()
+  })
+
   it('takes a share handed to it at once', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     const box = await screen.findByLabelText('Message')
@@ -534,5 +573,19 @@ describe('the thread composer’s key', () => {
   it('names the computer too, so a read still going never lands in another computer’s thread of the same id', async () => {
     const { threadComposerKey } = await import('../../src/ui/screens/ThreadView')
     expect(threadComposerKey('node-a', 't-1')).not.toBe(threadComposerKey('node-b', 't-1'))
+  })
+})
+
+describe('a shared file’s type', () => {
+  it('is told when read for a picture whose lookup did not finish, and a picture of unknown type is not sent', async () => {
+    const body = () => new ReadableStream<Uint8Array<ArrayBuffer>>({ start(c) { c.enqueue(new Uint8Array([1, 2, 3])); c.close() } })
+    const late = { ...photo, mimeType: 'image/*', size: -1 }
+    const fromHeader = await realItems.loadSharedFile({ ...late, name: 'shot' }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob(), headers: new Headers({ 'content-type': 'image/png' }) }) })
+    expect(fromHeader.type).toBe('image/png')
+    const fromName = await realItems.loadSharedFile({ ...late, name: 'beach.webp' }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) })
+    expect(fromName.type).toBe('image/webp')
+    await expect(realItems.loadSharedFile({ ...late, name: 'shot' }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) }))
+      .rejects.toMatchObject({ reason: 'unreadable' })
+    expect(realItems.exactType({ ...doc, mimeType: '*/*' }, 'application/pdf')).toBe('application/pdf')
   })
 })

@@ -26,7 +26,7 @@ import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, rele
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
-import { appendSharedText, COMPOSER_SHARE_EVENT, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, type SharedFile } from '../lib/sharedItems'
+import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
@@ -1086,6 +1086,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const shareReads = useRef(new Map<string, AbortController>())
   // Shared files whose tile was removed: not read if still waiting, not attached if already read.
   const shareRemoved = useRef(new Set<string>())
+  // Shared files not yet added, refused or removed: handed back to this chat if the composer goes away mid-share
+  // (another chat opened), so they are read again when it comes back, never lost or sent elsewhere.
+  const shareUnfinished = useRef(new Map<string, SharedFile>())
   const sharedFitLatest = useRef(sharedFit)
   sharedFitLatest.current = sharedFit
   /**
@@ -1112,6 +1115,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (limitNote) setNote(limitNote)
       const entries = fits.map((item, index) => ({ id: `share-${Date.now()}-${index}-${item.uri}`, item, read: 0 }))
       setReadying((current) => [...current, ...entries])
+      for (const { id, item } of entries) shareUnfinished.current.set(id, item)
       const loaded: Array<{ id: string; file: File }> = []
       const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
       // Each over-budget note as it was when its read stopped, not worked out again from the room left at the end.
@@ -1125,6 +1129,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         const stop = new AbortController()
         shareReads.current.set(id, stop)
         let shown = 0
+        let budgetBefore: File[] = []
         const onProgress = (read: number) => {
           // A few updates a second at most: one per percent.
           if (item.size > 0 && read - shown < item.size / 100) return
@@ -1132,15 +1137,21 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           if (shareMounted.current) setReadying((current) => current.map((entry) => (entry.id === id ? { ...entry, read } : entry)))
         }
         try {
-          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, keptSoFar()) })
+          // The files the budget counted, kept so a refusal can say why even if one of them is removed meanwhile.
+          const before = keptSoFar()
+          budgetBefore = before
+          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, before) })
           loaded.push({ id, file })
         } catch (error) {
           if (stop.signal.aborted) continue
           if (error instanceof SharedFileError && error.reason === 'limit') {
             // Counted with the files read before it, as its budget was, so the note says why even when those are
             // the reason; taken now and kept as it is.
-            const note = sharedFitLatest.current([], [...keptSoFar(), sharedStandIn({ ...item, size: error.read })]).note
-            if (note) overLimitNotes.push(note)
+            const standIn = sharedStandIn({ ...item, size: error.read })
+            const note = sharedFitLatest.current([], [...keptSoFar(), standIn]).note
+              ?? sharedFitLatest.current([], [...budgetBefore, standIn]).note
+              ?? plainInfo(`${item.name} wasn’t added. It’s over the size limit.`)
+            overLimitNotes.push(note)
           }
           else failed.push({ name: item.name, reason: error instanceof SharedFileError && error.reason === 'space' ? 'space' : 'unreadable' })
         } finally {
@@ -1151,7 +1162,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       // One add for the whole share, checked again against what the composer holds now; then one note for it all.
       // A tile removed after its read is not attached.
       const kept = keptSoFar()
-      for (const { id } of entries) shareRemoved.current.delete(id)
+      for (const { id } of entries) { shareRemoved.current.delete(id); shareUnfinished.current.delete(id) }
       const takeNote = kept.length ? await takeLatest.current(kept) : undefined
       if (!shareMounted.current) return
       setReadying((current) => current.filter((entry) => !entries.some((done) => done.id === entry.id)))
@@ -1171,6 +1182,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         if (shareMounted.current) return
         for (const stop of shareReads.current.values()) stop.abort()
         shareReads.current.clear()
+        const unfinished = [...shareUnfinished.current].filter(([id]) => !shareRemoved.current.has(id)).map(([, item]) => item)
+        shareUnfinished.current.clear()
+        shareRemoved.current.clear()
+        if (unfinished.length) handToComposer(key, unfinished)
       }, 0)
     }
   }, [draftKey])

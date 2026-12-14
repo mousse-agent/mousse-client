@@ -19,8 +19,10 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.RejectedExecutionException;
@@ -193,32 +195,16 @@ public class MousseSharePlugin extends Plugin {
         }
         // A text-only share has no files, so it never waits on a provider.
         String sharedType = intent.getType();
-        List<Uri> uris = new ArrayList<>();
-        List<Future<JSObject>> found = new ArrayList<>();
+        List<Callable<JSObject>> described = new ArrayList<>();
+        List<Supplier<JSObject>> told = new ArrayList<>();
         for (Uri uri : streams(intent)) {
-            if (uris.size() >= MAX_SHARED_FILES) break;
+            if (described.size() >= MAX_SHARED_FILES) break;
             if (!isForeignContent(uri)) continue;
-            uris.add(uri);
-            try {
-                found.add(lookups.submit(() -> describe(uri, sharedType)));
-            } catch (RejectedExecutionException closing) {
-                found.add(null);
-            }
+            String clipType = clipType(intent, uri);
+            described.add(() -> describe(uri, sharedType, clipType));
+            told.add(() -> fallback(uri, sharedType, clipType));
         }
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LOOKUP_DEADLINE_MS);
-        for (int i = 0; i < uris.size(); i++) {
-            Future<JSObject> lookup = found.get(i);
-            JSObject file = null;
-            if (lookup != null) {
-                try {
-                    file = lookup.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-                } catch (Exception stalled) {
-                    // Timed out or failed: what the URI and the intent tell, and the late answer is ignored.
-                    lookup.cancel(true);
-                }
-            }
-            items.put(file != null ? file : fallback(uris.get(i), sharedType));
-        }
+        for (JSObject file : lookUpAll(described, told, lookups, LOOKUP_DEADLINE_MS)) items.put(file);
         if (items.length() == 0) return null;
         JSObject share = new JSObject();
         share.put("id", UUID.randomUUID().toString());
@@ -227,6 +213,50 @@ public class MousseSharePlugin extends Plugin {
         String shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID);
         if (ShareShortcuts.isShortcutId(shortcutId)) share.put("shortcutId", shortcutId);
         return share;
+    }
+
+    /** The clip's type for this file, when the clip has one file per type entry; null otherwise. */
+    private static String clipType(Intent intent, Uri uri) {
+        ClipData clip = intent.getClipData();
+        if (clip == null) return null;
+        android.content.ClipDescription description = clip.getDescription();
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            if (!uri.equals(clip.getItemAt(i).getUri())) continue;
+            if (description.getMimeTypeCount() == clip.getItemCount()) return description.getMimeType(i);
+            return description.getMimeTypeCount() == 1 ? description.getMimeType(0) : null;
+        }
+        return null;
+    }
+
+    /**
+     * Runs each lookup on the pool and waits for all of them until one shared deadline. A lookup that failed, timed
+     * out or never got a worker in time gets its fallback (what the share itself tells), so no file is dropped.
+     */
+    static <T> List<T> lookUpAll(List<Callable<T>> lookups, List<Supplier<T>> fallbacks, ExecutorService pool, long deadlineMs) {
+        List<Future<T>> found = new ArrayList<>();
+        for (Callable<T> lookup : lookups) {
+            try {
+                found.add(pool.submit(lookup));
+            } catch (RejectedExecutionException closing) {
+                found.add(null);
+            }
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
+        List<T> results = new ArrayList<>();
+        for (int i = 0; i < found.size(); i++) {
+            Future<T> lookup = found.get(i);
+            T result = null;
+            if (lookup != null) {
+                try {
+                    result = lookup.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                } catch (Exception stalled) {
+                    // Timed out, failed or still queued: the late answer is ignored.
+                    lookup.cancel(true);
+                }
+            }
+            results.add(result != null ? result : fallbacks.get(i).get());
+        }
+        return results;
     }
 
     static ExecutorService newLookupPool() {
@@ -308,18 +338,36 @@ public class MousseSharePlugin extends Plugin {
     }
 
     /** A file whose provider did not answer in time: its name from the URI, size unknown, the type the intent named. */
-    private static JSObject fallback(Uri uri, String sharedType) {
+    private static JSObject fallback(Uri uri, String sharedType, String clipType) {
         String name = uri.getLastPathSegment();
         JSObject file = new JSObject();
         file.put("kind", "file");
         file.put("uri", uri.toString());
         file.put("name", name != null && !name.isEmpty() ? name : "file");
-        file.put("mimeType", sharedType != null && !sharedType.contains("*") ? sharedType : "");
+        file.put("mimeType", fallbackType(sharedType, clipType));
         file.put("size", -1);
         return file;
     }
 
-    private JSObject describe(Uri uri, String sharedType) {
+    /**
+     * The type a file gets when its lookup did not finish in time: what the share itself says, the clip's type for
+     * that file first, then the intent's. A wildcard keeps the kind (`image/*`), so a picture still goes as one; the
+     * page tells the exact type when it reads the file. Never a reason to drop a file.
+     */
+    static String fallbackType(String sharedType, String clipType) {
+        for (String type : new String[] { clipType, sharedType }) {
+            if (type == null) continue;
+            String plain = type.trim().toLowerCase(java.util.Locale.ROOT);
+            int slash = plain.indexOf('/');
+            if (slash <= 0 || slash == plain.length() - 1) continue;
+            String kind = plain.substring(0, slash);
+            if (kind.equals("*")) continue;
+            return plain.endsWith("/*") || plain.substring(slash + 1).contains("*") ? kind + "/*" : plain;
+        }
+        return "";
+    }
+
+    private JSObject describe(Uri uri, String sharedType, String clipType) {
         ContentResolver resolver = getContext().getContentResolver();
         String name = null;
         long size = -1;
@@ -340,7 +388,7 @@ public class MousseSharePlugin extends Plugin {
         } catch (Exception error) {
             // Falls back to the type the sharing app named.
         }
-        if (type == null || type.isEmpty() || type.contains("*")) type = sharedType != null && !sharedType.contains("*") ? sharedType : "";
+        if (type == null || type.isEmpty() || type.contains("*")) type = fallbackType(sharedType, clipType);
         JSObject file = new JSObject();
         file.put("kind", "file");
         file.put("uri", uri.toString());

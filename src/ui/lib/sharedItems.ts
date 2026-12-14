@@ -136,7 +136,7 @@ export function appendSharedText(current: string, shared: string): string {
 
 const CHUNK_BYTES = 8 * 1024 * 1024
 
-type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<Pick<Response, 'ok' | 'body' | 'blob'>>
+type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<Pick<Response, 'ok' | 'body' | 'blob'> & { headers?: Pick<Headers, 'get'> }>
 
 const CONTENT_PREFIX = '/_capacitor_content_/'
 /** Encoded dots, slashes and backslashes, and raw backslashes: ways to smuggle a path segment past the checks. */
@@ -268,7 +268,9 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
     if (error instanceof SharedFileError) throw error
     throw new SharedFileError('space', item.name)
   }
-  const file = new File(blobs, item.name, { type: item.mimeType || '' })
+  const type = exactType(item, response.headers?.get('content-type'), blobs[0]?.type)
+  if (type === undefined) { blobs = []; throw new SharedFileError('unreadable', item.name) }
+  const file = new File(blobs, item.name, { type })
   // A short file, or a piece the WebView could not keep on disk, means it ran out of room.
   if (item.size >= 0 && file.size !== item.size) throw new SharedFileError('space', item.name)
   try {
@@ -280,6 +282,27 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
     throw new SharedFileError('space', item.name)
   }
   return file
+}
+
+const PICTURE_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif', bmp: 'image/bmp' }
+
+/**
+ * A shared file's real type. A file whose lookup did not finish in time comes with only its kind (`image/*`, from
+ * what the share said); its type is then taken from the read (the server's header, then the name). Undefined: a
+ * picture whose type can't be told, so it can't be sent as one.
+ */
+export function exactType(item: SharedFile, header?: string | null, blobType?: string): string | undefined {
+  const known = (value?: string | null) => {
+    const type = value?.split(';')[0]?.trim().toLowerCase()
+    return type && /^[a-z]+\/[a-z0-9.+-]+$/.test(type) && type !== 'application/octet-stream' ? type : undefined
+  }
+  if (!item.mimeType.includes('*')) return item.mimeType || known(header) || ''
+  const kind = item.mimeType.split('/')[0]!
+  const ext = item.name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
+  const byName = kind === 'image' && ext ? PICTURE_TYPES[ext] : undefined
+  const found = [known(header), known(blobType), byName].find((type) => type && (kind === '*' || type.startsWith(`${kind}/`)))
+  if (found) return found
+  return kind === 'image' ? undefined : ''
 }
 
 /** How far a shared file is read, as "Getting it ready…" with a percentage when its size is known. */
