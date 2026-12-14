@@ -47,6 +47,7 @@ import {
   ChevronUp,
   CircleAlert,
   Clock,
+  Pause,
   Copy,
   FileText,
   Globe,
@@ -107,6 +108,7 @@ import {
   type BotWindowLine,
   type OwnerMarks,
 } from './botChatShape'
+import { botUsageLimitText, collapseBotLimits, isBotUsageLimit } from '../lib/usageLimit'
 import { parseBotCommand, statusText } from './botCommands'
 import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
@@ -187,7 +189,7 @@ export function quoteOf(message: BotChatMessage): BotChatQuote {
 }
 
 /** Something waiting on the owner, pinned above the composer: the message it is on (absent when not loaded) and its line. */
-export interface BotPinned { kind: 'ask' | 'error'; id?: string; text: string }
+export interface BotPinned { kind: 'ask' | 'error' | 'limit'; id?: string; text: string }
 
 /**
  * What stays pinned above the composer while the owner scrolls: the newest open ask, and the bot's current error.
@@ -199,8 +201,16 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<ListBot,
   if (ask) pinned.push({ kind: 'ask', id: ask.id, text: `${bot.name} wants to ${ask.ask!.title}` })
   if (bot.error && !(bot.state === 'paused' && bot.error.action?.kind === 'resume')) {
     const errors = messages.filter((message) => message.error)
-    const shown = errors.filter((message) => message.error!.text === bot.error!.text).at(-1) ?? errors.at(-1)
-    pinned.push({ kind: 'error', ...(shown ? { id: shown.id } : {}), text: bot.error.text })
+    const current = errors.filter((message) => message.error!.text === bot.error!.text).at(-1)
+    if (isBotUsageLimit(bot.error)) {
+      // A usage limit is a wait, not a failure: once the row for this very limit is in the chat, its calm line there says
+      // until when. Until that row has loaded (the bot's state and its pages come apart; an older limit's row is not
+      // it), the same calm line is pinned instead, never the provider's raw words.
+      if (!current) pinned.push({ kind: 'limit', text: botUsageLimitText(bot.error) })
+    } else {
+      const shown = current ?? errors.at(-1)
+      pinned.push({ kind: 'error', ...(shown ? { id: shown.id } : {}), text: bot.error.text })
+    }
   }
   return pinned
 }
@@ -244,14 +254,16 @@ function ReplyQuote({ quote, botName, onShow }: { quote: BotChatQuote; botName: 
   )
 }
 
-function ErrorLine({ error, settled, onResume, onRetry }: { error: BotError; settled?: boolean; onResume(): void; onRetry?: () => void }) {
+export function ErrorLine({ error, settled, onResume, onRetry }: { error: BotError; settled?: boolean; onResume(): void; onRetry?: () => void }) {
   // Sign in, provider set-up and pick_model happen on the computer; Resume and Retry work from here.
   const action = !settled && error.action && (error.action.kind === 'resume' || error.action.kind === 'retry') ? error.action : undefined
   const computerOnly = !settled && error.action && !action
+  // A usage limit is a wait the computer sees through, not a failure: a calm line, never red.
+  const limit = isBotUsageLimit(error)
   return (
-    <div className={`bot-error${settled ? ' is-settled' : ''}`} role="status">
-      <CircleAlert size={15} aria-hidden />
-      <span>{error.text}{computerOnly ? ` ${error.action!.label} on the computer.` : ''}</span>
+    <div className={`bot-error${settled ? ' is-settled' : ''}${limit ? ' is-limit' : ''}`} role="status" data-testid={limit ? 'bot-usage-limit' : undefined}>
+      {limit ? <Pause size={15} aria-hidden /> : <CircleAlert size={15} aria-hidden />}
+      <span>{limit ? botUsageLimitText(error) : error.text}{computerOnly ? ` ${error.action!.label} on the computer.` : ''}</span>
       {action && <button type="button" onClick={onResume}>{action.label}</button>}
       {onRetry && !settled && <button type="button" onClick={onRetry}>Retry</button>}
     </div>
@@ -1474,7 +1486,7 @@ export function BotChat({
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
 
   const { rows, marks } = useMemo(() => {
-    const shaped = chatRows(resumeOn ? messages.filter((message) => message.id !== resumeOn) : messages, bot.name)
+    const shaped = chatRows(resumeOn ? collapseBotLimits(messages, resumeOn).filter((message) => message.id !== resumeOn) : messages, bot.name)
     return { rows: withNotes(shaped.rows, notes), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes])
 
@@ -2212,7 +2224,7 @@ export function BotChat({
             {!!pinnedOff.length && (
               <div className="bot-pins" role="status" aria-label="Waiting on you">
                 {pinnedOff.map((item) => {
-                  const Icon = item.kind === 'ask' ? Shield : CircleAlert
+                  const Icon = item.kind === 'ask' ? Shield : item.kind === 'limit' ? Pause : CircleAlert
                   return (
                     <button key={item.kind} type="button" className="bot-pinned" data-kind={item.kind} disabled={!item.id} onClick={() => { if (item.id) show(item.id) }}>
                       <Icon size={14} aria-hidden /><span>{item.text}</span>

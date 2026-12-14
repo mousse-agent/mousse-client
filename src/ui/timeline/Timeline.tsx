@@ -7,6 +7,8 @@ import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { keepInPlace } from '../lib/keepInPlace'
+import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
+import { Pause } from '../components/icons'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
 import {
   describeTurnProgress,
@@ -253,6 +255,19 @@ function ErrorBox({ title = 'Request failed', message }: { title?: string; messa
   )
 }
 
+/**
+ * A request a provider's usage limit refused: one quiet line with when it goes on, not a red error. The computer
+ * waits for the reset and carries on by itself; the phone never retries.
+ */
+function UsageLimitNote({ error }: { error: { resetsAt?: number; estimated?: boolean } }) {
+  return (
+    <div className="m-tl-limit" role="status" data-testid="usage-limit">
+      <Pause size={14} aria-hidden="true" className="m-tl-limit__icon" />
+      <span>{usageLimitLine(error)}</span>
+    </div>
+  )
+}
+
 const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: ChatItem; live: boolean }) {
   const streaming = item.status === 'streaming' && live
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
@@ -283,7 +298,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
         </FoldedText>
       )}
       {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
-      {item.error && <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />}
+      {item.error && (isUsageLimitError(item.error) ? <UsageLimitNote error={item.error} /> : <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />)}
       {item.incomplete && !streaming && <div className="m-tl-note">This reply stopped before it finished.</div>}
       {showActions && (
         <div className="m-tl-toolbar">
@@ -383,6 +398,12 @@ function ReplyItem({ item: raw, live, nested }: { item: ChatItem; live: boolean;
     return (
       <div data-testid="chat-item" data-role="tool">
         <ToolItem item={item} live={live} nested={nested} />
+      </div>
+    )
+  if (item.role === 'system' && isUsageLimitError(item.error))
+    return (
+      <div data-testid="chat-item" data-role="system">
+        <UsageLimitNote error={item.error!} />
       </div>
     )
   if (item.role === 'system' || item.kind === 'compaction' || item.kind === 'handoff' || item.kind === 'progress' || item.kind === 'warning')
@@ -968,7 +989,7 @@ function scrollerOf(element: HTMLElement | null): HTMLElement | null {
 }
 
 export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef }: TimelineProps) {
-  const turns = useStableTurns(items)
+  const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
     let open: string[] = []
@@ -1112,7 +1133,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
             <X size={12} /> Run interrupted
           </div>
         )}
-        {failed && <ErrorBox title="The run failed" message={display.turnError || 'The computer reported an error.'} />}
+        {failed && (isUsageLimitError({ message: display.turnError }) ? <UsageLimitNote error={{}} /> : <ErrorBox title="The run failed" message={display.turnError || 'The computer reported an error.'} />)}
         {display.connectionFailed && !active && (
           <div className="m-tl-connection" role="alert" data-testid="connection-failed">
             <span className="m-tl-connection__title">Connection failed</span>

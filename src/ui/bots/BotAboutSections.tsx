@@ -66,6 +66,7 @@ import { threadAge } from '../sidebar/model'
 import { UsageLimits } from '../usage/UsageBars'
 import { providerName } from '../usage/usage'
 import type { BotHeaderStatusKind } from './botChatShape'
+import { pausedText } from './botChatShape'
 
 /** "Mon 09:00" for a run's next time; today's runs show the time alone. */
 export function nextRunText(at: string, now = new Date()): string {
@@ -148,7 +149,7 @@ export function permissionIcon(item: Pick<BotPermissionItem, 'title'>): IconComp
 }
 
 function doingText(bot: ListBot, now: number): string {
-  if (bot.state === 'paused') return 'Paused'
+  if (bot.state === 'paused') return pausedText(bot)
   const work = bot.work?.find((item) => item.status === 'running') ?? bot.work?.[0]
   if (work) return capital(work.title)
   if (bot.chat) return bot.chat.offline ? 'Waiting for the internet' : 'Writing a reply'

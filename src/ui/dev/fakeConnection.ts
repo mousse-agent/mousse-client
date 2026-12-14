@@ -120,7 +120,9 @@ function initialThreads(): ThreadSummary[] {
     // No project: listed under the Projects tab's Recent chats.
     { id: 't-scratch', title: 'Scratch notes', updatedAt: BASE_TIME - 60 * 3_600_000 },
     { id: SHOWCASE_THREAD_ID, projectId: 'p-mousse', title: 'Timeline showcase', updatedAt: BASE_TIME - 80 * 3_600_000 },
-    { id: SHOWCASE_LIVE_THREAD_ID, projectId: 'p-mousse', title: 'Live turn showcase', updatedAt: BASE_TIME - 81 * 3_600_000 }
+    { id: SHOWCASE_LIVE_THREAD_ID, projectId: 'p-mousse', title: 'Live turn showcase', updatedAt: BASE_TIME - 81 * 3_600_000 },
+    { id: LIMIT_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit pause', updatedAt: BASE_TIME - 82 * 3_600_000 },
+    { id: LIMIT_OLD_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit from an older computer', updatedAt: BASE_TIME - 83 * 3_600_000 }
   ]
 }
 
@@ -140,7 +142,26 @@ function initialChats(): ListChat[] {
   ]
 }
 
+/** A thread whose run a usage limit paused, and one where an older computer logged each refused retry as an error. */
+const LIMIT_THREAD_ID = 't-limit'
+const LIMIT_OLD_THREAD_ID = 't-limit-old'
+
+function limitItems(threadId: string): ChatItem[] {
+  const at = BASE_TIME - 82 * 3_600_000
+  const ask: ChatItem = { id: `${threadId}-u1`, role: 'user', kind: 'message', text: 'Run the full test suite and fix what fails.', createdAt: at, status: 'done' }
+  const said: ChatItem = { id: `${threadId}-a1`, role: 'assistant', kind: 'message', text: 'Running the suite now. Two tests in the relay fail; looking at the first.', createdAt: at + 60_000, status: 'done' }
+  if (threadId === LIMIT_THREAD_ID) {
+    return [ask, said, { id: `${threadId}-a2`, role: 'assistant', kind: 'message', text: '', createdAt: at + 120_000, status: 'error', error: { code: 'provider_usage_limit', message: 'The provider usage limit was reached.', resetsAt: Date.now() + 2 * 3_600_000 } }]
+  }
+  const refused = (n: number): ChatItem => ({
+    id: `${threadId}-e${n}`, role: 'assistant', kind: 'message', text: '', createdAt: at + (120 + n * 30) * 1000, status: 'error',
+    error: { code: 'provider_error', message: `502 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}} Reference: 7f3a${n}c1e` },
+  })
+  return [ask, said, refused(1), refused(2), refused(3), refused(4)]
+}
+
 function initialItems(threadId: string, title: string): ChatItem[] {
+  if (threadId === LIMIT_THREAD_ID || threadId === LIMIT_OLD_THREAD_ID) return limitItems(threadId)
   if (threadId === SHOWCASE_THREAD_ID) return showcaseItems(BASE_TIME)
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
   if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
@@ -681,7 +702,24 @@ export class FakeSession implements ComputerSession {
     const runId = this.isActive(threadId) ? this.runIds.get(threadId) : undefined
     const run = runId ? { runId } : {}
     if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true }, ...run }
+    if (threadId === LIMIT_THREAD_ID && !this.limitResumed) {
+      return { questions: [], phase: 'paused', pause: { runId: 'run-limit', until: Date.now() + 2 * 3_600_000, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } }
+    }
     return { questions: this.questions.get(threadId) ?? [], ...run }
+  }
+
+  /** The demo usage-limit pause was ended by Try now or Cancel. */
+  private limitResumed = false
+
+  /** Try now or Cancel on the demo usage-limit pause: it ends, and the thread shows as it is. */
+  resumePausedRun(threadId: string): Promise<void> {
+    this.limitResumed = true
+    for (const watcher of this.watchers.get(threadId) ?? []) watcher(this.itemsFor(threadId).map((item) => ({ ...item })), this.displayFor(threadId))
+    return Promise.resolve()
+  }
+
+  cancelPausedRun(threadId: string): Promise<void> {
+    return this.resumePausedRun(threadId)
   }
 
   /** The run of each thread's running reply, as the computer names it. */
