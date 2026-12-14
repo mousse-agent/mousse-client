@@ -87,6 +87,8 @@ export const FINDING_HINT_MS = 300
 const BACK_ARM_MS = 600
 /** Scrolled back this close to where they were, the button goes. */
 const NEAR_BACK_PX = 48
+/** Frames Back waits for the saved row (a fold opening) before it settles for the row's turn. */
+const BACK_ROW_FRAMES = 5
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
@@ -324,17 +326,22 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const element = scroller.current
     if (!spot || !element) return
     if (spot.following || !spot.id) return toEnd()
-    if (!turnWindow.current?.showTurnOf(spot.id) && !spot.turns?.some((key) => turnWindow.current?.showTurnOf(key))) return toEnd()
+    // A row behind a Worked line that closed when its turn was drawn anew: the fold opens again.
+    if (!turnWindow.current?.showTurnOf(spot.id, { openFold: true }) && !spot.turns?.some((key) => turnWindow.current?.showTurnOf(key))) return toEnd()
     for (let frame = 0; frame < 20; frame += 1) {
       await nextFrame()
-      // The row may be folded away now (its turn drawn anew with Worked closed): its turn, or the next one drawn, instead.
       const row = rowOf(element, spot.id)
-      const turnIndex = row ? -1 : (spot.turns ?? []).findIndex((key) => element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(key)}"]`))
+      if (row) {
+        element.scrollTop += row.getBoundingClientRect().top - (spot.at ?? 0)
+        return
+      }
+      // Still no row after a few frames: its turn, or the next one drawn, instead.
+      if (frame < BACK_ROW_FRAMES) continue
+      const turnIndex = (spot.turns ?? []).findIndex((key) => element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(key)}"]`))
       const turn = turnIndex >= 0 ? element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(spot.turns![turnIndex]!)}"]`) : null
-      // Its own turn goes back where it was; a later one, where the row was.
-      const at = turnIndex === 0 ? spot.turnAt ?? spot.at ?? 0 : spot.at ?? 0
-      if (row || turn) {
-        element.scrollTop += (row ?? turn)!.getBoundingClientRect().top - (row ? spot.at ?? 0 : at)
+      if (turn) {
+        // Its own turn goes back where it was; a later one, where the row was.
+        element.scrollTop += turn.getBoundingClientRect().top - (turnIndex === 0 ? spot.turnAt ?? spot.at ?? 0 : spot.at ?? 0)
         return
       }
     }

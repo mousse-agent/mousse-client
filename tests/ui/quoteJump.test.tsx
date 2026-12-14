@@ -14,11 +14,13 @@ import { SEEK_MAX_PAGES, SEEK_PAGE_LIMIT, seekEarlier } from '../../src/ui/lib/s
 /** Turn `n`: a question and its answer. */
 /** Turn 5 also has work behind its Worked line when set: a reply in between and a command. */
 let foldedTurn = false
+/** The turn with that work. */
+let foldedN = 5
 const turn = (n: number): ChatItem[] => [
   { id: `q${n}`, role: 'user', kind: 'message', text: `Question ${n}`, createdAt: n * 10, status: 'done' },
-  ...(foldedTurn && n === 5 ? [
-    { id: 'mid5', role: 'assistant', kind: 'message', text: 'Looking at it first', createdAt: n * 10 + 1, status: 'done' },
-    { id: 'tool5', role: 'tool', kind: 'tool', text: '', createdAt: n * 10 + 2, status: 'done', toolName: 'Bash', tool: { name: 'Bash', title: 'Run', summary: '', details: [], input: { command: 'npm test' } } },
+  ...(foldedTurn && n === foldedN ? [
+    { id: `mid${n}`, role: 'assistant', kind: 'message', text: 'Looking at it first', createdAt: n * 10 + 1, status: 'done' },
+    { id: `tool${n}`, role: 'tool', kind: 'tool', text: '', createdAt: n * 10 + 2, status: 'done', toolName: 'Bash', tool: { name: 'Bash', title: 'Run', summary: '', details: [], input: { command: 'npm test' } } },
   ] as ChatItem[] : []),
   { id: `a${n}`, role: 'assistant', kind: 'message', text: `Answer ${n}`, createdAt: n * 10 + 5, status: 'done' },
 ]
@@ -76,6 +78,7 @@ describe('a quote tapped on an old reply', () => {
   })
   afterEach(async () => {
     foldedTurn = false
+    foldedN = 5
     await act(async () => root?.unmount())
     host?.remove()
     root = undefined
@@ -292,5 +295,27 @@ describe('a quote tapped on an old reply', () => {
     expect(view.shown('mid5')).toBe(true)
     expect(document.querySelector('[data-item-id="mid5"]')!.classList.contains('is-shown')).toBe(true)
     expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
+  })
+
+  it('opens the Worked fold again on Back when the saved reply was behind it, and puts the reply where it was', async () => {
+    foldedTurn = true
+    foldedN = 50
+    const view = await open({ first: 0, quoted: 'a5' })
+    const turnOf = (id: string) => document.querySelector(`[data-item-id="${id}"]`)?.closest('.m-tl-turn') ?? null
+    const toggle = () => turnOf('q50')!.querySelector<HTMLElement>('[data-testid="work-status"] button')!
+    await act(async () => { fireEvent.click(toggle()) })
+    expect(view.shown('mid50')).toBe(true)
+    // The reader has the reply in between at the top, a little above the view's top.
+    const rows = Array.from(document.querySelectorAll('[data-item-id]'))
+    await view.scrollBy(rows.findIndex((row) => row.getAttribute('data-item-id') === 'mid50') * 100 + 30)
+    expect(view.rowTop('mid50')).toBe(-30)
+    await view.tap()
+    await waitFor(() => expect(view.back()).not.toBeNull())
+    // Its turn is drawn anew, with its work folded: the reply has no row.
+    await view.rename('q50', 'q50-again')
+    expect(view.shown('mid50')).toBe(false)
+    await act(async () => { fireEvent.click(view.back()!) })
+    await waitFor(() => expect(view.shown('mid50')).toBe(true))
+    await waitFor(() => expect(view.rowTop('mid50')).toBe(-30))
   })
 })
