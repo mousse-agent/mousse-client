@@ -1244,7 +1244,7 @@ async fn upgrade(
             &crate::perf::short(&peer.record.identity),
             &peer.record.identity,
         );
-        let mut no_address = false;
+        let no_address;
         match probe(peer, pin, current, learned, lan_only, &timer).await {
             Ok(found) => {
                 timer.note(match found.2.class {
