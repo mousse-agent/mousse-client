@@ -211,6 +211,9 @@ describe('the page’s dialog and dropdown sheets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Japan' }))
     expect(screen.getByRole('button', { name: 'Gone' })).toBeDisabled()
     expect(picks).toEqual([[1, 'Japan']])
+    // The current choice is told to assistive tech, not only by its check mark.
+    expect(screen.getByRole('button', { name: 'India', pressed: true })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Japan', pressed: false })).toBeInTheDocument()
   })
 })
 

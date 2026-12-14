@@ -56,6 +56,7 @@ export function PickerSheet({ picker, onPick, onClose }: { picker: BrowserSelect
             {...(option.group ? { detail: option.group } : {})}
             {...(option.index === picker.selected ? { trailing: <Check size={18} /> } : {})}
             disabled={option.disabled === true}
+            aria-pressed={option.index === picker.selected}
             onClick={() => onPick(option.index, option.label)}
           />
         ))}
