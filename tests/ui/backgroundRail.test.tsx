@@ -329,8 +329,8 @@ describe('the background work rail', () => {
     expect((await row(/^Subagent, Close handler porter/)).querySelector('[data-mark]')).toHaveAttribute('data-mark', 'claude')
     expect((await row(/^Subagent, Close handler porter/)).querySelector('.m-notice__dot')).toHaveAttribute('data-tone', 'failed')
     expect((await row(/^Subagent, Docs checker/)).querySelector('[data-mark]')).toBeNull()
-    // All of them finished: the rail lists none.
-    expect(screen.queryByRole('region', { name: 'Background work' })).toBeNull()
+    // All of them finished: the rail lists none of them (only what waits on the person, the thread's questions, leads it).
+    expect(document.querySelectorAll('.m-bg-rail .m-bg-pill:not([data-needs-you])')).toHaveLength(0)
   })
 
   it('says why a Stop failed', async () => {

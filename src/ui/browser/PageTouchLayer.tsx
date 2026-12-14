@@ -32,6 +32,8 @@ export interface PageTouchApi {
   hooks: MutableRefObject<TouchHooks | null>
   marks: TapMark[]
   hint: boolean
+  /** Says how to use the page (take control), as a tap on it does while it isn't the person's. */
+  showHint(): void
   picker?: BrowserSelectPicker
   closePicker(): void
   pick(index: number, label: string): void
@@ -53,6 +55,11 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
   live.current = { control, ready }
   const serial = useRef(0)
   const hintTimer = useRef<number | undefined>(undefined)
+  const showHint = useRef(() => {
+    setHint(true)
+    window.clearTimeout(hintTimer.current)
+    hintTimer.current = window.setTimeout(() => setHint(false), HINT_MS)
+  })
 
   const touch = useMemo(() => {
     const send = (input: BrowserInput, picture?: number) => {
@@ -71,11 +78,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
       {
         usable: () => Boolean(live.current.control?.current.usable && live.current.ready),
         send,
-        hint: () => {
-          setHint(true)
-          window.clearTimeout(hintTimer.current)
-          hintTimer.current = window.setTimeout(() => setHint(false), HINT_MS)
-        },
+        hint: () => showHint.current(),
         mark: (clientX, clientY, done) => {
           const rect = box.current?.getBoundingClientRect()
           const id = ++serial.current
@@ -120,6 +123,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
     hooks,
     marks,
     hint,
+    showHint: () => showHint.current(),
     ...(picker ? { picker } : {}),
     closePicker: () => setPicker(undefined),
     pick: (index, label) => {

@@ -275,7 +275,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       // Demo builds with `?liveClock` count the pictures sent, to check from outside when the watch sends.
       if (clock) (window as { fakeBrowserFrames?: number }).fakeBrowserFrames = ((window as { fakeBrowserFrames?: number }).fakeBrowserFrames ?? 0) + 1
       const focus = this.focusReport()
-      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(focus ? { focus } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
+      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(focus ? { focus } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}), ...(this.visited.length ? { tab: this.visited[this.at]! } : {}), ...(this.pageLoading ? { loading: true } : {}) }
       listener({
         state,
         picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
@@ -383,13 +383,48 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     this.fields = fields
   }
 
+  /** The page the demo shows before any navigation. */
+  private shownTab(): { url: string; title: string } {
+    return demoFlag('longUrl') ? { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } : { ...BROWSER.tab! }
+  }
+
+  /** The demo page's history, as navigation moves it (empty: the fixture's own page). */
+  private visited: Array<{ url: string; title: string }> = []
+  private at = 0
+  private pageLoading = false
+  private loads = 0
+
+  /** Navigation in the demo page: its address and title change after a short load. */
+  private navigated(input: BrowserInput): boolean {
+    const navigation = input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload'
+    if (!navigation) return false
+    if (!this.visited.length) this.visited = [{ ...this.shownTab() }]
+    if (input.kind === 'navigate' && typeof input.url === 'string') {
+      const url = input.url
+      const host = (() => { try { return new URL(url).hostname } catch { return url } })()
+      this.visited = [...this.visited.slice(0, this.at + 1), { url, title: host.replace(/^www\./, '') }]
+      this.at = this.visited.length - 1
+    } else if (input.kind === 'back') this.at = Math.max(0, this.at - 1)
+    else if (input.kind === 'forward') this.at = Math.min(this.visited.length - 1, this.at + 1)
+    this.pageLoading = true
+    // Only the latest load ends the loading: an earlier one's timer finds a newer load and leaves it.
+    const load = ++this.loads
+    setTimeout(() => {
+      if (load !== this.loads) return
+      this.pageLoading = false
+      for (const repaint of this.repaints) repaint()
+    }, 600)
+    return true
+  }
+
   private answerOther(sent: BrowserSent & { input: BrowserInput }): { ack: BrowserAck; changed?: boolean } {
     let changed = false
     const ack = ((): BrowserAck => {
       const input = sent.input
       // As the computer does: an open dialog takes nothing else until it is answered.
       if (this.browserDialog && input.kind !== 'dialog') return { seq: sent.seq, status: 'refused', reason: 'dialog', text: 'Answer the page\'s dialog first' }
-      if (input.kind === 'dialog') {
+      if (this.navigated(input)) changed = true
+      else if (input.kind === 'dialog') {
         this.browserDialog = undefined
         this.printed = { ...this.printed, said: input.accept ? 'Dialog: OK' : 'Dialog: Cancel' }
         changed = true

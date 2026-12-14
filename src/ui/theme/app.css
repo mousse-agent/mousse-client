@@ -2082,6 +2082,19 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-browser__head h2 { flex: 1; min-width: 0; font-size: 15px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
 .m-browser__state { flex: none; display: inline-flex; gap: 6px; margin: 0; }
 .m-browser__url { font-family: var(--font-mono); font-size: 12px; flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The address bar (AddressBar.tsx): back, forward, reload and the address, one row the width of the head. */
+.m-browser__address { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.m-browser__address-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.m-browser__nav { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: inherit; }
+.m-browser__address:not([data-held]) .m-browser__nav { color: var(--text-secondary, inherit); opacity: .6; }
+.m-browser__nav[data-loading] svg { animation: m-spin 1s linear infinite; }
+button.m-browser__url { text-align: left; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--ui-ink) 4%, transparent); color: inherit; }
+.m-browser__url-form { flex: 1; min-width: 0; display: flex; gap: 4px; }
+.m-browser__url-input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: inherit; font-family: var(--font-mono); font-size: 16px; }
+.m-browser__go { flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent, #fff); font: inherit; font-size: 13px; }
+/* "Reconnecting…": a small calm chip over the top of the page, never red. */
+.m-browser__reconnect { position: absolute; z-index: 3; top: 8px; left: 50%; transform: translateX(-50%); padding: 3px 12px; border-radius: 999px; font-size: 12px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-secondary, inherit); box-shadow: 0 0 0 1px var(--border); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .m-browser__nav[data-loading] svg { animation: none; } }
 .m-browser__head .m-icon-button { flex: none; width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin: -4px -6px -4px 0; }
 .m-browser__wider { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; font-size: 12px; }
 .m-browser__wider[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); }
@@ -2104,7 +2117,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser-panel[data-fullscreen] .m-browser__frame { background: #000; }
 /* A short screen (a phone on its side): the page keeps the room; the tabs and the address step aside. */
-@media (max-height: 500px) { .m-browser__tabs, .m-browser__url { display: none; } .m-browser__line:has(.m-browser__wider) { justify-content: flex-end; } }
+@media (max-height: 500px) { .m-browser__tabs { display: none; } .m-browser__line:has(.m-browser__wider) { justify-content: flex-end; } }
 .m-browser__control { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .m-browser__control:disabled { opacity: 0.6; }
 .m-browser__control--ask { display: block; margin-top: 8px; padding: 6px 14px; font-size: 14px; background: var(--accent); color: var(--accent-ink); }
@@ -2255,9 +2268,18 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__line:has(> .m-browser__actions) { flex-wrap: wrap; row-gap: 6px; }
 .m-browser__line:has(> .m-browser__actions) .m-browser__url { flex: 1 1 96px; }
 .m-browser__actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+/* In the actions row the icon buttons keep inside the head's padding (no pull to the edge), so nothing overflows at 360 px. */
+.m-browser__actions .m-icon-button { margin: -4px 0; }
 /* Typing into the page (BrowserKeyboard.tsx): two hidden fields the soft keyboard types into, and a small bar. */
 .m-browser__keyboard { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .m-browser__keyboard:has(> button, > p) { padding: 6px 14px calc(6px + var(--safe-bottom, 0px)); }
 .m-browser__keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; resize: none; pointer-events: none; }
 .m-browser__secure { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; font-size: 12px; }
 .m-browser__keyboard .m-browser__note { flex: 1 1 100%; margin: 0; font-size: 12px; }
+/* A needs-you chip (needsYou.ts): the rail's own pill, first, with a thin accent outline, an accent icon and its action
+   word in accent at the chip's text size. Never capped in width like a long work title, and never red. */
+.m-bg-pill__face[data-needs-you] { max-width: none; box-shadow: inset 0 0 0 1px var(--accent); }
+.m-bg-pill__face[data-needs-you] .m-bg-pill__title { flex: none; }
+.m-bg-pill__needs-icon { flex: none; color: var(--accent); }
+.m-bg-pill__action { flex: none; color: var(--accent); font-weight: 600; white-space: nowrap; }
+.m-bg-pill:focus-visible .m-bg-pill__face[data-needs-you] { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px var(--accent); }

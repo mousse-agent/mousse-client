@@ -1,3 +1,4 @@
+import { byUrgency, pageAsk, questionNeeds, revealCard, type NeedsYou } from '../components/needsYou'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
@@ -48,6 +49,8 @@ export interface ThreadViewProps {
   answers?: AnswerSender
   /** The computer's secret answer sender (`ComputerStore.secrets`). */
   secrets?: SecretAnswerSender
+  /** Opens the thread's Browser screen full screen, with Take control ready (a needs-you chip's Open page). */
+  onOpenBrowser?(): void
 }
 
 /** The first message the reader sees, and where its row is on screen. */
@@ -92,7 +95,7 @@ const BACK_ROW_FRAMES = 5
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
-export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets }: ThreadViewProps) {
+export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser }: ThreadViewProps) {
   const thread = useThread(session, threadId, answers)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
@@ -320,6 +323,22 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
   }, [setFollowing, following])
+  /**
+   * A needs-you chip's card, shown as a quote jump shows its message: the view stops following the reply, so the card
+   * stays in view while more of it streams in.
+   */
+  const revealNeed = useCallback((requestId: string) => {
+    letGo.current?.()
+    setFollowing(false)
+    revealCard(requestId)
+  }, [setFollowing])
+  // What waits on the person, as chips leading the rail above the composer: each goes away once handled.
+  const browserAsks = useMemo(() => pageAsk(thread.items), [thread.items])
+  const needs = useMemo<NeedsYou[]>(() => byUrgency([
+    ...questionNeeds(thread.display.questions, revealNeed),
+    ...secretRequests.requests.map((request): NeedsYou => ({ key: `secret:${request.requestId}`, kind: 'secret', title: request.label, open: () => revealNeed(request.requestId) })),
+    ...(browserAsks && onOpenBrowser ? [{ key: 'page', kind: 'page' as const, title: browserAsks, open: onOpenBrowser }] : []),
+  ]), [thread.display.questions, secretRequests.requests, browserAsks, onOpenBrowser, revealNeed])
   const goBack = useCallback(async () => {
     const spot = back
     setBack(undefined)
@@ -439,7 +458,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         <SelectionActions source={scroller} />
         {thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
-        <BackgroundRail jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
+        <BackgroundRail needs={needs} jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />
       </div>
     </div>

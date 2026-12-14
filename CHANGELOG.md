@@ -7,7 +7,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The first screen leads with Mousse Plus sign-in. Pairing is under Use a self-hosted relay.
+- Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
+- A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
+- Anything waiting on you leads the chips above the message box, one tap away.
+- Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
+- The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.
 - A pasted key or token shows in your sent message exactly as pasted, with no italics or strikethrough.
 - You can answer an agent's request for a secret from your phone, once your computer has the newer Mousse.
 - A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.

@@ -131,7 +131,7 @@ internal object MousseNetEngine {
 
     /**
      * While sends with files go up in the background, the engine keeps its connections and direct path as in the
-     * foreground: its background grace would otherwise close them midway (after three minutes). A background that
+     * foreground: its background grace would otherwise close them midway (after 20 s). A background that
      * arrived meanwhile is sent when the hold ends.
      */
     @Synchronized

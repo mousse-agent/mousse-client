@@ -263,7 +263,9 @@ export class BrowserControl {
     // keys aim at no point either: a fresh picture seen this hold is enough. A point on the page needs the one on screen.
     const holdOnly = input.kind === 'dialog' || (input.kind === 'pointer' && input.type === 'up')
     const textual = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' || input.kind === 'keys' || input.kind === 'key'
-    const allowed = holdOnly ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
+    // Navigation (`navigate`, `back`, `forward`, `reload`) aims at no point either: it needs only the hold too.
+    const navigation = input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload'
+    const allowed = holdOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
