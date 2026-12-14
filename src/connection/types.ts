@@ -98,6 +98,8 @@ export interface ThreadStatus {
   /** When the running turn started, ms. */
   since?: number
   error?: string
+  /** A secret request is still open on the thread (`openSecretRequests`), even after the agent stopped waiting. */
+  secret?: true
 }
 
 export interface ListProject {
@@ -147,6 +149,8 @@ export interface ListThread {
   answeredAs?: { botId: string; name: string }
   /** The Automation manager's thread: never listed. */
   automationManager?: boolean
+  /** How many secret requests are still open, including one the agent stopped waiting for; absent when none. */
+  openSecretRequests?: number
 }
 
 /** A conversation with agents (the desktop's Chats tab). Its messages live in a backing thread. */

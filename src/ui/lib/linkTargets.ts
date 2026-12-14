@@ -1,5 +1,6 @@
 // Where a thread or bot link leads on this phone, from the lists its computers last sent. Nothing here asks a
 // computer: a link to a thread or bot the lists don't hold says it can't open here instead of guessing.
+import { shownStatus } from '../../connection/lists'
 import type { ComputerLists, ThreadStatus } from '../../connection/types'
 import type { BotLaunchedThreadStatus, BotLook } from '../../connection/bots'
 import type { MousseLink } from './mousseLinks'
@@ -47,10 +48,13 @@ function launchedWords(status: BotLaunchedThreadStatus | undefined): { status?: 
   }
 }
 
+/** A thread's status while a secret request is still open on it. */
+export const SECRET_WAIT = 'Waiting for your secret'
+
 function statusWords(status: ThreadStatus | undefined): { status?: string; tone: LinkTone } {
   switch (status?.state) {
     case 'processing': return { status: 'Working', tone: 'working' }
-    case 'awaiting_input': return { status: 'Waiting', tone: 'waiting' }
+    case 'awaiting_input': return { status: status.secret ? SECRET_WAIT : 'Waiting', tone: 'waiting' }
     case 'completed': return { status: 'Done', tone: 'done' }
     case 'failed': return { status: 'Failed', tone: 'failed' }
     case 'waiting': return { status: 'Working', tone: 'working' }
@@ -127,7 +131,7 @@ function threadTarget(link: MousseLink, label: string | undefined, from: string 
     const route = { name: 'thread' as const, nodeId: source.nodeId, threadId: link.id }
     const title = label ?? (listed?.title || launched?.title || 'Thread')
     if (source.offline) return { label: title, status: 'Offline', tone: 'neutral', icon: 'thread', open: { route } }
-    const status = source.lists?.status[link.id]
+    const status = shownStatus(listed, source.lists?.status[link.id])
     return { label: title, ...(status || !launched ? statusWords(status) : launchedWords(launched.status)), icon: 'thread', open: { route } }
   }
   // Lists not read yet from the one computer it can be on: open it and let the thread screen connect.

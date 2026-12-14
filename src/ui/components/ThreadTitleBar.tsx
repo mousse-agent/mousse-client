@@ -18,15 +18,15 @@ export interface ThreadHeader {
   /** A bar under the title bar (the bot that started the thread). */
   below?: ReactNode
   /** The thread's state in the computer's lists, for Needs you and Failed when this screen has not seen them itself. */
-  status?: { state: RunState; error?: string }
+  status?: { state: RunState; error?: string; secret?: true }
 }
 
 /** The live state under the title (rulebook §12): one glyph each, its word for screen readers only. */
-export type ThreadLiveState = { kind: 'working' } | { kind: 'waiting' } | { kind: 'failed'; error?: string }
+export type ThreadLiveState = { kind: 'working' } | { kind: 'waiting'; secret?: true } | { kind: 'failed'; error?: string }
 
 function stateLabel(state: ThreadLiveState): string {
   if (state.kind === 'working') return 'Working'
-  if (state.kind === 'waiting') return 'Needs you'
+  if (state.kind === 'waiting') return state.secret ? 'Waiting for your secret' : 'Needs you'
   return state.error ? `Failed: ${state.error}` : 'Failed'
 }
 

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
@@ -702,18 +702,21 @@ describe('composer controls', () => {
     expect(await screen.findByRole('dialog', { name: 'Context' })).toBeInTheDocument()
   })
 
-  it('shows the thread\'s state in the title bar as one glyph: Needs you, then a spinner while a reply runs', async () => {
+  it('shows the thread\'s state in the title bar as one glyph: Waiting for your secret, then a spinner while a reply runs', async () => {
     await open('t-voices', { tickMs: 200 })
     const bar = screen.getByRole('banner')
-    // This thread waits on the user in the computer's lists.
+    // This thread has a secret request open in the computer's lists.
     await waitFor(() => expect(bar.querySelector('.m-topbar__state--waiting')).not.toBeNull())
-    expect(within(bar).getByText('Needs you')).toHaveClass('m-sr-only')
+    expect(within(bar).getByText('Waiting for your secret')).toHaveClass('m-sr-only')
+    cleanup()
+    await open('t-landing', { tickMs: 200 })
+    const idle = screen.getByRole('banner')
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(bar.querySelector('.m-topbar__state--working')).not.toBeNull())
+    await waitFor(() => expect(idle.querySelector('.m-topbar__state--working')).not.toBeNull())
     // No visible word: the spinner says it; the live line says it to screen readers.
-    expect(within(bar).getByText('Working')).toHaveClass('m-sr-only')
-    expect(bar.querySelector('.m-topbar__title p')?.textContent).not.toMatch(/Working/)
+    expect(within(idle).getByText('Working')).toHaveClass('m-sr-only')
+    expect(idle.querySelector('.m-topbar__title p')?.textContent).not.toMatch(/Working/)
   })
 
   it('opens the Thread sheet from the title bar, and changes the effort (through the model picker) and access there', async () => {

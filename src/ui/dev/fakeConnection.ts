@@ -106,6 +106,9 @@ const PROJECTS: Project[] = [
   { id: 'p-site', name: 'website', path: '~/code/website' }
 ]
 
+/** Demo threads with a secret request still open after the agent stopped waiting for it. */
+const SECRET_WAITING = new Set(['t-voices'])
+
 function initialThreads(): ThreadSummary[] {
   return [
     { id: 't-redesign', projectId: 'p-client', title: 'Phone app redesign', updatedAt: BASE_TIME - 5 * 60_000, pinned: true, active: true },
@@ -342,7 +345,8 @@ export class FakeSession implements ComputerSession {
         pinned: !!thread.pinned,
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
-        ...this.threadMenu.expiryOf(thread.id)
+        ...this.threadMenu.expiryOf(thread.id),
+        ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
         ? [{ id: 't-redesign-side', title: 'Try a bottom tab bar', projectId: 'p-client', createdAt: BASE_TIME - 9 * 60_000, updatedAt: BASE_TIME - 9 * 60_000, order: this.threads.length, pinned: false, settled: false, started: true, sideChat: true, sideOf: 't-redesign' }]

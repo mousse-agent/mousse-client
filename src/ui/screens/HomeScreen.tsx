@@ -1,3 +1,4 @@
+import { shownStatus } from '../../connection/lists'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RECONNECTING_HINT_MS, type ComputerView } from '../../connection/computerStore'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
@@ -571,7 +572,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const connecting = !session && link !== 'removed' && link !== 'error' && link !== 'closed'
   const saved = useSavedThread(connection, nodeId, threadId, connecting)
   const unseen = lists?.status[threadId]?.state === 'completed'
-  const runStatus = lists?.status[threadId]
+  const runStatus = shownStatus(lists?.threads.find((thread) => thread.id === threadId), lists?.status[threadId])
   useEffect(() => {
     const menu = session?.threadMenu
     if (!menu || !unseen) return

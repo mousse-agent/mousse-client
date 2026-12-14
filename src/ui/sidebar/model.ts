@@ -109,17 +109,18 @@ export type TriageFilter = (typeof TRIAGE_FILTERS)[number]
 
 export const TRIAGE_LABELS: Record<TriageFilter, string> = { all: 'All', idle: 'Idle', unread: 'Unread', input: 'Needs you', working: 'Working', waiting: 'Waiting' }
 
-/** Whether a thread with this run state belongs under the filter. Unread is the desktop's Done: it clears once seen. */
-export function triageMatches(state: RunState | undefined, filter: TriageFilter): boolean {
+/** Whether a thread with this run state (and an open secret request, `secret`) belongs under the filter. Unread is the desktop's Done: it clears once seen. */
+export function triageMatches(state: RunState | undefined, filter: TriageFilter, secret = false): boolean {
   switch (filter) {
     case 'all':
       return true
     case 'idle':
-      return state !== 'processing' && state !== 'waiting' && state !== 'awaiting_input'
+      return !secret && state !== 'processing' && state !== 'waiting' && state !== 'awaiting_input'
     case 'unread':
       return state === 'completed'
     case 'input':
-      return state === 'awaiting_input'
+      // An open secret request needs the person too, whatever the run is doing.
+      return secret || state === 'awaiting_input'
     case 'working':
       return state === 'processing'
     case 'waiting':
@@ -132,7 +133,7 @@ export function triageCounts(threads: readonly ListThread[], stateOf: (thread: L
   const counts = Object.fromEntries(TRIAGE_FILTERS.map((filter) => [filter, 0])) as Record<TriageFilter, number>
   for (const thread of threads) {
     const state = stateOf(thread)
-    for (const filter of TRIAGE_FILTERS) if (triageMatches(state, filter)) counts[filter] += 1
+    for (const filter of TRIAGE_FILTERS) if (triageMatches(state, filter, !!thread.openSecretRequests)) counts[filter] += 1
   }
   return counts
 }

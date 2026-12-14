@@ -64,7 +64,20 @@ export function listThread(value: unknown): ListThread | undefined {
     ...rowExtras(value),
     ...expiryOf(value),
     ...botsOf(value),
+    ...(typeof value.openSecretRequests === 'number' && Number.isInteger(value.openSecretRequests) && value.openSecretRequests > 0
+      ? { openSecretRequests: value.openSecretRequests }
+      : {}),
   }
+}
+
+/**
+ * The status a thread's row, link or header shows: an open secret request (`openSecretRequests`) wins over a plain
+ * Waiting or Working and stays after the agent stopped waiting. Only for labels and icons; filters, unread and
+ * mark-read keep reading the real run state.
+ */
+export function shownStatus(thread: Pick<ListThread, 'openSecretRequests'> | undefined, status: ThreadStatus | undefined): ThreadStatus | undefined {
+  if (!thread?.openSecretRequests) return status
+  return { state: 'awaiting_input', ...(status?.since !== undefined ? { since: status.since } : {}), secret: true }
 }
 
 /** Whether a thread is hidden or the Automation manager's, and the bots it was started by or is answered as. */

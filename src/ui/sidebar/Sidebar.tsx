@@ -68,6 +68,8 @@ import {
 } from './model'
 import { Sheet } from '../components/Sheet'
 import './sidebar.css'
+import { shownStatus } from '../../connection/lists'
+import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
 
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
@@ -76,7 +78,7 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
     case 'processing':
       return <Loader2 size={15} className="m-sb-status m-sb-status--running m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label="Needs you" />
+      return <CircleAlert size={15} className="m-sb-status m-sb-status--waiting" aria-label={status.secret ? SECRET_WAIT : 'Needs you'} />
     case 'completed':
       return <CircleCheck size={15} className="m-sb-status m-sb-status--done" aria-label="Agent finished" />
     case 'failed':
@@ -96,7 +98,7 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
     case 'processing':
       return <Loader2 size={15} strokeWidth={1.75} className="m-sb-spin" aria-label="Working" />
     case 'awaiting_input':
-      return <CircleAlert size={15} strokeWidth={1.75} aria-label="Needs you" />
+      return <CircleAlert size={15} strokeWidth={1.75} aria-label={status.secret ? SECRET_WAIT : 'Needs you'} />
     case 'completed':
       return <CircleCheck size={15} strokeWidth={1.75} aria-label="Done" />
     case 'failed':
@@ -170,7 +172,7 @@ function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongP
   }
 }
 
-function ThreadCard({ thread, projectName, projectIcon, status, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
+function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
   thread: ListThread
   projectName?: string
   /** The project's picture from its computer, when it has one. */
@@ -196,11 +198,13 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
     ms: onHoldSelect ? SELECT_PRESS_MS : LONG_PRESS_MS,
     ...(onOptions ? { onMenu: onOptions } : {}),
   })
+  const status = shownStatus(thread, runStatus)
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
   const since = status?.state === 'processing' ? status.since ?? thread.updatedAt : thread.updatedAt
   const age = threadAge(since, now)
   const tone = status ? STATUS_TONES[status.state] : undefined
-  const third = !!computer || !!thread.worktree || !!thread.prCount
+  const secret = !!status?.secret
+  const third = secret || !!computer || !!thread.worktree || !!thread.prCount
   return (
     <div className="m-sb-swipe">
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
@@ -234,6 +238,7 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
         <span className="m-sb-card__title">{thread.title}</span>
         {third && (
           <span className="m-sb-card__sub">
+            {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
             {computer && <ComputerMark computer={computer} />}
             {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
             {!!thread.prCount && (
@@ -254,7 +259,8 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
   )
 }
 
-function ThreadRow({ thread, status, active, onOpen, onOptions }: { thread: ListThread; status?: ThreadStatus; active: boolean; onOpen(): void; onOptions?(): void }) {
+function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { thread: ListThread; status?: ThreadStatus; active: boolean; onOpen(): void; onOptions?(): void }) {
+  const status = shownStatus(thread, runStatus)
   const hold = useLongPress(onOptions)
   return (
     <>
@@ -777,7 +783,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
   const stateOf = (thread: ListThread) => (rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state)
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
   const counts = triageCounts(model.threads, stateOf)
-  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter))
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter, !!thread.openSecretRequests))
   // With Group by status on, All lists the threads free for a next task, and the ones at work (Working or Waiting, as
   // on the desktop) fold into a Working section under them, above Archived; a thread moves back up, to its place, once
   // its work ends. The Working and Waiting chips list them plainly. The open thread (beside the list on a wide screen)
