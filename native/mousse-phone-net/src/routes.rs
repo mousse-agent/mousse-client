@@ -31,6 +31,52 @@ use std::{
 use zeroize::Zeroizing;
 
 const WITHIN: Duration = Duration::from_secs(5);
+/// How long one relay has alone before the next is tried beside it.
+pub(crate) const RELAY_STAGGER: Duration = Duration::from_secs(1);
+
+/// Run `tries` in order, starting the next when the running ones have not
+/// succeeded within `stagger` or one just failed. The first success wins and the
+/// rest are dropped; an error that `fatal` picks ends it at once. `None` when
+/// there was nothing to try; otherwise the last error.
+pub(crate) async fn staggered<T, E, F>(
+    tries: impl IntoIterator<Item = F>,
+    stagger: Duration,
+    fatal: impl Fn(&E) -> bool,
+) -> Option<Result<T, E>>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut pending = tries.into_iter().peekable();
+    let mut running = FuturesUnordered::new();
+    running.push(pending.next()?);
+    let mut last = None;
+    loop {
+        let more = pending.peek().is_some();
+        tokio::select! {
+            done = running.next(), if !running.is_empty() => match done {
+                Some(Ok(value)) => return Some(Ok(value)),
+                Some(Err(error)) => {
+                    if fatal(&error) {
+                        return Some(Err(error));
+                    }
+                    last = Some(error);
+                    match pending.next() {
+                        Some(next) => running.push(next),
+                        None if running.is_empty() => return last.map(Err),
+                        None => {}
+                    }
+                }
+                None => return last.map(Err),
+            },
+            _ = tokio::time::sleep(stagger), if more => {
+                if let Some(next) = pending.next() {
+                    running.push(next);
+                }
+            }
+        }
+    }
+}
 
 pub(crate) enum InvitationRoute {
     Direct(LocalRoute),
@@ -211,26 +257,29 @@ impl RelayState {
             self.credentials(&pin, false)?
         };
         let key = Self::key(&credentials)?;
-        let mut last = NetError::Relay(RelayError::Unreachable);
-        for route in routes {
-            let policy = caller.addr_policy();
-            let mut pipe =
-                match dial_relay(policy, &route, Some(&key), credentials.tag, observe).await {
-                    Ok(pipe) => pipe,
-                    Err(error) => {
-                        last = error;
-                        continue;
-                    }
-                };
-            let token = pipe.take_observe_token();
-            match tokio::time::timeout(WITHIN, caller.dial(pipe, pin)).await {
-                Ok(Ok(connection)) => return Ok((connection, token)),
-                Ok(Err(error @ NetError::Version { .. })) => return Err(error),
-                Ok(Err(error)) => last = error,
-                Err(_) => last = NetError::Timeout("peer TLS through relay"),
+        // Each relay gets a real chance within one bounded attempt: the next starts
+        // when the one before has not answered within RELAY_STAGGER (or failed),
+        // the first through wins and the rest are dropped.
+        let tries = routes.into_iter().map(|route| {
+            let key = &key;
+            let credentials = &credentials;
+            async move {
+                let policy = caller.addr_policy();
+                let mut pipe =
+                    dial_relay(policy, &route, Some(key), credentials.tag, observe).await?;
+                let token = pipe.take_observe_token();
+                match tokio::time::timeout(WITHIN, caller.dial(pipe, pin)).await {
+                    Ok(Ok(connection)) => Ok((connection, token)),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(NetError::Timeout("peer TLS through relay")),
+                }
             }
-        }
-        Err(last)
+        });
+        staggered(tries, RELAY_STAGGER, |error| {
+            matches!(error, NetError::Version { .. })
+        })
+        .await
+        .unwrap_or(Err(NetError::Relay(RelayError::Unreachable)))
     }
 
     pub(crate) async fn exchange_key(&self, connection: &Connection) {
@@ -438,5 +487,88 @@ mod tests {
         assert_eq!(stale[0], ticket);
         assert_eq!(stale[1], fresh[0]);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod staggered_tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use tokio::time::{sleep, Instant};
+
+    type Try = Pin<Box<dyn Future<Output = Result<&'static str, &'static str>>>>;
+
+    fn hang() -> Try {
+        Box::pin(std::future::pending())
+    }
+    fn after(ms: u64, out: Result<&'static str, &'static str>) -> Try {
+        Box::pin(async move {
+            sleep(Duration::from_millis(ms)).await;
+            out
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_first_relay_does_not_keep_the_second_from_connecting() {
+        let started = Instant::now();
+        let got = tokio::time::timeout(
+            Duration::from_secs(5),
+            staggered([hang(), after(300, Ok("second"))], RELAY_STAGGER, |_| false),
+        )
+        .await;
+        assert_eq!(got, Ok(Some(Ok("second"))));
+        assert_eq!(
+            started.elapsed(),
+            RELAY_STAGGER + Duration::from_millis(300)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_relay_starts_the_next_at_once() {
+        let started = Instant::now();
+        let got = staggered(
+            [after(100, Err("down")), after(100, Ok("b"))],
+            RELAY_STAGGER,
+            |_| false,
+        )
+        .await;
+        assert_eq!(got, Some(Ok("b")));
+        assert_eq!(started.elapsed(), Duration::from_millis(200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_every_route_dead_the_attempt_still_ends_at_its_bound() {
+        let started = Instant::now();
+        let got = tokio::time::timeout(
+            Duration::from_secs(5),
+            staggered([hang(), hang(), hang()], RELAY_STAGGER, |_| false),
+        )
+        .await;
+        assert!(got.is_err());
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        // All failing: the last error, and nothing to try is `None`.
+        let got = staggered(
+            [after(10, Err("a")), after(10, Err("b"))],
+            RELAY_STAGGER,
+            |_| false,
+        )
+        .await;
+        assert_eq!(got, Some(Err("b")));
+        assert_eq!(
+            staggered(Vec::<Try>::new(), RELAY_STAGGER, |_| false).await,
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fatal_error_ends_it_at_once() {
+        let got = staggered(
+            [after(10, Err("version")), after(100, Ok("b"))],
+            RELAY_STAGGER,
+            |e| *e == "version",
+        )
+        .await;
+        assert_eq!(got, Some(Err("version")));
     }
 }
