@@ -297,6 +297,19 @@ describe('the input sender', () => {
     expect(made.health).toBe('ok')
   })
 
+  it('stays unreachable when a new input comes while an older skip waits for its reply', async () => {
+    const { made } = sender(never)
+    made.push(click(1))
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 1_000)
+    expect(made.health).toBe('unreachable')
+    // A fresh input: the skip before it is still unanswered.
+    made.push(click(2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(made.health).toBe('unreachable')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(made.health).toBe('unreachable')
+  })
+
   it('sends nothing after it closes, and has no later replay', async () => {
     const { made, sent } = sender(apply)
     made.close()

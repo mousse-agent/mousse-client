@@ -281,17 +281,24 @@ export class BrowserInputSender {
       entry.notBefore = 0
       // Its time stays as it was: health stays unreachable until a reply takes the skip away.
     }
-    const oldest = this.entries.find((entry) => !entry.skip) ?? this.entries[0]
+    // Health follows the oldest input still unanswered, a skip too: a new input never makes it look well while an
+    // older skip still waits for a reply.
+    const oldestOf = (entries: Entry[]) => entries.reduce<Entry | undefined>((best, entry) => (!best || entry.at < best.at ? entry : best), undefined)
+    const oldest = oldestOf(this.entries)
     if (!oldest) return this.setHealth('ok')
     const age = now - oldest.at
     this.setHealth(age >= UNREACHABLE_AFTER_MS || this.entries.length >= MAX_UNANSWERED ? 'unreachable' : age >= SENDING_AFTER_MS ? 'sending' : 'ok')
-    // Only skips left: nothing to give up on, so no deadline is kept (an answer re-checks).
-    const nextAt = age < SENDING_AFTER_MS ? SENDING_AFTER_MS : age < UNREACHABLE_AFTER_MS ? UNREACHABLE_AFTER_MS : !oldest.skip && age < GIVE_UP_AFTER_MS ? GIVE_UP_AFTER_MS : undefined
-    if (nextAt === undefined) return
+    // The next check: when health would change, or when the oldest input not yet given up on reaches its limit.
+    const waits: number[] = []
+    if (age < SENDING_AFTER_MS) waits.push(SENDING_AFTER_MS - age)
+    else if (age < UNREACHABLE_AFTER_MS) waits.push(UNREACHABLE_AFTER_MS - age)
+    const live = oldestOf(this.entries.filter((entry) => !entry.skip))
+    if (live) waits.push(GIVE_UP_AFTER_MS - (now - live.at))
+    if (!waits.length) return
     this.healthTimer = this.setTimer(() => {
       this.watchHealth()
       this.flush()
-    }, Math.max(1, nextAt - age))
+    }, Math.max(1, Math.min(...waits)))
   }
 
   private setHealth(health: InputHealth): void {
