@@ -98,6 +98,9 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
     seenLost.current = lost
     control?.disconnected()
   }, [control, lost])
+  // Shared pages (the computer names tab operations): a reconnect watches only; an older computer's is taken again.
+  const shared = live?.state?.tabOperations !== undefined
+  useEffect(() => control?.setPassiveReconnect(shared), [control, shared])
   useEffect(() => {
     if (back) control?.reconnected(holder)
   }, [control, back, holder])

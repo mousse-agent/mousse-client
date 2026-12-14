@@ -81,6 +81,7 @@ export const CONTROL_END_TEXT: Record<ControlEnd, string> = {
   background: 'Handed back while Mousse was in the background.',
 }
 
+export const RECONNECT_PASSIVE_TEXT = 'Back online. Take control again to use the page.'
 export const CONTROL_UPDATE_TEXT = 'Update Mousse on this computer to use the page from the phone.'
 export const CONTROL_VIEW_ONLY_TEXT = 'This computer lets this phone view the page only.'
 
@@ -107,6 +108,7 @@ export class BrowserControl {
   private inputReady = false
   /** A tab operation is on its way: no input of any kind goes until it answers (the tab it lands on is not known). */
   private switching = false
+  private passiveReconnect = false
   /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
   private pressesOut = 0
   /**
@@ -169,6 +171,11 @@ export class BrowserControl {
     this.switching = switching
     if (switching) this.focusInvalidated()
     else this.publish({})
+  }
+
+  /** A computer with shared pages (`tabOperations`): a reconnect never takes control again by itself. */
+  setPassiveReconnect(passive: boolean): void {
+    this.passiveReconnect = passive
   }
 
   /** The person's Hand back. */
@@ -274,6 +281,12 @@ export class BrowserControl {
   /** Back after a drop: a person who still wants control takes a fresh hold, unless someone else has it. */
   reconnected(holder?: string): void {
     if (!this.wanted || this.hold || this.disposed) return
+    // Shared pages: a reconnect watches only. Control is taken again by the person, never by itself.
+    if (this.passiveReconnect) {
+      this.wanted = false
+      this.publish({ phase: 'view', note: RECONNECT_PASSIVE_TEXT })
+      return
+    }
     if (holder === 'another-view') {
       this.wanted = false
       this.publish({ phase: 'elsewhere' })

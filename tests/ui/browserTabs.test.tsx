@@ -27,6 +27,7 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
   const adopted: BrowserState[] = []
   const tabCalls: Array<{ id: string; viewId: string; request: BrowserTabRequest }> = []
   const holds: HoldRequest[] = []
+  const sent: string[] = []
   const answers: Array<Deferred<BrowserTabAnswer>> = []
   let listener: (live: LiveBrowser) => void = () => undefined
   let current: LiveBrowser = { live: false }
@@ -49,7 +50,7 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
       holds.push(request)
       return request.op === 'take' ? { hold: { id: 'h-take', lastSeq: 0 } } : {}
     },
-    sendBrowser: async (_id, _view, _hold, inputs) => ({ acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }),
+    sendBrowser: async (_id, _view, _hold, inputs) => (sent.push(...inputs.map((input) => ('input' in input ? input.input.kind : 'skip'))), { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }),
     ...(options.withTabs === false ? {} : {
       browserTabs: async () => options.row ?? true,
       tabBrowser: (id: string, viewId: string, request: BrowserTabRequest) => {
@@ -60,7 +61,7 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
       },
     }),
   }
-  return { panels, needs, adopted, tabCalls, holds, answers, emit, current: () => current }
+  return { panels, needs, adopted, tabCalls, holds, answers, sent, emit, current: () => current }
 }
 
 const bar = { leading: null, trailing: null }
@@ -334,5 +335,67 @@ describe('the Browser screen’s tab picker', () => {
     // Held still (no replacement hold), the same hold.
     expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
     expect(fake.holds.filter((hold) => hold.op === 'take')).toHaveLength(1)
+  })
+
+  describe('across a dropped stream', () => {
+    const drop = (fake: ReturnType<typeof source>, lost: number) => fake.emit({ ...fake.current(), live: false, connected: undefined, lost })
+    const takes = (fake: ReturnType<typeof source>) => fake.holds.filter((hold) => hold.op === 'take').length
+    const reload = async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload' })); await act(async () => { await new Promise((done) => setTimeout(done, 10)) }) }
+    async function held(fake: ReturnType<typeof source>, state: BrowserState) {
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      fake.emit(answered(state))
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+    }
+
+    it('watches only after a reconnect on shared pages, and lets input go again though the operation never answered', async () => {
+      const fake = source()
+      await held(fake, PILOT)
+      await reload()
+      expect(fake.sent).toEqual(['reload'])
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+      await reload()
+      expect(fake.sent).toEqual(['reload'])
+      drop(fake, 1)
+      fake.emit(answered(PILOT, { lost: 1 }))
+      // Not taken again by itself: one take, and the page is watched.
+      await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+      expect(takes(fake)).toBe(1)
+      expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+      await reload()
+      expect(fake.sent).toEqual(['reload', 'reload'])
+    })
+
+    it('never lets a late answer end the pause of a later operation', async () => {
+      const fake = source()
+      await held(fake, PILOT)
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+      drop(fake, 1)
+      fake.emit(answered(PILOT, { lost: 1 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Close Beta' }))
+      expect(fake.tabCalls).toHaveLength(2)
+      await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2' } }))
+      await reload()
+      expect(fake.sent).toEqual([])
+      expect(fake.adopted).toHaveLength(0)
+      await act(async () => fake.answers[1]!.resolve({ state: { ...PILOT, tabs: [TABS[0]!] } }))
+      await reload()
+      expect(fake.sent).toEqual(['reload'])
+    })
+
+    it('takes control again by itself after a reconnect on an older computer, as before', async () => {
+      const fake = source()
+      const { tabOperations: _ops, ...older } = PILOT
+      await held(fake, older)
+      drop(fake, 1)
+      fake.emit(answered(older, { lost: 1 }))
+      await waitFor(() => expect(takes(fake)).toBe(2))
+      await screen.findByRole('button', { name: 'Hand back' })
+    })
   })
 })

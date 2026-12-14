@@ -83,13 +83,19 @@ export function useTabOps(
   const lost = live?.lost ?? 0
   // The scope's token: a new object whenever the scope ends, so an answer compares by identity, never by ids alone.
   const scope = useRef<object>({})
+  // The operation on its way and the control it paused: only it may let input go again, once.
+  const outstanding = useRef<{ controller?: { setSwitching(switching: boolean): void } } | undefined>(undefined)
   useEffect(() => {
     const mine = {}
     scope.current = mine
     setPending(undefined)
     return () => {
-      // Ended (a dependency changed, or the screen closed): whatever is on its way is of an old scope.
+      // Ended (a dependency changed, or the screen closed): whatever is on its way is of an old scope. Its pause of
+      // input ends now, not at an answer that may never come.
       if (scope.current === mine) scope.current = {}
+      const op = outstanding.current
+      outstanding.current = undefined
+      op?.controller?.setSwitching(false)
     }
   }, [panels, id, viewId, lost, connected])
   const latest = useRef({ control, adopt })
@@ -106,8 +112,15 @@ export function useTabOps(
     now.current = { ...now.current, pending: { op: request.op } }
     setError(undefined)
     setPending({ op: request.op, ...(request.op !== 'new' ? { tabId: request.tabId } : {}) })
+    const op = { ...(controller ? { controller } : {}) }
+    outstanding.current = op
     controller?.setSwitching(true)
-    const settle = () => controller?.setSwitching(false)
+    // Lets input go only while this is still the operation on its way: a late answer never ends a later one's pause.
+    const settle = () => {
+      if (outstanding.current !== op) return
+      outstanding.current = undefined
+      controller?.setSwitching(false)
+    }
     source.tabBrowser(target, view, request).then((answer) => {
       settle()
       if (scope.current !== asked) {
