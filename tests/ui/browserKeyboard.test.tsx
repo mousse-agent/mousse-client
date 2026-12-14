@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { PageKeyboard, SENTINEL, notTypedText } from '../../src/ui/browser/pageKeyboard'
+import { NOT_CONFIRMED_TYPING, PageKeyboard, SENTINEL, notTypedText } from '../../src/ui/browser/pageKeyboard'
+import { NOT_CONFIRMED_TEXT, NOT_SENT_TEXT } from '../../src/connection/browserInput'
 import { BrowserKeyboard, currentFocus, focusToSend, SECURE_NOTE, typingMode, WAITING_MS, WAITING_TEXT } from '../../src/ui/browser/BrowserKeyboard'
 import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent } from '../../src/connection/browserInput'
 import * as toasts from '../../src/ui/toast/toastStore'
@@ -509,5 +510,13 @@ describe('focus across tabs and while it is unknown', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     before(view.container.querySelector('textarea')!, 'insertText', 'y')
     expect(sent.at(-1)).toEqual({ input: { kind: 'type', text: 'y' }, focus: 2 })
+  })
+})
+
+describe('what an unanswered text input says', () => {
+  it('asks to check the field when the text went but was never confirmed, and says Not typed when it never went', () => {
+    expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_CONFIRMED_TEXT })).toBe(NOT_CONFIRMED_TYPING)
+    expect(NOT_CONFIRMED_TYPING).toBe('Not confirmed: check the field before typing again.')
+    expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_SENT_TEXT })).toMatch(/^Not typed/)
   })
 })

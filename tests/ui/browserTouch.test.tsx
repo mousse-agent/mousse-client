@@ -205,6 +205,20 @@ describe('tap marks', () => {
 })
 
 describe('the page’s dialog and dropdown sheets', () => {
+  it('keeps a prompt’s draft while the sheet hides for an answer, and starts afresh only for a new opening', () => {
+    vi.useRealTimers()
+    const prompt = (instance: number) => ({ type: 'prompt' as const, message: 'Name?', defaultPrompt: 'Ada', instance })
+    const { rerender } = render(<DialogSheet dialog={prompt(1)} onAnswer={() => undefined} />)
+    fireEvent.change(screen.getByLabelText('Answer'), { target: { value: 'Grace' } })
+    // Answered: hidden while the answer waits, then refused and shown again.
+    rerender(<DialogSheet dialog={undefined} onAnswer={() => undefined} />)
+    rerender(<DialogSheet dialog={prompt(1)} onAnswer={() => undefined} />)
+    expect(screen.getByLabelText('Answer')).toHaveValue('Grace')
+    // A new opening of the same prompt starts from its default.
+    rerender(<DialogSheet dialog={prompt(2)} onAnswer={() => undefined} />)
+    expect(screen.getByLabelText('Answer')).toHaveValue('Ada')
+  })
+
   it('answers a confirm and a prompt', () => {
     vi.useRealTimers()
     const answers: Array<[boolean, string | undefined]> = []
