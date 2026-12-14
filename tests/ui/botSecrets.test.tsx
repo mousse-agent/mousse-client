@@ -765,11 +765,11 @@ describe('key hint in a bot chat', () => {
 
   it('saves a pasted key through the bot share path and puts "the secret NAME" in its place', async () => {
     const shareSecrets = vi.fn(async (): Promise<SecretShareView> => ({ ...SHARE, shareId: 'sh-key', names: ['GITHUB_TOKEN'] }))
-    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, offersSecretShare: async () => true, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
     await screen.findByText('Hello')
     const box = screen.getByPlaceholderText('Message Pip')
     fireEvent.change(box, { target: { value: `token ${KEY}` } })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save as secret' })) })
     expect(shareSecrets).toHaveBeenCalledTimes(1)
     const [botId, share, requestId] = shareSecrets.mock.calls[0] as unknown as [string, BotSecretShare, string]
     expect(botId).toBe('bot-1')
@@ -800,7 +800,7 @@ describe('key hint in a bot chat, kept by the computer', () => {
     await screen.findByText('Hello')
     const box = screen.getByPlaceholderText('Message Pip')
     fireEvent.change(box, { target: { value: `token ${KEY}` } })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save as secret' })) })
     await waitFor(() => expect(box).toHaveValue('token the secret GITHUB_TOKEN'))
     expect(attempt).toHaveBeenCalledTimes(1)
     expect((attempt.mock.calls[0] as unknown as [SecretAnswer])[0].choice).toEqual({ kind: 'pasted', value: KEY, keep: 'day', botId: 'bot-1' })
@@ -812,12 +812,63 @@ it('asks again for a bot key share whose answer was lost under the same request 
   const KEY = `ghp_${'D'.repeat(36)}`
   const shareSecrets = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
   const secretShareResult = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
-  render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
+  render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, offersSecretShare: async () => true, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
   await screen.findByText('Hello')
   fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save as secret' })) })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
   const ids = (shareSecrets.mock.calls as unknown as Array<[string, BotSecretShare, string]>).map((call) => call[2])
   expect(ids).toHaveLength(2)
   expect(ids[0]).toBe(ids[1])
+})
+
+describe('key hint save route in a bot chat', () => {
+  const KEY = `ghp_${'E'.repeat(36)}`
+
+  it('asks again when the share probe failed, once the link is back, and Send works meanwhile', async () => {
+    const offersSecretShare = vi.fn(async (): Promise<boolean | undefined> => undefined)
+    const bots = stubBots({ shareSecrets: vi.fn(async () => SHARE), offersSecretShare, secretShares: vi.fn(async () => []) })
+    const { rerender } = render(<BotChat bot={stubBot()} bots={bots} nodeId="node-studio" />)
+    await screen.findByText('Hello')
+    fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })
+    await waitFor(() => expect(offersSecretShare).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: 'Save as secret' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Send' }).at(-1)).toBeEnabled()
+    offersSecretShare.mockResolvedValue(true)
+    rerender(<BotChat bot={stubBot()} bots={bots} nodeId="node-studio" live={false} />)
+    rerender(<BotChat bot={stubBot()} bots={bots} nodeId="node-studio" live />)
+    expect(await screen.findByRole('button', { name: 'Save as secret' })).toBeInTheDocument()
+  })
+
+  it('takes only a saved share as saved: an ended one leaves the draft as it was', async () => {
+    const shareSecrets = vi.fn(async (): Promise<SecretShareView> => ({ ...SHARE, names: ['GITHUB_TOKEN'], state: 'expired' }))
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, offersSecretShare: async () => true, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
+    await screen.findByText('Hello')
+    const box = screen.getByPlaceholderText('Message Pip')
+    fireEvent.change(box, { target: { value: KEY } })
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save as secret' })) })
+    await waitFor(() => expect(screen.getByTestId('key-hint')).toHaveTextContent('That share has already ended.'))
+    expect(box).toHaveValue(KEY)
+  })
+
+  it('offers Save only when net.info lists bots.secrets.share, with a real SessionBots', async () => {
+    const chatWith = (versions: Record<string, number>) => {
+      const rpc = vi.fn(async (method: string) => {
+        if (method === 'net.info') return { bots: versions }
+        if (method === 'bots.chat.read' || method.startsWith('bots.chat')) return { messages: [] }
+        return {}
+      })
+      return new SessionBots(rpc as never)
+    }
+    const without = render(<BotChat bot={stubBot()} bots={chatWith({ 'bots.chat.send': 2 })} nodeId="node-studio" />)
+    fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })
+    expect(await screen.findByTestId('key-hint')).toBeInTheDocument()
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByRole('button', { name: 'Save as secret' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send as is' })).toBeInTheDocument()
+    without.unmount()
+    render(<BotChat bot={stubBot()} bots={chatWith({ 'bots.chat.send': 2, 'bots.secrets.share': 1 })} nodeId="node-studio" />)
+    fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })
+    expect(await screen.findByRole('button', { name: 'Save as secret' })).toBeInTheDocument()
+  })
 })

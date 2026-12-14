@@ -113,3 +113,15 @@ it('keeps both buttons together in one group after the words, so they wrap as on
   expect(group).toHaveClass('m-composer__key-hint-actions')
   expect([...group.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Save as secret', 'Send as is'])
 })
+
+it('replaces the saved key where it now stands, even after another key was typed before it', async () => {
+  const OTHER = `ghp_${'F'.repeat(36)}`
+  let finish: (result: { ok: true; name: string }) => void = () => undefined
+  const save = vi.fn(() => new Promise<{ ok: true; name: string }>((resolve) => { finish = resolve }))
+  render(<Composer active={false} onSend={async () => true} onStop={() => undefined} keyHint={{ chat: 'n:thread:m', save }} />)
+  type(`use ${KEY}`)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+  type(`${OTHER} and use ${KEY}`)
+  await act(async () => { finish({ ok: true, name: 'OPENAI_API_KEY' }) })
+  expect(screen.getByLabelText('Message')).toHaveValue(`${OTHER} and use the secret OPENAI_API_KEY`)
+})
