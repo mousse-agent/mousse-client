@@ -291,15 +291,22 @@ const PICTURE_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/
  * what the share said); its type is then taken from the read (the server's header, then the name). Undefined: a
  * picture whose type can't be told, so it can't be sent as one.
  */
+/** A picture's type told by its name's extension, if it has one we know. */
+export function typeByName(name: string): string | undefined {
+  const ext = name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
+  return ext ? PICTURE_TYPES[ext] : undefined
+}
+
 export function exactType(item: SharedFile, header?: string | null, blobType?: string): string | undefined {
   const known = (value?: string | null) => {
     const type = value?.split(';')[0]?.trim().toLowerCase()
     return type && /^[a-z]+\/[a-z0-9.+-]+$/.test(type) && type !== 'application/octet-stream' ? type : undefined
   }
-  if (!item.mimeType.includes('*')) return item.mimeType || known(header) || ''
+  // No type from the share: the read tells it, else the name.
+  if (!item.mimeType) return known(header) || known(blobType) || typeByName(item.name) || ''
+  if (!item.mimeType.includes('*')) return item.mimeType
   const kind = item.mimeType.split('/')[0]!
-  const ext = item.name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
-  const byName = kind === 'image' && ext ? PICTURE_TYPES[ext] : undefined
+  const byName = kind === 'image' ? typeByName(item.name) : undefined
   const found = [known(header), known(blobType), byName].find((type) => type && (kind === '*' || type.startsWith(`${kind}/`)))
   if (found) return found
   return kind === 'image' ? undefined : ''

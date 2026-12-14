@@ -26,7 +26,7 @@ import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, rele
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
-import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, type SharedFile } from '../lib/sharedItems'
+import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
@@ -104,7 +104,9 @@ const noteText = (note: ComposerNote) => note.parts.map((part) => part.text).joi
 
 /** A shared file not read yet, for the limits: its name, type and the size the sharing app gave (1 byte if unknown). */
 function sharedStandIn(item: SharedFile): File {
-  const file = new File([], item.name, { type: item.mimeType })
+  // No type from the share (its lookup did not finish, and the share named none): the name's, so a picture still
+  // counts as one; the read tells the real type.
+  const file = new File([], item.name, { type: item.mimeType || typeByName(item.name) || '' })
   Object.defineProperty(file, 'size', { value: item.size >= 0 ? item.size : 1 })
   return file
 }
@@ -912,11 +914,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }
 
-  async function addFiles(files: File[]): Promise<ComposerNote | undefined> {
+  /** `alive`: false once the composer is gone (a share's add), so nothing is added to an abandoned composer. */
+  async function addFiles(files: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
     if (!files.length) return undefined
     const room = MAX_IMAGES - images.length
     if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return plainNote(`Up to ${MAX_IMAGES} images per message.`) }
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
+    if (alive && !alive()) return undefined
     const ok = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     const failed = read.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     setImages((current) => [...current, ...ok].slice(0, MAX_IMAGES))
@@ -1037,15 +1041,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   /** Adds picked files through the limits; resolves with the note it showed, if any. */
-  function take(picked: File[]): Promise<ComposerNote | undefined> {
+  function take(picked: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
     if (fileOptions) { const { note } = addAnyFiles(picked); return Promise.resolve(note ? plainNote(note) : undefined) }
-    if (!threadFiles) return addFiles(picked)
+    if (!threadFiles) return addFiles(picked, alive)
     // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
     const pictures = picked.filter((file) => file.type.startsWith('image/'))
     const others = picked.filter((file) => !file.type.startsWith('image/'))
-    if (!others.length) return addFiles(pictures)
+    if (!others.length) return addFiles(pictures, alive)
     // The files' note comes last, so it is the one that shows.
-    return (pictures.length ? addFiles(pictures) : Promise.resolve(undefined)).then((picturesNote) => {
+    return (pictures.length ? addFiles(pictures, alive) : Promise.resolve(undefined)).then((picturesNote) => {
+      if (alive && !alive()) return undefined
       const note = addThreadFiles(others)
       if (note) setNote(note)
       else if (!pictures.length) setNote(undefined)
@@ -1162,9 +1167,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       // One add for the whole share, checked again against what the composer holds now; then one note for it all.
       // A tile removed after its read is not attached.
       const kept = keptSoFar()
-      for (const { id } of entries) { shareRemoved.current.delete(id); shareUnfinished.current.delete(id) }
-      const takeNote = kept.length ? await takeLatest.current(kept) : undefined
+      // Still unfinished until added: a composer left while pictures are prepared hands them back, and adds nothing.
+      const takeNote = kept.length ? await takeLatest.current(kept, () => shareMounted.current) : undefined
       if (!shareMounted.current) return
+      for (const { id } of entries) { shareRemoved.current.delete(id); shareUnfinished.current.delete(id) }
       setReadying((current) => current.filter((entry) => !entries.some((done) => done.id === entry.id)))
       const notes = [limitNote, ...overLimitNotes, takeNote, failed.length ? plainInfo(sharedLoadNote(failed)) : undefined]
         .filter((note): note is ComposerNote => !!note)

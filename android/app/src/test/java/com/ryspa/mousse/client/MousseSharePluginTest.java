@@ -61,4 +61,19 @@ public class MousseSharePluginTest {
         assertEquals("", MousseSharePlugin.fallbackType("*/*", null));
         assertEquals("", MousseSharePlugin.fallbackType(null, null));
     }
+
+    @Test
+    public void aClipsTypesAreUsedOnlyWhenTheyNameOneTypeForAll() {
+        assertEquals(null, MousseSharePlugin.commonType(new String[] { "application/pdf", "image/png" }));
+        assertEquals("image/png", MousseSharePlugin.commonType(new String[] { "image/png", "image/png" }));
+        assertEquals("image/png", MousseSharePlugin.commonType(new String[] { "image/png" }));
+        assertEquals(null, MousseSharePlugin.commonType(new String[0]));
+        // A mixed share of a PNG and a PDF: no type from the clip, none from the intent, so the read decides.
+        assertEquals("", MousseSharePlugin.fallbackType("*/*", MousseSharePlugin.commonType(new String[] { "application/pdf", "image/png" })));
+    }
+
+    @Test
+    public void aWildcardClipTypeNeverHidesTheIntentsExactType() {
+        assertEquals("image/jpeg", MousseSharePlugin.fallbackType("image/jpeg", "image/*"));
+    }
 }

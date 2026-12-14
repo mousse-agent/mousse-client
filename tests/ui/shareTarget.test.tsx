@@ -16,8 +16,21 @@ const native = vi.hoisted(() => ({
   reading: 0,
   mostAtOnce: 0,
   budgets: {} as Record<string, number | undefined>,
-  overBudget: new Set<string>()
+  overBudget: new Set<string>(),
+  holdPictures: false,
+  pictureWaits: [] as Array<() => void>
 }))
+
+vi.mock('../../src/ui/lib/images', async (original) => {
+  const real = await original<typeof import('../../src/ui/lib/images')>()
+  return {
+    ...real,
+    readImage: async (file: File) => {
+      if (native.holdPictures) await new Promise<void>((resolve) => native.pictureWaits.push(resolve))
+      return real.readImage(file)
+    }
+  }
+})
 
 vi.mock('../../src/ui/lib/sharedItems', async (original) => {
   const real = await original<typeof import('../../src/ui/lib/sharedItems')>()
@@ -35,7 +48,7 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
         await new Promise<void>((resolve) => { if (native.slow) native.waiting.push(resolve); else setTimeout(resolve, 5) })
         if (native.broken.has(item.name)) throw new real.SharedFileError('space', item.name)
         if (native.overBudget.has(item.name)) throw new real.SharedFileError('limit', item.name, (options.maxBytes ?? 0) + 1)
-        return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType })
+        return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType || real.typeByName(item.name) || '' })
       } finally {
         native.reading -= 1
       }
@@ -65,6 +78,8 @@ beforeEach(() => {
   native.waiting = []
   native.budgets = {}
   native.overBudget.clear()
+  native.holdPictures = false
+  native.pictureWaits = []
 })
 
 /** A shared file's tile once it is in the composer (not while it is getting ready, which has a Remove of its own). */
@@ -288,6 +303,12 @@ describe('Share to', () => {
     expect(await attached('Remove trip.mp4')).toBeInTheDocument()
     expect(await attached('Remove notes.pdf')).toBeInTheDocument()
     expect(native.cleared).toEqual(['share-4'])
+  })
+
+  it('reads a picture the share gave no type for into a pictures-only chat', async () => {
+    const sheet = await openPicker({ id: 'share-6', items: [{ ...photo, name: 'shot.png', mimeType: '' }, { ...doc, mimeType: '' }] })
+    fireEvent.click(await within(sheet).findByText('Pip'))
+    expect(await attached('Remove shot.png')).toBeInTheDocument()
   })
 
   it('puts a photo into the picked bot chat’s composer, and says calmly which file could not be read', async () => {
@@ -560,6 +581,23 @@ describe('a composer already open', () => {
     expect(await attached('Remove second.pdf')).toBeInTheDocument()
   })
 
+  it('hands back a picture still being prepared when the chat closes, and adds it once when it opens again', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    native.holdPictures = true
+    act(() => handToComposer('node-studio.t-voices', [photo]))
+    await waitFor(() => expect(native.pictureWaits).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await waitFor(() => expect(screen.queryByLabelText('Message')).not.toBeInTheDocument())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    // The left composer's preparation ends: it adds nothing.
+    native.holdPictures = false
+    await act(async () => { for (const go of native.pictureWaits.splice(0)) go(); await new Promise((resolve) => setTimeout(resolve, 10)) })
+    fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
+    expect(await attached('Remove beach.jpg')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Remove beach.jpg' })).toHaveLength(1)
+  })
+
   it('takes a share handed to it at once', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     const box = await screen.findByLabelText('Message')
@@ -587,5 +625,9 @@ describe('a shared file’s type', () => {
     await expect(realItems.loadSharedFile({ ...late, name: 'shot' }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) }))
       .rejects.toMatchObject({ reason: 'unreadable' })
     expect(realItems.exactType({ ...doc, mimeType: '*/*' }, 'application/pdf')).toBe('application/pdf')
+    // The intent's exact type, kept over a wildcard clip type: an extensionless picture with no header still loads.
+    const exact = await realItems.loadSharedFile({ ...late, name: 'shot', mimeType: 'image/jpeg' }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) })
+    expect(exact.type).toBe('image/jpeg')
+    expect(realItems.exactType({ ...photo, name: 'shot.png', mimeType: '' })).toBe('image/png')
   })
 })

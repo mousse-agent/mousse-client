@@ -200,7 +200,7 @@ public class MousseSharePlugin extends Plugin {
         for (Uri uri : streams(intent)) {
             if (described.size() >= MAX_SHARED_FILES) break;
             if (!isForeignContent(uri)) continue;
-            String clipType = clipType(intent, uri);
+            String clipType = clipType(intent);
             described.add(() -> describe(uri, sharedType, clipType));
             told.add(() -> fallback(uri, sharedType, clipType));
         }
@@ -215,17 +215,29 @@ public class MousseSharePlugin extends Plugin {
         return share;
     }
 
-    /** The clip's type for this file, when the clip has one file per type entry; null otherwise. */
-    private static String clipType(Intent intent, Uri uri) {
+    /**
+     * The clip's type, only when it names one type for the whole clip. Its types describe the clip as a whole, not
+     * one per item, so they are never matched to files by position.
+     */
+    private static String clipType(Intent intent) {
         ClipData clip = intent.getClipData();
         if (clip == null) return null;
         android.content.ClipDescription description = clip.getDescription();
-        for (int i = 0; i < clip.getItemCount(); i++) {
-            if (!uri.equals(clip.getItemAt(i).getUri())) continue;
-            if (description.getMimeTypeCount() == clip.getItemCount()) return description.getMimeType(i);
-            return description.getMimeTypeCount() == 1 ? description.getMimeType(0) : null;
+        String[] types = new String[description.getMimeTypeCount()];
+        for (int i = 0; i < types.length; i++) types[i] = description.getMimeType(i);
+        return commonType(types);
+    }
+
+    /** The one type all of these name, or null when there are none or they differ. */
+    static String commonType(String[] types) {
+        String common = null;
+        for (String type : types) {
+            if (type == null) return null;
+            String plain = type.trim().toLowerCase(java.util.Locale.ROOT);
+            if (common == null) common = plain;
+            else if (!common.equals(plain)) return null;
         }
-        return null;
+        return common;
     }
 
     /**
@@ -355,16 +367,27 @@ public class MousseSharePlugin extends Plugin {
      * page tells the exact type when it reads the file. Never a reason to drop a file.
      */
     static String fallbackType(String sharedType, String clipType) {
-        for (String type : new String[] { clipType, sharedType }) {
-            if (type == null) continue;
-            String plain = type.trim().toLowerCase(java.util.Locale.ROOT);
-            int slash = plain.indexOf('/');
-            if (slash <= 0 || slash == plain.length() - 1) continue;
-            String kind = plain.substring(0, slash);
-            if (kind.equals("*")) continue;
-            return plain.endsWith("/*") || plain.substring(slash + 1).contains("*") ? kind + "/*" : plain;
+        String[] candidates = { clipType, sharedType };
+        // An exact type first (a wildcard clip type never hides the intent's exact one), then a kind.
+        for (String type : candidates) {
+            String plain = plainType(type);
+            if (plain != null && !plain.contains("*")) return plain;
+        }
+        for (String type : candidates) {
+            String plain = plainType(type);
+            if (plain != null) return plain.substring(0, plain.indexOf('/')) + "/*";
         }
         return "";
+    }
+
+    /** A type as `kind/sub`, lower case, or null when it has no kind (`*\/*`, empty, malformed). */
+    private static String plainType(String type) {
+        if (type == null) return null;
+        String plain = type.trim().toLowerCase(java.util.Locale.ROOT);
+        int slash = plain.indexOf('/');
+        if (slash <= 0 || slash == plain.length() - 1) return null;
+        if (plain.substring(0, slash).contains("*")) return null;
+        return plain;
     }
 
     private JSObject describe(Uri uri, String sharedType, String clipType) {
