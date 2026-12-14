@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
+- The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.
 - A pasted key or token shows in your sent message exactly as pasted, with no italics or strikethrough.
 - You can answer an agent's request for a secret from your phone, once your computer has the newer Mousse.
 - A steer shows at the end of the reply at once, not in the queue first, and steers sent one after another sit together.

@@ -1,0 +1,138 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import { AddressBar, NOT_WEB_TEXT, navigableUrl } from '../../src/ui/browser/AddressBar'
+import { ReconnectChip, RECONNECTING_TEXT } from '../../src/ui/browser/ReconnectChip'
+import { closeTopLayer, resetBackLayers, useBackLayer } from '../../src/ui/state/backLayers'
+import type { BrowserInput } from '../../src/connection/browserInput'
+import { QUIET_RECONNECT_MS, RECONNECTING_HINT_MS } from '../../src/connection/computerStore'
+
+beforeEach(() => resetBackLayers())
+afterEach(() => {
+  cleanup()
+  resetBackLayers()
+  vi.useRealTimers()
+})
+
+function bar(held: boolean, url = 'https://a.test/') {
+  const sent: BrowserInput[] = []
+  let hints = 0
+  const view = render(<AddressBar url={url} loading={false} held={held} backActive send={(input) => sent.push(input)} hint={() => { hints += 1 }} />)
+  return { sent, hints: () => hints, view }
+}
+
+describe('the address to open', () => {
+  it('adds https:// without a scheme and refuses anything but http(s)', () => {
+    expect(navigableUrl('example.com')).toEqual({ url: 'https://example.com/' })
+    expect(navigableUrl('example.com/a?b=1')).toEqual({ url: 'https://example.com/a?b=1' })
+    expect(navigableUrl('localhost:5173')).toEqual({ url: 'https://localhost:5173/' })
+    expect(navigableUrl('http://x.test')).toEqual({ url: 'http://x.test/' })
+    expect(navigableUrl('javascript:alert(1)')).toEqual({ error: NOT_WEB_TEXT })
+    expect(navigableUrl('file:///etc/passwd')).toEqual({ error: NOT_WEB_TEXT })
+    expect(navigableUrl('  ')).toEqual({ error: NOT_WEB_TEXT })
+  })
+})
+
+describe('the address bar', () => {
+  it('sends back, forward, reload and a typed address while held', () => {
+    const { sent, hints } = bar(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Forward' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    expect(field).toHaveAttribute('inputmode', 'url')
+    expect(field).toHaveAttribute('autocorrect', 'off')
+    fireEvent.change(field, { target: { value: 'example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }))
+    expect(sent).toEqual([{ kind: 'back' }, { kind: 'forward' }, { kind: 'reload' }, { kind: 'navigate', url: 'https://example.com/' }])
+    expect(hints()).toBe(0)
+  })
+
+  it('refuses a non-web address calmly and sends nothing', () => {
+    const { sent } = bar(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Address' }), { target: { value: 'javascript:alert(1)' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }))
+    expect(screen.getByRole('status')).toHaveTextContent(NOT_WEB_TEXT)
+    expect(sent).toEqual([])
+  })
+
+  it('without control, sends nothing, keeps the address read only and asks to take control', () => {
+    const { sent, hints } = bar(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Forward' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
+    expect(screen.queryByRole('textbox', { name: 'Address' })).toBeNull()
+    expect(sent).toEqual([])
+    expect(hints()).toBe(4)
+  })
+
+  it('shows reload busy while the page loads', () => {
+    render(<AddressBar url="https://a.test/" loading held backActive send={() => undefined} hint={() => undefined} />)
+    expect(screen.getByRole('button', { name: 'Loading…' })).toHaveAttribute('aria-busy', 'true')
+  })
+})
+
+describe('Android Back on the Browser screen', () => {
+  function Screen({ url, held }: { url: string; held: boolean }) {
+    const [fullscreen, setFullscreen] = useState(false)
+    useBackLayer(fullscreen, () => setFullscreen(false))
+    return (
+      <>
+        <button type="button" onClick={() => setFullscreen(true)}>Full screen</button>
+        <AddressBar url={url} loading={false} held={held} backActive={!fullscreen} send={(input) => sent.push(input)} hint={() => undefined} />
+      </>
+    )
+  }
+  let sent: BrowserInput[] = []
+  beforeEach(() => { sent = [] })
+
+  it('leaves full screen first, then goes back in the page while held, and never traps the person', () => {
+    const { rerender } = render(<Screen url="https://a.test/" held />)
+    // Nothing to go back to yet: Back is the app's.
+    expect(closeTopLayer()).toBe(false)
+    rerender(<Screen url="https://b.test/" held />)
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+    act(() => { expect(closeTopLayer()).toBe(true) })
+    expect(sent).toEqual([])
+    act(() => { expect(closeTopLayer()).toBe(true) })
+    expect(sent).toEqual([{ kind: 'back' }])
+    // Back at the first page: the next Back leaves the screen.
+    rerender(<Screen url="https://a.test/" held />)
+    expect(closeTopLayer()).toBe(false)
+  })
+
+  it('works as before without control', () => {
+    const { rerender } = render(<Screen url="https://a.test/" held={false} />)
+    rerender(<Screen url="https://b.test/" held={false} />)
+    expect(closeTopLayer()).toBe(false)
+    expect(sent).toEqual([])
+  })
+})
+
+describe('the reconnect chip', () => {
+  it('shows calmly after a few seconds of a lost stream, goes with a fresh picture, and gives way after the quiet window', () => {
+    vi.useFakeTimers()
+    const { rerender } = render(<ReconnectChip lost />)
+    expect(screen.queryByText(RECONNECTING_TEXT)).toBeNull()
+    act(() => { vi.advanceTimersByTime(RECONNECTING_HINT_MS) })
+    expect(screen.getByRole('status')).toHaveTextContent(RECONNECTING_TEXT)
+    rerender(<ReconnectChip lost={false} />)
+    expect(screen.queryByText(RECONNECTING_TEXT)).toBeNull()
+    rerender(<ReconnectChip lost />)
+    act(() => { vi.advanceTimersByTime(QUIET_RECONNECT_MS) })
+    expect(screen.queryByText(RECONNECTING_TEXT)).toBeNull()
+  })
+})
+
+describe('the page’s problem', () => {
+  it('shows as an info card, not a red alert', async () => {
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    render(<BrowserView state={{ open: true, control: 'bot', tab: { url: 'https://a.test/', title: 'A' }, tabs: [], loading: false, windowed: false, problem: 'a.test can’t be reached.' }} />)
+    const card = screen.getByText('a.test can’t be reached.')
+    expect(card).toHaveClass('m-notice--info')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
