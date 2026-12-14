@@ -7,7 +7,8 @@
 import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
-import { Activity, Bell, ChevronRight, Clock, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
+import { Activity, Bell, ChevronRight, Clock, Globe, HelpCircle, Key, Pause, Repeat, Shield, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
+import { NEEDS_YOU_ACTION, type NeedsYou, type NeedsYouKind } from './needsYou'
 import { IconButton, Notice } from './primitives'
 import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
@@ -191,8 +192,12 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
  * The rail above the composer: hidden while nothing runs, it slides in when work starts and out when the last ends
  * (at once with reduced motion).
  */
-export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, onOpen }: {
+const NEEDS_ICON: Record<NeedsYouKind, IconComponent> = { page: Globe, question: HelpCircle, approval: Shield, secret: Key }
+
+export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, onOpen, needs = [] }: {
   jobs: readonly BackgroundJob[]
+  /** What waits on the person: chips of their own, first, most urgent first (`needsYou.ts`). */
+  needs?: readonly NeedsYou[]
   access?: BackgroundAccess
   threadId: string
   /** Stop or Cancel in the sheet; none without one (with `onOpen`, the sheet never opens). */
@@ -211,7 +216,8 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, o
     setShown(jobs)
     setLeaving(false)
   } else if (!jobs.length && shown.length && !leaving) {
-    if (still) setShown(jobs)
+    // The rail stays while something still waits on the person: only the work's chips go.
+    if (still || needs.length) setShown(jobs)
     else setLeaving(true)
   }
   // Each thread starts closed.
@@ -229,7 +235,7 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, o
 
   return (
     <>
-      {shown.length > 0 && (
+      {(shown.length > 0 || needs.length > 0) && (
         <section
           className="m-bg-rail"
           aria-label="Background work"
@@ -243,6 +249,21 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, o
           }}
         >
           <ul className="m-bg-rail__list">
+            {needs.map((need) => {
+              const Icon = NEEDS_ICON[need.kind]
+              const action = NEEDS_YOU_ACTION[need.kind]
+              return (
+                <li key={`needs:${need.key}`}>
+                  <button type="button" className="m-bg-pill" data-needs-you={need.kind} aria-label={`${need.title}. ${action}`} onClick={need.open}>
+                    <span className="m-bg-pill__face" data-tone="agent" data-needs-you="">
+                      <Icon size={16} aria-hidden="true" className="m-bg-pill__needs-icon" />
+                      <span className="m-bg-pill__title">{need.title}</span>
+                      <span className="m-bg-pill__action">{action}</span>
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
             {shown.map((job) => {
               const meta = jobMeta(job, now)
               // A subagent's pill leads with its provider's logo in its ring.

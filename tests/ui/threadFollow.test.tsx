@@ -547,3 +547,38 @@ describe('older messages put in front of the reader', () => {
     expect(host!.querySelector('.m-tl-jump')).toHaveAttribute('data-hidden')
   })
 })
+
+describe('a needs-you chip tapped while the thread follows its end', () => {
+  beforeEach(() => installMatchMedia())
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState(null, '', '/') })
+
+  it('stops following, so the card it showed stays in view as more of the reply comes', async () => {
+    // The demo thread with running work waits on an approval and a question too (`?needsYou`).
+    window.history.replaceState(null, '', '/?needsYou')
+    const resized = observeSizes()
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    await screen.findByLabelText('Message')
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
+    const scroller = document.querySelector<HTMLElement>('.m-thread__scroll')!
+    const transcript = scroller.querySelector('.m-transcript')!
+    const { view, end } = layout(scroller, 3000)
+    // Following the end: what arrives below keeps the view there.
+    scroller.scrollTop = end()
+    view.height += 200
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end())
+    // The chip shows its card, far up.
+    const chip = await screen.findByRole('button', { name: /\. Review$/ })
+    const cardTop = 400
+    for (const card of document.querySelectorAll<HTMLElement>('[data-needs]')) card.scrollIntoView = () => { scroller.scrollTop = cardTop }
+    fireEvent.click(chip)
+    expect(scroller.scrollTop).toBe(cardTop)
+    // More of the reply comes: the view stays on the card, not back at the end.
+    view.height += 400
+    resized(transcript)
+    fireEvent.scroll(scroller)
+    view.height += 400
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(cardTop)
+  })
+})

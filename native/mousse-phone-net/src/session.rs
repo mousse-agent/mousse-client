@@ -110,6 +110,14 @@ const DIRECT_HEAD_START: Duration = Duration::from_millis(300);
 static BACKGROUND_GRACE_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(20_000);
 
+/// The computers whose link is up, of `(identity, up)` pairs.
+fn live_links<'a>(links: impl IntoIterator<Item = (&'a String, bool)>) -> Vec<&'a String> {
+    links
+        .into_iter()
+        .filter_map(|(identity, up)| up.then_some(identity))
+        .collect()
+}
+
 /// Note on each computer's speed log why its link closed.
 fn note_background_close<'a>(identities: impl IntoIterator<Item = &'a String>, grace: Duration) {
     for identity in identities {
@@ -147,6 +155,118 @@ const COMPARE_PING: Duration = Duration::from_secs(1);
 /// dropped; only then does it show as offline and back off.
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 const QUIET_RETRY: Duration = Duration::from_millis(500);
+/// On return to a network where direct QUIC worked, how long QUIC has to land
+/// before the session stays on the relay.
+const FAST_QUIC: Duration = Duration::from_millis(1500);
+/// After a fast return missed, QUIC is tried again quietly after this, within a
+/// fifth either way (36 to 54 s).
+const FAST_MISS_RETRY: Duration = Duration::from_secs(45);
+/// A QUIC drop this soon after coming back is the socket frozen while away, not
+/// a flap.
+const RETURN_SETTLE: Duration = Duration::from_secs(5);
+
+/// Whether a QUIC drop in the foreground counts as a flap: only once the app has
+/// been back for [`RETURN_SETTLE`].
+fn counts_as_flap(foreground_for: Option<Duration>) -> bool {
+    foreground_for.is_some_and(|back| back >= RETURN_SETTLE)
+}
+
+/// The speed log's note for a QUIC path that ended: the full close reason, then
+/// any hold it earned.
+fn quic_end_note(lasted: Duration, state: &str, why: &str, hold: Option<Duration>) -> String {
+    let mut note = format!("after {} s, {state}: {why}", lasted.as_secs());
+    if let Some(hold) = hold {
+        note.push_str(&format!("; no punch for {} s", hold.as_secs()));
+    }
+    note
+}
+
+/// A fast return to QUIC: armed for one punch (no ping race, [`FAST_QUIC`] to
+/// land) on a return to the network where QUIC worked; once one missed, quiet
+/// retries every 36 to 54 s until QUIC lands or the network changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FastReturn {
+    armed: bool,
+    quiet: bool,
+}
+
+impl FastReturn {
+    /// Back on screen, or back on the relay after a drop: arm when QUIC worked
+    /// on this network.
+    fn arm(&mut self, quic_worked: bool) {
+        self.armed = quic_worked;
+    }
+
+    /// A new network is unproven: no fast punch and no quiet mode.
+    fn network_changed(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether this punch is the fast one; it is used up.
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.armed)
+    }
+
+    /// QUIC landed: back to the usual schedule.
+    fn landed(&mut self) {
+        self.quiet = false;
+    }
+
+    /// A punch missed: a fast miss starts quiet mode; in quiet mode a failure
+    /// waits 36 to 54 s again; otherwise the usual rules.
+    fn missed(
+        &mut self,
+        fast: bool,
+        schedule: &mut PunchSchedule,
+        miss: &PunchMiss,
+        now: time::Instant,
+        random: u64,
+    ) {
+        if fast {
+            self.quiet = true;
+        }
+        if self.quiet && matches!(miss, PunchMiss::Failed(_)) {
+            after_fast_miss(schedule, now, random);
+        } else {
+            after_miss(schedule, miss, now);
+        }
+    }
+}
+
+/// The next punch goes at once, as a fast return.
+fn punches_now(ahead: &mut Ahead, quic_worked: bool) {
+    ahead.punches.rearm(0);
+    ahead.fast.arm(quic_worked);
+}
+
+/// Save the speed log's row for a QUIC path that ended, whole (a timer's note
+/// keeps only 48 bytes).
+fn record_quic_end(identity: &str, note: &str) {
+    crate::perf::record(
+        "quic end",
+        &crate::perf::short(identity),
+        identity,
+        note,
+        None,
+    );
+}
+
+/// A fast-return punch: [`FAST_QUIC`] to land, or it missed.
+async fn fast_punch<T>(
+    attempt: impl Future<Output = Result<T, PunchMiss>>,
+) -> Result<T, PunchMiss> {
+    time::timeout(FAST_QUIC, attempt)
+        .await
+        .unwrap_or_else(|_| Err(PunchMiss::Failed("no QUIC within 1.5 s".into())))
+}
+
+/// After a fast return missed: the next punch in 36 to 54 s.
+fn after_fast_miss(schedule: &mut PunchSchedule, now: time::Instant, random: u64) {
+    schedule.later(
+        now,
+        mousse_net_io::upgrade::jitter_with(FAST_MISS_RETRY, random),
+    );
+}
 /// The longest one connect attempt may take before it counts as a miss and is
 /// tried again. A socket frozen while the app was away must not hold it for minutes.
 const OPEN_WITHIN: Duration = Duration::from_secs(10);
@@ -310,6 +430,8 @@ struct State {
     foreground: bool,
     /// Counts trips to the background; a pending stop runs only for its own.
     background: u64,
+    /// When the app last came to the foreground.
+    foreground_since: Option<time::Instant>,
     workers: BTreeMap<String, Worker>,
 }
 
@@ -401,6 +523,7 @@ impl MobileSessions {
                 state: Mutex::new(State {
                     foreground: false,
                     background: 0,
+                    foreground_since: None,
                     workers: BTreeMap::new(),
                 }),
                 statuses,
@@ -420,6 +543,7 @@ impl MobileSessions {
         }
         state.foreground = foreground;
         state.background += 1;
+        state.foreground_since = foreground.then(time::Instant::now);
         // Direct QUIC: no new punches in the background; its socket and paths stay
         // for the same grace as the other connections.
         self.quic.set_foreground(foreground);
@@ -450,7 +574,13 @@ impl MobileSessions {
                         if state.foreground || state.background != trip {
                             return;
                         }
-                        note_background_close(state.workers.keys(), grace);
+                        // Only links that are up: an offline computer has nothing to close.
+                        note_background_close(
+                            live_links(state.workers.iter().map(|(identity, worker)| {
+                                (identity, worker.link.borrow().connection.is_some())
+                            })),
+                            grace,
+                        );
                         quic.sleep();
                         let _ =
                             reconcile(&identity, &caller, &name, &finder, &quic, &book, &mut state);
@@ -908,6 +1038,16 @@ impl Peer {
         self.book.state.lock().unwrap().foreground
     }
 
+    /// How long the app has been in the foreground; `None` in the background.
+    fn foreground_for(&self) -> Option<Duration> {
+        let state = self.book.state.lock().unwrap();
+        state.foreground.then(|| {
+            state
+                .foreground_since
+                .map_or(Duration::MAX, |since| since.elapsed())
+        })
+    }
+
     fn problem(&self, problem: MobileDirectProblem) {
         amend(&self.book, &self.link, |link| {
             if link.path != Some(MobileConnectionPath::Relay)
@@ -956,6 +1096,8 @@ enum Via {
 struct Ahead {
     probes: Probes,
     punches: PunchSchedule,
+    /// A fast return to QUIC, and its quiet retries.
+    fast: FastReturn,
 }
 
 /// How a connection's time online ended.
@@ -982,6 +1124,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     let mut ahead = Ahead {
         probes: Probes::new(time::Instant::now()),
         punches: punch_schedule(),
+        // A worker started on return to a network where QUIC worked.
+        fast: FastReturn {
+            armed: peer.quic.flaps.has_worked(&pin),
+            quiet: false,
+        },
     };
     let mut why = MobilePathChange::Connected;
     // A direct path just ended: go back through the relay without the usual pause.
@@ -998,6 +1145,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             ahead.probes.clear_hold();
             ahead.probes.network_changed(time::Instant::now());
             ahead.punches.rearm(0);
+            ahead.fast.network_changed();
         }
         // Nothing dials in the background; on return, a fresh attempt.
         if !peer.foreground() {
@@ -1011,6 +1159,9 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         last_path = None;
                         why = MobilePathChange::NetworkChanged;
                         ahead.probes.clear_hold();
+                        ahead.fast.network_changed();
+                    } else {
+                        ahead.fast.arm(peer.quic.flaps.has_worked(&pin));
                     }
                 }
             }
@@ -1121,11 +1272,6 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             } else {
                                 // Diagnostics: why a QUIC path ended, how long it lasted,
                                 // and whether the app was on screen.
-                                let ended = crate::perf::Timer::start_in(
-                                    "quic end",
-                                    &crate::perf::short(&peer.record.identity),
-                                    &peer.record.identity,
-                                );
                                 let state = if !peer.quic.on() {
                                     "off"
                                 } else if peer.foreground() {
@@ -1134,13 +1280,22 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                                     "background"
                                 };
                                 let why = live.app.transport.closed_error(reason.clone());
-                                ended
-                                    .note(&format!("after {} s, {state}: {why}", lasted.as_secs()));
-                                if state == "foreground" {
-                                    // Not when the background or the switch closed it.
-                                    if let Some(hold) = peer.quic.flaps.down(pin, lasted) {
-                                        ended.note(&format!("no punch for {} s", hold.as_secs()));
-                                    }
+                                // Not when the background or the switch closed it, nor
+                                // just after coming back (a socket frozen while away).
+                                let hold = if state == "foreground"
+                                    && counts_as_flap(peer.foreground_for())
+                                {
+                                    peer.quic.flaps.down(pin, lasted)
+                                } else {
+                                    None
+                                };
+                                record_quic_end(
+                                    &peer.record.identity,
+                                    &quic_end_note(lasted, state, &why.to_string(), hold),
+                                );
+                                // Back on the relay, the same network: punch again at once.
+                                if state == "foreground" && hold.is_none() {
+                                    punches_now(&mut ahead, peer.quic.flaps.has_worked(&pin));
                                 }
                             }
                             last_path = Some(MobileConnectionPath::Relay);
@@ -1194,7 +1349,11 @@ async fn online(
     ahead: &mut Ahead,
     learned: &mut Option<LocalRoute>,
 ) -> Ended {
-    let Ahead { probes, punches } = ahead;
+    let Ahead {
+        probes,
+        punches,
+        fast,
+    } = ahead;
     let relay = peer.identity.relay().clone();
     // A kick from before this connection is served by the first probe, and starts
     // the punches over, as a kick does while the connection is up.
@@ -1230,7 +1389,7 @@ async fn online(
                 if !relayed {
                     return std::future::pending().await;
                 }
-                punch(peer, pin, &connection, &mut punch_kick, punches).await
+                punch(peer, pin, &connection, &mut punch_kick, punches, fast).await
             } => moved,
         };
         let (connection, hello, via) = moved;
@@ -1248,6 +1407,7 @@ async fn online(
             // A punched address is never kept as a route.
             Via::Quic => {
                 live.quic = true;
+                peer.quic.flaps.worked_now(pin);
                 probes.on_quic();
                 MobileDirectKind::Quic
             }
@@ -1476,6 +1636,7 @@ async fn punch(
     relayed: &Connection,
     kick: &mut watch::Receiver<u64>,
     schedule: &mut PunchSchedule,
+    fast: &mut FastReturn,
 ) -> Found {
     if !punches_for(&peer.record.role) {
         return std::future::pending().await;
@@ -1501,6 +1662,9 @@ async fn punch(
                     }
                     kick.borrow_and_update();
                     schedule.rearm(0);
+                    // Back on screen (a worker kept through the background):
+                    // fast again where QUIC worked on this network.
+                    fast.arm(peer.quic.flaps.has_worked(&pin));
                 }
                 _ = time::sleep_until(at.unwrap_or(now)), if may && at.is_some() => {}
             }
@@ -1511,7 +1675,19 @@ async fn punch(
             &crate::perf::short(&peer.record.identity),
             &peer.record.identity,
         );
-        match punch_once(peer, pin, relayed).await {
+        let quick = fast.take();
+        let tried = if quick {
+            fast_punch(punch_once(peer, pin, relayed, true)).await
+        } else {
+            punch_once(peer, pin, relayed, false).await
+        };
+        if let (true, Err(miss)) = (quick, &tried) {
+            // Missed its window: the relay carries on, QUIC retries quietly.
+            fast.missed(true, schedule, miss, time::Instant::now(), direct::random());
+            timer.note(&format!("fast return missed, on the relay: {miss:?}"));
+            continue;
+        }
+        match tried {
             Ok(found) => {
                 if !peer.foreground() || !peer.quic.on() {
                     // The app left, or the switch went off, while this ran.
@@ -1520,6 +1696,7 @@ async fn punch(
                     continue;
                 }
                 timer.mark("moving");
+                fast.landed();
                 // Once it falls back, the next attempt may go at once, within this
                 // network's attempts (as on the desktop).
                 schedule.moved();
@@ -1545,7 +1722,13 @@ async fn punch(
                     PunchMiss::Stop(_) => "stop",
                 };
                 timer.repeating(kind);
-                after_miss(schedule, &miss, time::Instant::now());
+                fast.missed(
+                    false,
+                    schedule,
+                    &miss,
+                    time::Instant::now(),
+                    direct::random(),
+                );
                 if matches!(miss, PunchMiss::Stop(_)) {
                     // Nothing to punch for on this connection: end the row now, it
                     // would otherwise stay open (and kept) while the relay session
@@ -1561,7 +1744,12 @@ async fn punch(
 /// One punch over `relayed`, then the app hello and the round-trip comparison on
 /// the QUIC path. UDP that is blocked ends inside the punch's own deadline; the
 /// relayed session is not touched meanwhile.
-async fn punch_once(peer: &Peer, pin: PublicKey, relayed: &Connection) -> Result<Found, PunchMiss> {
+async fn punch_once(
+    peer: &Peer,
+    pin: PublicKey,
+    relayed: &Connection,
+    fast: bool,
+) -> Result<Found, PunchMiss> {
     // One path change at a time: TCP probes and renewals wait for this.
     let Some(_turn) = peer.caller.try_path_turn(&pin) else {
         return Err(PunchMiss::Later("path turn taken".into()));
@@ -1582,6 +1770,10 @@ async fn punch_once(peer: &Peer, pin: PublicKey, relayed: &Connection) -> Result
             )));
         }
     };
+    if fast {
+        // QUIC already worked on this network: no ping race on return.
+        return Ok((connection, hello, Via::Quic));
+    }
     let direct = round_trip(&connection, COMPARE_PING).await;
     let through = round_trip(relayed, COMPARE_PING).await;
     if !direct_wins(direct, through, PUNCH_SWITCH_MARGIN) {
@@ -1860,6 +2052,150 @@ mod race_tests {
 }
 
 #[cfg(test)]
+mod fast_return_tests {
+    use super::*;
+
+    #[test]
+    fn a_network_change_ends_fast_eligibility() {
+        let mut fast = FastReturn::default();
+        fast.arm(true);
+        fast.network_changed();
+        assert!(!fast.take(), "a fast punch on an unproven network");
+        // On the same network, a return arms it again.
+        fast.arm(true);
+        assert!(fast.take());
+        assert!(!fast.take(), "one fast punch per return");
+    }
+
+    #[test]
+    fn a_return_re_arms_fast_for_a_kept_worker() {
+        let mut fast = FastReturn::default();
+        fast.arm(true);
+        assert!(fast.take());
+        // Away and back within the grace: the same worker, armed again.
+        fast.arm(true);
+        assert!(fast.take());
+    }
+
+    #[test]
+    fn a_long_close_reason_is_saved_whole_with_its_hold() {
+        let identity = "04feedfacecafe01".to_string();
+        let why = "connection closed: the peer stopped answering after its last keep-alive";
+        let note = quic_end_note(
+            Duration::from_secs(12),
+            "foreground",
+            why,
+            Some(Duration::from_secs(60)),
+        );
+        assert!(note.len() > 48);
+        record_quic_end(&identity, &note);
+        let span = crate::perf::perf_spans()
+            .into_iter()
+            .rev()
+            .find(|span| span.action == "quic end" && span.key == crate::perf::short(&identity))
+            .expect("a quic end row");
+        assert_eq!(span.note.as_deref(), Some(note.as_str()));
+        assert!(note.ends_with("; no punch for 60 s"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_udp_keeps_retrying_every_36_to_54_s() {
+        let mut fast = FastReturn::default();
+        fast.arm(true);
+        let mut schedule = punch_schedule();
+        let mut now = time::Instant::now();
+        let quick = fast.take();
+        let miss = PunchMiss::Failed("no QUIC within 1.5 s".into());
+        fast.missed(quick, &mut schedule, &miss, now, 20);
+        for round in 0..6 {
+            let wait = schedule.due(now).expect("a next try") - now;
+            assert!(
+                (Duration::from_secs(36)..=Duration::from_secs(54)).contains(&wait),
+                "round {round}: {wait:?}"
+            );
+            now += wait;
+            let quick = fast.take();
+            assert!(!quick);
+            fast.missed(quick, &mut schedule, &miss, now, 20);
+        }
+        // Once QUIC lands, the usual schedule is back.
+        fast.landed();
+        let mut schedule = punch_schedule();
+        fast.missed(false, &mut schedule, &miss, now, 20);
+        assert!(schedule.due(now).unwrap() - now < Duration::from_secs(36));
+    }
+
+    #[test]
+    fn a_drop_in_the_background_or_just_back_is_no_flap_and_keeps_its_reason() {
+        // In the background, and 1 s after coming back.
+        assert!(!counts_as_flap(None));
+        assert!(!counts_as_flap(Some(Duration::from_secs(1))));
+        assert!(counts_as_flap(Some(RETURN_SETTLE)));
+        let why = "connection closed: the peer stopped answering";
+        let note = quic_end_note(Duration::from_secs(84), "background", why, None);
+        assert_eq!(note, format!("after 84 s, background: {why}"));
+        // A real flap appends its hold; the reason stays whole.
+        let note = quic_end_note(
+            Duration::from_secs(12),
+            "foreground",
+            why,
+            Some(Duration::from_secs(60)),
+        );
+        assert_eq!(
+            note,
+            format!("after 12 s, foreground: {why}; no punch for 60 s")
+        );
+    }
+
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_return_is_fast_only_where_quic_worked_on_this_network() {
+        let flaps = crate::quic::QuicFlaps::default();
+        let pin =
+            mousse_net_core::identity::SoftwareKey::generate(&mut mousse_net_io::rng::os_rng())
+                .public_key();
+        assert!(!flaps.has_worked(&pin));
+        flaps.worked_now(pin);
+        assert!(flaps.has_worked(&pin));
+        // A background drop sets no hold, so the next punch goes at once.
+        assert!(flaps.held_off(&pin, time::Instant::now()).is_none());
+        flaps.clear();
+        assert!(!flaps.has_worked(&pin));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn udp_answering_lands_on_quic_within_the_window() {
+        let started = time::Instant::now();
+        let got = fast_punch(async {
+            time::sleep(Duration::from_millis(400)).await;
+            Ok::<_, PunchMiss>("quic")
+        })
+        .await;
+        assert_eq!(got.ok(), Some("quic"));
+        assert!(started.elapsed() <= FAST_QUIC);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn udp_blocked_stays_on_the_relay_at_1_5_s_and_retries_quietly() {
+        let started = time::Instant::now();
+        let got: Result<(), _> = fast_punch(std::future::pending()).await;
+        assert!(matches!(got, Err(PunchMiss::Failed(_))));
+        assert_eq!(started.elapsed(), FAST_QUIC);
+        // The next tries come 30 to 60 s apart, whatever the spread.
+        for random in [0, 20, 40, u64::MAX] {
+            let now = time::Instant::now();
+            let mut schedule = punch_schedule();
+            after_fast_miss(&mut schedule, now, random);
+            let wait = schedule.due(now).expect("a next try") - now;
+            assert!(
+                (Duration::from_secs(30)..=Duration::from_secs(60)).contains(&wait),
+                "{wait:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod grace_tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1908,6 +2244,13 @@ mod grace_tests {
             span.note.as_deref(),
             Some("closed cleanly after 20 s in the background")
         );
+    }
+
+    #[test]
+    fn only_live_links_are_noted_as_closed() {
+        let (up, offline) = ("04aa".to_string(), "04bb".to_string());
+        assert_eq!(live_links([(&up, true), (&offline, false)]), vec![&up]);
+        assert!(live_links([(&offline, false)]).is_empty());
     }
 
     #[tokio::test(start_paused = true)]

@@ -91,9 +91,13 @@ pub(crate) fn punch_schedule() -> PunchSchedule {
 }
 
 /// Each computer's QUIC flaps, with the session's direct-path limits. A network
-/// change clears them all, as it clears the TCP direct holds.
+/// change clears them all, as it clears the TCP direct holds. Also which
+/// computers direct QUIC worked to on this network, for a fast return.
 #[derive(Default)]
-pub(crate) struct QuicFlaps(std::sync::Mutex<PathFlaps>);
+pub(crate) struct QuicFlaps(
+    std::sync::Mutex<PathFlaps>,
+    std::sync::Mutex<std::collections::HashSet<mousse_net_core::identity::PublicKey>>,
+);
 
 impl QuicFlaps {
     fn limits() -> FlapLimits {
@@ -126,6 +130,24 @@ impl QuicFlaps {
     /// The network changed: a hold earned on the old one does not carry over.
     pub fn clear(&self) {
         *self.lock() = PathFlaps::default();
+        self.worked().clear();
+    }
+
+    /// Direct QUIC to `pin` worked on this network.
+    pub fn worked_now(&self, pin: mousse_net_core::identity::PublicKey) {
+        self.worked().insert(pin);
+    }
+
+    /// Whether direct QUIC to `pin` worked on this network.
+    pub fn has_worked(&self, pin: &mousse_net_core::identity::PublicKey) -> bool {
+        self.worked().contains(pin)
+    }
+
+    fn worked(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashSet<mousse_net_core::identity::PublicKey>>
+    {
+        self.1.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, PathFlaps> {
@@ -1035,10 +1057,14 @@ mod loopback_tests {
         // The relayed session is untouched.
         echo(&c.relayed).await;
 
-        // Back in the foreground it punches again: the attempt goes out (a won
-        // punch clears the computer's 10 s wait for its grant, so it is not
-        // answered busy any more), and is not held back on the phone.
+        // Back in the foreground it punches again over a new relayed session, and
+        // lands at once: a won punch clears the computer's 10 s wait for its
+        // grant. The old relayed session ends first, as a worker's does when it
+        // reconnects; with two relayed sessions to one computer from one caller
+        // the new QUIC path never authorizes.
         quic.set_foreground(true);
+        c.relayed.close(ErrorCode::NoError);
+        within("old relayed closed", c.relayed.closed()).await;
         let relayed = c
             .caller
             .dial(
@@ -1049,7 +1075,9 @@ mod loopback_tests {
             .unwrap();
         relayed.hello_minor().await;
         let again = within("punch on return", quic.punch(&c.caller, &relayed, c.pin())).await;
-        assert!(!matches!(again, Err(PunchMiss::Later(_))), "{again:?}");
+        // A busy or held-back answer fails here: the punch must land, and carry.
+        let (again, _) = again.unwrap_or_else(|miss| panic!("no QUIC path on return: {miss:?}"));
+        echo(&again).await;
         assert_eq!(quic.socket_state(), (true, true));
         quic.set_on(false);
         assert_eq!(quic.socket_state(), (true, false), "bound while off");

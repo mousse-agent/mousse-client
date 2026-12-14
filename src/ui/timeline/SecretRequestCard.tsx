@@ -122,7 +122,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
   }
 
   return (
-    <section className="m-tl-question m-secret-card" aria-labelledby={`${ids}-title`} aria-describedby={`${ids}-reason`} data-testid="secret-request-card">
+    <section className="m-tl-question m-secret-card" data-needs={request.requestId} aria-labelledby={`${ids}-title`} aria-describedby={`${ids}-reason`} data-testid="secret-request-card">
       <header className="m-tl-question__header">
         <Lock size={14} aria-hidden />
         <span className="m-tl-question__title" id={`${ids}-title`}>{request.detached ? `Waiting for your secret: ${request.label}` : request.label}</span>

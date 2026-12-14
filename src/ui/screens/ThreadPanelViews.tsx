@@ -337,6 +337,11 @@ export function usePageShown(): boolean {
  * wide screen), which shows the screen again from scratch: it stays full screen if it comes back within a moment.
  */
 const fullscreenThreads = new Map<string, number | undefined>()
+
+/** The thread's Browser screen opens full screen next time it shows (a needs-you chip's Open page). */
+export function openBrowserFullscreen(threadId: string): void {
+  fullscreenThreads.set(threadId, undefined)
+}
 const FULLSCREEN_KEPT_MS = 1500
 
 /**
