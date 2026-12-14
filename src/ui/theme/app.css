@@ -2268,6 +2268,8 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__line:has(> .m-browser__actions) { flex-wrap: wrap; row-gap: 6px; }
 .m-browser__line:has(> .m-browser__actions) .m-browser__url { flex: 1 1 96px; }
 .m-browser__actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+/* In the actions row the icon buttons keep inside the head's padding (no pull to the edge), so nothing overflows at 360 px. */
+.m-browser__actions .m-icon-button { margin: -4px 0; }
 /* Typing into the page (BrowserKeyboard.tsx): two hidden fields the soft keyboard types into, and a small bar. */
 .m-browser__keyboard { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .m-browser__keyboard:has(> button, > p) { padding: 6px 14px calc(6px + var(--safe-bottom, 0px)); }

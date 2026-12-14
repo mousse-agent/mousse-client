@@ -136,3 +136,37 @@ describe('the page’s problem', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
+
+describe('the address bar with the rest of the Browser screen', () => {
+  const held = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
+  const state = { open: true, control: 'owner' as const, tab: { url: 'https://a.test/', title: 'A' }, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, focus: { kind: 'text' as const, generation: 1 } }
+
+  it('never sends a typed address to the page as text, with the page’s keyboard on screen', async () => {
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    const sent: BrowserInput[] = []
+    const control = { send: (input: BrowserInput) => { sent.push(input); return { seq: 1, done: new Promise(() => undefined) } }, setInputReady: () => undefined, current: held } as never
+    render(<BrowserView state={state} live control={{ state: held, control, focusChecks: true }} />)
+    expect(screen.getByRole('button', { name: 'Keyboard' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    fireEvent.keyDown(field, { key: 'e' })
+    fireEvent.input(field, { target: { value: 'example.com' } })
+    fireEvent.change(field, { target: { value: 'example.com' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }))
+    expect(sent).toEqual([{ kind: 'navigate', url: 'https://example.com/' }])
+  })
+
+  it('shows no address bar, hint or reconnect chip in picture in picture', async () => {
+    vi.useFakeTimers()
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, current: held } as never
+    const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 360, height: 640, at: 1 }
+    render(<BrowserView state={state} live={false} stale picture={picture} control={{ state: held, control, focusChecks: true }} pip />)
+    act(() => { vi.advanceTimersByTime(RECONNECTING_HINT_MS + 100) })
+    expect(screen.queryByRole('button', { name: /^Address/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    expect(screen.queryByText(RECONNECTING_TEXT)).toBeNull()
+    expect(screen.queryByText('Take control to use the page')).toBeNull()
+  })
+})

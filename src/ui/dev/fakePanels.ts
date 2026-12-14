@@ -383,6 +383,11 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     this.fields = fields
   }
 
+  /** The page the demo shows before any navigation. */
+  private shownTab(): { url: string; title: string } {
+    return demoFlag('longUrl') ? { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } : { ...BROWSER.tab! }
+  }
+
   /** The demo page's history, as navigation moves it (empty: the fixture's own page). */
   private visited: Array<{ url: string; title: string }> = []
   private at = 0
@@ -390,7 +395,9 @@ export class FakeThreadPanels implements ThreadPanelsApi {
 
   /** Navigation in the demo page: its address and title change after a short load. */
   private navigated(input: BrowserInput): boolean {
-    if (!this.visited.length) this.visited = [{ ...BROWSER.tab! }]
+    const navigation = input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload'
+    if (!navigation) return false
+    if (!this.visited.length) this.visited = [{ ...this.shownTab() }]
     if (input.kind === 'navigate' && typeof input.url === 'string') {
       const url = input.url
       const host = (() => { try { return new URL(url).hostname } catch { return url } })()
@@ -398,7 +405,6 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       this.at = this.visited.length - 1
     } else if (input.kind === 'back') this.at = Math.max(0, this.at - 1)
     else if (input.kind === 'forward') this.at = Math.min(this.visited.length - 1, this.at + 1)
-    else if (input.kind !== 'reload') return false
     this.pageLoading = true
     setTimeout(() => {
       this.pageLoading = false
