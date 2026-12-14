@@ -376,7 +376,9 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
   // Input may be aimed at the picture on screen only once its number and the page's size it shows are known. Nothing
   // sends input yet.
-  const inputReady = Boolean(shown) && !otherPage && pictureTakesInput(shown, shownStale)
+  // While a newer picture of another page waits to be drawn, the canvas is hidden behind the wait: nothing is aimed then.
+  const canvasHidden = decoded !== undefined && !drawing
+  const inputReady = Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
@@ -445,7 +447,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {note && <p className="m-pr__meta m-browser__note">{note}</p>}
         </div>
       )}
-      {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={decoded !== undefined && !drawing} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} touch={touch.hooks} marks={touch.marks} hint={touch.hint} {...(onBox ? { onBox } : {})} />}
+      {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={canvasHidden} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} touch={touch.hooks} marks={touch.marks} hint={touch.hint} {...(onBox ? { onBox } : {})} />}
       <DialogSheet dialog={dialog} onAnswer={(accept, text) => {
         const key = dialogKey
         setAnswered(key)

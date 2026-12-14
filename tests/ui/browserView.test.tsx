@@ -84,6 +84,22 @@ describe('the Browser screen’s view', () => {
     expect(handle.current!.pageAt(300, 200)).toEqual({ x: 600, y: 200 })
   })
 
+  it('takes no input while a newer picture of another page hides the canvas', async () => {
+    const { frames } = bitmapsAndCanvas()
+    const ready: boolean[] = []
+    const control = { setInputReady: (on: boolean) => { ready.push(on) }, send: () => ({ seq: 0, done: new Promise(() => undefined) }), current: { phase: 'held', health: 'ok', usable: true } }
+    const handle = { state: { phase: 'held' as const, health: 'ok' as const, usable: true }, control: control as never }
+    const view = render(<BrowserView state={state} live picture={pictureOf(1)} control={handle} />)
+    await act(async () => { await Promise.resolve() })
+    frames.run()
+    expect(ready.at(-1)).toBe(true)
+    // A picture of page B comes while the state is back on page A: the canvas hides behind the wait until it is redrawn.
+    view.rerender(<BrowserView state={state} live picture={{ ...pictureOf(2), pageKey: 'b' }} control={handle} />)
+    await act(async () => { await Promise.resolve() })
+    expect(frame()).toHaveAttribute('data-waiting')
+    expect(ready.at(-1)).toBe(false)
+  })
+
   it('places the image fallback by the same matrix, so a pinch shows what pageAt names', async () => {
     vi.stubGlobal('createImageBitmap', undefined)
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:page', revokeObjectURL: () => undefined }))
