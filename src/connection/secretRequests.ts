@@ -46,6 +46,12 @@ export const SECRET_REQUEST_METHODS = {
   useSaved: 'secrets.requests.useSaved',
 } as const
 
+/**
+ * Keeps a key pasted into a thread's composer as a secret of that thread (the desktop's key plan):
+ * `{ threadId, value, keep }` or `{ botId, value, keep }` → `{ ok: true, name }`, or `{ ok: false, code: 'invalid' | 'not_found' | 'forbidden', error }`.
+ */
+export const KEEP_PASTED_METHOD = 'secrets.keepPasted'
+
 /** What a request is bound to: a service the secret may only be read from, or a site it signs in to. */
 export interface SecretBindingView {
   host: string
@@ -82,8 +88,11 @@ export interface SecretRequestElsewhere {
   label: string
 }
 
-/** What the person answered on a card. Only `value` carries a secret. */
-export type SecretChoice = { kind: 'value'; value: string; keep: SecretKeep } | { kind: 'use_saved' } | { kind: 'decline' }
+/** What the person answered on a card, or a key pasted in the composer kept (`pasted`). Only `value` and `pasted` carry a secret. */
+export type SecretChoice = { kind: 'value'; value: string; keep: SecretKeep } | { kind: 'pasted'; value: string; keep: SecretKeep; botId?: string } | { kind: 'use_saved' } | { kind: 'decline' }
+
+/** The secret a choice carries, if any. */
+export const secretOfChoice = (choice: SecretChoice): string | undefined => (choice.kind === 'value' || choice.kind === 'pasted' ? choice.value : undefined)
 
 export interface SecretAnswer {
   threadId: string
@@ -120,6 +129,8 @@ export interface SecretAnswerStatus {
 export interface SecretRequestSupport {
   offered: boolean
   useSaved: boolean
+  /** Whether a key pasted in the composer can be kept as a secret of the thread (`secrets.keepPasted`). */
+  keepPasted?: boolean
 }
 
 /** The words a refusal says when its own words would repeat the value, or say nothing. */
@@ -244,7 +255,7 @@ export function secretOutcomeOf(reply: SecretReply, choice: SecretChoice): Secre
   if (reply.ok) return { ok: true, kind: choice.kind, ...(reply.name ? { name: reply.name } : {}) }
   if (CLOSED.has(reply.code)) return { ok: false, reason: 'closed' }
   if (NOT_FROM_PHONE.has(reply.code)) return { ok: false, reason: 'answer_on_computer' }
-  return { ok: false, reason: 'refused', message: withoutSecret(reply.message, choice.kind === 'value' ? choice.value : undefined) }
+  return { ok: false, reason: 'refused', message: withoutSecret(reply.message, secretOfChoice(choice)) }
 }
 
 /** A thrown error that is the computer's refusal, as a reply; undefined for one that only says it did not get there. */
@@ -315,7 +326,7 @@ export interface SecretRequestsApi {
 export const SECRET_REQUESTS_CHANGED = 'secrets.requests.changed'
 
 const methodOf = (choice: SecretChoice): string =>
-  choice.kind === 'value' ? SECRET_REQUEST_METHODS.answer : choice.kind === 'use_saved' ? SECRET_REQUEST_METHODS.useSaved : SECRET_REQUEST_METHODS.decline
+  choice.kind === 'pasted' ? KEEP_PASTED_METHOD : choice.kind === 'value' ? SECRET_REQUEST_METHODS.answer : choice.kind === 'use_saved' ? SECRET_REQUEST_METHODS.useSaved : SECRET_REQUEST_METHODS.decline
 
 /** `secrets.requests.*` over a computer session. */
 export class SessionSecretRequests implements SecretRequestsApi {
@@ -344,7 +355,7 @@ export class SessionSecretRequests implements SecretRequestsApi {
         }
         const methods = new Set(info.remote.filter((entry): entry is string => typeof entry === 'string'))
         const offered = methods.has(SECRET_REQUEST_METHODS.list) && methods.has(SECRET_REQUEST_METHODS.answer) && methods.has(SECRET_REQUEST_METHODS.decline)
-        return { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved) }
+        return { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), keepPasted: methods.has(KEEP_PASTED_METHOD) }
       },
       (error: unknown) => {
         // A computer from before net.info refuses it: an older one, without these calls. Anything else is asked again.
@@ -372,8 +383,11 @@ export class SessionSecretRequests implements SecretRequestsApi {
         if (isLinkDown(error)) throw error
       }
     }
-    const params: Record<string, unknown> = { threadId: answer.threadId, requestId: answer.requestId }
-    if (answer.choice.kind === 'value') {
+    // A pasted key belongs to the thread or the bot, not to a request: its call names no request.
+    const params: Record<string, unknown> = answer.choice.kind === 'pasted'
+      ? (answer.choice.botId ? { botId: answer.choice.botId } : { threadId: answer.threadId })
+      : { threadId: answer.threadId, requestId: answer.requestId }
+    if (answer.choice.kind === 'value' || answer.choice.kind === 'pasted') {
       params.value = answer.choice.value
       params.keep = answer.choice.keep
     }
@@ -527,7 +541,7 @@ export class SecretAnswerSender {
           if (!isLinkDown(error) && (error as { code?: unknown } | undefined)?.code !== 'cancelled') sentBefore = true
           const why = answerDelay(error)
           if (!why) {
-            outcome = { ok: false, reason: 'refused', message: withoutSecret(error instanceof Error ? error.message : undefined, answer.choice.kind === 'value' ? answer.choice.value : undefined) }
+            outcome = { ok: false, reason: 'refused', message: withoutSecret(error instanceof Error ? error.message : undefined, secretOfChoice(answer.choice)) }
             break
           }
           delay = why

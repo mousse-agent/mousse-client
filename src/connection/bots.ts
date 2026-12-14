@@ -957,6 +957,11 @@ export interface ComputerBots {
    * computer can't account for it, and the refusal when it refused it.
    */
   secretShareResult?(requestId: string): Promise<SecretShareView>
+  /**
+   * Whether the computer lists `bots.secrets.share` in `net.info.bots` for this device: undefined while its `net.info`
+   * could not be read (asked again next time).
+   */
+  offersSecretShare?(): Promise<boolean | undefined>
   /** The chips of what was shared with the bot (`bots.secrets.list`): names, times and states only. */
   secretShares?(botId: string): Promise<SecretShareView[]>
   /** Revoke on a chip (`bots.secrets.revoke`). */
@@ -3162,6 +3167,14 @@ export class SessionBots implements ComputerBots {
       throw secretShareFailure(error, share.fields.map((field) => field.value))
     }
     return secretShareReply(reply, share.fields.map((field) => field.value))
+  }
+
+  async offersSecretShare(): Promise<boolean | undefined> {
+    try {
+      return (await this.botVersions())['bots.secrets.share'] !== undefined
+    } catch {
+      return undefined
+    }
   }
 
   /** The answer of an earlier `shareSecrets` by its request id, without sending its values again. */

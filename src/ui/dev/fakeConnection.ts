@@ -282,14 +282,14 @@ export class FakeSession implements ComputerSession {
   readonly quickActions: FakeQuickActions
   /** What the threads run in the background: the redesign thread runs a subagent, a command, a monitor and a wake-up. */
   readonly background: FakeBackground
-  /** A thread's requests for a secret: the demo thread has one waiting. */
+  /** A thread's requests for a secret: the demo thread has one waiting. Studio Mac also keeps keys pasted in a composer. */
   readonly secretRequests = new FakeSecretRequests((threadId) => {
     const list = this.itemsFor(threadId)
     for (const item of list) if (item.tool?.rawName === 'secret_request' && item.status === 'streaming') item.status = 'done'
     this.emit(threadId)
     // A message queued while the request waited goes on now.
     this.drain(threadId)
-  })
+  }, () => this.nodeId === 'node-studio')
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What each new thread was created with, for tests. */

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
+import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -28,6 +28,9 @@ import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLab
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { appendSharedText, COMPOSER_SHARE_EVENT, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
+import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
+import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
+import { SECRET_NOT_SAVED, withoutSecret } from '../../connection/secretRequests'
 
 /** How long a closing emoji panel waits for the soft keyboard to take its place before it goes anyway. */
 const KEYBOARD_WAIT_MS = 600
@@ -221,6 +224,16 @@ export interface ComposerProps {
    * and send beside it. A thread's title bar holds the model button, so `controls.model` is left out.
    */
   oneRow?: boolean
+  /** "Looks like a key." under the box when the draft holds a key or token (a thread's and a bot chat's). */
+  keyHint?: ComposerKeyHint
+}
+
+/** What the key hint needs: the chat Send as is is remembered for, and Save as secret where the computer offers it. */
+export interface ComposerKeyHint {
+  /** This chat on this computer (`threadKeyChat`, `botKeyChat`). */
+  chat: string
+  /** Keeps the key (as pasted) as a secret; without it the hint offers Send as is only. Never rejects with the value in its words. */
+  save?(value: string, name: string): Promise<KeySaveResult>
 }
 
 /** One row of the list above the composer. */
@@ -273,7 +286,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * like the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
  * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false }: ComposerProps) {
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -294,6 +307,49 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const composing = useRef(false)
   const latestText = useRef(text)
   latestText.current = text
+  // The key hint: hidden for good in a chat once Send as is was chosen there (or the person just sent).
+  const keyChat = keyHint?.chat
+  const [asIsChat, setAsIsChat] = useState(() => (keyChat && sentAsIs(keyChat) ? keyChat : undefined))
+  useEffect(() => { setAsIsChat(keyChat && sentAsIs(keyChat) ? keyChat : undefined) }, [keyChat])
+  const keyShape = useMemo(() => (keyChat && asIsChat !== keyChat ? pastedSecretShape(text) : undefined), [keyChat, asIsChat, text])
+  const [keySaving, setKeySaving] = useState(false)
+  const [keyError, setKeyError] = useState<string>()
+  useEffect(() => { setKeyError(undefined) }, [text])
+  const sendAsIs = () => {
+    if (!keyChat) return
+    rememberSendAsIs(keyChat)
+    setAsIsChat(keyChat)
+  }
+  async function saveKey() {
+    const save = keyHint?.save
+    if (!keyShape || !save || keySaving) return
+    const span = text.slice(keyShape.start, keyShape.end)
+    // What stood right beside the key when Save was pressed. A character typed against it meanwhile makes it an edited
+    // key, which stays as it is; a space or the draft's edge beside it (words added around the key) does not.
+    const before = text[keyShape.start - 1]
+    const after = text[keyShape.end]
+    const edgeKept = (now: string | undefined, was: string | undefined) => now === was || now === undefined || /\s/.test(now)
+    setKeySaving(true)
+    setKeyError(undefined)
+    const result: KeySaveResult = await save(span, keyShape.name).catch(() => ({ ok: false, message: SECRET_NOT_SAVED }))
+    setKeySaving(false)
+    if (result.ok) {
+      // The key's span is replaced where it still stands; words typed meanwhile stay.
+      // Only where the whole key still reads as it was saved: one edited meanwhile stays as it is.
+      // The saved key wherever it now stands (another key may have been typed before it), and only where it still
+      // reads as that whole key: one edited meanwhile stays as it is.
+      setText((current) => {
+        for (let at = current.indexOf(span); at >= 0; at = current.indexOf(span, at + 1)) {
+          const there = pastedSecretShape(current.slice(at))
+          if (there?.start === 0 && there.end === span.length && edgeKept(current[at - 1], before) && edgeKept(current[at + span.length], after)) return current.slice(0, at) + pastedSecretReplacement(span, result.name) + current.slice(at + span.length)
+        }
+        return current
+      })
+    } else {
+      const words = withoutSecret(withoutSecret(result.message, span), pastedSecretValue(span))
+      setKeyError(pastedSecretShape(words) ? SECRET_NOT_SAVED : words)
+    }
+  }
   // The emoji panel takes the keyboard's place under the composer. 'leaving': the keyboard is coming back into its
   // space, and the panel stays (shrinking as the keyboard rises) until it is up, so the composer does not jump.
   const [emoji, setEmoji] = useState<'closed' | 'open' | 'leaving'>('closed')
@@ -584,6 +640,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (dictating) return
     if (!hasContent) { if (active) onStop(); return }
     if (!canSend) return
+    // Never blocking: sending with the key hint showing is Send as is.
+    if (keyShape) sendAsIs()
     const typed = text
     const sentQuotes = quotes
     // As on the desktop, each quote goes to the agent in double quotes, alone in its paragraph.
@@ -1476,6 +1534,20 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           />
         )}
       </form>
+      {keyShape && (
+        <div className="m-composer__note m-composer__note--info m-composer__key-hint" role="status" data-testid="key-hint">
+          <Lock size={16} aria-hidden="true" />
+          {/* As on the desktop, a refusal takes the words' place. */}
+          <p className="m-composer__key-hint-words">{keyError ?? 'Looks like a key.'}</p>
+          {/* The two buttons stay together: beside the words where they fit, else on the next line at the right. */}
+          <div className="m-composer__key-hint-actions">
+            {keyHint?.save && (
+              <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { void saveKey() }}>Save as secret</button>
+            )}
+            <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>Send as is</button>
+          </div>
+        </div>
+      )}
       <Sheet open={attaching} title={cameraChoice ? 'Camera' : 'Attach'} onClose={() => { setAttaching(false); setCameraChoice(false) }}>
         {cameraChoice ? (
           <div className="m-list">

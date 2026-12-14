@@ -29,7 +29,10 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
-import { SecretShareUncertainError, type SecretShareView } from '../../connection/botSecrets'
+import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
+import { withoutSecret, type SecretAnswerSender } from '../../connection/secretRequests'
+import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
+import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import type { Outbox, OutboxItem } from '../../connection/outbox'
@@ -57,7 +60,7 @@ import {
   X,
   type IconComponent,
 } from '../components/icons'
-import { Composer, type ComposerFiles, type SendExtras } from '../components/Composer'
+import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
@@ -928,6 +931,8 @@ export interface BotChatProps {
   computerName?: string
   /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
   nodeId?: string
+  /** Keys pasted in the composer kept by the computer (`secrets.keepPasted` with `botId`), where it offers it. */
+  pastedKeys?: { secrets: SecretAnswerSender; offered(): Promise<boolean | undefined> }
 }
 
 const NO_WORK: BotWorkItem[] = []
@@ -969,6 +974,7 @@ export function BotChat({
   speech,
   computerName,
   nodeId,
+  pastedKeys,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
@@ -1814,6 +1820,62 @@ export function BotChat({
     shared(share, opened)
   }, [bot.id, bots, answerOf, shared])
 
+  // Looks like a key: Save as secret shares it with this bot (`bots.secrets.share`, as `/secform` does), kept a day.
+  // Where the computer offers `secrets.keepPasted` for bots, the key goes there as pasted (as at a window); otherwise
+  // it is shared with the bot through `bots.secrets.share`, as `/secform` does.
+  // Each route counts only once the computer says so (`net.info`); a probe that failed says nothing and is asked again
+  // when the link comes back and on Save. Send stays available throughout.
+  const [keyRoutes, setKeyRoutes] = useState<{ keep?: boolean; share?: boolean }>({})
+  const pendingKeyShares = useRef(new Map<string, string>())
+  const probeKeyRoutes = useCallback(async () => {
+    const [keep, share] = await Promise.all([
+      pastedKeys ? pastedKeys.offered().catch(() => undefined) : Promise.resolve(false),
+      bots.offersSecretShare ? bots.offersSecretShare().catch(() => undefined) : Promise.resolve(false),
+    ])
+    // An unknown answer keeps what was known before.
+    setKeyRoutes((known) => ({ keep: keep ?? known.keep, share: share ?? known.share }))
+    return { keep, share }
+  }, [pastedKeys, bots])
+  useEffect(() => {
+    if (live) void probeKeyRoutes().catch(() => undefined)
+  }, [probeKeyRoutes, live])
+  const saveKey = useCallback(async (pasted: string, name: string): Promise<KeySaveResult> => {
+    const routes = await probeKeyRoutes()
+    const keep = routes.keep ?? keyRoutes.keep
+    const share = routes.share ?? keyRoutes.share
+    if (pastedKeys && keep) return keepPastedKey(pastedKeys.secrets, { botId: bot.id }, pasted)
+    if (!share) return { ok: false, message: 'This computer can’t save keys for this bot yet. Nothing was saved.' }
+    const value = pastedSecretValue(pasted)
+    // A share whose answer was lost keeps its request id: Save again asks for that one, never makes a second.
+    const requestId = pendingKeyShares.current.get(pasted) ?? newSecretShareRequestId()
+    pendingKeyShares.current.set(pasted, requestId)
+    try {
+      if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
+      let share: SecretShareView
+      try {
+        share = await bots.shareSecrets(bot.id, { fields: [{ name, value }], expiry: DEFAULT_SECFORM_EXPIRY, singleUse: false }, requestId)
+      } catch (failure) {
+        if (!(failure instanceof SecretShareUncertainError)) throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
+        share = await answerOf(requestId)
+      }
+      pendingKeyShares.current.delete(pasted)
+      secretShares.put(share)
+      void loadLatest()
+      // Only a kept share is a save: one that already ended (a retry found it expired or revoked) is not.
+      if (share.state !== 'saved') return { ok: false, message: 'That share has already ended. Press Save as secret to share it again.' }
+      return { ok: true, name: share.names[0] ?? name }
+    } catch (failure) {
+      if (!(failure instanceof SecretShareUncertainError)) pendingKeyShares.current.delete(pasted)
+      const plain = withoutValues(failure, [value, pasted])
+      return { ok: false, message: withoutSecret(plain instanceof Error ? plain.message : undefined, value) }
+    }
+  }, [bot.id, bots, answerOf, secretShares, loadLatest, pastedKeys, keyRoutes, probeKeyRoutes])
+  const offersSave = !!(keyRoutes.keep && pastedKeys) || (!!keyRoutes.share && !!bots.shareSecrets)
+  const keyHint = useMemo<ComposerKeyHint>(() => ({
+    chat: botKeyChat(nodeId ?? '', bot.id),
+    ...(offersSave ? { save: saveKey } : {}),
+  }), [nodeId, bot.id, saveKey, offersSave])
+
   // Check again, once the values of a submission whose answer was lost are gone: its answer, by its id.
   const checkShared = useCallback(async (sent: SecformSent, opened: number): Promise<boolean> => {
     let share: SecretShareView
@@ -2207,6 +2269,7 @@ export function BotChat({
               onSend={send}
               onVoiceChat={voice.available ? voice.start : undefined}
               onStop={stop}
+              keyHint={keyHint}
               oneRow
             />}
           </div>

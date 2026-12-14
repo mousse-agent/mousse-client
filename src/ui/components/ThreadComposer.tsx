@@ -17,7 +17,9 @@ import { showToast } from '../toast/toastStore'
 import { useRouter } from '../state/router'
 import { sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
-import { Composer, type ComposerControls, type SendExtras, type SendResult } from './Composer'
+import { keepPastedKey, threadKeyChat } from '../lib/keyHint'
+import type { SecretAnswerSender } from '../../connection/secretRequests'
+import { Composer, type ComposerKeyHint, type ComposerControls, type SendExtras, type SendResult } from './Composer'
 import { Notice } from './primitives'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
@@ -29,7 +31,7 @@ import { sendVoiceTurn } from '../speech/voiceTurn'
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void }) {
+export function ThreadComposer({ session, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend, secrets, keepPasted = false }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; keepPasted?: boolean }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -45,6 +47,11 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     keep: () => (computers ? computers(session.nodeId).subscribe(() => undefined) : () => undefined),
   }
   const speech = useSpeech(session.speech, session.nodeId)
+  // Looks like a key: Save as secret keeps it in this thread where the computer offers `secrets.keepPasted`.
+  const keyHint = useMemo<ComposerKeyHint>(() => ({
+    chat: threadKeyChat(session.nodeId, threadId),
+    ...(secrets && keepPasted ? { save: (value: string) => keepPastedKey(secrets, { threadId }, value) } : {}),
+  }), [session.nodeId, threadId, secrets, keepPasted])
   useEffect(() => {
     if (addition) setPrefill({ ...addition, append: true })
   }, [addition])
@@ -305,6 +312,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
         onDraftLength={onDraftLength}
+        keyHint={keyHint}
         oneRow
       />}
     </>
