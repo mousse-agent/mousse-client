@@ -12,8 +12,14 @@ import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 import { SEEK_MAX_PAGES, SEEK_PAGE_LIMIT, seekEarlier } from '../../src/ui/lib/seekEarlier'
 
 /** Turn `n`: a question and its answer. */
+/** Turn 5 also has work behind its Worked line when set: a reply in between and a command. */
+let foldedTurn = false
 const turn = (n: number): ChatItem[] => [
   { id: `q${n}`, role: 'user', kind: 'message', text: `Question ${n}`, createdAt: n * 10, status: 'done' },
+  ...(foldedTurn && n === 5 ? [
+    { id: 'mid5', role: 'assistant', kind: 'message', text: 'Looking at it first', createdAt: n * 10 + 1, status: 'done' },
+    { id: 'tool5', role: 'tool', kind: 'tool', text: '', createdAt: n * 10 + 2, status: 'done', toolName: 'Bash', tool: { name: 'Bash', title: 'Run', summary: '', details: [], input: { command: 'npm test' } } },
+  ] as ChatItem[] : []),
   { id: `a${n}`, role: 'assistant', kind: 'message', text: `Answer ${n}`, createdAt: n * 10 + 5, status: 'done' },
 ]
 const VIEW = 500
@@ -69,6 +75,7 @@ describe('a quote tapped on an old reply', () => {
     resetToasts()
   })
   afterEach(async () => {
+    foldedTurn = false
     await act(async () => root?.unmount())
     host?.remove()
     root = undefined
@@ -275,5 +282,15 @@ describe('a quote tapped on an old reply', () => {
     await act(async () => { fireEvent.click(view.back()!) })
     // Its turn's top goes where the row was.
     await waitFor(() => expect(view.rowTop(question)).toBe(at))
+  })
+
+  it('opens the Worked fold that holds the quoted message, shows its row, and says nothing', async () => {
+    foldedTurn = true
+    const view = await open({ first: 0, quoted: 'mid5' })
+    await view.tap()
+    await waitFor(() => expect(view.scrolledTo).toContain('mid5'))
+    expect(view.shown('mid5')).toBe(true)
+    expect(document.querySelector('[data-item-id="mid5"]')!.classList.contains('is-shown')).toBe(true)
+    expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
   })
 })

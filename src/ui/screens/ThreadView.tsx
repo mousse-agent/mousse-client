@@ -289,8 +289,12 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       result = await latest.current.seekEarlier(id, current)
       if (result === 'found') {
         // The items are held; the turn holding the message is drawn once the timeline has them.
-        for (let frame = 0; frame < 20 && current() && !turnWindow.current?.showTurnOf(id); frame += 1) await nextFrame()
+        // A message behind its turn's Worked line gets its row once the fold opens.
+        let turnKey: string | false | undefined = false
+        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(id, { openFold: true })); frame += 1) await nextFrame()
         for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, id) as HTMLElement | null); frame += 1) await nextFrame()
+        // Found but drawn with no row of its own: its turn instead. A found message never reads as not found.
+        if (!element && turnKey) element = element0.querySelector<HTMLElement>(`.m-tl-turn[data-turn-key="${CSS.escape(turnKey)}"]`)
       }
     } finally {
       if (seeking.current === token) seeking.current = undefined

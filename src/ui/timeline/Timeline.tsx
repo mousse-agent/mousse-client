@@ -679,6 +679,7 @@ const TurnView = memo(function TurnView({
   phase,
   waiting = false,
   hideEnd = false,
+  unfold,
 }: {
   turn: Turn
   live: boolean
@@ -689,6 +690,8 @@ const TurnView = memo(function TurnView({
   waiting?: boolean
   /** The last turn's Stopped mark gives way while the "Run interrupted" notice shows for it. */
   hideEnd?: boolean
+  /** Changes when the view is sent to a message behind this turn's Worked line: the fold opens. */
+  unfold?: number
 }) {
   // Mousse's line that a Stop or a restart cut the turn off shows nothing itself: the Worked line reads it.
   const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd)?.turnEnd, [turn.replies])
@@ -737,6 +740,7 @@ const TurnView = memo(function TurnView({
     return { replies, subagents: subagents.size }
   }, [segments, folded])
   const [workOpen, setWorkOpen] = useState(false)
+  useEffect(() => { if (unfold) setWorkOpen(true) }, [unfold])
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
   const renderGroup = (grouped: ChatItem[]) => {
@@ -865,9 +869,10 @@ export interface TurnWindow {
   letGo(): void
   /**
    * Draws from the turn holding the item `itemId` (and the one before it, for context) in one step, with nothing kept
-   * in place: the view is about to go to that item. Older turns drawn above it go. False when no turn holds it.
+   * in place: the view is about to go to that item. Older turns drawn above it go. With `openFold`, the turn's Worked
+   * fold opens too, so an item behind it gets a row. The turn's key, or false when no turn holds it.
    */
-  showTurnOf(itemId: string): boolean
+  showTurnOf(itemId: string, options?: { openFold?: boolean }): string | false
 }
 
 /**
@@ -1045,7 +1050,9 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     revealing.current = undefined
     setFrom(undefined)
   }, [letGo])
-  const showTurnOf = useCallback((itemId: string): boolean => {
+  // Turns whose Worked fold a jump opened, by key: when it last asked.
+  const [unfolded, setUnfolded] = useState<ReadonlyMap<string, number>>(() => new Map())
+  const showTurnOf = useCallback((itemId: string, options?: { openFold?: boolean }): string | false => {
     const { turns: all } = windowState.current
     const index = all.findIndex((turn) => turn.user?.id === itemId || turn.replies.some((item) => item.id === itemId))
     if (index < 0) return false
@@ -1053,7 +1060,9 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     revealing.current = undefined
     const next = Math.max(0, index - 1)
     setFrom({ key: all[next]!.key, count: all.length - next })
-    return true
+    const key = all[index]!.key
+    if (options?.openFold && all[index]!.user?.id !== itemId) setUnfolded((current) => new Map(current).set(key, Date.now()))
+    return key
   }, [letGo])
   useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo, showTurnOf }), [showEarlier, showLatest, letGo, showTurnOf])
   useLayoutEffect(() => {
@@ -1093,6 +1102,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 phase={last && active ? display.phase : undefined}
                 waiting={last && active && waiting}
                 hideEnd={last && stoppedAfterLast}
+                unfold={unfolded.get(turn.key)}
               />
             </TurnProvider>
           )
