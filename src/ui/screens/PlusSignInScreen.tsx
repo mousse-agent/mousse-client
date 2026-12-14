@@ -16,6 +16,8 @@ export interface PlusSignInScreenProps {
   plus?: PlusLinkClient
   /** Why Plus is missing when `plus` is undefined: the web build, or an app build without it. */
   unavailable?: 'web' | 'build'
+  /** True while the engine is still asked whether it has Plus: the buttons wait, with no notice yet. */
+  checking?: boolean
   onSignedIn(): void
   /** Opens pairing with a computer or a self-hosted relay. Hidden when there is none (the web). */
   onUseRelay?(): void
@@ -35,7 +37,7 @@ const ENDED_TEXT = {
   failed: 'Sign-in could not start.',
 } as const
 
-export function PlusSignInScreen({ plus, unavailable = 'build', onSignedIn, onUseRelay, openUrl = openInSystemBrowser }: PlusSignInScreenProps) {
+export function PlusSignInScreen({ plus, unavailable = 'build', checking = false, onSignedIn, onUseRelay, openUrl = openInSystemBrowser }: PlusSignInScreenProps) {
   const [email, setEmail] = useState('')
   const [step, setStep] = useState<Step>({ kind: 'idle' })
   const [browserError, setBrowserError] = useState<string>()
@@ -130,7 +132,7 @@ export function PlusSignInScreen({ plus, unavailable = 'build', onSignedIn, onUs
           </section>
         ) : (
           <>
-            {!plus && (
+            {!plus && !checking && (
               <Notice tone="info">
                 {unavailable === 'web'
                   ? 'Mousse Plus sign-in is available in the Mousse app for Android and iOS.'

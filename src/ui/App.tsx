@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useAccount, useConnection, type ConnectionProviderProps } from './hooks/connection'
@@ -17,7 +17,7 @@ import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { nativeMousseNet } from '../net/engine/plugin'
-import { plusLinkClient } from '../plus/plusLink'
+import { detectPlusLink, type PlusLinkClient } from '../plus/plusLink'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -89,7 +89,13 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const account = useAccount()
   const [useRelay, setUseRelay] = useState(false)
   const [entered, setEntered] = useState(false)
-  const plus = useMemo(() => plusLinkClient(nativeMousseNet()), [])
+  // undefined while the engine is asked whether it has Plus sign-in, null when it has none.
+  const [plus, setPlus] = useState<PlusLinkClient | null>()
+  useEffect(() => {
+    let live = true
+    void detectPlusLink(nativeMousseNet()).then((client) => { if (live) setPlus(client ?? null) })
+    return () => { live = false }
+  }, [])
   useVisualViewport()
 
   if (isEngineConnection(connection)) {
@@ -97,7 +103,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     if (!ready) {
       // Mousse Plus is the main way in; pairing with a computer or a self-hosted relay sits behind a link.
       if (useRelay) return <PairComputerScreen connection={connection} onPaired={() => setEntered(true)} onClose={() => setUseRelay(false)} />
-      return <PlusSignInScreen plus={plus} unavailable="build" onSignedIn={() => setEntered(true)} onUseRelay={() => setUseRelay(true)} />
+      return <PlusSignInScreen plus={plus ?? undefined} checking={plus === undefined} unavailable="build" onSignedIn={() => setEntered(true)} onUseRelay={() => setUseRelay(true)} />
     }
     return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /></MousseLinksProvider></RouterProvider>
   }

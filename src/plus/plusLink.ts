@@ -16,11 +16,21 @@ export interface PlusLinkClient {
 /** How the user chose to sign in on the dashboard. */
 export type PlusLinkVia = { email: string } | { provider: 'google' }
 
-/** The Plus link calls of the engine plugin, or undefined where the build has none (the web too). */
-export function plusLinkClient(plugin: MousseNetPluginInterface | undefined): PlusLinkClient | undefined {
+/**
+ * The Plus link calls of the engine plugin, or undefined where the build has none (the web too).
+ * A Capacitor plugin is a proxy on which every method name looks present, so the build is asked:
+ * a status read that the native side does not implement rejects, and Plus counts as missing.
+ */
+export async function detectPlusLink(plugin: MousseNetPluginInterface | undefined): Promise<PlusLinkClient | undefined> {
   if (!plugin) return undefined
   const { plusLinkStart, plusLinkStatus, plusLinkCancel } = plugin
   if (typeof plusLinkStart !== 'function' || typeof plusLinkStatus !== 'function' || typeof plusLinkCancel !== 'function') return undefined
+  try {
+    const status = await plusLinkStatus.call(plugin)
+    if (!status || typeof status.linked !== 'boolean') return undefined
+  } catch {
+    return undefined
+  }
   return {
     start: () => plusLinkStart.call(plugin),
     status: () => plusLinkStatus.call(plugin),
