@@ -802,6 +802,13 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   if (holder) next.holder = holder
   const operations = tabOperationsOf(event.tabOperations)
   if (operations) next.tabOperations = operations
+  // A computer with shared pages lists no tab any more: its last tab closed, so nothing is open (the next answer says so
+  // too). Older computers' browsers keep their own word for it.
+  if (Array.isArray(event.tabs) && next.tabs.length === 0 && next.tabOperations !== undefined) {
+    next.open = false
+    delete next.tab
+    delete next.tabId
+  }
   if (event.closePrompt === null) delete next.closePrompt
   else if (closePromptOf(event.closePrompt)) next.closePrompt = closePromptOf(event.closePrompt)!
   return next

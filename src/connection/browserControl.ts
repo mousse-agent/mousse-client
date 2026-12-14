@@ -109,6 +109,10 @@ export class BrowserControl {
   /** A tab operation is on its way: no input of any kind goes until it answers (the tab it lands on is not known). */
   private switching = false
   private passiveReconnect = false
+  /** The hold this view had when the link dropped, until the link is back. */
+  private dropped?: string
+  /** That hold's release on its way: a take waits for it. */
+  private releasing?: Promise<void>
   /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
   private pressesOut = 0
   /**
@@ -270,6 +274,8 @@ export class BrowserControl {
 
   /** The link or the view stream dropped: the generation goes on at once; what waits is dropped. */
   disconnected(): void {
+    // The hold this view had: the computer may still keep it for this view after the link is back.
+    if (this.hold) this.dropped = this.hold.id
     this.generation += 1
     this.stopTimers()
     this.sender?.close('Not sent: reconnecting')
@@ -289,9 +295,15 @@ export class BrowserControl {
     // Shared pages: a reconnect watches only. Control is taken again by the person, never by itself.
     if (this.passiveReconnect) {
       this.wanted = false
+      // The computer may still hold the page for this view: given back, so the agent is not kept waiting on nobody.
+      const dropped = this.dropped
+      this.dropped = undefined
+      // A Take right after waits for it: the computer may hand back the same hold id, which this must not let go of.
+      if (dropped) this.releasing = this.options.transport.hold({ op: 'release', holdId: dropped }).then(() => undefined, () => undefined)
       this.publish({ phase: 'view', note: RECONNECT_PASSIVE_TEXT })
       return
     }
+    this.dropped = undefined
     if (holder === 'another-view') {
       this.wanted = false
       this.publish({ phase: 'elsewhere' })
@@ -348,6 +360,8 @@ export class BrowserControl {
     let hold: BrowserHold | undefined
     let focus: BrowserFocus | undefined
     try {
+      if (this.releasing) await this.releasing
+      if (generation !== this.generation) return
       const answer = await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })
       hold = answer.hold
       focus = answer.focus

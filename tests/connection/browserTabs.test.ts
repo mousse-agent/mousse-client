@@ -301,3 +301,67 @@ describe('the person’s tab choice against what the stream sent before it', () 
     s.watch.stop()
   })
 })
+
+describe('found on the real host (phone code over the engine wire)', () => {
+  function controlled() {
+    const holds: HoldRequest[] = []
+    let releaseDone: () => void = () => undefined
+    const control = new BrowserControl({
+      transport: {
+        hold: (request) => {
+          holds.push(request)
+          if (request.op === 'release') return new Promise((done) => { releaseDone = () => done({}) })
+          return Promise.resolve(request.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {})
+        },
+        send: async () => ({ acks: [], lastSeq: 0 }),
+      },
+      listener: () => undefined,
+    })
+    return { control, holds, finishRelease: () => releaseDone() }
+  }
+
+  it('gives back the hold the computer kept through a dropped link once a shared-pages view is back, before any new take', async () => {
+    const { control, holds, finishRelease } = controlled()
+    control.setPassiveReconnect(true)
+    await control.take()
+    control.disconnected()
+    control.reconnected('this-view')
+    expect(holds).toEqual([{ op: 'take', platform: 'other' }, { op: 'release', holdId: 'h1' }])
+    expect(control.current.phase).toBe('view')
+    // The person takes control at once: the take goes only after the release is answered (the id may be the same).
+    const taking = control.take()
+    await Promise.resolve()
+    expect(holds).toHaveLength(2)
+    finishRelease()
+    await taking
+    expect(holds.at(-1)).toEqual({ op: 'take', platform: 'other' })
+    expect(control.current.phase).toBe('held')
+    // A second drop and return without a hold gives nothing back twice.
+    control.release()
+    control.disconnected()
+    control.reconnected('bot')
+    expect(holds.filter((h) => h.op === 'release')).toHaveLength(2)
+    control.dispose()
+  })
+
+  it('takes control again by itself on an older computer, and gives nothing back', async () => {
+    const { control, holds } = controlled()
+    await control.take()
+    control.disconnected()
+    control.reconnected('this-view')
+    await Promise.resolve()
+    expect(holds.map((h) => h.op)).toEqual(['take', 'take'])
+    control.dispose()
+  })
+
+  it('shows a shared-pages browser closed once its last tab is gone, and leaves an older computer’s as it was', async () => {
+    for (const pilot of [true, false]) {
+      const { watch, handlers, seen } = watched({ ...VIEW, ...(pilot ? { tabOperations: ['show', 'new', 'close'] } : {}), tab: { url: 'https://a.test/', title: 'A' } })
+      await Promise.resolve()
+      handlers().update({ tabs: [], stalled: 'The tab closed.' })
+      const state = seen.at(-1)!.state!
+      expect([state.open, state.tabId, state.tab]).toEqual(pilot ? [false, undefined, undefined] : [true, 't1', { url: 'https://a.test/', title: 'A' }])
+      watch.stop()
+    }
+  })
+})
