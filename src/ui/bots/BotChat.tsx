@@ -1018,8 +1018,7 @@ export function BotChat({
   pastedKeys,
   needsExtra,
 }: BotChatProps) {
-  const pageAsks = useBrowserAsks(bots, bot.id, bot.needsOwner === true)
-  const openPage = pageAsks && onOpenBrowser ? onOpenBrowser : undefined
+
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
   const appletActions = useMemo<TimelineActions>(
@@ -1473,6 +1472,11 @@ export function BotChat({
   }, [chat, liveFor, bot.id, bots])
 
   const messages = chat?.messages ?? NO_MESSAGES
+  // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
+  // question offers Open page. Bots don't ask for a person in the browser itself; they ask in their reply.
+  const waitsOnOwner = bot.needsOwner === true || messages.some((message) => message.question?.status === 'open')
+  const pageOpen = useBrowserPageOpen(bots, bot.id, waitsOnOwner)
+  const openPage = pageOpen && onOpenBrowser ? onOpenBrowser : undefined
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
   // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
@@ -2338,22 +2342,22 @@ export function BotChat({
 }
 
 /**
- * Whether the bot asks its owner to act in its browser now (the browser's `asks`), read while it needs its owner: an
- * open question then shows Open page.
+ * Whether the bot's browser shows a page now, read while the bot waits on its owner: its open question then offers
+ * Open page (the page it means is the one open there).
  */
-export function useBrowserAsks(bots: ComputerBots, botId: string, needsOwner: boolean): boolean {
-  const [asks, setAsks] = useState(false)
+export function useBrowserPageOpen(bots: ComputerBots, botId: string, waitsOnOwner: boolean): boolean {
+  const [open, setOpen] = useState(false)
   const browsers = bots.browsers
   useEffect(() => {
-    if (!browsers || !needsOwner) {
-      setAsks(false)
+    if (!browsers || !waitsOnOwner) {
+      setOpen(false)
       return undefined
     }
     let current = true
     void browsers.offered()
       .then((offered) => (offered ? browsers.browser(botId) : undefined))
-      .then((state) => { if (current) setAsks(Boolean(state?.open && state.asks)) }, () => { if (current) setAsks(false) })
+      .then((state) => { if (current) setOpen(Boolean(state?.open && !state.windowed)) }, () => { if (current) setOpen(false) })
     return () => { current = false }
-  }, [browsers, botId, needsOwner])
-  return asks
+  }, [browsers, botId, waitsOnOwner])
+  return open
 }

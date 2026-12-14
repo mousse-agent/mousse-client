@@ -4,7 +4,10 @@ import type { ComputerBots, ListBot } from '../../src/connection/bots'
 import type { BrowserNeed, LiveBrowser } from '../../src/connection/threadPanels'
 import { BOT_PAGE_TABS } from '../../src/ui/bots/BotPage'
 import { BotPanelsTab, browserChip, PANEL_PREVIEW_WATCH, PANELS_EMPTY_TEXT } from '../../src/ui/bots/BotPanelsTab'
-import { useBrowserAsks } from '../../src/ui/bots/BotChat'
+import { useBrowserPageOpen } from '../../src/ui/bots/BotChat'
+import { FakeBots } from '../../src/ui/dev/fakeBots'
+import { installMatchMedia, renderApp } from './helpers'
+import type { BotChatMessage } from '../../src/connection/bots'
 
 const bot = { id: 'bot-chat', name: 'Chat', state: 'needs_you', needsOwner: true } as ListBot
 const state = (extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot' as const, tab: { url: 'https://netbanking.kaveri.test/pay', title: 'Kaveri' }, tabs: [], loading: false, windowed: false, ...extra })
@@ -106,15 +109,29 @@ describe('the bot page’s Panels tab', () => {
 })
 
 describe('Open page on a bot’s question', () => {
-  it('is offered while the bot’s browser asks its owner to act there', async () => {
-    const asking = botsWith({ live: true, state: state({ asks: 'type the OTP' }) }).bots
-    const { result } = renderHook(() => useBrowserAsks(asking, 'bot-chat', true))
+  it('is offered while the bot waits on its owner and its browser shows a page, with no asks needed', async () => {
+    const open = botsWith({ live: true, state: state() }).bots
+    const { result } = renderHook(() => useBrowserPageOpen(open, 'bot-chat', true))
     await waitFor(() => expect(result.current).toBe(true))
-    const quiet = botsWith({ live: true, state: state() }).bots
-    const other = renderHook(() => useBrowserAsks(quiet, 'bot-chat', true))
+    const closed = botsWith({ live: false, state: state({ open: false }) }).bots
+    const other = renderHook(() => useBrowserPageOpen(closed, 'bot-chat', true))
     await act(async () => { await Promise.resolve() })
     expect(other.result.current).toBe(false)
     // Nothing waits on the owner: the browser isn't even read.
-    expect(renderHook(() => useBrowserAsks(asking, 'bot-chat', false)).result.current).toBe(false)
+    expect(renderHook(() => useBrowserPageOpen(open, 'bot-chat', false)).result.current).toBe(false)
+  })
+
+  it('shows Open page on the OTP question (no asks, an open question, a page open) and opens the browser', async () => {
+    installMatchMedia()
+    const question: BotChatMessage = {
+      seq: 1, id: 'otp', at: new Date().toISOString(), author: 'bot', kind: 'text', chips: [],
+      text: 'Kaveri sent an OTP to your phone. Type it into the page, then tell me.',
+      question: { questionId: 'q-otp', choices: [{ label: 'Done, I typed it' }], other: false, status: 'open' },
+    }
+    vi.spyOn(FakeBots.prototype, 'chat').mockResolvedValue({ messages: [question] })
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    expect(await screen.findByText(/Type it into the page/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open page' }))
+    expect(await screen.findByRole('region', { name: /: Browser$/ })).toBeInTheDocument()
   })
 })
