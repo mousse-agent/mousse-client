@@ -29,7 +29,9 @@ import {
   type ListBot,
 } from '../../connection/bots'
 import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
-import { SecretShareUncertainError, type SecretShareView } from '../../connection/botSecrets'
+import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
+import { withoutSecret } from '../../connection/secretRequests'
+import { botKeyChat, type KeySaveResult } from '../lib/keyHint'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import type { Outbox, OutboxItem } from '../../connection/outbox'
@@ -57,7 +59,7 @@ import {
   X,
   type IconComponent,
 } from '../components/icons'
-import { Composer, type ComposerFiles, type SendExtras } from '../components/Composer'
+import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
@@ -1814,6 +1816,31 @@ export function BotChat({
     shared(share, opened)
   }, [bot.id, bots, answerOf, shared])
 
+  // Looks like a key: Save as secret shares it with this bot (`bots.secrets.share`, as `/secform` does), kept a day.
+  const saveKey = useCallback(async (value: string, name: string): Promise<KeySaveResult> => {
+    const requestId = newSecretShareRequestId()
+    try {
+      if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
+      let share: SecretShareView
+      try {
+        share = await bots.shareSecrets(bot.id, { fields: [{ name, value }], expiry: DEFAULT_SECFORM_EXPIRY, singleUse: false }, requestId)
+      } catch (failure) {
+        if (!(failure instanceof SecretShareUncertainError)) throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
+        share = await answerOf(requestId)
+      }
+      secretShares.put(share)
+      void loadLatest()
+      return { ok: true, name: share.names[0] ?? name }
+    } catch (failure) {
+      const plain = withoutValues(failure, [value])
+      return { ok: false, message: withoutSecret(plain instanceof Error ? plain.message : undefined, value) }
+    }
+  }, [bot.id, bots, answerOf, secretShares, loadLatest])
+  const keyHint = useMemo<ComposerKeyHint>(() => ({
+    chat: botKeyChat(nodeId ?? '', bot.id),
+    ...(bots.shareSecrets ? { save: saveKey } : {}),
+  }), [nodeId, bot.id, bots, saveKey])
+
   // Check again, once the values of a submission whose answer was lost are gone: its answer, by its id.
   const checkShared = useCallback(async (sent: SecformSent, opened: number): Promise<boolean> => {
     let share: SecretShareView
@@ -2207,6 +2234,7 @@ export function BotChat({
               onSend={send}
               onVoiceChat={voice.available ? voice.start : undefined}
               onStop={stop}
+              keyHint={keyHint}
               oneRow
             />}
           </div>

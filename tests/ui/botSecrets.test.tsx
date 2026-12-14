@@ -758,3 +758,32 @@ describe('/secform on iOS, a clock ahead, and late answers', () => {
     expect(boxesOf(screen.getByTestId('secform-card'))).toHaveLength(3)
   })
 })
+
+describe('key hint in a bot chat', () => {
+  const KEY = `ghp_${'B'.repeat(36)}`
+
+  it('saves a pasted key through the bot share path and puts "the secret NAME" in its place', async () => {
+    const shareSecrets = vi.fn(async (): Promise<SecretShareView> => ({ ...SHARE, shareId: 'sh-key', names: ['GITHUB_TOKEN'] }))
+    render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
+    await screen.findByText('Hello')
+    const box = screen.getByPlaceholderText('Message Pip')
+    fireEvent.change(box, { target: { value: `token ${KEY}` } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+    expect(shareSecrets).toHaveBeenCalledTimes(1)
+    const [botId, share, requestId] = shareSecrets.mock.calls[0] as unknown as [string, BotSecretShare, string]
+    expect(botId).toBe('bot-1')
+    expect(share.fields).toEqual([{ name: 'GITHUB_TOKEN', value: KEY }])
+    expect(requestId).toMatch(/^rpc_/)
+    await waitFor(() => expect(box).toHaveValue('token the secret GITHUB_TOKEN'))
+    expect(screen.queryByTestId('key-hint')).toBeNull()
+  })
+
+  it('offers Send as is only when the computer has no bot secrets', async () => {
+    render(<BotChat bot={stubBot()} bots={stubBots()} nodeId="node-studio" />)
+    await screen.findByText('Hello')
+    fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })
+    const hint = screen.getByTestId('key-hint')
+    expect(within(hint).queryByRole('button', { name: 'Save as secret' })).toBeNull()
+    expect(within(hint).getByRole('button', { name: 'Send as is' })).toBeInTheDocument()
+  })
+})

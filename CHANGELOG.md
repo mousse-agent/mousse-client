@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - The thread list shows "Waiting for your secret" while a secret request is still open.
 - Share photos, videos, files, text or links from any app into a thread or bot chat.
+- A key pasted in a chat gets a quiet hint to save it as a secret instead, or send it as is.
 - The keyboard stays open after you press Send, so you can type the next message straight away.
 - A message sent while a reply is just starting waits in the queue and joins it, instead of showing an error.
 - Pictures and files from your computer load faster over a slow connection.

@@ -1,7 +1,7 @@
 // The secret answer sender's timing and the list parser.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { SecretAnswerSender, parseSecretRequest, type SecretAnswer } from '../../src/connection/secretRequests'
+import { SecretAnswerSender, SessionSecretRequests, parseSecretRequest, type SecretAnswer } from '../../src/connection/secretRequests'
 
 const ANSWER: SecretAnswer = { threadId: 't1', requestId: 'r1', choice: { kind: 'value', value: 'dummy-value', keep: 'day' } }
 
@@ -102,5 +102,22 @@ describe('the answer key', () => {
     const sender = new SecretAnswerSender({ attempt: async (_answer, attempt) => { keys.push(attempt.key); return { ok: true } } })
     await sender.send(ANSWER)
     expect(keys[0]).toMatch(/^rpc_[0-9a-hjkmnp-tv-z]{26}$/)
+  })
+})
+
+describe('secrets.keepPasted', () => {
+  it('reads whether the computer offers it, and sends the thread, value and keep under one key without a request id', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown>; options?: unknown }> = []
+    const rpc = vi.fn(async (method: string, params: Record<string, unknown>, options?: unknown) => {
+      calls.push({ method, params, options })
+      if (method === 'net.info') return { remote: ['secrets.keepPasted'] }
+      return { ok: true, name: 'OPENAI_API_KEY' }
+    })
+    const api = new SessionSecretRequests(rpc as never)
+    expect(await api.support()).toEqual({ offered: false, useSaved: false, keepPasted: true })
+    const reply = await api.send({ threadId: 't1', requestId: 'pasted:x', choice: { kind: 'pasted', value: 'sk-test-value', keep: 'day' } }, { key: 'rpc_k1', sentBefore: false })
+    expect(reply).toEqual({ ok: true, name: 'OPENAI_API_KEY' })
+    expect(calls[1]).toMatchObject({ method: 'secrets.keepPasted', params: { threadId: 't1', value: 'sk-test-value', keep: 'day' }, options: { id: 'rpc_k1', idem: 'rpc_k1', replay: false } })
+    expect(calls[1]!.params).not.toHaveProperty('requestId')
   })
 })

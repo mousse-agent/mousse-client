@@ -1152,6 +1152,9 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
   font: inherit;
   font-weight: 600;
 }
+/* "Looks like a key." under the composer, with Save as secret and Send as is. */
+.m-composer__key-hint { margin: 6px 8px 0; padding-right: 6px; flex-wrap: wrap; row-gap: 4px; }
+.m-composer__key-hint p { min-width: 110px; }
 /* The count and size of a thread's attachments, only while near a limit. */
 .m-composer__field > .m-composer__note + :not(.m-composer__row), .m-composer__field > .m-composer__limits { margin-top: 6px; }
 .m-composer__limits {
