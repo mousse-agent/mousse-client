@@ -94,6 +94,11 @@ export class PageTouch {
 
   constructor(private readonly target: TouchTarget, private readonly sink: TouchSink, private readonly clock: TouchClock = defaultClock) {}
 
+  /** A long-press is down on the page. */
+  holding(): boolean {
+    return this.phase.kind === 'held'
+  }
+
   /** A first finger went down at a screen point. */
   down(id: number, clientX: number, clientY: number): void {
     this.cancel()

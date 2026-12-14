@@ -97,6 +97,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
     move: touch.move.bind(touch),
     up: touch.up.bind(touch),
     cancel: touch.cancel.bind(touch),
+    holding: () => touch.holding(),
   }), [touch])
   useEffect(() => () => {
     touch.cancel()

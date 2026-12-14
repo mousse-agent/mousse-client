@@ -21,6 +21,8 @@ export interface TouchHooks {
   move(id: number, clientX: number, clientY: number, scroll?: { dx: number; dy: number }): void
   up(id: number): void
   cancel(): void
+  /** A long-press is down on the page: its moves are the page's, not the local view's. */
+  holding?(): boolean
 }
 
 export interface ZoomPan {
@@ -120,12 +122,16 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
       }
       const was = view.current
       if (now.kind === 'pan') {
-        const [id, from] = [...now.downs][0]!
-        const at = pointers.current.get(id)
-        if (!at) return
-        view.current = panned(box.current, page, now.start, at.x - from.x, at.y - from.y)
-        // Zoomed in, the local view pans first; what it can't take at its top or bottom edge scrolls the page.
+        // A long-press held on the page: the finger moves the page's button, never the local view.
+        if (single && touch?.current?.holding?.()) {
+          touch.current.move(event.pointerId, event.clientX, event.clientY)
+          return
+        }
+        // Zoomed in, the local view pans first, move by move (so a reversal after an edge pans back at once); what it
+        // can't take at its top or bottom edge scrolls the page.
+        const dx = here.x - before.x
         const dy = here.y - before.y
+        view.current = panned(box.current, page, was, dx, dy)
         const rest = dy - (view.current.panY - was.panY)
         if (single) touch?.current?.move(event.pointerId, event.clientX, event.clientY, Math.abs(rest) > 0.01 ? { dx: 0, dy: rest } : undefined)
       } else {
