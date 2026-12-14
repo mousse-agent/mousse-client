@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The first screen leads with Mousse Plus sign-in. Pairing is under Use a self-hosted relay.
+- On iPhone, the app now pairs with your computers directly and signs in with Mousse Plus, as on Android.
 - Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
 - Anything waiting on you leads the chips above the message box, one tap away.
