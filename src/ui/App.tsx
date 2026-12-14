@@ -94,6 +94,8 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     if (!isEngineConnection(connection)) return
     let live = true
     void connection.plusLink().then(async (client) => {
+      // One line in the native log: CI's simulator run checks that the engine answers.
+      console.info(`Mousse Plus sign-in: ${client ? 'available' : 'unavailable'}`)
       if (!live) return
       // A phone already linked to Mousse Plus goes straight in, as after a pairing.
       const linked = client ? await client.status().then((s) => s.linked, () => false) : false
