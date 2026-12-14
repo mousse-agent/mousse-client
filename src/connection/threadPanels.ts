@@ -108,6 +108,20 @@ export function numberedDialog(before: BrowserDialog | undefined, next: BrowserD
 
 export interface BrowserTab { id: string; url: string; title: string }
 
+/** A person's tab operation in a view (`WatchedBrowserTabRequest`): show one, open a new one, close one. */
+export type BrowserTabOp = 'show' | 'new' | 'close'
+export const BROWSER_TAB_OPS: readonly BrowserTabOp[] = ['show', 'new', 'close']
+export type BrowserTabRequest =
+  | { op: 'show'; tabId: string }
+  | { op: 'new'; url?: string; platform: 'other' }
+  | { op: 'close'; tabId: string }
+
+/** A tab operation's answer (`browser.view.tab`, `bots.browser.tab`): the view after it, and a hold it gave this view. */
+export interface BrowserTabAnswer {
+  state: BrowserState
+  hold?: BrowserHold
+}
+
 export interface BrowserState {
   open: boolean
   control: 'bot' | 'owner'
@@ -136,6 +150,20 @@ export interface BrowserState {
    * dialog (`bots.browser.files` and the thread's are the desktop app's alone).
    */
   chooser?: { multiple: boolean; site?: string }
+  /**
+   * The tab operations this view may ask of the computer (`tabOperations`), each with this view's own selection (a
+   * computer that runs shared pages). Absent from an older computer: its tabs are listed only, never switched here.
+   */
+  tabOperations?: BrowserTabOp[]
+}
+
+/**
+ * The tab operations this view offers: those the computer says it supports for the view, and only when it accepts the
+ * tab row at all (`methodAvailable`). An older computer (no `tabOperations`) offers none.
+ */
+export function offeredTabOps(state: BrowserState | undefined, methodAvailable: boolean | undefined): ReadonlySet<BrowserTabOp> {
+  if (!methodAvailable || !state?.tabOperations) return new Set()
+  return new Set(state.tabOperations)
 }
 
 /** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
@@ -240,6 +268,8 @@ export interface LiveBrowser {
   stale?: boolean
   /** Pictures can arrive now. */
   live: boolean
+  /** The stream is open and its watch was answered since it last dropped: actions can go now (an open page or not). */
+  connected?: boolean
   /** Why there is no live view (an older Mousse, a link without one): the panel reads the state instead. */
   unsupported?: string
   /** Why the first watch failed; it is tried again. */
@@ -256,6 +286,11 @@ export interface BrowserWatch {
   readonly viewId?: string
   /** The panel's size changed: the watch asks for this from now on. */
   resize(need: BrowserNeed): void
+  /**
+   * A tab operation's answer: the browser as the computer says it now, for this view. It replaces the state at once, so
+   * a picture of the tab before is not shown (or aimed at) as the new one; the stream's next answer replaces it again.
+   */
+  adopt?(state: BrowserState): void
   stop(): void
 }
 
@@ -275,7 +310,7 @@ export type PanelOffer = true | string | undefined
  * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
  * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
  */
-export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser'>
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
@@ -311,6 +346,13 @@ export interface ThreadPanelsApi {
   holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }>
   /** Sends numbered inputs of a hold (`browser.view.send`). Never queued, never replayed. */
   sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
+  /**
+   * Whether this computer accepts a view's tab operations (`browser.view.tab`). Which ones it does for a browser is that
+   * browser's `tabOperations`; without both, the tabs are only listed. Absent where the phone never asks.
+   */
+  browserTabs?(): Promise<boolean>
+  /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
+  tabBrowser?(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer>
 }
 
 /** The `browser.view.send` version with focus checks (`focus` on typed text, the `focus-changed` refusal). */
@@ -318,6 +360,8 @@ export const BROWSER_FOCUS_CHECKS_VERSION = 2
 
 /** The rows a device needs to use the page, not only watch it. */
 export const BROWSER_CONTROL_ROWS = ['browser.view.hold', 'browser.view.send'] as const
+/** The row of a view's tab operations. */
+export const BROWSER_TAB_ROW = 'browser.view.tab'
 
 /** The rows each panel needs. */
 export const PANEL_ROWS = {
@@ -563,9 +607,26 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return holdAnswerOf(await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request }))
   }
 
+  async browserTabs(): Promise<boolean> {
+    const routed = await this.routed()
+    return Boolean(routed && BROWSER_TAB_ROW in routed)
+  }
+
+  async tabBrowser(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer> {
+    return tabAnswerOf(await routedRead(this.link, BROWSER_TAB_ROW, { threadId, viewId, request }), BROWSER_TAB_ROW)
+  }
+
   async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     return sendAnswerOf(await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs }))
   }
+}
+
+/** A tab operation's answer: the view after it (required), and a hold it gave this view. */
+export function tabAnswerOf(result: Record<string, unknown>, method: string): BrowserTabAnswer {
+  if (!isObject(result.browser)) bad(method)
+  const state = browserStateOf(result.browser as Record<string, unknown>)
+  const { hold } = holdAnswerOf(result)
+  return { state, ...(hold ? { hold } : {}) }
 }
 
 /** A hold's answer (`browser.view.hold`, `bots.browser.hold`): the hold, and where the keyboard is as it begins. */
@@ -619,7 +680,14 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(dialogOf(view.dialog) ? { dialog: dialogOf(view.dialog)! } : {}),
     ...(focusOf(view.focus) ? { focus: focusOf(view.focus)! } : {}),
     ...(chooserOf(view.chooser) ? { chooser: chooserOf(view.chooser)! } : {}),
+    ...(tabOperationsOf(view.tabOperations) ? { tabOperations: tabOperationsOf(view.tabOperations)! } : {}),
   }
+}
+
+/** The tab operations a computer names, known ones only; undefined when it names none (an older computer). */
+function tabOperationsOf(value: unknown): BrowserTabOp[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return BROWSER_TAB_OPS.filter((op) => value.includes(op))
 }
 
 /** A page's request for files as the computer says it; undefined when it is not one. */
@@ -700,6 +768,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   else if (dialogOf(event.dialog)) next.dialog = numberedDialog(undefined, dialogOf(event.dialog)!)
   const holder = holderOf(event.holder)
   if (holder) next.holder = holder
+  const operations = tabOperationsOf(event.tabOperations)
+  if (operations) next.tabOperations = operations
   return next
 }
 
@@ -738,6 +808,13 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (sameNeed(next, this.need)) return
     this.need = next
     if (this.stream && this.current.state) void this.renew()
+  }
+
+  adopt(state: BrowserState): void {
+    if (this.stopped || !this.current.state) return
+    const before = this.current.state.dialog
+    const next = state.dialog ? { ...state, dialog: numberedDialog(before, state.dialog) } : state
+    this.set({ ...this.current, state: next })
   }
 
   stop(): void {
@@ -803,7 +880,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const state = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
-    this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
+    this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled, connected: true })
   }
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
@@ -856,6 +933,8 @@ export class ThreadBrowserWatch implements BrowserWatch {
     }
     // Every loss, a refusal too, is told: control held through it is gone.
     const lost = (this.current.lost ?? 0) + 1
+    const { connected: _connected, ...kept } = this.current
+    this.current = kept
     const code = error instanceof NetError ? error.code : undefined
     // The picture stays, as what the page was: it is current again only once a next stream sends one.
     const stale = this.current.picture ? { stale: true } : {}

@@ -184,7 +184,7 @@ describe('a thread’s browser, watched live', () => {
     const watch = panels.watchBrowser('t1', { width: 2000, fps: 5 }, listen)
     await vi.advanceTimersByTimeAsync(0)
     expect(views()[0]!.received[0]!.header).toEqual({ t: 'browser.watch', threadId: 't1', watchId: expect.stringMatching(/^w[a-z0-9]+$/), width: 1280, fps: 5, acks: 1, viewId: watch.viewId })
-    expect(seen.at(-1)).toEqual({ state: { open: true, control: 'bot', tabs: [], loading: true, windowed: false }, live: true })
+    expect(seen.at(-1)).toEqual({ state: { open: true, control: 'bot', tabs: [], loading: true, windowed: false }, live: true, connected: true })
     // The computer learns the tab from a picture of it: the first one comes with it.
     views()[0]!.send({ t: 'update', event: { watchId: 'w', tab: { url: 'https://example.com/', title: 'Example Domain' }, loading: false, frame }, pieces: 1, n: 1 }, [new Uint8Array([7])])
     await vi.advanceTimersByTimeAsync(0)
@@ -192,6 +192,7 @@ describe('a thread’s browser, watched live', () => {
       state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false },
       picture: { bytes: new Uint8Array([7]), type: 'image/jpeg', width: 400, height: 250, at: 9, pageKey: pageIdentity({ tab: { url: 'https://example.com/' } }) },
       live: true,
+      connected: true,
     })
     expect(showsOtherPage(seen.at(-1)!.state!, seen.at(-1)!.picture!)).toBe(false)
     watch.stop()
@@ -234,6 +235,7 @@ describe('a thread’s browser, watched live', () => {
       state: { open: true, control: 'bot', tab: { url: 'https://b.test/', title: 'B' }, tabs: [], loading: false, windowed: false },
       picture: { bytes: new Uint8Array([3]), type: 'image/jpeg', width: 400, height: 250, at: 9, pageKey: pageIdentity({ tab: { url: 'https://a.test/' } }) },
       live: true,
+      connected: true,
     })
     // The picture is of page A, the state of page B: the panel waits for B's picture.
     expect(showsOtherPage(live.state!, live.picture!)).toBe(true)

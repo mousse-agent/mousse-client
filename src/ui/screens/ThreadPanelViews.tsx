@@ -11,6 +11,7 @@ import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'
 import { useAutoPip, usePipSupported } from '../browser/BrowserPip'
 import { enterPip, setImmersive, useInPictureInPicture, useShownInPictureInPicture } from '../lib/pictureInPicture'
+import { OpenTabButton, useTabOps, useTabRow } from '../browser/BrowserTabs'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
@@ -407,10 +408,23 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const pipSupported = usePipSupported()
   // The page laid out at the phone's width, or twice it for a site made for computers.
   const [layout, setLayout] = useState<BrowserLayout>(1)
-  const { live, restart, boxChanged, viewId } = useLiveBrowser(panels, threadId, box, shown, layout, pip)
+  // Whether the computer takes tab operations: known before the watch opens, so a computer with shared pages is never
+  // asked to lay its page out at the phone's size by a view that only watches.
+  const tabRow = useTabRow(panels)
+  // The page follows this screen's size unless the computer has shared pages; then only while this phone holds it, or
+  // once its answer names no tab operations (an older computer behind the same row).
+  const [sizeAnyway, setSizeAnyway] = useState(false)
+  const sizePage = tabRow !== true || sizeAnyway
+  const { live, restart, boxChanged, viewId, adopt } = useLiveBrowser(panels, threadId, box, shown && tabRow !== undefined, layout, pip, sizePage)
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
   const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
   const control = useBrowserControl(panels)
+  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control)
+  // Shared pages (the computer names its tab operations, or may: not answered yet) are laid out for the view that holds
+  // them only; an older computer's page follows this screen's size as before.
+  const holding = takeControl.state.phase === 'held'
+  const olderAnswer = live?.state !== undefined && live.state.tabOperations === undefined
+  useEffect(() => setSizeAnyway(holding || olderAnswer), [holding, olderAnswer])
   // The page can show full screen: watched live, open, and not in a window on the computer.
   const showable = live?.unsupported === undefined && live?.state?.open === true && !live.state.windowed
   const [fullscreen, setFullscreen] = useBrowserFullscreen(threadId, showable)
@@ -435,7 +449,13 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     return () => window.clearInterval(timer)
   }, [reload, reading, shown])
 
-  const closed = <Empty icon={<Globe size={28} aria-hidden="true" />}>The thread’s browser is closed. It opens when the agent browses.</Empty>
+  const closed = (
+    <div className="m-files__state">
+      <Globe size={28} aria-hidden="true" />
+      <p>The thread’s browser is closed. It opens when the agent browses.</p>
+      <OpenTabButton ops={tabOps} />
+    </div>
+  )
   const viewOnly = control === false ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : undefined
   const liveOpen = !reading && live?.state?.open === true
   // Leaving the app while a live page shows shrinks it into picture-in-picture (Android), at the page's shape.
@@ -451,7 +471,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
     body = live.state.open
-      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
+      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} tabs={tabOps} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')

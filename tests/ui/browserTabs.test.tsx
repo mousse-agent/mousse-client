@@ -1,0 +1,248 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { NetError } from '../../src/net/errors'
+import { LinkDownError } from '../../src/connection/types'
+import type { BrowserHold, HoldRequest } from '../../src/connection/browserControl'
+import type { BrowserNeed, BrowserSource, BrowserState, BrowserTabAnswer, BrowserTabRequest, LiveBrowser } from '../../src/connection/threadPanels'
+import { BrowserPanel } from '../../src/ui/screens/ThreadPanelViews'
+import { BrowserView } from '../../src/ui/browser/BrowserView'
+import { TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
+import { installMatchMedia } from './helpers'
+
+const TABS = [{ id: 't1', url: 'https://a.test/', title: 'Alpha' }, { id: 't2', url: 'https://b.test/', title: 'Beta' }]
+const PILOT: BrowserState = { open: true, control: 'bot', tab: { url: 'https://a.test/', title: 'Alpha', pageKey: 'a' }, tabId: 't1', tabs: TABS, loading: false, windowed: false, tabOperations: ['show', 'new', 'close'] }
+
+interface Deferred<T> { promise: Promise<T>; resolve(value: T): void; reject(error: unknown): void }
+const deferred = <T,>(): Deferred<T> => {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+/** A computer's browser source the test drives: its watch's listener, what it was asked, and each answer by hand. */
+function source(options: { row?: boolean; control?: boolean; withTabs?: boolean } = {}) {
+  const needs: BrowserNeed[] = []
+  const adopted: BrowserState[] = []
+  const tabCalls: Array<{ id: string; viewId: string; request: BrowserTabRequest }> = []
+  const holds: HoldRequest[] = []
+  const answers: Array<Deferred<BrowserTabAnswer>> = []
+  let listener: (live: LiveBrowser) => void = () => undefined
+  let current: LiveBrowser = { live: false }
+  const emit = (next: LiveBrowser) => act(() => { current = next; listener(next) })
+  const panels: BrowserSource = {
+    browser: async () => PILOT,
+    watchBrowser: (_id, need, listen) => {
+      needs.push(need)
+      listener = listen
+      return {
+        viewId: 'view-1',
+        resize: (next) => needs.push(next),
+        adopt: (state) => { adopted.push(state); current = { ...current, state }; listener(current) },
+        stop: () => undefined,
+      }
+    },
+    browserControl: async () => options.control ?? true,
+    browserFocusChecks: async () => true,
+    holdBrowser: async (_id, _view, request): Promise<{ hold?: BrowserHold }> => {
+      holds.push(request)
+      return request.op === 'take' ? { hold: { id: 'h-take', lastSeq: 0 } } : {}
+    },
+    sendBrowser: async (_id, _view, _hold, inputs) => ({ acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }),
+    ...(options.withTabs === false ? {} : {
+      browserTabs: async () => options.row ?? true,
+      tabBrowser: (id: string, viewId: string, request: BrowserTabRequest) => {
+        tabCalls.push({ id, viewId, request })
+        const answer = deferred<BrowserTabAnswer>()
+        answers.push(answer)
+        return answer.promise
+      },
+    }),
+  }
+  return { panels, needs, adopted, tabCalls, holds, answers, emit, current: () => current }
+}
+
+const bar = { leading: null, trailing: null }
+const mount = (panels: BrowserSource) => render(<BrowserPanel panels={panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />)
+const tabs = () => screen.getByRole('region', { name: 'Tabs' })
+const answered = (state: BrowserState, extra: Partial<LiveBrowser> = {}): LiveBrowser => ({ live: true, connected: true, state, ...extra })
+
+beforeEach(() => {
+  installMatchMedia()
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }))
+})
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('the Browser screen’s tab picker', () => {
+  it('shows another tab for this view only, with the view’s id, and applies the answer before anything is aimed', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    const beta = within(tabs()).getByRole('button', { name: 'Show Beta' })
+    expect(within(tabs()).getByRole('button', { name: 'Alpha, shown' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(beta)
+    expect(fake.tabCalls).toEqual([{ id: 'th1', viewId: 'view-1', request: { op: 'show', tabId: 't2' } }])
+    // One at a time: everything waits for the answer, which is said.
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeDisabled()
+    expect(within(tabs()).getByRole('button', { name: 'Open a new tab' })).toBeDisabled()
+    expect(within(tabs()).getByRole('status')).toHaveTextContent('Showing the tab…')
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Close Alpha' }))
+    expect(fake.tabCalls).toHaveLength(1)
+    await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2', tab: { url: 'https://b.test/', title: 'Beta', pageKey: 'b' } } }))
+    expect(fake.adopted.at(-1)?.tabId).toBe('t2')
+    expect(within(tabs()).getByRole('button', { name: 'Beta, shown' })).toBeEnabled()
+    // Tapping the tab shown asks nothing.
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Beta, shown' }))
+    expect(fake.tabCalls).toHaveLength(1)
+  })
+
+  it('never lays a shared page out at the phone’s size while only watching, and does once this phone holds it', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    expect(fake.needs[0]!.page).toBeUndefined()
+    fake.emit(answered(PILOT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+    await screen.findByRole('button', { name: 'Hand back' })
+    await waitFor(() => expect(fake.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
+  })
+
+  it('lists an older computer’s tabs only, and lays its page out as before', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    const { tabOperations: _ops, ...older } = PILOT
+    fake.emit(answered(older))
+    expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+    expect(within(tabs()).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Alpha', 'Beta'])
+    // Its answer named no operations: the page is laid out at this screen's size again, as an older computer expects.
+    await waitFor(() => expect(fake.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
+  })
+
+  it('offers nothing where the computer has no tab row, even with operations named, and a source without them at all', async () => {
+    const noRow = source({ row: false })
+    mount(noRow.panels)
+    await waitFor(() => expect(noRow.needs).toHaveLength(1))
+    expect(noRow.needs[0]!.page).toBeDefined()
+    noRow.emit(answered(PILOT))
+    expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+    cleanup()
+    const none = source({ withTabs: false })
+    mount(none.panels)
+    await waitFor(() => expect(none.needs).toHaveLength(1))
+    none.emit(answered(PILOT))
+    expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('advertises only the operations the computer names', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered({ ...PILOT, tabOperations: ['show'] }))
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeInTheDocument()
+    expect(within(tabs()).queryByRole('button', { name: /Close|new tab/ })).toBeNull()
+  })
+
+  it('says a refusal calmly, and disables everything on a phone that may only view', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Close Beta' }))
+    await act(async () => fake.answers[0]!.reject(new NetError('forbidden', 'forbidden', { reason: 'capability' })))
+    expect(within(tabs()).getByRole('status')).toHaveTextContent(TAB_VIEW_ONLY_TEXT)
+    expect(within(tabs()).getByRole('button', { name: 'Close Beta' })).toBeEnabled()
+    cleanup()
+    const viewer = source({ control: false })
+    mount(viewer.panels)
+    await waitFor(() => expect(viewer.needs).toHaveLength(1))
+    viewer.emit(answered(PILOT))
+    await waitFor(() => expect(within(tabs()).getByRole('button', { name: 'Close Beta' })).toBeDisabled())
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeDisabled()
+  })
+
+  it('fails at once while the link is down, then waits for the view to be back; nothing is asked again by itself', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+    await act(async () => fake.answers[0]!.reject(new LinkDownError('Not connected to the computer right now. Try again once it is back.')))
+    expect(within(tabs()).getByRole('status')).toHaveTextContent('Not connected')
+    // The stream drops: the picker waits.
+    fake.emit({ ...fake.current(), live: false, connected: undefined, lost: 1 })
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeDisabled()
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' }).closest('section')).toBeInTheDocument()
+    // Back: usable again, and nothing was sent again.
+    fake.emit(answered(PILOT, { lost: 1 }))
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+    expect(fake.tabCalls).toHaveLength(1)
+    expect(TAB_NOT_LIVE_TEXT).toMatch(/back/)
+  })
+
+  it('drops an answer that comes after the link dropped, and hands back the hold it gave', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
+    expect(fake.tabCalls.at(-1)?.request).toEqual({ op: 'new', platform: 'other' })
+    fake.emit({ ...fake.current(), live: false, connected: undefined, lost: 1 })
+    fake.emit(answered(PILOT, { lost: 1 }))
+    await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't3' }, hold: { id: 'h-late', lastSeq: 0 } }))
+    expect(fake.adopted).toHaveLength(0)
+    expect(fake.holds).toEqual([{ op: 'release', holdId: 'h-late' }])
+    expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
+    expect(within(tabs()).getByRole('button', { name: 'Open a new tab' })).toBeEnabled()
+  })
+
+  it('takes the hold a new tab gives, and shows a compact Resume agent while the agent asked for a person', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered({ ...PILOT, asks: 'Sign in, please' }))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
+    const opened = { ...PILOT, asks: 'Sign in, please', tabId: 't3', tabs: [...TABS, { id: 't3', url: 'about:blank', title: '' }], tab: { url: 'about:blank', title: '', pageKey: 'c' } }
+    await act(async () => fake.answers[0]!.resolve({ state: opened, hold: { id: 'h-new', lastSeq: 0 } }))
+    const resume = await screen.findByRole('button', { name: 'Resume agent: hand the page back' })
+    expect(resume).toHaveTextContent('Resume agent')
+    expect(within(tabs()).getByRole('button', { name: 'about:blank, shown' })).toBeInTheDocument()
+    fireEvent.click(resume)
+    await waitFor(() => expect(fake.holds).toContainEqual({ op: 'release', holdId: 'h-new' }))
+  })
+
+  it('offers Open tab on a closed browser only where the computer takes New; nothing opens by itself', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit({ live: false, connected: true, state: { ...PILOT, open: false, tabs: [], tab: undefined, tabId: undefined } as BrowserState })
+    expect(fake.tabCalls).toHaveLength(0)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open tab' }))
+    expect(fake.tabCalls).toEqual([{ id: 'th1', viewId: 'view-1', request: { op: 'new', platform: 'other' } }])
+    cleanup()
+    const older = source()
+    mount(older.panels)
+    await waitFor(() => expect(older.needs).toHaveLength(1))
+    older.emit({ live: false, connected: true, state: { open: false, control: 'bot', tabs: [], loading: false, windowed: false } })
+    expect(await screen.findByText(/browser is closed/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open tab' })).toBeNull()
+  })
+
+  it('aims nothing at the picture while a tab operation is on its way', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 400, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 400, height: 400 } }
+    const ops = { offered: new Set(['show'] as const), run: () => undefined }
+    const view = render(<BrowserView state={PILOT} live picture={picture} tabs={ops} />)
+    const frame = () => document.querySelector('.m-browser__frame')!
+    await waitFor(() => expect(frame()).toHaveAttribute('data-input-ready'))
+    view.rerender(<BrowserView state={PILOT} live picture={picture} tabs={{ ...ops, pending: { op: 'show', tabId: 't2' } }} />)
+    expect(frame()).not.toHaveAttribute('data-input-ready')
+  })
+})

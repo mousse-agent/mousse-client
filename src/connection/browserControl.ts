@@ -141,6 +141,23 @@ export class BrowserControl {
     return this.ask(true)
   }
 
+  /**
+   * A tab operation gave this view a hold (the new tab it opened is the person's): held as if Take control was answered.
+   * A hold this view already has is kept as it is; another one replaces it without a release (the computer moved it).
+   */
+  adoptHold(hold: BrowserHold): void {
+    if (this.disposed || this.hold?.id === hold.id) return
+    this.wanted = true
+    const generation = ++this.generation
+    this.stopTimers()
+    this.sender?.close()
+    this.sender = undefined
+    this.hold = undefined
+    this.pressesOut = 0
+    this.publish({ ended: undefined, note: undefined })
+    this.adopt(hold, generation)
+  }
+
   /** The person's Hand back. */
   release(): void {
     this.wanted = false

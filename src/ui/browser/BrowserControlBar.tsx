@@ -102,9 +102,11 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
 }
 
 /** The top bar's Take control / Hand back / Take over. */
-export function BrowserControlButton({ handle }: { handle: BrowserControlHandle }) {
+export function BrowserControlButton({ handle, asks = false }: { handle: BrowserControlHandle; asks?: boolean }) {
   const { state, control } = handle
   if (!control || state.phase === 'unsupported') return null
+  // The agent asked for a person: it waits for this explicit Resume, never for idle time or a dropped link.
+  if (state.phase === 'held' && asks) return <button type="button" className="m-browser__control" aria-label="Resume agent: hand the page back" onClick={() => control.release()}>Resume agent</button>
   if (state.phase === 'held') return <button type="button" className="m-browser__control" onClick={() => control.release()}>Hand back</button>
   if (state.phase === 'elsewhere') return <button type="button" className="m-browser__control" onClick={() => void control.takeOver()}>Take over</button>
   return (

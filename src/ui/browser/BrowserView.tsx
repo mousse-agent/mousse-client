@@ -5,7 +5,7 @@
 // on the page is input to it (PageTouchLayer.tsx), and the page's dialogs and dropdowns are answered in sheets.
 import { AskTakeControl, BrowserControlButton, BrowserControlChip, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
-import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, BrowserSource } from '../../connection/threadPanels'
+import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, BrowserWatch, LiveBrowser, BrowserSource } from '../../connection/threadPanels'
 import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
 import { Maximize, Minimize, PictureInPicture } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
@@ -17,6 +17,7 @@ import { DialogSheet, PickerSheet } from './BrowserSheets'
 import { BrowserKeyboard } from './BrowserKeyboard'
 import { AddressBar, useHeldHistory } from './AddressBar'
 import { ReconnectChip } from './ReconnectChip'
+import { BrowserTabs, type TabOpsHandle } from './BrowserTabs'
 
 /** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
 export type BrowserLayout = 1 | 2
@@ -52,7 +53,8 @@ class PageSizer {
 
 /** What a watch showed, once it ended: its picture stays, as what the page was, but nothing about it is live now. */
 function suspended(live: LiveBrowser): LiveBrowser {
-  return { ...live, live: false, ...(live.picture ? { stale: true } : {}) }
+  const { connected: _connected, ...rest } = live
+  return { ...rest, live: false, ...(live.picture ? { stale: true } : {}) }
 }
 
 /**
@@ -71,7 +73,11 @@ function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrow
  * The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again.
  * The page is sized to `box`, and asked again once the box keeps a new size for `PAGE_RESIZE_MS`.
  */
-export function useLiveBrowser(panels: BrowserSource, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false) {
+/**
+ * `sizePage` false: the watch never asks the page laid out at the phone's size (a computer with shared pages, which
+ * lays a page out only for the view that holds it). Changing it asks again without opening a new watch.
+ */
+export function useLiveBrowser(panels: BrowserSource, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false, sizePage = true) {
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
   const [held, setHeld] = useState<{ panels: BrowserSource; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
@@ -82,6 +88,13 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
   // In picture-in-picture the window is tiny: the page keeps the size asked before, and is asked once on the way out.
   const inPip = useRef(pip)
   const wasPip = useRef(pip)
+  const sizing = useRef(sizePage)
+  const watchRef = useRef<BrowserWatch | undefined>(undefined)
+  useEffect(() => {
+    if (sizing.current === sizePage) return
+    sizing.current = sizePage
+    onResize.current()
+  }, [sizePage])
   useEffect(() => {
     inPip.current = pip
     if (wasPip.current && !pip) onResize.current()
@@ -91,10 +104,16 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
     if (!shown) return undefined
     const element = box.current
     const sizer = new PageSizer()
+    const sized = (need: BrowserNeed): BrowserNeed => {
+      if (sizing.current) return need
+      const { page: _page, ...rest } = need
+      return rest
+    }
     const first = inPip.current && lastNeed.current ? lastNeed.current : sizer.need(element, layout)
     if (!inPip.current) lastNeed.current = first
-    const watch = panels.watchBrowser(threadId, first, (next) =>
+    const watch = panels.watchBrowser(threadId, sized(first), (next) =>
       setHeld((previous) => ({ panels, threadId, live: carried(previous?.panels === panels && previous.threadId === threadId ? previous.live : undefined, next) })))
+    watchRef.current = watch
     setViewId(watch.viewId)
     let timer: number | undefined
     const resized = () => {
@@ -102,7 +121,7 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
       timer = window.setTimeout(() => {
         if (inPip.current) return
         lastNeed.current = sizer.need(element, layout)
-        watch.resize(lastNeed.current)
+        watch.resize(sized(lastNeed.current))
       }, PAGE_RESIZE_MS)
     }
     onResize.current = resized
@@ -115,6 +134,7 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
       observer?.disconnect()
       window.visualViewport?.removeEventListener('resize', resized)
       watch.stop()
+      if (watchRef.current === watch) watchRef.current = undefined
       // The app went to the background, or Refresh opens a new watch: what this one showed is not live any more.
       setHeld((previous) => previous && { ...previous, live: suspended(previous.live) })
     }
@@ -123,7 +143,9 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
   /** The picture's box changed size (it first showed, a rotation, a note above it): the page is asked again. */
   const boxChanged = useCallback(() => onResize.current(), [])
   const live = held && held.panels === panels && held.threadId === threadId ? held.live : undefined
-  return { live, restart, boxChanged, viewId }
+  /** A tab operation's answer, applied to the watch this screen has now (none: nothing to apply it to). */
+  const adopt = useCallback((state: BrowserState) => watchRef.current?.adopt?.(state), [])
+  return { live, restart, boxChanged, viewId, adopt }
 }
 
 /** A picture the panel can show: decoded to a bitmap, or (a WebView without bitmaps) the address its bytes show from. */
@@ -378,9 +400,11 @@ export interface BrowserViewProps {
   pip?: boolean
   /** Shrinks the app into picture-in-picture (Android, a live page); the button shows only when given. */
   onPip?: () => void
+  /** The tab operations this phone may ask (`BrowserTabs.tsx`); without them the tabs are only listed. */
+  tabs?: TabOpsHandle
 }
 
-export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip }: BrowserViewProps) {
+export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip, tabs }: BrowserViewProps) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const decoded = useShownPicture(picture)
   // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
@@ -409,7 +433,9 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // While a newer picture of another page waits to be drawn, the canvas is hidden behind the wait: nothing is aimed then.
   const canvasHidden = decoded !== undefined && !drawing
   // Nothing is aimed in picture-in-picture: no input is possible in its small window.
-  const inputReady = !pip && Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
+  // While a tab operation is on its way the picture may be of the tab before: nothing is aimed at it until it answers.
+  const switching = Boolean(tabs?.pending)
+  const inputReady = !pip && !switching && Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
@@ -469,20 +495,12 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
                   Wider page
                 </button>
               )}
-              {control && <BrowserControlButton handle={control} />}
+              {control && <BrowserControlButton handle={control} asks={Boolean(state.asks)} />}
               {pipButton}
               {fullscreenButton}
             </span>
           </div>
-          {state.tabs.length > 1 && (
-            <section className="m-browser__tabs" aria-label="Tabs">
-              <ul>
-                {state.tabs.map((tab) => (
-                  <li key={tab.id} aria-current={tab.id === state.tabId || undefined} title={tab.url}>{tab.title || tab.url}</li>
-                ))}
-              </ul>
-            </section>
-          )}
+          <BrowserTabs state={state} {...(tabs ? { ops: tabs } : {})} />
         </div>
       )}
       {!fullscreen && (
@@ -511,7 +529,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
       }} />
       <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
       {showsPage && control && <BrowserKeyboard control={controller} usable={Boolean(held && control.state.typable)} focus={control.state.focus} focusChecks={control.focusChecks} focusPending={control.state.focusPending === true} {...(control.state.tabEpoch !== undefined ? { tabEpoch: control.state.tabEpoch } : {})} />}
-      {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} />}{fullscreenButton}</div>}
+      {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} asks={Boolean(state.asks)} />}{fullscreenButton}</div>}
     </div>
   )
 }

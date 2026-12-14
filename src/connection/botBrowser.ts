@@ -12,7 +12,7 @@
 import type { ThreadViewHandlers, ThreadViewStream } from '../net/engine/threadView'
 import type { BrowserAck, BrowserFocus, BrowserSent } from './browserInput'
 import type { BrowserHold, HoldRequest } from './browserControl'
-import { browserStateOf, holdAnswerOf, sendAnswerOf, ThreadBrowserWatch, type BrowserNeed, type BrowserSource, type BrowserState, type BrowserWatch, type LiveBrowser } from './threadPanels'
+import { browserStateOf, holdAnswerOf, sendAnswerOf, tabAnswerOf, ThreadBrowserWatch, type BrowserNeed, type BrowserTabAnswer, type BrowserTabRequest, type BrowserSource, type BrowserState, type BrowserWatch, type LiveBrowser } from './threadPanels'
 
 type Rpc = (method: string, params: Record<string, unknown>) => Promise<unknown>
 export type OpenBotView = (botId: string, watchId: string, handlers: ThreadViewHandlers) => ThreadViewStream
@@ -20,6 +20,11 @@ export type OpenBotView = (botId: string, watchId: string, handlers: ThreadViewH
 /** The bot rows a device needs to watch a bot's browser, and to use it. */
 export const BOT_BROWSER_VIEW_ROWS = ['bots.browser.get'] as const
 export const BOT_BROWSER_CONTROL_ROWS = ['bots.browser.hold', 'bots.browser.send'] as const
+/**
+ * The row of a view's tab operations. An older computer has it too (Show and Close of the followed tab), so the phone
+ * offers an operation only where the browser's own `tabOperations` names it.
+ */
+export const BOT_BROWSER_TAB_ROW = 'bots.browser.tab'
 /**
  * The `bots.browser.send` version with focus checks (`focus` on typed text). The computer's bot rows report version 1
  * today, so typing in a bot's page uses the Secure keyboard until the computer says more.
@@ -40,7 +45,7 @@ export interface BotBrowsers extends BrowserSource {
 }
 
 /** The reads of a bot's browser, which wait for the link while it reconnects (`liveApi`'s `waits`). */
-export const BOT_BROWSER_READS: ReadonlySet<string> = new Set(['offered', 'browser', 'browserControl', 'browserFocusChecks'])
+export const BOT_BROWSER_READS: ReadonlySet<string> = new Set(['offered', 'browser', 'browserControl', 'browserFocusChecks', 'browserTabs'])
 
 export class SessionBotBrowsers implements BotBrowsers {
   constructor(
@@ -91,5 +96,13 @@ export class SessionBotBrowsers implements BotBrowsers {
 
   async sendBrowser(botId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     return sendAnswerOf(answer(await this.rpc('bots.browser.send', { botId, viewId, holdId, inputs }), 'bots.browser.send'))
+  }
+
+  async browserTabs(): Promise<boolean> {
+    return (await this.version(BOT_BROWSER_TAB_ROW)) >= 1
+  }
+
+  async tabBrowser(botId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer> {
+    return tabAnswerOf(answer(await this.rpc(BOT_BROWSER_TAB_ROW, { botId, viewId, request }), BOT_BROWSER_TAB_ROW), BOT_BROWSER_TAB_ROW)
   }
 }
