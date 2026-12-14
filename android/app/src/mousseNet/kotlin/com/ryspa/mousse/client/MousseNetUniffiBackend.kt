@@ -40,7 +40,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
     private val appContext: Context = context.applicationContext
     /** Pairing-time mDNS browses, by attempt id; closed when the attempt ends. */
     private val discoveries = java.util.concurrent.ConcurrentHashMap<String, MousseNetPairingDiscovery>()
-    private val directory: File
+    private val directory = File(context.noBackupFilesDir, "mousse-net")
 
     /** Mousse Plus, opened on its first call; its key is made on the first link. */
     private val plus: PhonePlus by lazy {
@@ -49,7 +49,6 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
 
     init {
         MousseNetTls.initAndroidTls(context)
-        directory = File(context.noBackupFilesDir, "mousse-net")
         check(directory.mkdirs() || directory.isDirectory)
         val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         engine = PhoneNetEngine(
