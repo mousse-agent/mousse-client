@@ -14,6 +14,8 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import androidx.core.content.pm.ShortcutManagerCompat;
+import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -144,6 +146,27 @@ public class MousseSharePlugin extends Plugin {
         call.resolve();
     }
 
+    /**
+     * Puts these direct-share shortcuts in the share sheet ({ shortcuts: [{ id, label, icon }] }), replacing the ones
+     * there before. Each is checked here too: an opaque id, a name, a PNG icon or none.
+     */
+    @PluginMethod
+    public void setShortcuts(PluginCall call) {
+        JSArray asked = call.getArray("shortcuts", new JSArray());
+        List<ShareShortcuts.Spec> specs = new ArrayList<>();
+        for (int i = 0; i < asked.length(); i++) {
+            JSONObject entry = asked.optJSONObject(i);
+            if (entry == null) continue;
+            specs.add(ShareShortcuts.spec(entry.optString("id", null), entry.optString("label", null), entry.optString("icon", null)));
+        }
+        try {
+            ShareShortcuts.publish(getContext(), specs);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Shortcuts were not published");
+        }
+    }
+
     private static boolean isShare(Intent intent) {
         String action = intent.getAction();
         return Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
@@ -195,6 +218,9 @@ public class MousseSharePlugin extends Plugin {
         JSObject share = new JSObject();
         share.put("id", UUID.randomUUID().toString());
         share.put("items", items);
+        // A share through a direct-share shortcut names it: only an id of the page's shape, which the page looks up.
+        String shortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID);
+        if (ShareShortcuts.isShortcutId(shortcutId)) share.put("shortcutId", shortcutId);
         return share;
     }
 

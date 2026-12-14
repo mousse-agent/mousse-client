@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
 - Anything waiting on you leads the chips above the message box, one tap away.
+- Your recent threads and bot chats show in Android's share sheet, so a share goes straight to one.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
 - The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.

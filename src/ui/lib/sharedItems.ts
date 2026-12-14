@@ -18,11 +18,21 @@ export type SharedItem = SharedText | SharedFile
 export interface PendingShare {
   id: string
   items: SharedItem[]
+  /** The direct-share shortcut it came through: an opaque id, looked up in the phone's own list (shareShortcuts.ts). */
+  shortcutId?: string
+}
+
+/** A direct-share shortcut as the native side publishes it: an opaque id, a name and a PNG icon (base64). */
+export interface NativeShortcut {
+  id: string
+  label: string
+  icon?: string
 }
 
 interface SharePlugin {
   pending(): Promise<unknown>
   clear(options: { id: string }): Promise<void>
+  setShortcuts(options: { shortcuts: NativeShortcut[] }): Promise<void>
   addListener(event: 'shareReceived', listener: (share: unknown) => void): Promise<PluginListenerHandle>
 }
 
@@ -36,7 +46,7 @@ function sharePlugin(): SharePlugin | undefined {
 /** The plugin's answer as a share, or undefined when nothing (usable) was shared. */
 export function parseShare(raw: unknown): PendingShare | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { id, items } = raw as { id?: unknown; items?: unknown }
+  const { id, items, shortcutId } = raw as { id?: unknown; items?: unknown; shortcutId?: unknown }
   if (typeof id !== 'string' || !id || !Array.isArray(items)) return undefined
   const kept = items.flatMap((item): SharedItem[] => {
     if (!item || typeof item !== 'object') return []
@@ -55,7 +65,17 @@ export function parseShare(raw: unknown): PendingShare | undefined {
     }
     return []
   })
-  return kept.length ? { id, items: kept } : undefined
+  if (!kept.length) return undefined
+  return typeof shortcutId === 'string' && /^s[0-9a-f]{16}$/.test(shortcutId) ? { id, items: kept, shortcutId } : { id, items: kept }
+}
+
+/** Puts these shortcuts in the share sheet, replacing the ones there before (none drops them all). */
+export async function publishShareShortcuts(shortcuts: NativeShortcut[]): Promise<void> {
+  try {
+    await sharePlugin()?.setShortcuts({ shortcuts })
+  } catch {
+    // An older native build, or Android refused: the share sheet keeps its plain Mousse entry.
+  }
 }
 
 /** The share that opened or reached the app and is not done with yet. */

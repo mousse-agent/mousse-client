@@ -5,6 +5,7 @@
 // pinned open ask/error, the background rail of its work above the composer (chips that open its page, where Stop is),
 // and pill composer.
 import { byUrgency, firstLine, focusIn, type NeedsYou } from '../components/needsYou'
+import { noteSentTo } from '../share/shareShortcuts'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   botFileRefusal,
@@ -1826,8 +1827,10 @@ export function BotChat({
       await runCommand(content)
       return true
     }
+    // A bot chat this phone sends to shows in other apps' share sheets (Android direct share).
+    if (nodeId) noteSentTo({ kind: 'bot', nodeId, botId: bot.id }, bot.name)
     return sendDirect(content, replying, files)
-  }, [replying, runCommand, sendDirect])
+  }, [replying, runCommand, sendDirect, nodeId, bot.id, bot.name])
 
   // `/secform`: a share the computer kept shows as its chip at once, closes the form that sent it (not one opened since)
   // and brings the chip's line, which the computer posts to the chat with the names.

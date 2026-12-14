@@ -39,6 +39,7 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
   }
 })
 
+const { recentDestinations, resetRecentDestinations } = await import('../../src/ui/share/shareShortcuts')
 const { appendSharedText, handToComposer, loadSharedFile: _mocked, parseShare, sharedLoadNote, shareSubtitle } = await import('../../src/ui/lib/sharedItems')
 const realItems = await vi.importActual<typeof import('../../src/ui/lib/sharedItems')>('../../src/ui/lib/sharedItems')
 void _mocked
@@ -288,6 +289,60 @@ describe('Share to', () => {
     fireEvent.click(await within(sheet).findByText('Pip'))
     expect(await attached('Remove beach.jpg')).toBeInTheDocument()
     expect(await screen.findByText(/broken\.mov couldn’t be added: your phone is short of space/)).toBeInTheDocument()
+  })
+})
+
+describe('a share through a direct-share shortcut', () => {
+  const saved = [
+    { id: 's00000000000000a1', destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, name: 'Phone app redesign', at: 3 },
+    { id: 's00000000000000a2', destination: { kind: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }, name: 'Pip', at: 2 },
+    { id: 's00000000000000a3', destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-icons' }, name: 'Swap lucide for Hugeicons', at: 1 }
+  ]
+  beforeEach(() => {
+    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify(saved))
+    resetRecentDestinations()
+  })
+  afterEach(() => resetRecentDestinations())
+
+  it('opens that thread’s composer with the items in it, unsent, and no picker', async () => {
+    native.pending = { id: 'share-s1', items: [{ kind: 'text', text: 'Have a look' }, doc], shortcutId: 's00000000000000a1' }
+    renderApp({ signedIn: true })
+    const box = await screen.findByLabelText('Message')
+    await waitFor(() => expect(box).toHaveValue('Have a look'))
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Share to' })).not.toBeInTheDocument()
+    expect(native.cleared).toEqual(['share-s1'])
+  })
+
+  it('opens that bot chat’s composer', async () => {
+    native.pending = { id: 'share-s2', items: [photo], shortcutId: 's00000000000000a2' }
+    renderApp({ signedIn: true })
+    expect(await attached('Remove beach.jpg')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Share to' })).not.toBeInTheDocument()
+  })
+
+  it('a send from this phone puts its thread first, named from the lists', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    const box = await screen.findByLabelText('Message')
+    fireEvent.change(box, { target: { value: 'Hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(recentDestinations()[0]).toMatchObject({ destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-voices' }, name: 'Fetch extra Kokoro voices on first use' }))
+    expect(JSON.stringify(recentDestinations())).not.toContain('Hello')
+  })
+
+  it('shows the picker for an id it does not know', async () => {
+    native.pending = { id: 'share-s3', items: [photo], shortcutId: 's00000000000000ff' }
+    renderApp({ signedIn: true })
+    const sheet = await screen.findByRole('dialog', { name: 'Share to' })
+    expect(await within(sheet).findByText('Phone app redesign')).toBeInTheDocument()
+    expect(native.cleared).toEqual([])
+  })
+
+  it('shows the picker for an archived thread, and forgets it', async () => {
+    native.pending = { id: 'share-s4', items: [photo], shortcutId: 's00000000000000a3' }
+    renderApp({ signedIn: true })
+    expect(await screen.findByRole('dialog', { name: 'Share to' })).toBeInTheDocument()
+    await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000a3'))
   })
 })
 

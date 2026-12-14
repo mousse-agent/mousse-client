@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SteerOptions } from '../../connection/types'
 import { isSteerNotReady } from '../../connection/types'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
@@ -128,6 +129,8 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
 
   const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
     movedOn()
+    // A thread this phone sends to shows in other apps' share sheets (Android direct share).
+    noteSentTo({ kind: 'thread', nodeId: session.nodeId, threadId })
     const { steer, fileDetails, ...sent } = extras
     // The run the person steered when they pressed Steer: the attachments join that one, or wait in the queue once it
     // has ended, never a reply that started while they were uploading.
