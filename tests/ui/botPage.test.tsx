@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComputerBots, ListBot } from '../../src/connection/bots'
 import { BotPage, BOT_PAGE_TABS } from '../../src/ui/bots/BotPage'
@@ -18,6 +18,12 @@ function memoryStorage(): Storage {
     clear: () => entries.clear(),
   }
 }
+
+// The bot chat and its page are lazy modules (HomeScreen.tsx). Loaded cold, the first test's chat or page can take
+// longer than a `findBy…` waits on a busy machine (#186): they are loaded here first, and the tests wait on what shows.
+beforeAll(async () => {
+  await Promise.all([import('../../src/ui/bots/BotChat'), import('../../src/ui/bots/BotPage')])
+}, 60_000)
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
