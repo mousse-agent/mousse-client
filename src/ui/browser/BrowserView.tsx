@@ -386,9 +386,12 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const touch = usePageTouch(controller, inputReady, pageHandle, stage)
   const held = control?.state.phase === 'held'
   // The page's dialog, answered once: the sheet closes at the answer, before the computer says it closed.
+  // Keyed by the opening's number, not its text: the same question asked again is a new opening and shows again.
   const [answered, setAnswered] = useState<string>()
-  const dialogKey = state.dialog ? JSON.stringify(state.dialog) : undefined
+  const dialogKey = state.dialog ? (state.dialog.instance !== undefined ? `#${state.dialog.instance}` : JSON.stringify(state.dialog)) : undefined
   useEffect(() => { if (!dialogKey) setAnswered(undefined) }, [dialogKey])
+  // Control taken again: whatever was answered under the last hold is forgotten.
+  useEffect(() => { if (held) return; setAnswered(undefined) }, [held])
   const dialog = held && state.dialog && dialogKey !== answered ? state.dialog : undefined
   const showsPage = live !== undefined && !state.windowed
   const fullscreenButton = onFullscreen && showsPage

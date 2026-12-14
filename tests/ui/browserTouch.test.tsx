@@ -242,3 +242,40 @@ describe('the dialog sheet in the Browser screen', () => {
     expect(await screen.findByRole('button', { name: 'OK' })).toBeInTheDocument()
   })
 })
+
+describe('the dialog sheet, opening by opening', () => {
+  async function view() {
+    vi.useRealTimers()
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    const sent: BrowserInput[] = []
+    const control = {
+      send: (input: BrowserInput) => { sent.push(input); return { seq: 1, done: new Promise<BrowserAck>(() => undefined) } },
+      setInputReady: () => undefined,
+      current: { phase: 'held', health: 'ok', usable: true },
+    }
+    const handleOf = (phase: 'held' | 'idle') => ({ state: { phase, health: 'ok' as const, usable: phase === 'held' }, control: control as never }) as never
+    const stateOf = (instance: number) => ({ open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, dialog: { type: 'confirm' as const, message: 'Again?', instance } })
+    return { BrowserView, sent, handleOf, stateOf }
+  }
+
+  it('shows the same question again when the page asks it a second time, even when both reach one render', async () => {
+    const { BrowserView, sent, handleOf, stateOf } = await view()
+    const { rerender } = render(<BrowserView state={stateOf(1)} live control={handleOf('held')} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'OK' })).toBeNull())
+    // The close and the second opening come together: no render without a dialog in between.
+    rerender(<BrowserView state={stateOf(2)} live control={handleOf('held')} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
+    expect(sent).toEqual([{ kind: 'dialog', accept: true }, { kind: 'dialog', accept: true }])
+  })
+
+  it('forgets what it answered once control is taken again', async () => {
+    const { BrowserView, handleOf, stateOf } = await view()
+    const { rerender } = render(<BrowserView state={stateOf(1)} live control={handleOf('held')} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'OK' })).toBeNull())
+    rerender(<BrowserView state={stateOf(1)} live control={handleOf('idle')} />)
+    rerender(<BrowserView state={stateOf(1)} live control={handleOf('held')} />)
+    expect(await screen.findByRole('button', { name: 'OK' })).toBeInTheDocument()
+  })
+})

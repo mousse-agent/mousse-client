@@ -91,6 +91,19 @@ export interface BrowserDialog {
   type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'
   message: string
   defaultPrompt?: string
+  /**
+   * This phone's number for this opening of the dialog. The computer sends a dialog only when it changes, so the same
+   * text opened twice in a row still comes as two (closed in between), and each gets its own number.
+   */
+  instance?: number
+}
+
+let dialogInstances = 0
+const sameDialog = (a: BrowserDialog | undefined, b: BrowserDialog): boolean =>
+  Boolean(a && a.type === b.type && a.message === b.message && a.defaultPrompt === b.defaultPrompt)
+/** The dialog `next` numbered: the one before kept its number while still the same, a new opening gets a new one. */
+export function numberedDialog(before: BrowserDialog | undefined, next: BrowserDialog): BrowserDialog {
+  return { ...next, instance: before?.instance !== undefined && sameDialog(before, next) ? before.instance : ++dialogInstances }
 }
 
 export interface BrowserTab { id: string; url: string; title: string }
@@ -626,7 +639,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   if (typeof event.stalled === 'string') next.stalled = event.stalled
   if (event.live === true) delete next.stalled
   if (event.dialog === null) delete next.dialog
-  else if (dialogOf(event.dialog)) next.dialog = dialogOf(event.dialog)!
+  // Sent only when it changes: anything sent is a new opening, even with the same text as the one before.
+  else if (dialogOf(event.dialog)) next.dialog = numberedDialog(undefined, dialogOf(event.dialog)!)
   const holder = holderOf(event.holder)
   if (holder) next.holder = holder
   return next
@@ -726,7 +740,10 @@ export class ThreadBrowserWatch implements BrowserWatch {
    */
   private answered(browser: Record<string, unknown>): void {
     this.retryMs = WATCH_RETRY_MS
-    const state = browserStateOf(browser)
+    const fresh = browserStateOf(browser)
+    // A dialog still open across an answer (the watch renewed) is the same opening: it keeps its number.
+    const before = this.current.state?.dialog
+    const state = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
     this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
