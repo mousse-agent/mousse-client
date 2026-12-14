@@ -41,11 +41,14 @@ export interface PageTouchApi {
  * Touch input for the page while `control` lets this phone use it and `ready` (a fresh picture is on screen). `target`
  * reads the picture on screen; `box` is the element the marks are placed in.
  */
-export function usePageTouch(control: BrowserControl | undefined, ready: boolean, target: MutableRefObject<TouchTarget | null>, box: MutableRefObject<HTMLElement | null>): PageTouchApi {
+export function usePageTouch(control: BrowserControl | undefined, ready: boolean, target: MutableRefObject<TouchTarget | null>, box: MutableRefObject<HTMLElement | null>, page?: string): PageTouchApi {
   const hooks = useRef<TouchHooks | null>(null)
   const [marks, setMarks] = useState<TapMark[]>([])
   const [hint, setHint] = useState(false)
   const [picker, setPicker] = useState<BrowserSelectPicker>()
+  // The interaction a dropdown's list belongs to: a new touch, the end of control or another page starts a new one, and
+  // a list answering an older one never shows.
+  const interaction = useRef(0)
   const live = useRef({ control, ready })
   live.current = { control, ready }
   const serial = useRef(0)
@@ -55,7 +58,8 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
     const send = (input: BrowserInput, picture?: number) => {
       const sent = live.current.control?.send(input, picture) ?? { done: Promise.resolve<BrowserAck>({ seq: 0, status: 'refused', reason: 'not-held' }) }
       // A press that opened a dropdown: its list is drawn here (a browser without a window never draws it).
-      void sent.done.then((ack) => { if (ack.picker) setPicker(ack.picker) })
+      const mine = interaction.current
+      void sent.done.then((ack) => { if (ack.picker && interaction.current === mine) setPicker(ack.picker) })
       return sent
     }
     return new PageTouch(
@@ -84,7 +88,16 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
       },
     )
   }, [target, box])
-  hooks.current = touch
+  // A finger down starts a new interaction.
+  hooks.current = useMemo(() => ({
+    down: (id: number, x: number, y: number) => {
+      interaction.current += 1
+      touch.down(id, x, y)
+    },
+    move: touch.move.bind(touch),
+    up: touch.up.bind(touch),
+    cancel: touch.cancel.bind(touch),
+  }), [touch])
   useEffect(() => () => {
     touch.cancel()
     window.clearTimeout(hintTimer.current)
@@ -92,8 +105,15 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
   // Losing the page (control ended, a stale picture) ends a gesture where it is; a held press goes up while it still can.
   const usable = Boolean(control?.current.usable && ready)
   useEffect(() => {
-    if (!usable) touch.cancel()
+    if (usable) return
+    touch.cancel()
   }, [usable, touch])
+  // Control ended, the page stopped being usable, or the page changed: an open list is of the past, and never goes
+  // through a later hold.
+  useEffect(() => {
+    interaction.current += 1
+    setPicker(undefined)
+  }, [usable, page])
 
   return {
     hooks,
@@ -103,7 +123,9 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
     closePicker: () => setPicker(undefined),
     pick: (index, label) => {
       setPicker(undefined)
-      live.current.control?.send({ kind: 'pick', index, label })
+      // Only while the list is of now: its page, under this hold.
+      if (!picker || !live.current.control?.current.usable) return
+      live.current.control.send({ kind: 'pick', index, label })
     },
   }
 }

@@ -383,7 +383,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const ownHandle = useRef<BrowserPageHandle | null>(null)
   const pageHandle = handle ?? ownHandle
   const stage = useRef<HTMLDivElement | null>(null)
-  const touch = usePageTouch(controller, inputReady, pageHandle, stage)
+  const touch = usePageTouch(controller, inputReady, pageHandle, stage, state.tab?.pageKey ?? state.tab?.url)
   const held = control?.state.phase === 'held'
   // The page's dialog, answered once: the sheet closes at the answer, before the computer says it closed.
   // Keyed by the opening's number, not its text: the same question asked again is a new opening and shows again.

@@ -279,3 +279,43 @@ describe('the dialog sheet, opening by opening', () => {
     expect(await screen.findByRole('button', { name: 'OK' })).toBeInTheDocument()
   })
 })
+
+describe('the dropdown list, kept to the touch that opened it', () => {
+  it('clears when control ends or the page changes, and a late list never comes back', async () => {
+    vi.useRealTimers()
+    const { usePageTouch } = await import('../../src/ui/browser/PageTouchLayer')
+    const { act } = await import('@testing-library/react')
+    const answers: Array<(ack: BrowserAck) => void> = []
+    const sent: BrowserInput[] = []
+    const controlOf = (usable: boolean) => ({
+      send: (input: BrowserInput) => { sent.push(input); return { seq: 1, done: new Promise<BrowserAck>((resolve) => { answers.push(resolve) }) } },
+      current: { phase: usable ? 'held' : 'view', health: 'ok', usable },
+    }) as never
+    const target = { current: { pageAt: (x: number, y: number) => ({ x, y }), frameId: () => 1, scale: () => 1 } }
+    const box = { current: null }
+    let api: ReturnType<typeof usePageTouch> | undefined
+    function Probe({ control, page }: { control: never; page: string }) {
+      api = usePageTouch(control, true, target, box, page)
+      return null
+    }
+    const picker = { selected: 0, options: [{ index: 0, label: 'A' }, { index: 1, label: 'B' }] }
+    const held = controlOf(true)
+    const { rerender } = render(<Probe control={held} page="p1" />)
+    const tap = () => act(() => { api!.hooks.current!.down(1, 10, 10); api!.hooks.current!.up(1) })
+    tap()
+    await act(async () => { answers.at(-1)!({ seq: 1, status: 'applied', picker }) })
+    expect(api!.picker).toEqual(picker)
+    // Control ends: the list goes, and a pick of it sends nothing.
+    rerender(<Probe control={controlOf(false)} page="p1" />)
+    expect(api!.picker).toBeUndefined()
+    rerender(<Probe control={held} page="p1" />)
+    expect(api!.picker).toBeUndefined()
+    // A tap whose list comes late, after the page changed: it never shows.
+    tap()
+    rerender(<Probe control={held} page="p2" />)
+    await act(async () => { answers.at(-1)!({ seq: 2, status: 'applied', picker }) })
+    expect(api!.picker).toBeUndefined()
+    act(() => api!.pick(1, 'B'))
+    expect(sent.filter((input) => input.kind === 'pick')).toEqual([])
+  })
+})
