@@ -50,14 +50,41 @@ const BROWSER: BrowserState = {
 }
 
 /** A drawn page for the live view's picture: a title bar and a few lines of text. */
-const PAGE_PICTURE = new TextEncoder().encode(
-  '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">'
-  + '<rect width="1280" height="800" fill="#f6f4f1"/><rect width="1280" height="72" fill="#2b2622"/>'
-  + '<text x="40" y="46" font-family="sans-serif" font-size="28" fill="#f6f4f1">Mousse</text>'
-  + '<rect x="40" y="128" width="720" height="32" rx="8" fill="#d9d2ca"/><rect x="40" y="188" width="1040" height="20" rx="6" fill="#e5dfd8"/>'
-  + '<rect x="40" y="228" width="960" height="20" rx="6" fill="#e5dfd8"/><rect x="40" y="268" width="880" height="20" rx="6" fill="#e5dfd8"/>'
-  + '</svg>',
-)
+const PAGE_TEXT = [
+  'Mousse runs your agents on your own computers.',
+  'Start a thread on the computer, then follow it from your phone: read its messages, answer its questions and watch the page its browser shows.',
+  'The page is laid out for the screen that watches it, so its text stays readable without zooming in.',
+]
+
+/** The demo page laid out at `page` (CSS px), drawn at its scale: wrapped text, as a real page reflows at that width. */
+export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }): { bytes: Uint8Array; width: number; height: number } {
+  const { width, height } = page
+  const margin = 16
+  const lines: Array<{ text: string; size: number; bold?: boolean }> = []
+  PAGE_TEXT.forEach((paragraph, index) => {
+    const size = index === 0 ? 24 : 16
+    const perLine = Math.max(8, Math.floor((width - margin * 2) / (size * 0.52)))
+    let line = ''
+    for (const word of paragraph.split(' ')) {
+      if (line && (line + ' ' + word).length > perLine) {
+        lines.push({ text: line, size, bold: index === 0 })
+        line = word
+      } else line = line ? `${line} ${word}` : word
+    }
+    if (line) lines.push({ text: line, size, bold: index === 0 })
+    lines.push({ text: '', size: 10 })
+  })
+  let y = 56 + 32
+  const body = lines.map((line) => {
+    y += line.size * 1.45
+    return line.text ? `<text x="${margin}" y="${y}" font-family="sans-serif" font-size="${line.size}"${line.bold ? ' font-weight="bold"' : ''} fill="#2b2622">${line.text}</text>` : ''
+  }).join('')
+  const pixels = { width: Math.round(width * page.scale), height: Math.round(height * page.scale) }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels.width}" height="${pixels.height}" viewBox="0 0 ${width} ${height}">`
+    + `<rect width="${width}" height="${height}" fill="#f6f4f1"/><rect width="${width}" height="56" fill="#2b2622"/>`
+    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}</svg>`
+  return { bytes: new TextEncoder().encode(svg), ...pixels }
+}
 
 /** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
 export const LINKED_PULL_REQUEST: PullRequestDetail = {
@@ -152,15 +179,35 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     const watch = { threadId, need }
     this.watches.add(watch)
     let stopped = false
+    let id = 0
+    // As the computer does: the page laid out at the size the full screen asks, else at the default 1280x800.
+    const send = () => {
+      const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
+      const picture = pagePicture(page)
+      listener({
+        state: { ...BROWSER, tabs: [...BROWSER.tabs] },
+        picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(BROWSER), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
+        live: true,
+      })
+    }
     void this.wait().then(() => {
-      if (!stopped) listener({ state: { ...BROWSER, tabs: [...BROWSER.tabs] }, picture: { bytes: PAGE_PICTURE, type: 'image/svg+xml', width: 1280, height: 800, at: Date.now(), pageKey: pageIdentity(BROWSER) }, live: true })
+      if (!stopped) send()
     })
     return {
-      resize: (next) => { watch.need = next },
+      viewId: `fake-${threadId}`,
+      resize: (next) => {
+        const changed = JSON.stringify(next.page) !== JSON.stringify(watch.need.page)
+        watch.need = next
+        if (changed && !stopped) send()
+      },
       stop: () => {
         stopped = true
         this.watches.delete(watch)
       },
     }
+  }
+
+  async browserControl(): Promise<boolean> {
+    return false
   }
 }

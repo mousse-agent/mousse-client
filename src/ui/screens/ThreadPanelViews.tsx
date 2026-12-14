@@ -5,7 +5,9 @@
 // chats (the thread's side chats, each opened as a thread).
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
-import { BROWSER_VIEW_FPS, panelMessage, showsOtherPage } from '../../connection/threadPanels'
+import type { BrowserNeed, BrowserPageSize } from '../../connection/threadPanels'
+import { BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, panelMessage, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
+import { decodePicture, decodesBitmaps, LatestPictureDecoder } from '../browser/frameDecoder'
 import { useComputer } from '../hooks/connection'
 import { Check, CircleDotDashed, CircleX, ExternalLink, GitCompare, GitPullRequest, Globe, MessagesSquare, RefreshCw } from '../components/icons'
 import { Button, IconButton, Notice, Segmented, Spinner, TopBar } from '../components/primitives'
@@ -305,8 +307,6 @@ export function PullRequestPanel({ panels, threadId, threadTitle, bar, linked, o
 
 /** How often the browser's state is read again while its panel shows it without a live view. */
 export const BROWSER_POLL_MS = 5000
-/** The most screen pixels per CSS pixel the picture is asked at: sharp on a phone, and light on its data. */
-const BROWSER_PIXEL_RATIO = 2
 
 /** Whether the app is in front: in the background (or with the screen off) the panel watches nothing. */
 function usePageShown(): boolean {
@@ -319,11 +319,29 @@ function usePageShown(): boolean {
   return shown
 }
 
-/** The picture's width the panel asks for: the page's width in the panel, at the screen's pixel ratio. */
-function pictureNeed(scroller: HTMLElement | null): { width: number; fps: number } {
-  // The page sits in the panel's column (`.m-pr`: at most 760 px, 20 px each side).
-  const column = Math.min(760, scroller?.clientWidth || window.innerWidth || 360) - 40
-  return { width: Math.max(1, column) * Math.min(BROWSER_PIXEL_RATIO, window.devicePixelRatio || 1), fps: BROWSER_VIEW_FPS }
+/** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
+export type BrowserLayout = 1 | 2
+
+/**
+ * Sizes the page for the Browser screen: the area below the top bar (`scroller`), as wide as the phone or twice
+ * (`layout`), at the screen's pixel ratio. While the soft keyboard is open the size asked last stays, so the page is not
+ * laid out again under it. The phone does not know its path here, so pictures keep to the relay's cap.
+ */
+class PageSizer {
+  /** The tallest visible height seen at each window width: the keyboard is open when far under it. */
+  private readonly tallest = new Map<number, number>()
+  private asked?: BrowserPageSize
+
+  need(scroller: HTMLElement | null, layout: BrowserLayout): BrowserNeed {
+    const width = window.innerWidth || 360
+    const visible = window.visualViewport?.height ?? window.innerHeight ?? 0
+    const tallest = Math.max(this.tallest.get(width) ?? 0, visible)
+    this.tallest.set(width, tallest)
+    const box = { width: scroller?.clientWidth || width, height: scroller?.clientHeight || window.innerHeight || 640 }
+    const page = pageWhileTyping(this.asked, browserPageSize(box, window.devicePixelRatio || 1, layout), keyboardShown(visible, tallest))
+    this.asked = page
+    return { width: page.width * page.scale, fps: BROWSER_VIEW_FPS, page }
+  }
 }
 
 /** What a watch showed, once it ended: its picture stays, as what the page was, but nothing about it is live now. */
@@ -344,33 +362,38 @@ function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrow
 }
 
 /** The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again. */
-function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: RefObject<HTMLElement | null>, shown: boolean) {
+function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, scroller: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout) {
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
   const [held, setHeld] = useState<{ panels: ThreadPanelsApi; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!shown) return undefined
     const element = scroller.current
-    const watch = panels.watchBrowser(threadId, pictureNeed(element), (next) =>
+    const sizer = new PageSizer()
+    const watch = panels.watchBrowser(threadId, sizer.need(element, layout), (next) =>
       setHeld((previous) => ({ panels, threadId, live: carried(previous?.panels === panels && previous.threadId === threadId ? previous.live : undefined, next) })))
-    const observer = element && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => watch.resize(pictureNeed(element))) : undefined
+    const resized = () => watch.resize(sizer.need(element, layout))
+    const observer = element && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resized) : undefined
     if (element) observer?.observe(element)
+    window.visualViewport?.addEventListener('resize', resized)
     return () => {
       observer?.disconnect()
+      window.visualViewport?.removeEventListener('resize', resized)
       watch.stop()
       // The app went to the background, or Refresh opens a new watch: what this one showed is not live any more.
       setHeld((previous) => previous && { ...previous, live: suspended(previous.live) })
     }
-  }, [panels, threadId, scroller, shown, attempt])
+  }, [panels, threadId, scroller, shown, attempt, layout])
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
   const live = held && held.panels === panels && held.threadId === threadId ? held.live : undefined
   return { live, restart }
 }
 
-/** A picture the panel can show, with the address its bytes are shown from. */
+/** A picture the panel can show: decoded to a bitmap, or (a WebView without bitmaps) the address its bytes show from. */
 interface ShownPicture {
   picture: BrowserPicture
-  url: string
+  url?: string
+  bitmap?: ImageBitmap
 }
 
 /**
@@ -381,7 +404,22 @@ interface ShownPicture {
  */
 function useShownPicture(picture: BrowserPicture | undefined): ShownPicture | undefined {
   const [shown, setShown] = useState<ShownPicture>()
+  const bitmaps = decodesBitmaps()
+  // One decoder for the view: one decode at a time and the newest picture waiting, each replaced bitmap freed.
+  const [decoder, setDecoder] = useState<LatestPictureDecoder<ImageBitmap>>()
   useEffect(() => {
+    if (!bitmaps) return undefined
+    const made = new LatestPictureDecoder<ImageBitmap>(decodePicture, (decoded) => setShown({ picture: decoded.picture, bitmap: decoded.image }))
+    setDecoder(made)
+    return () => made.stop()
+  }, [bitmaps])
+  useEffect(() => {
+    if (!bitmaps) return
+    if (!picture) setShown(undefined)
+    else decoder?.push(picture)
+  }, [bitmaps, decoder, picture])
+  useEffect(() => {
+    if (bitmaps) return undefined
     if (!picture || typeof URL.createObjectURL !== 'function') {
       setShown(undefined)
       return undefined
@@ -418,7 +456,7 @@ export const PICTURE_WAIT_MS = 2000
  * The live picture of the page, sized as it shows; a calm placeholder until the first one comes. The computer sends a
  * picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function PagePicture({ picture, shown, live, title, otherPage }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean }) {
+function PagePicture({ picture, shown, live, title, otherPage, inputReady }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean }) {
   const [waited, setWaited] = useState(false)
   const pictured = Boolean(picture)
   useEffect(() => {
@@ -442,14 +480,32 @@ function PagePicture({ picture, shown, live, title, otherPage }: { picture?: Bro
       </div>
     )
   }
+  const label = title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'
   return (
-    <div className="m-browser__frame" data-live={live || undefined} style={shape}>
-      <img src={shown.url} alt={title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'} draggable={false} />
+    <div className="m-browser__frame" data-live={live || undefined} data-input-ready={inputReady || undefined} style={shape}>
+      {shown.bitmap ? <BitmapPicture bitmap={shown.bitmap} label={label} /> : <img src={shown.url} alt={label} draggable={false} />}
     </div>
   )
 }
 
-function BrowserView({ state, live, picture, stale, note, error }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string }) {
+/** A decoded picture drawn on a canvas at its own pixels; the frame sizes it as it shows. */
+function BitmapPicture({ bitmap, label }: { bitmap: ImageBitmap; label: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const element = canvas.current
+    if (!element) return
+    if (element.width !== bitmap.width) element.width = bitmap.width
+    if (element.height !== bitmap.height) element.height = bitmap.height
+    try {
+      element.getContext('2d')?.drawImage(bitmap, 0, 0)
+    } catch {
+      // A bitmap already freed (a newer one replaced it): the newer one draws next.
+    }
+  }, [bitmap])
+  return <canvas ref={canvas} role="img" aria-label={label} />
+}
+
+function BrowserView({ state, live, picture, stale, note, error, layout, onLayout }: { state: BrowserState; live?: boolean; picture?: BrowserPicture; stale?: boolean; note?: string; error?: string; layout?: BrowserLayout; onLayout?: (layout: BrowserLayout) => void }) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const shown = useShownPicture(picture)
   // A picture once stale stays so (only a newer picture is current), so the one on screen is judged by what was said of
@@ -459,6 +515,9 @@ function BrowserView({ state, live, picture, stale, note, error }: { state: Brow
   const shownStale = shown !== undefined && stalePictures.has(shown.picture)
   const otherPage = shown !== undefined && showsOtherPage(state, shown.picture)
   const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
+  // Input may be aimed at the picture on screen only once its number and the page's size it shows are known. Nothing
+  // sends input yet.
+  const inputReady = Boolean(shown) && !otherPage && pictureTakesInput(shown?.picture, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
   return (
     <div className="m-pr">
@@ -470,8 +529,13 @@ function BrowserView({ state, live, picture, stale, note, error }: { state: Brow
           {status && state.control === 'bot' && <span aria-hidden="true">·</span>}
           {state.control === 'bot' && <span>The agent uses it</span>}
         </p>
+        {onLayout && (
+          <button type="button" className="m-browser__wider" aria-pressed={layout === 2} onClick={() => onLayout(layout === 2 ? 1 : 2)}>
+            Wider page
+          </button>
+        )}
       </div>
-      {live !== undefined && !state.windowed && <PagePicture live={live && !shownStale && !onAnotherTab(state)} title={title} otherPage={otherPage} {...(picture ? { picture } : {})} {...(shown ? { shown } : {})} />}
+      {live !== undefined && !state.windowed && <PagePicture live={live && !shownStale && !onAnotherTab(state)} title={title} otherPage={otherPage} inputReady={inputReady} {...(picture ? { picture } : {})} {...(shown ? { shown } : {})} />}
       {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
       {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
       {state.problem && <Notice>{state.problem}</Notice>}
@@ -498,7 +562,9 @@ function BrowserView({ state, live, picture, stale, note, error }: { state: Brow
 export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: ThreadPanelsApi; threadId: string; threadTitle: string; bar: PanelBar }) {
   const scroller = useRef<HTMLDivElement>(null)
   const shown = usePageShown()
-  const { live, restart } = useLiveBrowser(panels, threadId, scroller, shown)
+  // The page laid out at the phone's width, or twice it for a site made for computers.
+  const [layout, setLayout] = useState<BrowserLayout>(1)
+  const { live, restart } = useLiveBrowser(panels, threadId, scroller, shown, layout)
   // Without a live view (an older Mousse, a connection without one), the state is read every few seconds instead, while
   // the app is in front as the live view is.
   const reading = live?.unsupported !== undefined
@@ -528,7 +594,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, bar }: { panels: T
     else if (!value.open) body = closed
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
-    body = live.state.open ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} {...(live.picture ? { picture: live.picture } : {})} /> : closed
+    body = live.state.open ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} {...(live.picture ? { picture: live.picture } : {})} /> : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
   return (

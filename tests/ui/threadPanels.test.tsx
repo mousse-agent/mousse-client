@@ -377,6 +377,18 @@ describe('a thread’s page', () => {
       expect(panels.calls.filter((call) => call.method === 'browser')).toEqual([])
     })
 
+    it('asks the page at the phone’s width, and twice it with Wider page', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
+      await screen.findByRole('img', { name: /The page/ })
+      const panels = panelsOf(connection)
+      const page = () => [...panels.watches][0]!.need.page!
+      const narrow = page().width
+      expect(narrow).toBe(Math.max(320, window.innerWidth))
+      fireEvent.click(screen.getByRole('button', { name: 'Wider page', pressed: false }))
+      await waitFor(() => expect(page().width).toBe(Math.min(3840, narrow * 2)))
+      expect(screen.getByRole('button', { name: 'Wider page' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
     it('keeps the picture it shows, in StrictMode as the app runs', async () => {
       renderApp({ signedIn: true, routes: pageAt('browser'), strict: true })
       const picture = await screen.findByRole('img', { name: 'The page “Mousse” in the thread’s browser' })

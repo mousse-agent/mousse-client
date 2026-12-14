@@ -69,7 +69,7 @@ describe('ThreadViewStream', () => {
     await flush()
     expect(updates).toHaveLength(2)
     expect(updates[0]!.event).toEqual({ watchId: 'w1', tab: { url: 'https://example.com/', title: 'Example Domain' } })
-    expect(updates[0]!.picture).toEqual({ bytes: bytes(1, 2, 3), type: 'image/jpeg', width: 640, height: 400, at: 7, pageKey: 'k' })
+    expect(updates[0]!.picture).toEqual({ bytes: bytes(1, 2, 3), type: 'image/jpeg', width: 640, height: 400, at: 7, pageKey: 'k', id: 3 })
     expect(updates[1]).toEqual({ event: { watchId: 'w1', loading: false } })
     expect(server().received.at(-1)!.header).toEqual({ t: 'ack', n: 1 })
   })
@@ -145,5 +145,50 @@ describe('ThreadViewStream', () => {
     expect(await view.watch({ width: 320, fps: 5 })).toEqual(BROWSER)
     connection.drop('closed')
     expect(() => link.openThreadView('t1', 'w2', { answer: () => undefined, update: () => undefined, ended: () => undefined })).toThrow()
+  })
+
+  it('sends the view’s id and the page’s size on the watch and its renewals, only when given', async () => {
+    const { view, server } = make()
+    await view.watch({ width: 720, fps: 5, viewId: 'v1', page: { width: 360.4, height: 640, scale: 2 } })
+    await view.watch({ width: 720, fps: 5, viewId: 'v1', page: { width: 360, height: 640, scale: 2 } })
+    expect(server().received.map((message) => [message.header.viewId, message.header.page])).toEqual([
+      ['v1', { width: 360, height: 640, scale: 2 }],
+      ['v1', { width: 360, height: 640, scale: 2 }],
+    ])
+    await view.watch({ width: 720, fps: 5 })
+    expect(server().received.at(-1)!.header).not.toHaveProperty('viewId')
+    expect(server().received.at(-1)!.header).not.toHaveProperty('page')
+  })
+
+  it('keeps each picture’s number, page and stillness, with the page’s size said last on the stream', async () => {
+    const { view, updates, server } = make((stream, message) => {
+      if (message.header.t === 'browser.watch') stream.send({ t: 'view', browser: { ...BROWSER, viewport: { width: 360, height: 640 } }, acks: true })
+    })
+    await view.watch({ width: 720, fps: 5 })
+    expect(view.viewport).toEqual({ width: 360, height: 640 })
+    const frame = { mimeType: 'image/jpeg', width: 720, height: 1280, at: 1, id: 4, pageKey: 'p', sharp: true }
+    server().send({ t: 'update', event: { watchId: 'w1', frame }, pieces: 1, n: 1 }, [bytes(1)])
+    // The size changes, said beside the picture, then a picture without it keeps the new one.
+    server().send({ t: 'update', event: { watchId: 'w1', viewport: { width: 720, height: 1280 }, frame: { ...frame, id: 5, sharp: false } }, pieces: 1, n: 2 }, [bytes(2)])
+    server().send({ t: 'update', event: { watchId: 'w1', frame: { ...frame, id: 6 } }, pieces: 1, n: 3 }, [bytes(3)])
+    await flush()
+    expect(updates.map((update) => update.picture && { id: update.picture.id, pageKey: update.picture.pageKey, sharp: update.picture.sharp, viewport: update.picture.viewport })).toEqual([
+      { id: 4, pageKey: 'p', sharp: true, viewport: { width: 360, height: 640 } },
+      { id: 5, pageKey: 'p', sharp: undefined, viewport: { width: 720, height: 1280 } },
+      { id: 6, pageKey: 'p', sharp: true, viewport: { width: 720, height: 1280 } },
+    ])
+  })
+
+  it('knows no page size until the computer says one, and forgets it when the stream ends', async () => {
+    const { view, updates, server } = make()
+    await view.watch({ width: 720, fps: 5 })
+    server().send({ t: 'update', event: { watchId: 'w1', frame: { width: 1, height: 1, at: 1, id: 1 } }, pieces: 1, n: 1 }, [bytes(1)])
+    await flush()
+    expect(updates[0]!.picture!.viewport).toBeUndefined()
+    server().send({ t: 'update', event: { watchId: 'w1', viewport: { width: 400, height: 300 } } })
+    await flush()
+    expect(view.viewport).toEqual({ width: 400, height: 300 })
+    view.close()
+    expect(view.viewport).toBeUndefined()
   })
 })

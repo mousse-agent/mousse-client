@@ -29,10 +29,28 @@ const MAX_PARTS = Math.ceil(THREAD_VIEW_MAX_PICTURE_BYTES / THREAD_VIEW_PART_BYT
 /** Ends that are the computer's refusal: the view is not opened again. */
 export const THREAD_VIEW_REFUSALS: ReadonlySet<string> = new Set(['forbidden', 'stream_unknown', 'not_supported', 'bad_request', 'incompatible_peer'])
 
-/** What a watch asks: the picture's width in pixels and pictures a second. */
+/** The page's size a full view asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
+export interface ThreadViewPage {
+  width: number
+  height: number
+  scale: number
+}
+
+/** The page's size in CSS pixels that a picture shows (the update's `viewport`). */
+export interface ThreadViewViewport {
+  width: number
+  height: number
+}
+
+/**
+ * What a watch asks: the picture's width in pixels and pictures a second; the view's own id (`viewId`, so the computer
+ * tells this view its holds), and the page's size when the view is the full Browser screen.
+ */
 export interface ThreadViewNeed {
   width: number
   fps: number
+  viewId?: string
+  page?: ThreadViewPage
 }
 
 /** A whole picture of the followed tab: a JPEG, its size in pixels, and what its head said of it. */
@@ -45,6 +63,12 @@ export interface ThreadViewPicture {
   /** When it was taken (ms since the epoch). */
   at: number
   pageKey?: string
+  /** The computer's number for it (`frame.id`): input names the picture it was aimed at. */
+  id?: number
+  /** The page was still when it was taken. */
+  sharp?: boolean
+  /** The page's size it shows, as the stream last said it; undefined until the computer said one. */
+  viewport?: ThreadViewViewport
 }
 
 export interface ThreadViewHandlers {
@@ -81,6 +105,13 @@ interface Assembling {
 const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 const finite = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+/** A page size the computer said, or undefined when it is not one. */
+export function viewportOf(value: unknown): ThreadViewViewport | undefined {
+  const size = obj(value)
+  const width = finite(size.width)
+  const height = finite(size.height)
+  return width > 0 && height > 0 ? { width, height } : undefined
+}
 
 export class ThreadViewStream {
   private readonly channel: Channel
@@ -93,6 +124,11 @@ export class ThreadViewStream {
   /** The computer's refusal of a watch, as it worded it. */
   private refusal?: NetError
   private readonly offClosed: () => void
+  /**
+   * The page's size the pictures show, as the computer last said it: from a watch's answer, then from each update that
+   * changes it (it is sent with the first picture and when it changes, not with each). A new stream starts without one.
+   */
+  private viewportNow?: ThreadViewViewport
 
   constructor(
     client: EngineClient,
@@ -110,6 +146,11 @@ export class ThreadViewStream {
 
   get open(): boolean {
     return !this.ended
+  }
+
+  /** The page's size the pictures show now; undefined until the computer said it on this stream. */
+  get viewport(): ThreadViewViewport | undefined {
+    return this.viewportNow
   }
 
   /** Sends the watch, first or renewed: answers the browser's state as the computer says it. */
@@ -131,6 +172,8 @@ export class ThreadViewStream {
           width: Math.max(1, Math.round(need.width)),
           fps: Math.max(1, Math.round(need.fps)),
           acks: 1,
+          ...(need.viewId ? { viewId: need.viewId } : {}),
+          ...(need.page ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
         })
       } catch {
         this.end('peer_offline')
@@ -171,6 +214,7 @@ export class ThreadViewStream {
         if (answer) {
           clearTimeout(answer.timer)
           const browser = obj(header.browser)
+          this.viewportNow = viewportOf(browser.viewport) ?? viewportOf(obj(browser.frame).viewport) ?? this.viewportNow
           try {
             this.handlers.answer(browser)
           } catch {
@@ -193,6 +237,7 @@ export class ThreadViewStream {
       }
       case 'update': {
         const event = obj(header.event)
+        this.viewportNow = viewportOf(event.viewport) ?? this.viewportNow
         const pieces = header.pieces
         if (typeof pieces !== 'number' || pieces < 1 || !header.event || !event.frame) {
           const { frame: _frame, ...rest } = event
@@ -255,6 +300,9 @@ export class ThreadViewStream {
       height: finite(meta.height),
       at: finite(meta.at),
       ...(typeof meta.pageKey === 'string' ? { pageKey: meta.pageKey } : {}),
+      ...(typeof meta.id === 'number' && Number.isFinite(meta.id) ? { id: meta.id } : {}),
+      ...(meta.sharp === true ? { sharp: true } : {}),
+      ...(this.viewportNow ? { viewport: { ...this.viewportNow } } : {}),
     })
   }
 
@@ -270,6 +318,7 @@ export class ThreadViewStream {
     if (this.ended) return
     this.ended = true
     this.assembling = undefined
+    this.viewportNow = undefined
     this.offClosed()
     const error = this.errorOf(reason)
     for (const answer of this.answers.splice(0)) {
