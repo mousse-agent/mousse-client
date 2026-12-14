@@ -31,51 +31,36 @@ use std::{
 use zeroize::Zeroizing;
 
 const WITHIN: Duration = Duration::from_secs(5);
-/// How long one relay has alone before the next is tried beside it.
-pub(crate) const RELAY_STAGGER: Duration = Duration::from_secs(1);
-
-/// Run `tries` in order, starting the next when the running ones have not
-/// succeeded within `stagger` or one just failed. The first success wins and the
-/// rest are dropped; an error that `fatal` picks ends it at once. `None` when
-/// there was nothing to try; otherwise the last error.
-pub(crate) async fn staggered<T, E, F>(
-    tries: impl IntoIterator<Item = F>,
-    stagger: Duration,
+/// Try `tries` one at a time, starting at `first` (mod their count) and going
+/// round: never two at once, since a caller keeps one pending connection per
+/// computer and a second dial would close the first. The first success wins; an
+/// error that `fatal` picks ends it at once. `None` when there was nothing to try;
+/// otherwise the last error. The caller bounds the whole by its attempt time.
+pub(crate) async fn in_turn<T, E, F>(
+    tries: Vec<F>,
+    first: usize,
     fatal: impl Fn(&E) -> bool,
 ) -> Option<Result<T, E>>
 where
     F: std::future::Future<Output = Result<T, E>>,
 {
-    use futures_util::stream::{FuturesUnordered, StreamExt};
-    let mut pending = tries.into_iter().peekable();
-    let mut running = FuturesUnordered::new();
-    running.push(pending.next()?);
+    let count = tries.len();
+    if count == 0 {
+        return None;
+    }
+    let mut tries: Vec<Option<F>> = tries.into_iter().map(Some).collect();
     let mut last = None;
-    loop {
-        let more = pending.peek().is_some();
-        tokio::select! {
-            done = running.next(), if !running.is_empty() => match done {
-                Some(Ok(value)) => return Some(Ok(value)),
-                Some(Err(error)) => {
-                    if fatal(&error) {
-                        return Some(Err(error));
-                    }
-                    last = Some(error);
-                    match pending.next() {
-                        Some(next) => running.push(next),
-                        None if running.is_empty() => return last.map(Err),
-                        None => {}
-                    }
-                }
-                None => return last.map(Err),
-            },
-            _ = tokio::time::sleep(stagger), if more => {
-                if let Some(next) = pending.next() {
-                    running.push(next);
-                }
-            }
+    for step in 0..count {
+        let Some(attempt) = tries[(first + step) % count].take() else {
+            continue;
+        };
+        match attempt.await {
+            Ok(value) => return Some(Ok(value)),
+            Err(error) if fatal(&error) => return Some(Err(error)),
+            Err(error) => last = Some(error),
         }
     }
+    last.map(Err)
 }
 
 pub(crate) enum InvitationRoute {
@@ -247,6 +232,7 @@ impl RelayState {
         pin: PublicKey,
         hints: &[String],
         observe: bool,
+        attempt: usize,
     ) -> Result<(Connection, Option<ObserveToken>), NetError> {
         let routes = self.routes(&pin, hints, caller.now().0);
         if routes.is_empty() {
@@ -257,9 +243,8 @@ impl RelayState {
             self.credentials(&pin, false)?
         };
         let key = Self::key(&credentials)?;
-        // Each relay gets a real chance within one bounded attempt: the next starts
-        // when the one before has not answered within RELAY_STAGGER (or failed),
-        // the first through wins and the rest are dropped.
+        // One dial at a time. Attempt n starts at relay n (mod their count), so a
+        // relay that hangs holds back the others for one attempt at most.
         let tries = routes.into_iter().map(|route| {
             let key = &key;
             let credentials = &credentials;
@@ -275,7 +260,7 @@ impl RelayState {
                 }
             }
         });
-        staggered(tries, RELAY_STAGGER, |error| {
+        in_turn(tries.collect(), attempt, |error| {
             matches!(error, NetError::Version { .. })
         })
         .await
@@ -491,84 +476,106 @@ mod tests {
 }
 
 #[cfg(test)]
-mod staggered_tests {
+mod in_turn_tests {
     use super::*;
-    use std::future::Future;
-    use std::pin::Pin;
-    use tokio::time::{sleep, Instant};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::time::{sleep, timeout, Instant};
 
-    type Try = Pin<Box<dyn Future<Output = Result<&'static str, &'static str>>>>;
+    type Try<'a> = Pin<Box<dyn Future<Output = Result<&'static str, &'static str>> + 'a>>;
+    /// The phone's bound on one connect attempt.
+    const ATTEMPT: Duration = Duration::from_secs(5);
 
-    fn hang() -> Try {
-        Box::pin(std::future::pending())
-    }
-    fn after(ms: u64, out: Result<&'static str, &'static str>) -> Try {
+    /// One relay: counts its dials, then hangs or answers after `ms`.
+    fn relay<'a>(
+        dials: &'a AtomicUsize,
+        ms: Option<u64>,
+        out: Result<&'static str, &'static str>,
+    ) -> Try<'a> {
         Box::pin(async move {
-            sleep(Duration::from_millis(ms)).await;
+            dials.fetch_add(1, Ordering::SeqCst);
+            match ms {
+                Some(ms) => sleep(Duration::from_millis(ms)).await,
+                None => std::future::pending().await,
+            }
             out
         })
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_hanging_first_relay_does_not_keep_the_second_from_connecting() {
-        let started = Instant::now();
-        let got = tokio::time::timeout(
-            Duration::from_secs(5),
-            staggered([hang(), after(300, Ok("second"))], RELAY_STAGGER, |_| false),
-        )
-        .await;
-        assert_eq!(got, Ok(Some(Ok("second"))));
+    async fn a_hanging_first_relay_holds_back_the_second_for_one_attempt_only() {
+        let (one, two) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let mut connected = None;
+        for attempt in 0..2 {
+            let started = Instant::now();
+            let tries = vec![
+                relay(&one, None, Ok("one")),
+                relay(&two, Some(300), Ok("two")),
+            ];
+            match timeout(ATTEMPT, in_turn(tries, attempt, |_| false)).await {
+                Ok(Some(Ok(got))) => {
+                    connected = Some((attempt, got));
+                    break;
+                }
+                _ => assert_eq!(started.elapsed(), ATTEMPT),
+            }
+        }
+        assert_eq!(connected, Some((1, "two")));
+        // Never both at once: relay two was not dialled during the first attempt.
         assert_eq!(
-            started.elapsed(),
-            RELAY_STAGGER + Duration::from_millis(300)
+            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
+            (1, 1)
         );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_relay_starts_the_next_at_once() {
+    async fn a_slow_first_relay_connects_with_no_second_dial_while_it_is_pending() {
+        let (one, two) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let started = Instant::now();
-        let got = staggered(
-            [after(100, Err("down")), after(100, Ok("b"))],
-            RELAY_STAGGER,
-            |_| false,
-        )
-        .await;
-        assert_eq!(got, Some(Ok("b")));
-        assert_eq!(started.elapsed(), Duration::from_millis(200));
+        let tries = vec![
+            relay(&one, Some(1500), Ok("one")),
+            relay(&two, Some(10), Ok("two")),
+        ];
+        let got = timeout(ATTEMPT, in_turn(tries, 0, |_| false)).await;
+        assert_eq!(got, Ok(Some(Ok("one"))));
+        assert_eq!(started.elapsed(), Duration::from_millis(1500));
+        assert_eq!(two.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn with_every_route_dead_the_attempt_still_ends_at_its_bound() {
-        let started = Instant::now();
-        let got = tokio::time::timeout(
-            Duration::from_secs(5),
-            staggered([hang(), hang(), hang()], RELAY_STAGGER, |_| false),
-        )
-        .await;
-        assert!(got.is_err());
-        assert_eq!(started.elapsed(), Duration::from_secs(5));
-        // All failing: the last error, and nothing to try is `None`.
-        let got = staggered(
-            [after(10, Err("a")), after(10, Err("b"))],
-            RELAY_STAGGER,
-            |_| false,
-        )
-        .await;
-        assert_eq!(got, Some(Err("b")));
+    async fn a_failed_relay_moves_on_within_the_attempt() {
+        let (one, two) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let tries = vec![
+            relay(&one, Some(100), Err("down")),
+            relay(&two, Some(100), Ok("two")),
+        ];
+        assert_eq!(in_turn(tries, 0, |_| false).await, Some(Ok("two")));
+        let fatal = vec![
+            relay(&one, Some(10), Err("version")),
+            relay(&two, Some(10), Ok("two")),
+        ];
         assert_eq!(
-            staggered(Vec::<Try>::new(), RELAY_STAGGER, |_| false).await,
-            None
+            in_turn(fatal, 0, |e| *e == "version").await,
+            Some(Err("version"))
         );
+        assert_eq!(in_turn(Vec::<Try>::new(), 3, |_| false).await, None);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_fatal_error_ends_it_at_once() {
-        let got = staggered(
-            [after(10, Err("version")), after(100, Ok("b"))],
-            RELAY_STAGGER,
-            |e| *e == "version",
-        )
-        .await;
-        assert_eq!(got, Some(Err("version")));
+    async fn with_every_relay_dead_each_attempt_ends_at_its_bound() {
+        let dials = AtomicUsize::new(0);
+        for attempt in 0..3 {
+            let started = Instant::now();
+            let tries = vec![relay(&dials, None, Ok("a")), relay(&dials, None, Ok("b"))];
+            assert!(timeout(ATTEMPT, in_turn(tries, attempt, |_| false))
+                .await
+                .is_err());
+            assert_eq!(started.elapsed(), ATTEMPT);
+        }
+        // One dial per attempt: a hanging dial is never doubled up.
+        assert_eq!(dials.load(Ordering::SeqCst), 3);
     }
 }

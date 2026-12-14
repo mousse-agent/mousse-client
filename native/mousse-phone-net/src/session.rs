@@ -932,6 +932,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     let mut why = MobilePathChange::Connected;
     // A direct path just ended: go back through the relay without the usual pause.
     let mut at_once = false;
+    // Connect attempts so far: each starts at the next relay.
+    let mut attempts: usize = 0;
     loop {
         if signal.has_changed().is_err() {
             return;
@@ -979,7 +981,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 why = MobilePathChange::NetworkChanged;
                 continue;
             }
-            result = within_open(open(&peer, pin, last_path, held, learned.as_ref(), &timer)) => result,
+            result = within_open(open(&peer, pin, last_path, held, learned.as_ref(), &timer, {
+                attempts += 1;
+                attempts - 1
+            })) => result,
         };
         let kind = match opened {
             Ok(opened) => {
@@ -1546,6 +1551,8 @@ async fn race(
     held: bool,
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
+    // Which relay this attempt starts at.
+    attempt: usize,
 ) -> Result<(Opened, MobileConnectionPath, bool), CallFailureKind> {
     let caller = &peer.caller;
     let observe = peer.quic.observe();
@@ -1554,7 +1561,7 @@ async fn race(
         if let Ok((connection, token)) = peer
             .identity
             .relay()
-            .reconnect(caller, pin, &peer.record.routes, observe)
+            .reconnect(caller, pin, &peer.record.routes, observe, attempt)
             .await
         {
             timer.note("relay, direct held");
@@ -1585,7 +1592,7 @@ async fn race(
         async {
             peer.identity
                 .relay()
-                .reconnect(caller, pin, &peer.record.routes, observe)
+                .reconnect(caller, pin, &peer.record.routes, observe, attempt)
                 .await
                 .map(|(connection, token)| (connection, None, token))
         },
@@ -1687,9 +1694,11 @@ async fn open(
     held: bool,
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
+    // Which relay this attempt starts at.
+    attempt: usize,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token), path, direct_failed) =
-        race(peer, pin, last, held, learned, timer).await?;
+        race(peer, pin, last, held, learned, timer, attempt).await?;
     timer.mark("secure");
     let app_hello =
         hello::exchange(&connection, &peer.name)
