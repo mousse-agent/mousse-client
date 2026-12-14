@@ -1,5 +1,6 @@
 package com.ryspa.mousse.client;
 
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
@@ -28,6 +29,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MousseNetPlugin.class);
         registerPlugin(MousseFilesPlugin.class);
         registerPlugin(MoussePrivacyPlugin.class);
+        registerPlugin(MousseWindowPlugin.class);
         registerPlugin(MousseUploadsPlugin.class);
         registerPlugin(MousseSharePlugin.class);
         // Start the mousse-net engine (Rust transport and its loopback byte path) while the WebView
@@ -56,6 +58,19 @@ public class MainActivity extends BridgeActivity {
         // Picked words in the page get the app's own bar (Reply, Read aloud, Copy), not Android's menu (ActionModeFrame).
         ActionModeFrame.around(bridge.getWebView());
         keepWebViewAboveKeyboard(bridge.getWebView());
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // The Browser screen's picture-in-picture on leaving the app, before Android 12 (MousseWindowPlugin).
+        MousseWindowPlugin.userLeaving(this);
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean active, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(active, newConfig);
+        MousseWindowPlugin.changed(active);
     }
 
     /**

@@ -7,7 +7,7 @@ import { AskTakeControl, BrowserControlButton, BrowserControlChip, type BrowserC
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
 import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
-import { Maximize, Minimize } from '../components/icons'
+import { Maximize, Minimize, PictureInPicture } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
 import { decodePicture, decodesBitmaps, LatestPictureDecoder } from './frameDecoder'
 import { drawnRect, fitScale, pageAt as pageAtView, pictureShape, type Size, type ViewTransform } from './viewTransform'
@@ -68,23 +68,39 @@ function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrow
  * The thread's browser watched live while the panel shows and the app is in front (`shown`); `restart` opens it again.
  * The page is sized to `box`, and asked again once the box keeps a new size for `PAGE_RESIZE_MS`.
  */
-export function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout) {
+export function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false) {
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
   const [held, setHeld] = useState<{ panels: ThreadPanelsApi; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
   const [viewId, setViewId] = useState<string>()
   const onResize = useRef<() => void>(() => undefined)
+  // The page size asked last outside picture-in-picture: a watch that opens again in PiP (the screen woke) asks it again.
+  const lastNeed = useRef<BrowserNeed>(undefined)
+  // In picture-in-picture the window is tiny: the page keeps the size asked before, and is asked once on the way out.
+  const inPip = useRef(pip)
+  const wasPip = useRef(pip)
+  useEffect(() => {
+    inPip.current = pip
+    if (wasPip.current && !pip) onResize.current()
+    wasPip.current = pip
+  }, [pip])
   useEffect(() => {
     if (!shown) return undefined
     const element = box.current
     const sizer = new PageSizer()
-    const watch = panels.watchBrowser(threadId, sizer.need(element, layout), (next) =>
+    const first = inPip.current && lastNeed.current ? lastNeed.current : sizer.need(element, layout)
+    if (!inPip.current) lastNeed.current = first
+    const watch = panels.watchBrowser(threadId, first, (next) =>
       setHeld((previous) => ({ panels, threadId, live: carried(previous?.panels === panels && previous.threadId === threadId ? previous.live : undefined, next) })))
     setViewId(watch.viewId)
     let timer: number | undefined
     const resized = () => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => watch.resize(sizer.need(element, layout)), PAGE_RESIZE_MS)
+      timer = window.setTimeout(() => {
+        if (inPip.current) return
+        lastNeed.current = sizer.need(element, layout)
+        watch.resize(lastNeed.current)
+      }, PAGE_RESIZE_MS)
     }
     onResize.current = resized
     const observer = element && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resized) : undefined
@@ -348,9 +364,13 @@ export interface BrowserViewProps {
   onBox?: () => void
   /** Take control / Hand back (`BrowserControlBar.tsx`), when this phone may use the page. */
   control?: BrowserControlHandle
+  /** In picture-in-picture: only the page shows, fitted whole, and takes no input. */
+  pip?: boolean
+  /** Shrinks the app into picture-in-picture (Android, a live page); the button shows only when given. */
+  onPip?: () => void
 }
 
-export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control }: BrowserViewProps) {
+export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip }: BrowserViewProps) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const decoded = useShownPicture(picture)
   // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
@@ -378,7 +398,8 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // sends input yet.
   // While a newer picture of another page waits to be drawn, the canvas is hidden behind the wait: nothing is aimed then.
   const canvasHidden = decoded !== undefined && !drawing
-  const inputReady = Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
+  // Nothing is aimed in picture-in-picture: no input is possible in its small window.
+  const inputReady = !pip && Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
@@ -401,6 +422,11 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const fullscreenButton = onFullscreen && showsPage
     ? <IconButton label={fullscreen ? 'Leave full screen' : 'Full screen'} onClick={() => onFullscreen(!fullscreen)}>{fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}</IconButton>
     : null
+  const pipButton = onPip && showsPage ? <IconButton label="Picture in picture" onClick={onPip}><PictureInPicture size={18} /></IconButton> : null
+  // In picture-in-picture the page only shows: no touch, marks or hint (and no input: inputReady is off).
+  const livePage = showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={canvasHidden} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} {...(pip ? {} : { touch: touch.hooks, marks: touch.marks, hint: touch.hint })} {...(onBox ? { onBox } : {})} />
+  // In picture-in-picture only the page shows, filling the small window; its box changing size fits it whole again.
+  if (pip) return <div className="m-browser" data-pip="">{livePage}</div>
   return (
     <div className="m-browser" data-fullscreen={fullscreen || undefined}>
       {!fullscreen && (
@@ -415,13 +441,16 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           </div>
           <div className="m-browser__line">
             {state.tab && <p className="m-pr__meta m-browser__url">{state.tab.url}</p>}
-            {onLayout && (
-              <button type="button" className="m-browser__wider" aria-pressed={layout === 2} onClick={() => onLayout(layout === 2 ? 1 : 2)}>
-                Wider page
-              </button>
-            )}
-            {control && <BrowserControlButton handle={control} />}
-            {fullscreenButton}
+            <span className="m-browser__actions">
+              {onLayout && (
+                <button type="button" className="m-browser__wider" aria-pressed={layout === 2} onClick={() => onLayout(layout === 2 ? 1 : 2)}>
+                  Wider page
+                </button>
+              )}
+              {control && <BrowserControlButton handle={control} />}
+              {pipButton}
+              {fullscreenButton}
+            </span>
           </div>
           {state.tabs.length > 1 && (
             <section className="m-browser__tabs" aria-label="Tabs">
@@ -447,7 +476,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {note && <p className="m-pr__meta m-browser__note">{note}</p>}
         </div>
       )}
-      {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={canvasHidden} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} touch={touch.hooks} marks={touch.marks} hint={touch.hint} {...(onBox ? { onBox } : {})} />}
+      {livePage}
       <DialogSheet dialog={dialog} onAnswer={(accept, text) => {
         const key = dialogKey
         setAnswered(key)

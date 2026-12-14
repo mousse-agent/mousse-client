@@ -37,7 +37,14 @@ class MousseNetPlugin : Plugin() {
     }
 
     override fun handleOnPause() {
+        // Entering picture-in-picture pauses the app while its page stays on screen and streams: it goes to the
+        // background only once it stops (the screen turned off, the window closed).
+        if (activity?.isInPictureInPictureMode == true) return
         background("onBackground")
+    }
+
+    override fun handleOnStop() {
+        if (activity?.isInPictureInPictureMode == true) background("onBackground")
     }
 
     private fun background(method: String) {

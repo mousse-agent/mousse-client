@@ -2246,3 +2246,12 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__sheet-message { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .m-browser__sheet-input { width: 100%; }
 @media (prefers-reduced-motion: reduce) { .m-browser__mark { transition: none; } }
+
+/* Picture-in-picture (Android): only the page, fitted whole in the small window (the panel shows as in full screen). */
+.m-browser[data-pip] .m-browser__frame { border-radius: 0; box-shadow: none; }
+.thread-page-layer:has(.m-browser-panel[data-pip]) { will-change: auto; }
+/* The page's buttons stay together. When a narrow phone has no room left for the address beside them (Wider page, Take
+   control, picture-in-picture, Full screen), they move to a line of their own, on the right. */
+.m-browser__line:has(> .m-browser__actions) { flex-wrap: wrap; row-gap: 6px; }
+.m-browser__line:has(> .m-browser__actions) .m-browser__url { flex: 1 1 96px; }
+.m-browser__actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
