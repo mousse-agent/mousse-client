@@ -4,7 +4,6 @@
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
-import { withSecretWaits } from '../../connection/lists'
 import type {
   AccountState,
   ChatItem,
@@ -325,10 +324,6 @@ export class FakeSession implements ComputerSession {
   }
 
   private lists(): ComputerLists {
-    return withSecretWaits(this.rawLists())
-  }
-
-  private rawLists(): ComputerLists {
     const status: Record<string, ThreadStatus> = {}
     for (const thread of this.threads) {
       if (this.isActive(thread.id)) status[thread.id] = { state: 'processing', since: thread.updatedAt }

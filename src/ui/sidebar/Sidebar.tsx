@@ -68,6 +68,7 @@ import {
 } from './model'
 import { Sheet } from '../components/Sheet'
 import './sidebar.css'
+import { shownStatus } from '../../connection/lists'
 import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
 
@@ -171,7 +172,7 @@ function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongP
   }
 }
 
-function ThreadCard({ thread, projectName, projectIcon, status, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
+function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
   thread: ListThread
   projectName?: string
   /** The project's picture from its computer, when it has one. */
@@ -197,6 +198,7 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
     ms: onHoldSelect ? SELECT_PRESS_MS : LONG_PRESS_MS,
     ...(onOptions ? { onMenu: onOptions } : {}),
   })
+  const status = shownStatus(thread, runStatus)
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
   const since = status?.state === 'processing' ? status.since ?? thread.updatedAt : thread.updatedAt
   const age = threadAge(since, now)
@@ -257,7 +259,8 @@ function ThreadCard({ thread, projectName, projectIcon, status, active, now, com
   )
 }
 
-function ThreadRow({ thread, status, active, onOpen, onOptions }: { thread: ListThread; status?: ThreadStatus; active: boolean; onOpen(): void; onOptions?(): void }) {
+function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { thread: ListThread; status?: ThreadStatus; active: boolean; onOpen(): void; onOptions?(): void }) {
+  const status = shownStatus(thread, runStatus)
   const hold = useLongPress(onOptions)
   return (
     <>
@@ -780,7 +783,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
   const stateOf = (thread: ListThread) => (rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state)
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
   const counts = triageCounts(model.threads, stateOf)
-  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter))
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter, !!thread.openSecretRequests))
   // With Group by status on, All lists the threads free for a next task, and the ones at work (Working or Waiting, as
   // on the desktop) fold into a Working section under them, above Archived; a thread moves back up, to its place, once
   // its work ends. The Working and Waiting chips list them plainly. The open thread (beside the list on a wide screen)

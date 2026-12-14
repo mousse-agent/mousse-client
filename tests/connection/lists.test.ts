@@ -2,7 +2,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
-import { LISTS_THREAD_ID, ListsWatch, listThread, parseLists, withSecretWaits } from '../../src/connection/lists'
+import { LISTS_THREAD_ID, ListsWatch, listThread, parseLists, shownStatus } from '../../src/connection/lists'
+import { triageMatches } from '../../src/ui/sidebar/model'
+import { unreadTargets } from '../../src/ui/sidebar/batch'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isUnreachable, unreachable } from '../../src/connection/types'
@@ -883,13 +885,24 @@ describe('open secret requests', () => {
     for (const junk of [undefined, 0, -1, 1.5, '1', null, true]) expect(row(junk)).not.toHaveProperty('openSecretRequests')
   })
 
-  it('shows the thread waiting for a secret over a plain Waiting or Working', () => {
+  it('shows the thread waiting for a secret over a plain Waiting or Working, without changing its run state', () => {
     const lists = parseLists({ kind: 'mousse.lists', version: 1, threads: [
       { id: 'a', name: 'A', openSecretRequests: 1 }, { id: 'b', name: 'B', openSecretRequests: 1 }, { id: 'c', name: 'C' },
     ], status: { a: { state: 'awaiting_input', since: 5 }, b: { state: 'processing' }, c: { state: 'awaiting_input' } } })!
-    const shown = withSecretWaits(lists).status
-    expect(shown.a).toEqual({ state: 'awaiting_input', since: 5, secret: true })
-    expect(shown.b).toEqual({ state: 'awaiting_input', secret: true })
-    expect(shown.c).toEqual({ state: 'awaiting_input' })
+    const [a, b, c] = lists.threads
+    expect(shownStatus(a, lists.status.a)).toEqual({ state: 'awaiting_input', since: 5, secret: true })
+    expect(shownStatus(b, lists.status.b)).toEqual({ state: 'awaiting_input', secret: true })
+    expect(shownStatus(c, lists.status.c)).toEqual({ state: 'awaiting_input' })
+    expect(lists.status.b).toEqual({ state: 'processing' })
+  })
+
+  it('keeps a finished, unread thread with an open request in Unread and Needs you, and lets it be marked read', () => {
+    const thread = listThread({ id: 'd', name: 'D', openSecretRequests: 1 })!
+    const status = { state: 'completed' as const }
+    expect(shownStatus(thread, status)).toMatchObject({ state: 'awaiting_input', secret: true })
+    expect(triageMatches(status.state, 'unread', true)).toBe(true)
+    expect(triageMatches(status.state, 'input', true)).toBe(true)
+    expect(triageMatches(status.state, 'idle', true)).toBe(false)
+    expect(unreadTargets([{ key: 'n:d', nodeId: 'n', threadId: 'd', thread, state: status.state }], () => true)).toHaveLength(1)
   })
 })
