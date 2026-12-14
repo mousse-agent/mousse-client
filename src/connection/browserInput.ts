@@ -16,7 +16,8 @@
 export type BrowserInput = { kind: string } & Record<string, unknown>
 
 /** One numbered input of a hold, or a number to skip (`WatchedBrowserSent`). */
-export type BrowserSent = { seq: number; picture?: number; input: BrowserInput } | { seq: number; skip: true }
+/** `focus`: for `type`, `compose` and `paste`, the focus generation the text was typed for (the computer refuses it once that moved on). */
+export type BrowserSent = { seq: number; picture?: number; focus?: number; input: BrowserInput } | { seq: number; skip: true }
 
 /** The computer's answer to one numbered input (`WatchedBrowserAck`). */
 export interface BrowserAck {
@@ -26,6 +27,14 @@ export interface BrowserAck {
   text?: string
   /** A press that opened a native dropdown: its list, for the phone to draw (`BrowserSelectPicker`). */
   picker?: BrowserSelectPicker
+  /** The field that has the keyboard after this input (`WatchedBrowserFocus`). */
+  focus?: BrowserFocus
+}
+
+/** What kind of field has the keyboard in the page, and its generation (`BrowserFocus`): never its value or name. */
+export interface BrowserFocus {
+  kind: 'text' | 'password' | 'textarea' | 'contenteditable' | 'none'
+  generation: number
 }
 
 /** A native `<select>`'s list as the computer sends it with an ack: a browser without a window never draws it. */
@@ -71,6 +80,8 @@ export interface InputSenderOptions {
 interface Entry {
   seq: number
   picture?: number
+  /** The focus generation typed text was made for. */
+  focus?: number
   input?: BrowserInput
   skip?: boolean
   at: number
@@ -91,12 +102,13 @@ const defaultTimer = (fn: () => void, ms: number): Timer => {
 
 const merges = (last: BrowserInput, next: BrowserInput): boolean =>
   (last.kind === 'pointer' && next.kind === 'pointer' && last.type === 'move' && next.type === 'move' && last.buttons === next.buttons) ||
-  (last.kind === 'scroll' && next.kind === 'scroll')
+  (last.kind === 'scroll' && next.kind === 'scroll') ||
+  (last.kind === 'compose' && next.kind === 'compose')
 
 const merged = (last: BrowserInput, next: BrowserInput): BrowserInput =>
   last.kind === 'scroll' ? { ...next, deltaX: Number(last.deltaX ?? 0) + Number(next.deltaX ?? 0), deltaY: Number(last.deltaY ?? 0) + Number(next.deltaY ?? 0) } : next
 
-const waits = (input: BrowserInput): boolean => (input.kind === 'pointer' && input.type === 'move') || input.kind === 'scroll'
+const waits = (input: BrowserInput): boolean => (input.kind === 'pointer' && input.type === 'move') || input.kind === 'scroll' || input.kind === 'compose'
 
 export class BrowserInputSender {
   private next: number
@@ -127,11 +139,11 @@ export class BrowserInputSender {
   }
 
   /** The person's input, made on picture `picture`: numbered (or merged into the one before it) and on its way, or refused here. */
-  push(input: BrowserInput, picture?: number): { seq: number; done: Promise<BrowserAck> } {
+  push(input: BrowserInput, picture?: number, focus?: number): { seq: number; done: Promise<BrowserAck> } {
     if (this.closed) return this.refuseHere(input, 'not-held', 'You don’t have control now')
     const last = this.entries.at(-1)
     // Merged only into one never sent: a retry goes under the same number, which the computer may already have applied.
-    if (last?.input && !last.tried && !last.skip && merges(last.input, input)) {
+    if (last?.input && !last.tried && !last.skip && last.focus === focus && merges(last.input, input)) {
       last.input = merged(last.input, input)
       if (picture !== undefined) last.picture = picture
       this.schedule(input)
@@ -142,6 +154,7 @@ export class BrowserInputSender {
       return this.refuseHere(input, 'busy', 'Not sent: the page isn’t taking input now')
     }
     const entry = this.entry(this.next++, input, picture)
+    if (focus !== undefined) entry.focus = focus
     this.entries.push(entry)
     this.schedule(input)
     this.watchHealth()
@@ -211,7 +224,7 @@ export class BrowserInputSender {
     this.inFlight += 1
     const sent: BrowserSent[] = batch.map((entry) => (entry.skip || !entry.input
       ? { seq: entry.seq, skip: true }
-      : { seq: entry.seq, ...(entry.picture !== undefined ? { picture: entry.picture } : {}), input: entry.input }))
+      : { seq: entry.seq, ...(entry.picture !== undefined ? { picture: entry.picture } : {}), ...(entry.focus !== undefined ? { focus: entry.focus } : {}), input: entry.input }))
     void this.options.send(sent).then(({ acks, lastSeq }) => {
       this.inFlight -= 1
       if (this.closed) return

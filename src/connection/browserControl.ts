@@ -13,7 +13,7 @@
 //   control takes a fresh hold (numbered anew, never from the old `lastSeq`) if nobody else has it; otherwise the page
 //   is view only. Input waits for a fresh picture (`setInputReady`).
 import { NetError } from '../net/errors'
-import { BrowserInputSender, type BrowserAck, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
+import { BrowserInputSender, NOT_CONFIRMED_TEXT, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
 
 /** How often a hold is renewed (the desktop's `WATCHED_BROWSER_HOLD_BEAT_MS`). */
 export const HOLD_BEAT_MS = 5_000
@@ -42,10 +42,24 @@ export interface ControlState {
   health: InputHealth
   /** Input goes to the page now: held, and a fresh picture is on screen. */
   usable: boolean
+  /**
+   * Text and keys go to the page now: held, and a fresh picture was on screen since this hold began. Unlike `usable`
+   * it holds through the moment each new picture takes to show, so typing (which a new picture follows) isn't cut.
+   */
+  typable: boolean
+  /**
+   * A tap or press went to the page and its answer (which says where the keyboard is now) hasn't come: focus may have
+   * moved to another field, so no text goes until it does.
+   */
+  focusPending?: boolean
+  /** Counts changes of the followed tab during this hold: focus generations compare only within one epoch. */
+  tabEpoch?: number
+  /** The latest focus report an answer to this hold's input carried; dropped with the hold or the link. */
+  focus?: BrowserFocus
 }
 
 export interface ControlTransport {
-  hold(request: HoldRequest): Promise<{ hold?: BrowserHold }>
+  hold(request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }>
   send(holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
 }
 
@@ -82,7 +96,7 @@ const defaultTimer = (fn: () => void, ms: number) => {
 }
 
 export class BrowserControl {
-  private state: ControlState = { phase: 'view', health: 'ok', usable: false }
+  private state: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
   private hold?: BrowserHold
   private sender?: BrowserInputSender
   /** Bumped on every disconnect, take and end: an answer of an older generation changes nothing. */
@@ -91,6 +105,19 @@ export class BrowserControl {
   private idle?: { clear(): void }
   private asks = false
   private inputReady = false
+  /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
+  private pressesOut = 0
+  /**
+   * A press was sent and never answered (it timed out): it may have moved focus anywhere, so where the keyboard is stays
+   * unknown until a fresh report comes, from the view stream (`heardFocus`) or a later answer.
+   */
+  private focusUnknown = false
+  /** Bumped on every change of the followed tab: an answer's focus is of the epoch its input was sent in. */
+  private tabEpoch = 0
+  /** The tab epoch each input was sent in, by its number, until its answer comes. */
+  private readonly sentEpoch = new Map<number, number>()
+  /** A fresh picture was on screen since this hold began (or since the link came back). */
+  private readyOnce = false
   /** The person wants control: kept through a dropped link, so it is taken again once back. */
   private wanted = false
   private disposed = false
@@ -147,10 +174,43 @@ export class BrowserControl {
   setInputReady(ready: boolean): void {
     if (this.inputReady === ready) return
     this.inputReady = ready
+    if (ready && this.hold) this.readyOnce = true
     this.publish({})
   }
 
   /** What the watch says of the hold: who holds it, and why this view's hold ended (`holdEnded`). */
+  /**
+   * A focus report from the view stream. Only one heard during this hold counts: a report from before it began is never
+   * used, so after a hold boundary typing waits for a new one.
+   */
+  heardFocus(focus: BrowserFocus | undefined): void {
+    if (!this.hold || !focus) return
+    this.storeFocus(focus)
+  }
+
+  /**
+   * The followed tab changed: where the keyboard is there isn't known, and its generations may not compare with this
+   * tab's. Focus is unknown (no text, the password field) until a report for the new tab comes, whatever its generation.
+   */
+  focusInvalidated(): void {
+    // Inputs still out keep their epoch: their answers are of the tab they were sent on.
+    this.tabEpoch += 1
+    if (!this.hold) return this.publish({})
+    this.focusUnknown = true
+    this.publish({ focus: undefined })
+  }
+
+  /**
+   * Keeps a report unless it is older than the one kept: an answer to input sent before a focus change can arrive after
+   * the stream reported that change, and must not put the field before back.
+   */
+  private storeFocus(focus: BrowserFocus): void {
+    const known = this.state.focus
+    if (known && focus.generation < known.generation) return
+    this.focusUnknown = false
+    this.publish({ focus })
+  }
+
   heard(update: { holder?: string; holdEnded?: string }): void {
     if (!this.hold) {
       if (this.state.phase === 'elsewhere' && update.holder && update.holder !== 'another-view') this.publish({ phase: 'view' })
@@ -174,7 +234,11 @@ export class BrowserControl {
     this.sender = undefined
     this.hold = undefined
     this.inputReady = false
-    if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok' })
+    this.readyOnce = false
+    this.pressesOut = 0
+    this.focusUnknown = false
+    if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok', focus: undefined })
+    else if (this.state.focus) this.publish({ focus: undefined })
   }
 
   /** Back after a drop: a person who still wants control takes a fresh hold, unless someone else has it. */
@@ -189,19 +253,38 @@ export class BrowserControl {
   }
 
   /**
-   * The person's input on picture `pictureId` (P4/P5 send through here). Refused here unless the page is usable. An
-   * answer to the page's dialog aims at no point of a picture: it needs only the hold, not a fresh picture.
+   * The person's input on picture `pictureId` (P4/P5 send through here), refused here unless it may go now: an answer to
+   * the page's dialog aims at no point of a picture, so it needs only the hold; text and keys need a fresh picture seen
+   * this hold (`typable`); a point on the page needs the picture on screen now (`usable`).
    */
-  send(input: BrowserInput, pictureId?: number): { seq: number; done: Promise<BrowserAck> } {
+  send(input: BrowserInput, pictureId?: number, focus?: number): { seq: number; done: Promise<BrowserAck> } {
     // A dialog answer, and letting go of a held button, aim at no point of a picture: they need only the hold (the
-    // computer lets go of a held button without a spot), so a press never stays down when the picture blips.
+    // computer lets go of a held button without a spot), so a press never stays down when the picture blips. Text and
+    // keys aim at no point either: a fresh picture seen this hold is enough. A point on the page needs the one on screen.
     const holdOnly = input.kind === 'dialog' || (input.kind === 'pointer' && input.type === 'up')
-    const allowed = holdOnly ? this.state.phase === 'held' : this.state.usable
+    const textual = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' || input.kind === 'keys' || input.kind === 'key'
+    const allowed = holdOnly ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
-    const sent = this.sender.push(input, pictureId)
+    const sent = this.sender.push(input, pictureId, focus)
+    if (sent.seq > 0) this.sentEpoch.set(sent.seq, this.tabEpoch)
     this.armIdle()
+    // A press may move focus to another field (a password one): typing waits for its answer, which says where it went.
+    const press = input.kind === 'click' || (input.kind === 'pointer' && input.type === 'down')
+    if (press) {
+      const generation = this.generation
+      this.pressesOut += 1
+      this.publish({ focusPending: true })
+      void sent.done.then((ack) => {
+        if (generation !== this.generation) return
+        // Sent, then given up on: it may have landed, so where focus went is unknown until a fresh report. One refused
+        // or never sent changed nothing, and its answer (or none) leaves the last report as it was.
+        if (ack.status === 'refused' && ack.reason === 'dropped' && ack.text === NOT_CONFIRMED_TEXT) this.focusUnknown = true
+        this.pressesOut = Math.max(0, this.pressesOut - 1)
+        this.publish({})
+      })
+    }
     return sent
   }
 
@@ -211,8 +294,11 @@ export class BrowserControl {
     const generation = ++this.generation
     this.publish({ phase: 'taking', ended: undefined, note: undefined })
     let hold: BrowserHold | undefined
+    let focus: BrowserFocus | undefined
     try {
-      hold = (await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })).hold
+      const answer = await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })
+      hold = answer.hold
+      focus = answer.focus
     } catch (error) {
       if (generation !== this.generation) return
       this.wanted = false
@@ -231,20 +317,39 @@ export class BrowserControl {
       return this.publish({ phase: 'view', note: 'Couldn’t take control. Try again.' })
     }
     this.adopt(hold, generation)
+    // The take's own answer is the first report of this hold.
+    this.heardFocus(focus)
   }
 
   private adopt(hold: BrowserHold, generation: number): void {
     this.hold = hold
+    // A picture already on screen counts for a fresh hold; after a drop, `inputReady` was reset and waits for a new one.
+    this.readyOnce = this.inputReady
     this.sender = new BrowserInputSender({
       lastSeq: hold.lastSeq,
       send: (inputs) => this.options.transport.send(hold.id, inputs),
       health: (health) => {
         if (generation === this.generation) this.publish({ health })
       },
+      // Every answer says where the keyboard is now: the newest report is kept.
+      answered: (ack) => {
+        const focus = ack.focus
+        const epoch = this.sentEpoch.get(ack.seq)
+        this.sentEpoch.delete(ack.seq)
+        if (!focus || generation !== this.generation) return
+        // Sent on a tab followed before: its report is of that tab, never compared with this one's.
+        if (epoch !== undefined && epoch !== this.tabEpoch) return
+        // A report: it says where the keyboard is now, unless a newer one came first.
+        this.storeFocus(focus)
+      },
       ...(this.options.setTimer ? { setTimer: this.options.setTimer } : {}),
       ...(this.options.now ? { now: this.options.now } : {}),
     })
-    this.publish({ phase: 'held', health: 'ok' })
+    // A new hold knows no focus yet: only a report heard from now on lets text go into a field.
+    this.focusUnknown = false
+    // Its numbers start over: none of the hold before's inputs can be told apart from its own.
+    this.sentEpoch.clear()
+    this.publish({ phase: 'held', health: 'ok', focus: undefined })
     this.renewLater(generation)
     this.armIdle()
   }
@@ -283,13 +388,16 @@ export class BrowserControl {
   /** Control ends: the sender closes, timers stop, and (`tell`) the computer is told the hold is given back. */
   private end(reason: ControlEnd | undefined, tell: boolean): void {
     const hold = this.hold
+    this.readyOnce = false
+    this.pressesOut = 0
+    this.focusUnknown = false
     this.generation += 1
     this.stopTimers()
     this.sender?.close()
     this.sender = undefined
     this.hold = undefined
     if (tell && hold) void this.options.transport.hold({ op: 'release', holdId: hold.id }).catch(() => undefined)
-    this.publish({ phase: 'view', health: 'ok', ...(reason ? { ended: reason } : {}) })
+    this.publish({ phase: 'view', health: 'ok', focus: undefined, ...(reason ? { ended: reason } : {}) })
   }
 
   private stopTimers(): void {
@@ -304,6 +412,10 @@ export class BrowserControl {
     const next = { ...this.state, ...patch }
     for (const key of Object.keys(patch) as Array<keyof ControlState>) if (patch[key] === undefined) delete next[key]
     next.usable = next.phase === 'held' && this.inputReady
+    next.tabEpoch = this.tabEpoch
+    next.typable = next.phase === 'held' && this.readyOnce
+    if (this.pressesOut || this.focusUnknown) next.focusPending = true
+    else delete next.focusPending
     this.state = next as ControlState
     this.options.listener(this.state)
   }

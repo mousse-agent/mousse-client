@@ -2,7 +2,7 @@
 // without a desktop.
 import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
-import type { BrowserAck, BrowserSent } from '../../connection/browserInput'
+import type { BrowserAck, BrowserInput, BrowserSent } from '../../connection/browserInput'
 import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
 import type { BrowserDialog, BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
@@ -61,7 +61,23 @@ const PAGE_TEXT = [
 /** The demo page laid out at `page` (CSS px), drawn at its scale: wrapped text, as a real page reflows at that width. */
 const DEMO_OPTIONS = [{ index: 0, label: 'India' }, { index: 1, label: 'Germany' }, { index: 2, label: 'Japan' }, { index: 3, label: 'United States' }]
 
-export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}, clock?: string): { bytes: Uint8Array; width: number; height: number } {
+/** The fixture's two fields, in page pixels for a page of `width` × `height`: a name and a password. */
+export function fixtureFields(width: number, height: number): Record<'name' | 'password', { x: number; y: number; width: number; height: number }> {
+  return {
+    name: { x: 16, y: height - 250, width: width - 32, height: 40 },
+    password: { x: 16, y: height - 170, width: width - 32, height: 40 },
+  }
+}
+
+/** What the fixture's fields show: the name typed (and the word being composed), and only how long the password is. */
+export interface FixtureFields {
+  name: string
+  composing: string
+  passwordLength: number
+  focused?: 'name' | 'password'
+}
+
+export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}, clock?: string, fields?: FixtureFields): { bytes: Uint8Array; width: number; height: number } {
   const { width, height } = page
   const margin = 16
   const lines: Array<{ text: string; size: number; bold?: boolean }> = []
@@ -86,8 +102,26 @@ export function pagePicture(page: { width: number; height: number; scale: number
   const pixels = { width: Math.round(width * page.scale), height: Math.round(height * page.scale) }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels.width}" height="${pixels.height}" viewBox="0 0 ${width} ${height}">`
     + `<rect width="${width}" height="${height}" fill="#f6f4f1"/><rect width="${width}" height="56" fill="#2b2622"/>`
-    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}${printedMarks(printed, width, height)}${clock ? `<text x="${margin}" y="${y + 64}" font-family="monospace" font-size="40" font-weight="bold" fill="#c2410c">${clock}</text>` : ''}</svg>`
+    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}${fields ? fieldMarks(fields, width, height) : ''}${printedMarks(printed, width, height)}${clock ? `<text x="${margin}" y="${y + 64}" font-family="monospace" font-size="40" font-weight="bold" fill="#c2410c">${clock}</text>` : ''}</svg>`
   return { bytes: new TextEncoder().encode(svg), ...pixels }
+}
+
+/** Text put into the fixture's SVG as it was typed: `&`, `<` and `>` escaped, never dropped. */
+export const xmlText = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** The fixture's fields drawn on the page; the password only as dots. */
+function fieldMarks(fields: FixtureFields, width: number, height: number): string {
+  const at = fixtureFields(width, height)
+  const clean = xmlText
+  const box = (name: 'name' | 'password', label: string, shown: string) => {
+    const r = at[name]
+    const focused = fields.focused === name
+    return `<text x="${r.x}" y="${r.y - 6}" font-family="sans-serif" font-size="13" fill="#6b625b">${label}</text>`
+      + `<rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" rx="6" fill="#fff" stroke="${focused ? '#8a66b6' : '#c9c2bb'}" stroke-width="${focused ? 2 : 1}"/>`
+      + `<text x="${r.x + 10}" y="${r.y + 26}" font-family="sans-serif" font-size="18" fill="#2b2622">${shown}</text>`
+  }
+  const composing = fields.composing ? `<tspan text-decoration="underline">${clean(fields.composing)}</tspan>` : ''
+  return box('name', 'Name', `${clean(fields.name)}${composing}`) + box('password', 'Password', '•'.repeat(fields.passwordLength))
 }
 
 /** The fixture's own words on the page: a cross at the last click and its page point, and what was answered. */
@@ -99,7 +133,7 @@ function printedMarks(printed: { click?: { x: number; y: number }; said?: string
     out += `<path d="M${x - 10} ${y}H${x + 10}M${x} ${y - 10}V${y + 10}" stroke="#c2410c" stroke-width="2"/>`
     out += `<text x="16" y="${at}" font-family="monospace" font-size="16" fill="#c2410c">Last click: ${x.toFixed(1)}, ${y.toFixed(1)}</text>`
   }
-  if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${printed.said.replace(/[<&]/g, '')}</text>`
+  if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${xmlText(printed.said)}</text>`
   return width > 0 ? out : ''
 }
 
@@ -148,6 +182,18 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   controlOffered = demoFlag('browserControl') || this.heldElsewhere || Boolean(this.browserAsks) || Boolean(this.browserDialog) || this.browserSelect
   /** What the fixture page prints: the last click's page point, and what was last picked or answered. */
   private printed: { click?: { x: number; y: number }; said?: string } = {}
+  /** A computer without focus checks (`?oldFocus`): no focus reports, and `browser.view.send` at version 1. */
+  oldFocus = demoFlag('oldFocus')
+  /** The fixture's fields; the password is kept only as its length, never as text. */
+  private fields: FixtureFields = { name: '', composing: '', passwordLength: 0 }
+  private focusGeneration = 1
+  /** The page size the fixture was last drawn at, to find which field a click hit. */
+  private drawnAt = { width: 1280, height: 800 }
+
+  private focusReport(): { kind: 'text' | 'password' | 'none'; generation: number } | undefined {
+    if (this.oldFocus) return undefined
+    return { kind: this.fields.focused === 'name' ? 'text' : this.fields.focused === 'password' ? 'password' : 'none', generation: this.focusGeneration }
+  }
   /** Each live watch's "send the page again" (an input changed what it shows). */
   private readonly repaints = new Set<() => void>()
   /** Every hold request and sent batch, for tests. */
@@ -224,10 +270,12 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     // As the computer does: the page laid out at the size the full screen asks, else at the default 1280x800.
     const send = () => {
       const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
-      const picture = pagePicture(page, this.printed, clock ? new Date().toLocaleTimeString('en-GB') : undefined)
+      this.drawnAt = { width: page.width, height: page.height }
+      const picture = pagePicture(page, this.printed, clock ? new Date().toLocaleTimeString('en-GB') : undefined, this.fields)
       // Demo builds with `?liveClock` count the pictures sent, to check from outside when the watch sends.
       if (clock) (window as { fakeBrowserFrames?: number }).fakeBrowserFrames = ((window as { fakeBrowserFrames?: number }).fakeBrowserFrames ?? 0) + 1
-      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
+      const focus = this.focusReport()
+      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(focus ? { focus } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
       listener({
         state,
         picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
@@ -262,23 +310,82 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     return this.controlOffered
   }
 
-  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }> {
+  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: { kind: 'text' | 'password' | 'none'; generation: number } }> {
     this.holds.push(request)
     await this.wait()
     if (request.op === 'take') {
       if (this.heldElsewhere && !request.force) throw new NetError('held_elsewhere', 'Held in another window.')
       this.heldElsewhere = false
-      return { hold: { id: `hold-${++this.holdCount}`, lastSeq: 0 } }
+      const focus = this.focusReport()
+      return { hold: { id: `hold-${++this.holdCount}`, lastSeq: 0 }, ...(focus ? { focus } : {}) }
     }
     return {}
   }
 
   async sendBrowser(_threadId: string, _viewId: string, _holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
-    this.sent.push(inputs)
+    // Kept for tests, with what is typed into the password left out: the fake never holds a password's text.
+    const password = this.fields.focused === 'password'
+    this.sent.push(inputs.map((sent) => ('input' in sent && password && typeof sent.input.text === 'string' ? { ...sent, input: { ...sent.input, text: '•' } } : sent)))
     await this.wait()
     let changed = false
     const acks = inputs.map((sent): BrowserAck => {
-      if ('skip' in sent) return { seq: sent.seq, status: 'refused', reason: 'skipped' }
+      const answer = this.answer(sent)
+      const focus = this.focusReport()
+      if (answer.changed) changed = true
+      return { ...answer.ack, ...(focus ? { focus } : {}) }
+    })
+    if (changed) for (const repaint of this.repaints) repaint()
+    return { acks, lastSeq: inputs.at(-1)?.seq ?? 0 }
+  }
+
+  /** One input as the computer takes it. */
+  private answer(sent: BrowserSent): { ack: BrowserAck; changed?: boolean } {
+    if ('skip' in sent) return { ack: { seq: sent.seq, status: 'refused', reason: 'skipped' } }
+    const input = sent.input
+    if (this.browserDialog && input.kind !== 'dialog') return { ack: { seq: sent.seq, status: 'refused', reason: 'dialog', text: 'Answer the page\'s dialog first' } }
+    const typing = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste'
+    // As the computer does: text made for a focus that has moved on is refused whole, and none of it typed.
+    if (typing && !this.oldFocus && sent.focus !== undefined && sent.focus !== this.focusGeneration) return { ack: { seq: sent.seq, status: 'refused', reason: 'focus-changed' } }
+    if (typing || input.kind === 'keys' || input.kind === 'key') {
+      if (!this.fields.focused) return { ack: { seq: sent.seq, status: 'applied' } }
+      this.edit(input)
+      return { ack: { seq: sent.seq, status: 'applied' }, changed: true }
+    }
+    if (input.kind === 'click') {
+      const at = fixtureFields(this.drawnAt.width, this.drawnAt.height)
+      const x = Number(input.x)
+      const y = Number(input.y)
+      const hit = (Object.keys(at) as Array<'name' | 'password'>).find((name) => x >= at[name].x && x <= at[name].x + at[name].width && y >= at[name].y && y <= at[name].y + at[name].height)
+      if (hit !== this.fields.focused) {
+        this.fields = { ...this.fields, composing: '', ...(hit ? { focused: hit } : {}) }
+        if (!hit) delete this.fields.focused
+        this.focusGeneration += 1
+      }
+    }
+    return this.answerOther(sent)
+  }
+
+  /** Text into the focused field: the name as text, the password only as its length. */
+  private edit(input: BrowserInput): void {
+    const fields = { ...this.fields }
+    const text = typeof input.text === 'string' ? input.text : ''
+    const length = (value: string) => [...value].length
+    if (input.kind === 'compose' && fields.focused === 'name') fields.composing = text
+    else if (input.kind === 'type' || input.kind === 'paste') {
+      if (fields.focused === 'name') {
+        fields.name += text
+        fields.composing = ''
+      } else fields.passwordLength += length(text)
+    } else if ((input.kind === 'keys' && input.type === 'down' && input.key === 'Backspace') || (input.kind === 'key' && input.key === 'Backspace')) {
+      if (fields.focused === 'name') fields.name = [...fields.name].slice(0, -1).join('')
+      else fields.passwordLength = Math.max(0, fields.passwordLength - 1)
+    }
+    this.fields = fields
+  }
+
+  private answerOther(sent: BrowserSent & { input: BrowserInput }): { ack: BrowserAck; changed?: boolean } {
+    let changed = false
+    const ack = ((): BrowserAck => {
       const input = sent.input
       // As the computer does: an open dialog takes nothing else until it is answered.
       if (this.browserDialog && input.kind !== 'dialog') return { seq: sent.seq, status: 'refused', reason: 'dialog', text: 'Answer the page\'s dialog first' }
@@ -295,8 +402,11 @@ export class FakeThreadPanels implements ThreadPanelsApi {
         if (this.browserSelect) return { seq: sent.seq, status: 'applied', picker: { options: DEMO_OPTIONS, selected: 0 } }
       }
       return { seq: sent.seq, status: 'applied' }
-    })
-    if (changed) for (const repaint of this.repaints) repaint()
-    return { acks, lastSeq: inputs.at(-1)?.seq ?? 0 }
+    })()
+    return { ack, changed }
+  }
+
+  async browserFocusChecks(): Promise<boolean> {
+    return !this.oldFocus
   }
 }

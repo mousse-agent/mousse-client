@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Take control of the thread browser from your phone, and hand it back when done.
 - With control of the thread browser, tap, hold and scroll its page, and answer its dialogs and dropdowns.
 - Keep the thread browser in a small floating window (picture-in-picture) while you use other apps.
+- Type into the thread browser's page from your phone, with passwords kept out of keyboard suggestions.
 - Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - The thread list shows "Waiting for your secret" while a secret request is still open.
 - Share photos, videos, files, text or links from any app into a thread or bot chat.
