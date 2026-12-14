@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>MoussePlusURL</key>
+	<string>$(MOUSSE_PLUS_URL)</string>
 	<key>CFBundleDisplayName</key>
         <string>Mousse</string>
 	<key>CFBundleExecutable</key>
