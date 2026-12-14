@@ -115,9 +115,20 @@ export interface AppProps {
   joinOptions?: ConnectionProviderProps['joinOptions']
 }
 
+/** Marks the page wide (html[data-wide]) for the split view's and sheets' styles in app.css, by the screens' own rule. */
+function useWideMarker(): void {
+  const wide = useIsWide()
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-wide', wide)
+    return () => document.documentElement.removeAttribute('data-wide')
+  }, [wide])
+}
+
 export function App({ connection, initialRoutes, joinOptions }: AppProps) {
   // Android's stretch at the ends of the lists (iOS bounces them itself).
   useOverscrollStretch()
+  // A phone turned sideways keeps one pane: the styles follow the same rule as the screens.
+  useWideMarker()
   return (
     <AppearanceProvider>
       <ConnectionProvider connection={connection} joinOptions={joinOptions}>
