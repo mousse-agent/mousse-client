@@ -32,6 +32,12 @@ class MousseNetPlugin : Plugin() {
         MousseNetEngine.listener = null
     }
 
+    override fun handleOnStart() {
+        // In picture-in-picture, the screen coming back on starts the activity without resuming it, so
+        // handleOnResume never runs: the engine still thinks the app is away until the JS call gets through.
+        startMethod(activity?.isInPictureInPictureMode == true)?.let(::background)
+    }
+
     override fun handleOnResume() {
         background("onForeground")
     }
@@ -117,3 +123,6 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun onNetworkChange(call: PluginCall) = run(call, "onNetworkChange")
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
 }
+
+/** What a start of the activity tells the engine: foreground in picture-in-picture, where no resume follows. */
+internal fun startMethod(inPictureInPicture: Boolean): String? = if (inPictureInPicture) "onForeground" else null

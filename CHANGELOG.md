@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
 - A pasted key or token shows in your sent message exactly as pasted, with no italics or strikethrough.
 - You can answer an agent's request for a secret from your phone, once your computer has the newer Mousse.

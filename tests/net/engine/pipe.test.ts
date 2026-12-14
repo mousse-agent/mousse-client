@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { decodePipeFrame, encodePipeFrame, LoopbackPipeClient, type PipeFrame, type PipeSocket } from '../../../src/net/engine/pipe'
 import { encodeMessage, MessageReader } from '../../../src/net/engine/frame'
@@ -209,5 +209,29 @@ describe('LoopbackPipeClient', () => {
     expect(reasons).toEqual(['closed'])
     expect(pipe.isOpen()).toBe(false)
     expect(() => connection.open('mousse.rpc')).toThrow()
+  })
+})
+
+describe('opening the pipe', () => {
+  it('gives up after 3 s when the socket never opens', async () => {
+    vi.useFakeTimers()
+    try {
+      let socket!: FakeSocket
+      const pipe = new LoopbackPipeClient(
+        { url: 'ws://127.0.0.1:4000/bytes', token: 'ab'.repeat(32), port: 4000 },
+        { webSocketFactory: (url) => (socket = new FakeSocket(url)) },
+      )
+      const connecting = pipe.connect()
+      const failed = vi.fn()
+      connecting.catch(failed)
+      await vi.advanceTimersByTimeAsync(2_999)
+      expect(failed).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(connecting).rejects.toThrow('did not open')
+      expect(socket.readyState).toBe(3)
+      expect(pipe.isOpen()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

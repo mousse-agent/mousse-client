@@ -21,7 +21,28 @@ import {
 import { EngineMousseConnection } from './engineConnection'
 import { unreachable, type MousseConnection } from './types'
 
-const CONNECT_WAIT_MS = 8_000
+const CONNECT_WAIT_MS = 5_000
+
+/**
+ * Whether the app is on screen. A wait for a computer runs its clock only while it is: in the background Android
+ * freezes timers and the engine does not dial, so a wait started there would end minutes later on return.
+ */
+export class ForegroundGate {
+  private listeners = new Set<(active: boolean) => void>()
+  constructor(private current = true) {}
+  get active(): boolean {
+    return this.current
+  }
+  set(active: boolean): void {
+    if (active === this.current) return
+    this.current = active
+    for (const listener of [...this.listeners]) listener(active)
+  }
+  onChange(listener: (active: boolean) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+}
 
 export interface CreateEngineConnectionOptions {
   plugin: MousseNetPluginInterface
@@ -37,11 +58,15 @@ export function isEngineConnection(connection: MousseConnection): connection is 
   return connection instanceof EngineMousseConnection
 }
 
-/** Waits until `pipe` reports an open connection for `identity`, or rejects on removal/timeout. */
-function waitForPeerConnection(
+/**
+ * Waits until `pipe` reports an open connection for `identity`, or rejects on removal/timeout. The timeout runs only
+ * while `gate` is active, and starts over in full on each return to the foreground.
+ */
+export function waitForPeerConnection(
   pipe: LoopbackPipeClient,
   identity: string,
   timeoutMs: number,
+  gate: ForegroundGate = new ForegroundGate(),
 ): Promise<EngineConnection> {
   const existing = pipe.connection(identity)
   if (existing?.isOpen()) return Promise.resolve(existing)
@@ -50,10 +75,19 @@ function waitForPeerConnection(
     return Promise.reject(new NetError('revoked', 'This computer removed this phone. Forget it and pair again.'))
   }
   return new Promise<EngineConnection>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup()
-      reject(unreachable(new NetError('peer_offline', 'Could not reach this computer in time.')))
-    }, timeoutMs)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        cleanup()
+        reject(unreachable(new NetError('peer_offline', 'Could not reach this computer in time.')))
+      }, timeoutMs)
+    }
+    if (gate.active) arm()
+    const offGate = gate.onChange((active) => {
+      if (active) arm()
+      else clearTimeout(timer)
+    })
     const offState = pipe.onConnState((event) => {
       if (event.peer !== identity) return
       if (event.state === PIPE_CONN_STATE.CONNECTED) {
@@ -73,6 +107,7 @@ function waitForPeerConnection(
     })
     const cleanup = () => {
       clearTimeout(timer)
+      offGate()
       offState()
       offClose()
     }
@@ -91,6 +126,7 @@ export async function createNativeEngineConnection(
   let pipe: LoopbackPipeClient | undefined
   let pipeConnecting: Promise<LoopbackPipeClient> | undefined
   let endpoint: BytePathEndpoint | undefined
+  const gate = new ForegroundGate()
 
   const ensurePipe = async (): Promise<LoopbackPipeClient> => {
     if (pipe?.isOpen()) return pipe
@@ -112,7 +148,7 @@ export async function createNativeEngineConnection(
 
   const openSessionLink = async (identity: string, held: HeldThreads): Promise<SessionLink> => {
     const activePipe = await ensurePipe()
-    const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs)
+    const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
     await client.hello(deviceName, undefined, about)
     return new RoutedSessionLink(client, { held })
@@ -134,6 +170,7 @@ export async function createNativeEngineConnection(
     // A picture-in-picture window on screen (Android) counts as the foreground: the app is paused there but its page
     // still streams. Off screen (the screen turned off, the window closed), the app is in the background again.
     const setActive = followForeground((foreground) => {
+      gate.set(foreground)
       void (foreground ? plugin.onForeground() : plugin.onBackground()).catch(() => undefined)
     })
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))

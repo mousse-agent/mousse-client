@@ -118,6 +118,39 @@ const COMPARE_PING: Duration = Duration::from_secs(1);
 /// dropped; only then does it show as offline and back off.
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 const QUIET_RETRY: Duration = Duration::from_millis(500);
+/// The longest one connect attempt may take before it counts as a miss and is
+/// tried again. A socket frozen while the app was away must not hold it for minutes.
+const OPEN_WITHIN: Duration = Duration::from_secs(5);
+
+/// Bound one connect attempt by [`OPEN_WITHIN`].
+async fn within_open<T>(
+    attempt: impl Future<Output = Result<T, CallFailureKind>>,
+) -> Result<T, CallFailureKind> {
+    time::timeout(OPEN_WITHIN, attempt)
+        .await
+        .unwrap_or(Err(CallFailureKind::Offline))
+}
+
+/// Wait while the app is in the background: no connect attempt runs there. Once in
+/// the foreground, returns whether the network changed meanwhile; `Err` when the
+/// worker stopped.
+async fn until_foreground(
+    foreground: impl Fn() -> bool,
+    kick: &mut watch::Receiver<bool>,
+    signal: &mut watch::Receiver<()>,
+) -> Result<bool, ()> {
+    let mut network_changed = false;
+    while !foreground() {
+        tokio::select! {
+            changed = kick.changed() => if changed.is_err() { return Err(()); },
+            changed = signal.changed() => {
+                if changed.is_err() { return Err(()); }
+                network_changed = true;
+            }
+        }
+    }
+    Ok(network_changed)
+}
 
 /// One way this phone reaches a computer, as Settings shows it. Only the host: never a relay key or handle.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -909,6 +942,22 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             ahead.probes.network_changed(time::Instant::now());
             ahead.punches.rearm(0);
         }
+        // Nothing dials in the background; on return, a fresh attempt.
+        if !peer.foreground() {
+            match until_foreground(|| peer.foreground(), &mut kick, &mut signal).await {
+                Err(()) => return,
+                Ok(network_changed) => {
+                    retry = Duration::from_secs(1);
+                    trying_since = time::Instant::now();
+                    ahead.punches.rearm(0);
+                    if network_changed {
+                        last_path = None;
+                        why = MobilePathChange::NetworkChanged;
+                        ahead.probes.clear_hold();
+                    }
+                }
+            }
+        }
         update(book, link, Link::down(Connecting));
         let timer = crate::perf::Timer::start_in(
             "connect",
@@ -929,7 +978,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 why = MobilePathChange::NetworkChanged;
                 continue;
             }
-            result = open(&peer, pin, last_path, held, learned.as_ref(), &timer) => result,
+            result = within_open(open(&peer, pin, last_path, held, learned.as_ref(), &timer)) => result,
         };
         let kind = match opened {
             Ok(opened) => {
@@ -1742,6 +1791,71 @@ mod race_tests {
         )
         .await;
         assert_eq!(picked, Err(CallFailureKind::Busy));
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_dials_in_the_background_and_return_starts_fresh() {
+        let foreground = Arc::new(AtomicBool::new(false));
+        let dials = Arc::new(AtomicUsize::new(0));
+        let (kick_tx, mut kick) = watch::channel(false);
+        let (signal_tx, mut signal) = watch::channel(());
+        let (fg, count) = (foreground.clone(), dials.clone());
+        let worker = tokio::spawn(async move {
+            let gate = until_foreground(|| fg.load(Ordering::SeqCst), &mut kick, &mut signal).await;
+            count.fetch_add(1, Ordering::SeqCst);
+            let started = time::Instant::now();
+            // The fresh attempt is bounded by the short timeout.
+            let opened: Result<(), _> = within_open(std::future::pending()).await;
+            (gate, opened, started.elapsed())
+        });
+        // Four minutes away, with a network change and a stray kick on the way.
+        time::sleep(Duration::from_secs(60)).await;
+        signal_tx.send_replace(());
+        kick_tx.send_replace(false);
+        time::sleep(Duration::from_secs(180)).await;
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
+        assert!(!worker.is_finished());
+        // Back on screen.
+        foreground.store(true, Ordering::SeqCst);
+        kick_tx.send_replace(false);
+        let (gate, opened, took) = worker.await.unwrap();
+        assert_eq!(gate, Ok(true));
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        assert_eq!(opened, Err(CallFailureKind::Offline));
+        assert_eq!(took, OPEN_WITHIN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_cannot_reach_fails_within_the_short_timeout() {
+        let started = time::Instant::now();
+        let slow = async {
+            time::sleep(Duration::from_secs(237)).await;
+            Ok::<_, CallFailureKind>(())
+        };
+        assert_eq!(within_open(slow).await, Err(CallFailureKind::Offline));
+        assert_eq!(started.elapsed(), OPEN_WITHIN);
+        // One that answers in time is kept.
+        assert_eq!(
+            within_open(async { Ok::<_, CallFailureKind>(7) }).await,
+            Ok(7)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_worker_leaves_the_background_wait() {
+        let (kick_tx, mut kick) = watch::channel(false);
+        let (_signal_tx, mut signal) = watch::channel(());
+        drop(kick_tx);
+        assert_eq!(
+            until_foreground(|| false, &mut kick, &mut signal).await,
+            Err(())
+        );
     }
 }
 
