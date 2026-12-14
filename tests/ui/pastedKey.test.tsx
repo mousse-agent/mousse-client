@@ -106,6 +106,8 @@ describe('a pasted key', () => {
     expect(container.querySelector('a')).toBeNull()
     const wrapped = render(<PersonMarkdown text="see *[docs](mailto:some_long_address@example.com)* ok" />)
     expect(wrapped.container.querySelector('a')?.getAttribute('href')).toBe('mailto:some_long_address@example.com')
+    const struck = render(<PersonMarkdown text="see ~~**[docs](mailto:some_long_address@example.com)**~~ ok" />)
+    expect(struck.container.querySelector('a')?.getAttribute('href')).toBe('mailto:some_long_address@example.com')
   })
 
   it('reads a four-backtick block with a three-backtick line in it as one code block, untouched', () => {
