@@ -29,7 +29,7 @@ fi
 
 cd "$CRATE"
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-  cargo build --lib "${profile_flag[@]}" --target "$target"
+  cargo build --lib ${profile_flag[@]+"${profile_flag[@]}"} --target "$target"
 done
 
 rm -rf "$GEN"
