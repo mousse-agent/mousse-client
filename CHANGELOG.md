@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Terminal tabs show when they are closing and disappear as soon as the computer confirms.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.

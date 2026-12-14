@@ -62,6 +62,43 @@ describe('terminal text bounds', () => {
 })
 
 describe('the terminal screen', () => {
+  it('shows one pending close and removes the tab on confirmation without another list request', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
+    const close = await screen.findByRole('button', { name: 'Close Terminal 1' })
+    const { terminals } = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    const list = vi.spyOn(terminals, 'list')
+    let confirm!: () => void
+    const kill = vi.spyOn(terminals, 'kill').mockImplementation(() => new Promise<void>((resolve) => { confirm = resolve }))
+
+    fireEvent.click(close)
+    expect(close).toBeDisabled()
+    expect(close).toHaveAccessibleName('Closing Terminal 1')
+    expect(screen.getByLabelText('Type into Terminal 1')).toBeDisabled()
+    fireEvent.click(close)
+    expect(kill).toHaveBeenCalledTimes(1)
+    confirm()
+    expect(await screen.findByText('No terminals open')).toBeInTheDocument()
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected terminal when an earlier list arrives after closing another tab', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
+    await screen.findByRole('tab', { name: 'Terminal 1' })
+    const { terminals } = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    const previous = await terminals.list('t-redesign')
+    let finishList!: () => void
+    vi.spyOn(terminals, 'list').mockImplementationOnce(() => new Promise((resolve) => { finishList = () => resolve(previous) }))
+    const add = screen.getByRole('button', { name: 'New terminal' })
+    fireEvent.click(add)
+    await screen.findByRole('tab', { name: 'Terminal 2', selected: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Terminal 1' })).toBeNull())
+    finishList()
+    await waitFor(() => expect(add).toBeEnabled())
+    expect(screen.queryByRole('tab', { name: 'Terminal 1' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+  })
+
   it('keeps the reason a close was refused on screen', async () => {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
     await screen.findByRole('tab', { name: 'Terminal 1' })
@@ -69,7 +106,7 @@ describe('the terminal screen', () => {
     vi.spyOn(session.terminals, 'kill').mockRejectedValue(new Error('The computer refused to close it.'))
     fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
     expect(await screen.findByText('The computer refused to close it.')).toBeInTheDocument()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close Terminal 1' })).toBeEnabled())
     expect(screen.getByText('The computer refused to close it.')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Terminal 1' })).toBeInTheDocument()
   })
