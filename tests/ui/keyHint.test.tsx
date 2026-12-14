@@ -92,3 +92,14 @@ describe('key hint', () => {
     expect(screen.getByLabelText('Message')).toHaveValue(`use ${KEY}`)
   })
 })
+
+it('leaves a key edited while it was being saved as it is', async () => {
+  let finish: (result: { ok: true; name: string }) => void = () => undefined
+  const save = vi.fn(() => new Promise<{ ok: true; name: string }>((resolve) => { finish = resolve }))
+  render(<Composer active={false} onSend={async () => true} onStop={() => undefined} keyHint={{ chat: 'n:thread:e', save }} />)
+  type(`use ${KEY}`)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+  type(`use ${KEY}x`)
+  await act(async () => { finish({ ok: true, name: 'OPENAI_API_KEY' }) })
+  expect(screen.getByLabelText('Message')).toHaveValue(`use ${KEY}x`)
+})

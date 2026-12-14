@@ -807,3 +807,17 @@ describe('key hint in a bot chat, kept by the computer', () => {
     expect(shareSecrets).not.toHaveBeenCalled()
   })
 })
+
+it('asks again for a bot key share whose answer was lost under the same request id', async () => {
+  const KEY = `ghp_${'D'.repeat(36)}`
+  const shareSecrets = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
+  const secretShareResult = vi.fn(async (): Promise<SecretShareView> => { throw new SecretShareUncertainError() })
+  render(<BotChat bot={stubBot()} bots={stubBots({ shareSecrets, secretShareResult, secretShares: vi.fn(async () => []) })} nodeId="node-studio" />)
+  await screen.findByText('Hello')
+  fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save as secret' })) })
+  const ids = (shareSecrets.mock.calls as unknown as Array<[string, BotSecretShare, string]>).map((call) => call[2])
+  expect(ids).toHaveLength(2)
+  expect(ids[0]).toBe(ids[1])
+})

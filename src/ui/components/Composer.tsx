@@ -330,7 +330,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setKeySaving(false)
     if (result.ok) {
       // The key's span is replaced where it still stands; words typed meanwhile stay.
-      setText((current) => (current.includes(span) ? current.replace(span, pastedSecretReplacement(span, result.name)) : current))
+      // Only where the whole key still reads as it was saved: one edited meanwhile stays as it is.
+      setText((current) => {
+        const now = pastedSecretShape(current)
+        if (!now || current.slice(now.start, now.end) !== span) return current
+        return current.slice(0, now.start) + pastedSecretReplacement(span, result.name) + current.slice(now.end)
+      })
     } else {
       const words = withoutSecret(withoutSecret(result.message, span), pastedSecretValue(span))
       setKeyError(pastedSecretShape(words) ? SECRET_NOT_SAVED : words)

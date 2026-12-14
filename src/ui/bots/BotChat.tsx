@@ -1824,6 +1824,7 @@ export function BotChat({
   // Where the computer offers `secrets.keepPasted` for bots, the key goes there as pasted (as at a window); otherwise
   // it is shared with the bot through `bots.secrets.share`, as `/secform` does.
   const [keepsPasted, setKeepsPasted] = useState(false)
+  const pendingKeyShares = useRef(new Map<string, string>())
   useEffect(() => {
     if (!pastedKeys) return undefined
     let live = true
@@ -1833,7 +1834,9 @@ export function BotChat({
   const saveKey = useCallback(async (pasted: string, name: string): Promise<KeySaveResult> => {
     if (pastedKeys && keepsPasted) return keepPastedKey(pastedKeys.secrets, { botId: bot.id }, pasted)
     const value = pastedSecretValue(pasted)
-    const requestId = newSecretShareRequestId()
+    // A share whose answer was lost keeps its request id: Save again asks for that one, never makes a second.
+    const requestId = pendingKeyShares.current.get(pasted) ?? newSecretShareRequestId()
+    pendingKeyShares.current.set(pasted, requestId)
     try {
       if (!bots.shareSecrets) throw new Error(SHARE_UPDATE)
       let share: SecretShareView
@@ -1843,10 +1846,12 @@ export function BotChat({
         if (!(failure instanceof SecretShareUncertainError)) throw isBotsUnsupported(failure) ? new Error(SHARE_UPDATE) : failure
         share = await answerOf(requestId)
       }
+      pendingKeyShares.current.delete(pasted)
       secretShares.put(share)
       void loadLatest()
       return { ok: true, name: share.names[0] ?? name }
     } catch (failure) {
+      if (!(failure instanceof SecretShareUncertainError)) pendingKeyShares.current.delete(pasted)
       const plain = withoutValues(failure, [value, pasted])
       return { ok: false, message: withoutSecret(plain instanceof Error ? plain.message : undefined, value) }
     }
