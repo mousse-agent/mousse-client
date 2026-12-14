@@ -928,7 +928,7 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 
 /* A secret request (SecretRequestCard): a slim row in the chat, a sheet to answer, then one quiet line. */
 .m-secret-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 12px; border: 1px solid var(--an-tool-border-color); border-radius: var(--ui-card-radius); background: var(--ui-raised); color: var(--text-primary); font: inherit; text-align: left; }
-.m-secret-row__lock { flex: none; color: var(--status-waiting); }
+.m-secret-row__lock { flex: none; color: var(--warning); }
 .m-secret-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .m-secret-row__label { font-size: 14.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-secret-row__sub { color: var(--an-foreground-muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
