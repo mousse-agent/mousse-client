@@ -135,6 +135,11 @@ export class BrowserControl {
     return this.state
   }
 
+  /** The id of the hold this view has now, if any. */
+  get holdId(): string | undefined {
+    return this.hold?.id
+  }
+
   /** The person's Take control: one take, never forced. */
   take(): Promise<void> {
     return this.ask(false)

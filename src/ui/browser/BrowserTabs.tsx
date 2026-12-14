@@ -96,7 +96,7 @@ export function useTabOps(
   // The scope's token: a new object whenever the scope ends, so an answer compares by identity, never by ids alone.
   const scope = useRef<object>({})
   // The operation on its way and the control it paused: only it may let input go again, once.
-  const outstanding = useRef<{ controller?: { setSwitching(switching: boolean): void } } | undefined>(undefined)
+  const outstanding = useRef<{ kind: BrowserTabOp; obsolete: boolean; controller?: { setSwitching(switching: boolean): void } } | undefined>(undefined)
   useEffect(() => {
     const mine = {}
     scope.current = mine
@@ -110,6 +110,20 @@ export function useTabOps(
       op?.controller?.setSwitching(false)
     }
   }, [panels, id, viewId, lost, connected])
+  // The operation on its way lost its offer or this phone's access: it is over for good, even if both come back. Its
+  // answer (or failure) changes nothing here, and input is no longer paused for it.
+  const pendingOp = pending?.op
+  const stillOffered = pendingOp === undefined || offered.has(pendingOp)
+  const allowed = usable === true
+  useEffect(() => {
+    if (stillOffered && allowed) return
+    const op = outstanding.current
+    if (!op) return
+    op.obsolete = true
+    outstanding.current = undefined
+    op.controller?.setSwitching(false)
+    setPending(undefined)
+  }, [stillOffered, allowed])
   const latest = useRef({ control, adopt, offered, usable })
   latest.current = { control, adopt, offered, usable }
   const blocked = usable === false ? TAB_VIEW_ONLY_TEXT : usable !== true ? TAB_CHECKING_TEXT : !connected || !viewId ? TAB_NOT_LIVE_TEXT : undefined
@@ -117,14 +131,15 @@ export function useTabOps(
   now.current = { panels, id, viewId, blocked, pending }
   const run = useCallback((request: BrowserTabRequest) => {
     const { panels: source, id: target, viewId: view, blocked: refused, pending: busy } = now.current
-    if (busy || refused || !view || !source.tabBrowser) return
+    // Checked at the tap: the operation must be offered now (an answer to the page's question is a close).
+    if (busy || refused || !view || !source.tabBrowser || !latest.current.offered.has(request.op)) return
     const asked = scope.current
     const controller = latest.current.control?.control
     // Marked at once, before React renders: a second tap in the same frame is refused too.
     now.current = { ...now.current, pending: { op: request.op } }
     setError(undefined)
     setPending({ op: request.op, ...(request.op !== 'new' ? { tabId: request.tabId } : {}) })
-    const op = { ...(controller ? { controller } : {}) }
+    const op = { kind: request.op, obsolete: false, ...(controller ? { controller } : {}) }
     outstanding.current = op
     controller?.setSwitching(true)
     // Lets input go only while this is still the operation on its way: a late answer never ends a later one's pause.
@@ -133,10 +148,15 @@ export function useTabOps(
       outstanding.current = undefined
       controller?.setSwitching(false)
     }
+    // A hold an answer gave that this view will not use goes back once, unless it is the hold this view has now.
+    const giveBack = (holdId: string) => {
+      if (latest.current.control?.control?.holdId === holdId) return
+      void source.holdBrowser(target, view, { op: 'release', holdId }).catch(() => undefined)
+    }
     source.tabBrowser(target, view, request).then((answer) => {
       settle()
-      if (scope.current !== asked) {
-        if (answer.hold) void source.holdBrowser(target, view, { op: 'release', holdId: answer.hold.id }).catch(() => undefined)
+      if (scope.current !== asked || op.obsolete) {
+        if (answer.hold) giveBack(answer.hold.id)
         return
       }
       setPending(undefined)
@@ -147,10 +167,10 @@ export function useTabOps(
       const handle = latest.current.control
       const still = latest.current.usable === true && latest.current.offered.has(request.op) && handle?.state.phase !== 'unsupported' && handle?.control
       if (still) still.adoptHold(answer.hold)
-      else void source.holdBrowser(target, view, { op: 'release', holdId: answer.hold.id }).catch(() => undefined)
+      else giveBack(answer.hold.id)
     }, (failure: unknown) => {
       settle()
-      if (scope.current !== asked) return
+      if (scope.current !== asked || op.obsolete) return
       setPending(undefined)
       setError(tabOpError(failure, request.op))
     })

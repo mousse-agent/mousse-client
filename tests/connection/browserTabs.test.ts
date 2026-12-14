@@ -238,6 +238,39 @@ describe('the person’s tab choice against what the stream sent before it', () 
     })
   }
 
+  for (const between of ['a watch answered that was asked before the choice', 'a loading update', 'a live signal', 'an old picture', 'a tab operations update'] as const) {
+    it(`keeps the chosen tab through ${between}, then late B metadata with its picture, and takes A’s next picture`, async () => {
+      const s = stream()
+      await s.answerNext(view('B'))
+      s.update({}, pic('B', 1))
+      if (between === 'a watch answered that was asked before the choice') s.watch.resize({ width: 500, fps: 5 })
+      s.watch.adopt(browserStateOf(view('A')))
+      if (between === 'a watch answered that was asked before the choice') await s.answerNext(view('B'))
+      if (between === 'a loading update') s.update({ loading: true })
+      if (between === 'a live signal') s.update({ live: true })
+      if (between === 'an old picture') s.update({}, pic('B', 2))
+      if (between === 'a tab operations update') s.update({ tabOperations: [] })
+      expect(s.live().state!.tabId).toBe('A')
+      s.update({ tabId: 'B', tab: view('B').tab }, pic('B', 3))
+      expect(s.live().state!.tabId).toBe('A')
+      s.update({}, pic('A', 4))
+      expect(s.summary()).toEqual(['A', 'docA', false])
+      s.watch.stop()
+    })
+  }
+
+  it('takes a watch answered after the choice as the computer’s word, even naming the other tab', async () => {
+    const s = stream()
+    await s.answerNext(view('B'))
+    s.update({}, pic('B', 1))
+    s.watch.adopt(browserStateOf(view('A')))
+    s.watch.resize({ width: 500, fps: 5 })
+    await s.answerNext(view('B'))
+    s.update({ tabId: 'B', tab: view('B').tab }, pic('B', 3))
+    expect(s.summary()).toEqual(['B', 'docB', false])
+    s.watch.stop()
+  })
+
   it('takes the computer’s own later selection once it caught up, by naming the chosen tab or by a renewal after it', async () => {
     const s = stream()
     await s.answerNext(view('A'))

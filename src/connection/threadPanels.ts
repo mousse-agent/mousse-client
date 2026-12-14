@@ -868,10 +868,11 @@ export class ThreadBrowserWatch implements BrowserWatch {
    * before the computer made the choice, so the chosen tab stays shown (the rest of the state still applies). The
    * computer naming the chosen tab itself ends the wait.
    */
-  private honoured(state: BrowserState): BrowserState {
+  private honoured(state: BrowserState, named: string | undefined): BrowserState {
     const chosen = this.chosen
-    if (!chosen) return state
-    if (state.tabId === chosen.tabId) {
+    // Only a tab the computer names now is evidence: a partial update (loading, live, a picture) names none.
+    if (!chosen || named === undefined) return state
+    if (named === chosen.tabId) {
       this.chosen = undefined
       return state
     }
@@ -984,7 +985,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const before = this.current.state?.dialog
     const whole = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
     this.lastAnswer = whole
-    const state = this.checked(this.honoured(whole))
+    const state = this.checked(this.honoured(whole, whole.tabId))
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
     this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled, connected: true })
@@ -992,7 +993,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
-    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(this.honoured(updatedState(state, event))) } : {}) }
+    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(this.honoured(updatedState(state, event), typeof event.tabId === 'string' ? event.tabId : undefined)) } : {}) }
     // The shown tab's key was not known (`checked`): its first picture under a key no other tab has is its page.
     const unconfirmed = next.state?.tab?.pageKey?.startsWith(UNCONFIRMED)
     if (picture?.pageKey && unconfirmed && next.state?.tab && next.state.tabId) {

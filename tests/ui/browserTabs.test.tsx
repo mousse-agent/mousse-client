@@ -518,4 +518,55 @@ describe('the Browser screen’s tab picker', () => {
     expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
   })
+
+  describe('an operation whose offer went while it was on its way', () => {
+    for (const op of ['new', 'show', 'close'] as const) {
+      it(`ignores a late ${op} answer that still names every operation, and sends nothing more`, async () => {
+        const fake = source()
+        mount(fake.panels)
+        await waitFor(() => expect(fake.needs).toHaveLength(1))
+        fake.emit(answered(PILOT))
+        const name = op === 'new' ? 'Open a new tab' : op === 'show' ? 'Show Beta' : 'Close Alpha'
+        fireEvent.click(within(tabs()).getByRole('button', { name }))
+        fake.emit(answered({ ...PILOT, tabOperations: [] }))
+        await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2' }, ...(op === 'new' ? { hold: { id: 'h-old', lastSeq: 0 } } : {}) }))
+        expect(fake.adopted).toHaveLength(0)
+        expect(fake.holds).toEqual(op === 'new' ? [{ op: 'release', holdId: 'h-old' }] : [])
+        expect(screen.queryByRole('button', { name: 'Close Alpha' })).toBeNull()
+        expect(fake.tabCalls).toHaveLength(1)
+      })
+    }
+
+    it('never revives it when the offer comes back before its answer, and lets input go at once', async () => {
+      const fake = source()
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      fake.emit(answered(PILOT))
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
+      fake.emit(answered({ ...PILOT, tabOperations: [] }))
+      fake.emit(answered(PILOT))
+      // Input is not paused for the abandoned operation, and the controls are usable again.
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+      await act(async () => { await new Promise((done) => setTimeout(done, 10)) })
+      expect(fake.sent).toEqual(['reload'])
+      expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
+      await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2' }, hold: { id: 'h-old', lastSeq: 0 } }))
+      expect(fake.holds.filter((hold) => hold.op === 'release')).toEqual([{ op: 'release', holdId: 'h-old' }])
+      expect(fake.adopted).toHaveLength(0)
+      expect(within(tabs()).getByRole('button', { name: 'Alpha, shown' })).toBeInTheDocument()
+    })
+
+    it('says nothing of a failure that comes after its offer went', async () => {
+      const fake = source()
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      fake.emit(answered(PILOT))
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+      fake.emit(answered({ ...PILOT, tabOperations: ['new', 'close'] }))
+      await act(async () => fake.answers[0]!.reject(new NetError('deadline_exceeded')))
+      expect(within(tabs()).queryByRole('status')).toBeNull()
+    })
+  })
 })
