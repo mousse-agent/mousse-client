@@ -9,6 +9,8 @@ import { BrowserView } from '../../src/ui/browser/BrowserView'
 import { BrowserTabs } from '../../src/ui/browser/BrowserTabs'
 import { TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
 import { installMatchMedia } from './helpers'
+import { browserStateOf, ThreadBrowserWatch } from '../../src/connection/threadPanels'
+import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 
 const TABS = [{ id: 't1', url: 'https://a.test/', title: 'Alpha' }, { id: 't2', url: 'https://b.test/', title: 'Beta' }]
 const PILOT: BrowserState = { open: true, control: 'bot', tab: { url: 'https://a.test/', title: 'Alpha', pageKey: 'a' }, tabId: 't1', tabs: TABS, loading: false, windowed: false, tabOperations: ['show', 'new', 'close'] }
@@ -568,5 +570,40 @@ describe('the Browser screen’s tab picker', () => {
       await act(async () => fake.answers[0]!.reject(new NetError('deadline_exceeded')))
       expect(within(tabs()).queryByRole('status')).toBeNull()
     })
+  })
+
+  it('never shows the tab before’s dialog note or file picker line on the tab the phone just showed (real watch, mounted)', async () => {
+    let handlers: ThreadViewHandlers | undefined
+    const view = (id: string) => ({ open: true, control: 'bot', loading: false, tabs: TABS.map((t) => ({ ...t, url: 'http://127.0.0.1/form.html' })), tabOperations: ['show', 'new', 'close'], tabId: id, tab: { url: 'http://127.0.0.1/form.html', title: id === 't1' ? 'Alpha' : 'Beta', pageKey: `doc${id}` } })
+    const answers: Array<(answer: BrowserTabAnswer) => void> = []
+    const panels: BrowserSource = {
+      browser: async () => browserStateOf(view('t1')),
+      watchBrowser: (id, need, listener) => new ThreadBrowserWatch(id, need, listener, (_t, _w, h) => {
+        handlers = h
+        return { watch: async () => { h.answer(view('t1')) }, close: () => undefined } as never
+      }),
+      browserControl: async () => true,
+      browserFocusChecks: async () => true,
+      holdBrowser: async () => ({}),
+      sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+      answersClosePrompts: true,
+      browserTabs: async () => true,
+      tabBrowser: () => new Promise<BrowserTabAnswer>((resolve) => answers.push(resolve)),
+    }
+    mount(panels)
+    await waitFor(() => expect(handlers).toBeDefined())
+    await waitFor(() => expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled())
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+    await act(async () => answers[0]!(({ state: browserStateOf(view('t2')) })))
+    expect(within(tabs()).getByRole('button', { name: 'Beta, shown' })).toBeInTheDocument()
+    // Alpha's dialog and file picker, sent before the computer made the Show, arrive now without a tab.
+    act(() => handlers!.update({ dialog: { type: 'alert', message: 'From Alpha' } }))
+    act(() => handlers!.update({ chooser: { multiple: false, site: '127.0.0.1' } }))
+    expect(screen.queryByText('The page shows a dialog. Take control to answer it.')).toBeNull()
+    expect(screen.queryByText(/asks for a file/)).toBeNull()
+    // Then the stream names Beta, and Beta's own dialog shows.
+    act(() => handlers!.update({ tabId: 't2', tab: view('t2').tab }))
+    act(() => handlers!.update({ dialog: { type: 'alert', message: 'From Beta' } }))
+    expect(screen.getByText('The page shows a dialog. Take control to answer it.')).toBeInTheDocument()
   })
 })

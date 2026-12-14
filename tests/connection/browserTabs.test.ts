@@ -365,3 +365,98 @@ describe('found on the real host (phone code over the engine wire)', () => {
     }
   })
 })
+
+describe('what belongs to one tab (dialog, file picker, focus) across a Show', () => {
+  const both = [{ id: 'A', url: 'http://127.0.0.1/form.html', title: 'A' }, { id: 'B', url: 'http://127.0.0.1/form.html', title: 'B' }]
+  const ops = ['show', 'new', 'close']
+  const page = (id: string, extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot', loading: false, tabs: both, tabOperations: ops, tabId: id, tab: { ...both.find((t) => t.id === id)!, pageKey: `doc${id}` }, ...extra })
+  const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: `doc${key}`, viewport: { width: 400, height: 300 } })
+  const dialog = { type: 'alert', message: 'Hello from the page' }
+  const chooser = { multiple: false, site: '127.0.0.1' }
+  const focus = { kind: 'text', generation: 7 }
+
+  /** A watch whose watches are answered by hand, in the stream's order (`answer`), each with the browser given. */
+  function hand() {
+    let handlers: ThreadViewHandlers | undefined
+    const waiting: Array<(view: Record<string, unknown>) => void> = []
+    const seen: LiveBrowser[] = []
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (live) => seen.push(live), (_id, _w, h) => {
+      handlers = h
+      return { watch: () => new Promise<void>((done) => waiting.push((view) => { h.answer(view); done() })), close: () => undefined } as never
+    })
+    const answer = async (view: Record<string, unknown>) => { waiting.shift()!(view); await Promise.resolve(); await Promise.resolve() }
+    return { watch, seen, update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => handlers!.update(e, p), answer, ended: (error: NetError) => handlers!.ended(error) }
+  }
+  const onB = (seen: LiveBrowser[], from: number, key: 'dialog' | 'chooser' | 'focus') => seen.slice(from).some((l) => l.state?.tabId === 'B' && l.state[key] !== undefined)
+
+  for (const key of ['dialog', 'chooser', 'focus'] as const) {
+    const value = key === 'dialog' ? dialog : key === 'chooser' ? chooser : focus
+    for (const order of ['untagged', 'tagged with A'] as const) {
+      it(`never puts A’s ${key} on B, even for a moment, when it comes ${order} after Show B; B’s own then applies`, async () => {
+        const s = hand()
+        await s.answer(page('A'))
+        s.update({}, pic('A', 1))
+        s.watch.adopt(browserStateOf(page('B')))
+        const from = s.seen.length
+        s.update({ [key]: value, ...(order === 'tagged with A' ? { tabId: 'A' } : {}) })
+        s.update({ tabs: both, tabOperations: ops })
+        expect(onB(s.seen, from, key)).toBe(false)
+        // The stream names B: from here on what it says is B's.
+        s.update({ tabId: 'B', tab: page('B').tab })
+        s.update({}, pic('B', 2))
+        expect(s.seen.at(-1)!.state![key]).toBeUndefined()
+        expect(showsOtherPage(s.seen.at(-1)!.state!, s.seen.at(-1)!.picture!)).toBe(false)
+        s.update({ [key]: value })
+        expect(s.seen.at(-1)!.state![key]).toBeDefined()
+        s.watch.stop()
+      })
+    }
+  }
+
+  it('keeps B’s own dialog from the Show answer through a late clearing and a stale answer of A, and renews to the truth', async () => {
+    const s = hand()
+    await s.answer(page('A', { dialog }))
+    s.watch.resize({ width: 300, fps: 5 })
+    s.watch.adopt(browserStateOf(page('B', { dialog: { type: 'confirm', message: 'B asks' } })))
+    // A's dialog answered on A: its clearing comes late, untagged; then the watch asked before the Show answers with A.
+    s.update({ dialog: null })
+    await s.answer(page('A', { dialog, focus }))
+    const state = s.seen.at(-1)!.state!
+    expect([state.tabId, state.dialog?.message, state.focus]).toEqual(['B', 'B asks', undefined])
+    // A renewal asked after the Show answers whole: its word stands.
+    s.watch.resize({ width: 320, fps: 5 })
+    await s.answer(page('B'))
+    expect(s.seen.at(-1)!.state!.dialog).toBeUndefined()
+    s.watch.stop()
+  })
+
+  it('applies a same-tab dialog at once after an answer that keeps the shown tab, and a switch the stream sends before the answer', async () => {
+    const s = hand()
+    await s.answer(page('A'))
+    // Close of another tab: the shown tab stays, nothing is held back.
+    s.watch.adopt(browserStateOf(page('A')))
+    s.update({ dialog })
+    expect(s.seen.at(-1)!.state!.dialog?.message).toBe(dialog.message)
+    s.update({ dialog: null })
+    // The stream says B first (the computer made the Show), then B's dialog, then the Show's answer: nothing waits.
+    s.update({ tabId: 'B', tab: page('B').tab })
+    s.update({ chooser })
+    expect(s.seen.at(-1)!.state!.chooser).toEqual(chooser)
+    s.watch.adopt(browserStateOf(page('B', { chooser })))
+    s.update({ focus })
+    expect(s.seen.at(-1)!.state!.focus).toEqual(focus)
+    s.watch.stop()
+  })
+
+  it('forgets a choice the stream had not confirmed when the link drops: the next stream’s events apply', async () => {
+    const s = hand()
+    await s.answer(page('A'))
+    s.watch.adopt(browserStateOf(page('B')))
+    s.ended(new NetError('peer_offline'))
+    await new Promise((done) => setTimeout(done, 1100))
+    await s.answer(page('B'))
+    s.update({ dialog })
+    expect(s.seen.at(-1)!.state!.dialog?.message).toBe(dialog.message)
+    s.watch.stop()
+  })
+})

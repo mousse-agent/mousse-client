@@ -767,6 +767,20 @@ const sameNeed = (a: BrowserNeed, b: BrowserNeed): boolean => a.width === b.widt
 /** A view's id, as the computer takes one (`[A-Za-z0-9_-]{1,64}`). */
 /** The page key of a state whose own key is not known yet (`ThreadBrowserWatch.checked`): no picture names it. */
 const UNCONFIRMED = '\u0000unconfirmed:'
+/**
+ * What an update says of one page (of the tab the stream is on), not of the whole browser: as the desktop's view reads
+ * it (`watchedBrowserStore.ts` PAGE_FIELDS). Tabs, holds, offers and stalls are the browser's and always apply.
+ */
+const PAGE_FIELDS = ['dialog', 'chooser', 'focus', 'loading', 'problem', 'behind', 'tab'] as const
+
+/** An update without what it says of one page (set or cleared). */
+function withoutTabBound(event: Record<string, unknown>): Record<string, unknown> {
+  if (!PAGE_FIELDS.some((key) => key in event)) return event
+  const rest = { ...event }
+  for (const key of PAGE_FIELDS) delete rest[key]
+  return rest
+}
+
 /** The page keys remembered per tab, and in all (`ThreadBrowserWatch.remember`). */
 const PAGE_KEYS_PER_TAB = 4
 const PAGE_KEYS_MAX = 256
@@ -859,7 +873,9 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const switched = next.tabId !== this.current.state.tabId
     // The person's choice stands over what the stream sent before the computer made it (`honoured`), until the computer
     // names this tab itself or answers a watch asked after it (the next renewal at the latest).
-    this.chosen = next.tabId !== undefined ? { tabId: next.tabId, after: this.watchesSent } : undefined
+    // An answer that keeps the same tab (Close of another, Show of the shown one) chooses nothing new: the stream's
+    // events for this tab go on applying as they come.
+    if (switched) this.chosen = next.tabId !== undefined ? { tabId: next.tabId, after: this.watchesSent } : undefined
     this.set({ ...this.current, state: next, ...(switched && this.current.picture ? { stale: true } : {}) })
   }
 
@@ -883,9 +899,17 @@ export class ThreadBrowserWatch implements BrowserWatch {
       this.chosen = undefined
       return state
     }
+    // Named for another tab: what belongs to one tab (its dialog, file picker, focus) is that tab's, never the chosen one's.
     const shown = this.current.state
-    const { tab: _tab, tabId: _tabId, focus: _focus, ...rest } = state
-    return { ...rest, ...(shown?.tab ? { tab: shown.tab } : {}), ...(shown?.tabId ? { tabId: shown.tabId } : {}) }
+    const { tab: _tab, tabId: _tabId, focus: _focus, dialog: _dialog, chooser: _chooser, ...rest } = state
+    return {
+      ...rest,
+      ...(shown?.tab ? { tab: shown.tab } : {}),
+      ...(shown?.tabId ? { tabId: shown.tabId } : {}),
+      ...(shown?.dialog ? { dialog: shown.dialog } : {}),
+      ...(shown?.chooser ? { chooser: shown.chooser } : {}),
+      ...(shown?.focus ? { focus: shown.focus } : {}),
+    }
   }
 
   /** Which tab each page key was seen with: a key the computer names for another tab is not this tab's page. */
@@ -1000,7 +1024,13 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
-    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(this.honoured(updatedState(state, event), typeof event.tabId === 'string' ? event.tabId : undefined)) } : {}) }
+    const named = typeof event.tabId === 'string' ? event.tabId : undefined
+    // Until the stream names the tab this view chose, what it says of one page (a dialog, a file picker, focus, loading,
+    // a problem, the address, or their clearing) is of the tab the stream is still on: never applied to the chosen tab. The stream names the chosen tab once the
+    // computer made the choice, and a renewal answers whole (the chosen tab's own dialog included) at the latest.
+    const unattributed = this.chosen !== undefined && named !== this.chosen.tabId
+    const applied = unattributed ? withoutTabBound(event) : event
+    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(this.honoured(updatedState(state, applied), named)) } : {}) }
     // The shown tab's key was not known (`checked`): its first picture under a key no other tab has is its page.
     const unconfirmed = next.state?.tab?.pageKey?.startsWith(UNCONFIRMED)
     if (picture?.pageKey && unconfirmed && next.state?.tab && next.state.tabId) {
