@@ -26,7 +26,7 @@ import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, rele
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
-import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
+import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
@@ -106,7 +106,8 @@ const noteText = (note: ComposerNote) => note.parts.map((part) => part.text).joi
 function sharedStandIn(item: SharedFile): File {
   // No type from the share (its lookup did not finish, and the share named none): the name's, so a picture still
   // counts as one; the read tells the real type.
-  const file = new File([], item.name, { type: item.mimeType || typeByName(item.name) || '' })
+  const kind = /^[a-z]+\/\*$/i.test(item.mimeType.trim()) ? item.mimeType.trim().toLowerCase() : ''
+  const file = new File([], item.name, { type: specificType(item.mimeType) || typeByName(item.name) || kind })
   Object.defineProperty(file, 'size', { value: item.size >= 0 ? item.size : 1 })
   return file
 }
@@ -1062,7 +1063,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
    * Which shared files fit, checked before any is read, by the size the sharing app gave: the same limits and notes
    * as a pick. Files that don't fit are never read.
    */
-  function sharedFit(items: readonly SharedFile[], read: readonly File[] = []): { fits: SharedFile[]; note?: ComposerNote } {
+  function sharedFit(all: readonly SharedFile[], read: readonly File[] = []): { fits: SharedFile[]; note?: ComposerNote } {
+    // A file of unknown type (none, `*/*`, `application/octet-stream`, no known extension) is never refused before
+    // it is read: it is read under the usual budget, and the add decides by its real type.
+    const unknown = new Set(all.filter((item) => !sharedStandIn(item).type))
+    const items = all.filter((item) => !unknown.has(item))
+    const fit = sharedFitKnown(items, read)
+    const fits = new Set([...fit.fits, ...unknown])
+    return { fits: all.filter((item) => fits.has(item)), ...(fit.note ? { note: fit.note } : {}) }
+  }
+
+  function sharedFitKnown(items: readonly SharedFile[], read: readonly File[]): { fits: SharedFile[]; note?: ComposerNote } {
     const byStandIn = new Map(items.map((item) => [sharedStandIn(item), item] as const))
     const standIns = [...byStandIn.keys(), ...read]
     const back = (list: readonly File[]) => list.flatMap((file) => { const item = byStandIn.get(file); return item ? [item] : [] })

@@ -210,6 +210,8 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
   }
   if (!response.ok) throw new SharedFileError('unreadable', item.name)
   let blobs: Blob[] = []
+  // The first bytes, to tell a picture's type when nothing else does.
+  let head: Uint8Array | undefined
   try {
     if (response.body) {
       const reader = response.body.getReader()
@@ -225,6 +227,7 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
           if (signal?.aborted) throw stopped()
           if (done) break
           read += value.byteLength
+          if (!head) head = value.slice(0, 16)
           if (maxBytes !== undefined && read > maxBytes) {
             parts = []
             blobs = []
@@ -268,7 +271,13 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
     if (error instanceof SharedFileError) throw error
     throw new SharedFileError('space', item.name)
   }
-  const type = exactType(item, response.headers?.get('content-type'), blobs[0]?.type)
+  try {
+    const first = blobs[0]
+    if (!head && first && typeof first.arrayBuffer === 'function') head = new Uint8Array(await first.slice(0, 16).arrayBuffer())
+  } catch {
+    head = undefined
+  }
+  const type = exactType(item, response.headers?.get('content-type'), blobs[0]?.type, head)
   if (type === undefined) { blobs = []; throw new SharedFileError('unreadable', item.name) }
   const file = new File(blobs, item.name, { type })
   // A short file, or a piece the WebView could not keep on disk, means it ran out of room.
@@ -286,30 +295,53 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
 
 const PICTURE_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif', bmp: 'image/bmp' }
 
-/**
- * A shared file's real type. A file whose lookup did not finish in time comes with only its kind (`image/*`, from
- * what the share said); its type is then taken from the read (the server's header, then the name). Undefined: a
- * picture whose type can't be told, so it can't be sent as one.
- */
 /** A picture's type told by its name's extension, if it has one we know. */
 export function typeByName(name: string): string | undefined {
   const ext = name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
   return ext ? PICTURE_TYPES[ext] : undefined
 }
 
-export function exactType(item: SharedFile, header?: string | null, blobType?: string): string | undefined {
-  const known = (value?: string | null) => {
-    const type = value?.split(';')[0]?.trim().toLowerCase()
-    return type && /^[a-z]+\/[a-z0-9.+-]+$/.test(type) && type !== 'application/octet-stream' ? type : undefined
+/**
+ * A type that says what the file is: `kind/sub`, with no wildcard. Empty, `*\/*`, `image/*` and
+ * `application/octet-stream` say nothing exact, so a file is never refused on them before it is read.
+ */
+export function specificType(value?: string | null): string | undefined {
+  const type = value?.split(';')[0]?.trim().toLowerCase()
+  return type && /^[a-z]+\/[a-z0-9.+-]+$/.test(type) && type !== 'application/octet-stream' ? type : undefined
+}
+
+/** A picture's type told by its first bytes: PNG, JPEG, GIF, WebP, HEIC/HEIF, AVIF and BMP. */
+export function sniffPicture(head?: Uint8Array): string | undefined {
+  if (!head || head.length < 4) return undefined
+  const at = (offset: number, ...bytes: number[]) => bytes.every((byte, i) => head[offset + i] === byte)
+  const text = (offset: number, length: number) => String.fromCharCode(...head.subarray(offset, offset + length))
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png'
+  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg'
+  if (text(0, 6) === 'GIF87a' || text(0, 6) === 'GIF89a') return 'image/gif'
+  if (text(0, 4) === 'RIFF' && text(8, 4) === 'WEBP') return 'image/webp'
+  if (text(0, 2) === 'BM' && head.length >= 14) return 'image/bmp'
+  if (text(4, 4) === 'ftyp') {
+    const brand = text(8, 4)
+    if (['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx'].includes(brand)) return 'image/heic'
+    if (['mif1', 'msf1', 'heif'].includes(brand)) return 'image/heif'
+    if (brand === 'avif' || brand === 'avis') return 'image/avif'
   }
-  // No type from the share: the read tells it, else the name.
-  if (!item.mimeType) return known(header) || known(blobType) || typeByName(item.name) || ''
-  if (!item.mimeType.includes('*')) return item.mimeType
-  const kind = item.mimeType.split('/')[0]!
-  const byName = kind === 'image' ? typeByName(item.name) : undefined
-  const found = [known(header), known(blobType), byName].find((type) => type && (kind === '*' || type.startsWith(`${kind}/`)))
+  return undefined
+}
+
+/**
+ * A shared file's real type, once read. An exact type from the share stands. Otherwise (none, generic or only a kind
+ * like `image/*`) it comes from the read: the server's header, then the name, then the first bytes. Undefined: a file
+ * shared as a picture whose type can't be told, so it can't be sent as one; '' a file of unknown type.
+ */
+export function exactType(item: SharedFile, header?: string | null, blobType?: string, head?: Uint8Array): string | undefined {
+  const given = specificType(item.mimeType)
+  if (given) return given
+  const wildcard = item.mimeType.trim().toLowerCase().match(/^([a-z]+)\/\*$/)?.[1]
+  const found = [specificType(header), specificType(blobType), typeByName(item.name), sniffPicture(head)]
+    .find((type) => type && (!wildcard || type.startsWith(`${wildcard}/`)))
   if (found) return found
-  return kind === 'image' ? undefined : ''
+  return wildcard === 'image' ? undefined : ''
 }
 
 /** How far a shared file is read, as "Getting it ready…" with a percentage when its size is known. */

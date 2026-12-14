@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { PendingShare, SharedFile } from '../../src/ui/lib/sharedItems'
 import { isShownRoute } from '../../src/ui/share/ShareTarget'
+import { FakeSession } from '../../src/ui/dev/fakeConnection'
 
 const native = vi.hoisted(() => ({
   pending: undefined as PendingShare | undefined,
@@ -18,6 +19,7 @@ const native = vi.hoisted(() => ({
   budgets: {} as Record<string, number | undefined>,
   overBudget: new Set<string>(),
   holdPictures: false,
+  bytes: {} as Record<string, Uint8Array>,
   pictureWaits: [] as Array<() => void>
 }))
 
@@ -48,7 +50,10 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
         await new Promise<void>((resolve) => { if (native.slow) native.waiting.push(resolve); else setTimeout(resolve, 5) })
         if (native.broken.has(item.name)) throw new real.SharedFileError('space', item.name)
         if (native.overBudget.has(item.name)) throw new real.SharedFileError('limit', item.name, (options.maxBytes ?? 0) + 1)
-        return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType || real.typeByName(item.name) || '' })
+        const bytes = native.bytes[item.name] ?? new Uint8Array(Math.max(1, item.size))
+        const type = real.exactType(item, null, undefined, bytes)
+        if (type === undefined) throw new real.SharedFileError('unreadable', item.name)
+        return new File([bytes as BlobPart], item.name, { type })
       } finally {
         native.reading -= 1
       }
@@ -80,6 +85,7 @@ beforeEach(() => {
   native.overBudget.clear()
   native.holdPictures = false
   native.pictureWaits = []
+  native.bytes = {}
 })
 
 /** A shared file's tile once it is in the composer (not while it is getting ready, which has a Remove of its own). */
@@ -629,5 +635,48 @@ describe('a shared file’s type', () => {
     const exact = await realItems.loadSharedFile({ ...late, name: 'shot', mimeType: 'image/jpeg' }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) })
     expect(exact.type).toBe('image/jpeg')
     expect(realItems.exactType({ ...photo, name: 'shot.png', mimeType: '' })).toBe('image/png')
+  })
+})
+
+describe('a pictures-only chat', () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46])
+  const picturesOnly = () => vi.spyOn(FakeSession.prototype, 'threadFiles').mockResolvedValue({ files: false, videos: false, maxFiles: 10, maxBytes: 18 * 1024 * 1024 })
+  afterEach(() => vi.restoreAllMocks())
+
+  async function open() {
+    picturesOnly()
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+  }
+
+  it('takes a picture the share called application/octet-stream', async () => {
+    await open()
+    native.bytes['shot.png'] = PNG
+    act(() => handToComposer('node-studio.t-voices', [{ ...photo, name: 'shot.png', mimeType: 'application/octet-stream', size: -1 }]))
+    expect(await attached('Remove shot.png')).toBeInTheDocument()
+  })
+
+  it('tells a picture by its first bytes in a mixed share whose lookup never ran', async () => {
+    await open()
+    native.bytes.IMG_0001 = PNG
+    act(() => handToComposer('node-studio.t-voices', [{ ...photo, name: 'IMG_0001', mimeType: '', size: -1 }, { ...doc, mimeType: '*/*', size: -1 }]))
+    expect(await attached('Remove IMG_0001')).toBeInTheDocument()
+    expect(native.reads).toContain('IMG_0001')
+  })
+
+  it('still refuses a real PDF with the usual note', async () => {
+    await open()
+    act(() => handToComposer('node-studio.t-voices', [doc]))
+    expect(await screen.findByText(/Studio Mac can’t receive files\./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove notes.pdf' })).not.toBeInTheDocument()
+    expect(native.reads).not.toContain('notes.pdf')
+  })
+
+  it('sends a file with no type and JPEG bytes as image/jpeg', async () => {
+    const body = () => new ReadableStream<Uint8Array<ArrayBuffer>>({ start(c) { c.enqueue(new Uint8Array(JPEG)); c.close() } })
+    const file = await realItems.loadSharedFile({ ...photo, name: 'IMG_0002', mimeType: '', size: -1 }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) })
+    expect(file.type).toBe('image/jpeg')
+    expect(realItems.sniffPicture(PNG)).toBe('image/png')
   })
 })

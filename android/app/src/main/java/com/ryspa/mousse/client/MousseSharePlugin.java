@@ -367,7 +367,11 @@ public class MousseSharePlugin extends Plugin {
      * page tells the exact type when it reads the file. Never a reason to drop a file.
      */
     static String fallbackType(String sharedType, String clipType) {
-        String[] candidates = { clipType, sharedType };
+        return bestType(clipType, sharedType);
+    }
+
+    /** The first exact type of these, else the first kind (`image/*`), else empty; generic ones are skipped. */
+    static String bestType(String... candidates) {
         // An exact type first (a wildcard clip type never hides the intent's exact one), then a kind.
         for (String type : candidates) {
             String plain = plainType(type);
@@ -387,6 +391,8 @@ public class MousseSharePlugin extends Plugin {
         int slash = plain.indexOf('/');
         if (slash <= 0 || slash == plain.length() - 1) return null;
         if (plain.substring(0, slash).contains("*")) return null;
+        // Generic: says nothing about the file, so it never hides a kind or an exact type.
+        if (plain.equals("application/octet-stream")) return null;
         return plain;
     }
 
@@ -411,7 +417,7 @@ public class MousseSharePlugin extends Plugin {
         } catch (Exception error) {
             // Falls back to the type the sharing app named.
         }
-        if (type == null || type.isEmpty() || type.contains("*")) type = fallbackType(sharedType, clipType);
+        type = bestType(type, clipType, sharedType);
         JSObject file = new JSObject();
         file.put("kind", "file");
         file.put("uri", uri.toString());

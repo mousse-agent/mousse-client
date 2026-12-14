@@ -76,4 +76,12 @@ public class MousseSharePluginTest {
     public void aWildcardClipTypeNeverHidesTheIntentsExactType() {
         assertEquals("image/jpeg", MousseSharePlugin.fallbackType("image/jpeg", "image/*"));
     }
+
+    @Test
+    public void aGenericTypeNeverReplacesAKind() {
+        assertEquals("image/*", MousseSharePlugin.fallbackType("application/octet-stream", "image/*"));
+        assertEquals("image/png", MousseSharePlugin.fallbackType("application/octet-stream", "image/png"));
+        assertEquals("", MousseSharePlugin.fallbackType("application/octet-stream", null));
+        assertEquals("", MousseSharePlugin.fallbackType("*/*", null));
+    }
 }
