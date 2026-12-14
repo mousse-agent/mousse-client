@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { isWideNow } from '../hooks/useMediaQuery'
 import { useBackLayer } from '../state/backLayers'
 import { X } from './icons'
 import { IconButton } from './primitives'
@@ -51,7 +52,6 @@ const openSheets: symbol[] = []
 
 /** How long a sheet takes to slide away; it slides in (app.css) a little slower, as it eases out. */
 const CLOSE_MS = 200
-const WIDE = '(min-width: 768px)'
 
 function reducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -83,7 +83,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
       setShown(false)
       return undefined
     }
-    const wide = typeof window.matchMedia === 'function' && window.matchMedia(WIDE).matches
+    const wide = isWideNow()
     const timing: KeyframeAnimationOptions = { duration: CLOSE_MS, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' }
     const slide = sheet.animate(
       wide ? [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(12px) scale(0.98)' }] : [{ transform: 'none' }, { transform: 'translateY(100%)' }],
