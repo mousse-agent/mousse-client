@@ -286,7 +286,7 @@ export interface ChatItem {
   files?: AttachedFileEntry[]
   references?: ChatReference[]
   /** The error the computer reported for this message. */
-  error?: { message: string; code?: string }
+  error?: { message: string; code?: string; resetsAt?: number; estimated?: boolean }
   meta?: ChatResponseMeta
   /** A context handoff between models: "provider/model" labels. */
   handoff?: {

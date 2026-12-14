@@ -177,7 +177,39 @@ function initialBots(): FakeBot[] {
         },
       ].sort((a, b) => a.at.localeCompare(b.at)).map((message, index) => ({ ...message, seq: index + 1 })) as BotChatMessage[],
     },
+    limitedBot(),
   ]
+}
+
+/** The computer's clock time for a reset ("14:00"), as its bot lines name it. */
+const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+
+/**
+ * A bot paused by a usage limit: its runs before the computer learned to pause logged one red error each, then the
+ * computer paused it until the reset with one line.
+ */
+function limitedBot(): FakeBot {
+  const until = clock(Date.now() + 2 * 3_600_000)
+  const refused = (n: number): BotChatMessage => ({
+    seq: n, id: `l-err${n}`, at: minutesAgo(50 - n * 10), author: 'bot', kind: 'notice', text: '', chips: [],
+    error: { text: 'Provider error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit."}}', action: { kind: 'retry', label: 'Retry' } },
+  })
+  return {
+    bot: {
+      id: 'bot-digest', name: 'Wren', description: 'Writes a digest of the team threads every hour.',
+      look: { colour: 'orange', accessory: 'none' }, state: 'paused', stateText: `Paused until ${until}`,
+      last: { text: `Paused until ${until} (your Claude usage limit)`, at: minutesAgo(5), author: 'bot' },
+      unread: 0, createdAt: minutesAgo(60 * 24 * 5),
+      error: { text: `Paused until ${until} (your Claude usage limit)`, action: { kind: 'resume', label: 'Resume' } },
+    },
+    schedules: [{ id: 's-digest', name: 'Hourly digest', label: 'every hour', nextAt: minutesAgo(-120), kind: 'schedule', does: 'Sum up the team threads.', paused: true }],
+    permissions: [], reminders: [], memory: [],
+    messages: [
+      { seq: 0, id: 'l-ask', at: minutesAgo(60), author: 'owner', kind: 'text', text: 'Write the digest for this afternoon.', chips: [] },
+      refused(1), refused(2), refused(3),
+      { seq: 4, id: 'l-pause', at: minutesAgo(5), author: 'bot', kind: 'notice', text: '', chips: [], error: { text: `Paused until ${until} (your Claude usage limit)`, action: { kind: 'resume', label: 'Resume' } } },
+    ],
+  }
 }
 
 /** The folders of the demo computer, by path ('' for its starting places). */

@@ -4,6 +4,7 @@
 import type { ChatItem, ChatToolCall } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
 import { isNoticeText } from './mousseContent'
+import { isUsageLimitError } from '../lib/usageLimit'
 import { galleryPictureSource } from './replyImageSources'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -1170,7 +1171,7 @@ export function formatElapsed(ms: number): string {
   return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`
 }
 
-export type SubagentState = 'starting' | 'working' | 'done' | 'failed' | 'interrupted'
+export type SubagentState = 'starting' | 'working' | 'done' | 'failed' | 'interrupted' | 'limited'
 
 /**
  * A runtime's own subagent call (Claude Code's Task / Agent) in its state. A call still open after its turn ended was
@@ -1178,11 +1179,18 @@ export type SubagentState = 'starting' | 'working' | 'done' | 'failed' | 'interr
  */
 export function subagentState(item: ChatItem, turnLive: boolean): SubagentState {
   const state = toolState(item, turnLive)
-  if (state === 'error') return 'failed'
+  // A usage limit is a wait the computer sees through, not a failure (the desktop's "Subagent hit a usage limit").
+  if (state === 'error') return item.tool && subagentHitLimit(item.tool) ? 'limited' : 'failed'
   if (state === 'done') return 'done'
   const input = item.tool?.input ?? {}
   if (state === 'interrupted') return input.run_in_background === true ? 'working' : 'interrupted'
   return str(input.description).trim() ? 'working' : 'starting'
+}
+
+/** Whether a subagent's result says it stopped at a provider's usage limit. */
+function subagentHitLimit(tool: ChatToolCall): boolean {
+  const report = rawSubagentReport(tool)
+  return /provider_usage_limit/.test(report) || isUsageLimitError({ message: report })
 }
 
 /** Whether a subagent call has a name to show: until then the turn's live line says "Starting subagent…". */

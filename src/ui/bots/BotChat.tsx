@@ -47,6 +47,7 @@ import {
   ChevronUp,
   CircleAlert,
   Clock,
+  Pause,
   Copy,
   FileText,
   Globe,
@@ -107,6 +108,7 @@ import {
   type BotWindowLine,
   type OwnerMarks,
 } from './botChatShape'
+import { botUsageLimitText, isBotUsageLimit } from '../lib/usageLimit'
 import { parseBotCommand, statusText } from './botCommands'
 import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
@@ -197,7 +199,8 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<ListBot,
   const pinned: BotPinned[] = []
   const ask = messages.filter((message) => message.ask?.status === 'open').at(-1)
   if (ask) pinned.push({ kind: 'ask', id: ask.id, text: `${bot.name} wants to ${ask.ask!.title}` })
-  if (bot.error && !(bot.state === 'paused' && bot.error.action?.kind === 'resume')) {
+  // A usage limit is not pinned: it is a wait, and its one calm line in the chat says until when.
+  if (bot.error && !(bot.state === 'paused' && bot.error.action?.kind === 'resume') && !isBotUsageLimit(bot.error)) {
     const errors = messages.filter((message) => message.error)
     const shown = errors.filter((message) => message.error!.text === bot.error!.text).at(-1) ?? errors.at(-1)
     pinned.push({ kind: 'error', ...(shown ? { id: shown.id } : {}), text: bot.error.text })
@@ -244,14 +247,16 @@ function ReplyQuote({ quote, botName, onShow }: { quote: BotChatQuote; botName: 
   )
 }
 
-function ErrorLine({ error, settled, onResume, onRetry }: { error: BotError; settled?: boolean; onResume(): void; onRetry?: () => void }) {
+export function ErrorLine({ error, settled, onResume, onRetry }: { error: BotError; settled?: boolean; onResume(): void; onRetry?: () => void }) {
   // Sign in, provider set-up and pick_model happen on the computer; Resume and Retry work from here.
   const action = !settled && error.action && (error.action.kind === 'resume' || error.action.kind === 'retry') ? error.action : undefined
   const computerOnly = !settled && error.action && !action
+  // A usage limit is a wait the computer sees through, not a failure: a calm line, never red.
+  const limit = isBotUsageLimit(error)
   return (
-    <div className={`bot-error${settled ? ' is-settled' : ''}`} role="status">
-      <CircleAlert size={15} aria-hidden />
-      <span>{error.text}{computerOnly ? ` ${error.action!.label} on the computer.` : ''}</span>
+    <div className={`bot-error${settled ? ' is-settled' : ''}${limit ? ' is-limit' : ''}`} role="status" data-testid={limit ? 'bot-usage-limit' : undefined}>
+      {limit ? <Pause size={15} aria-hidden /> : <CircleAlert size={15} aria-hidden />}
+      <span>{limit ? botUsageLimitText(error) : error.text}{computerOnly ? ` ${error.action!.label} on the computer.` : ''}</span>
       {action && <button type="button" onClick={onResume}>{action.label}</button>}
       {onRetry && !settled && <button type="button" onClick={onRetry}>Retry</button>}
     </div>

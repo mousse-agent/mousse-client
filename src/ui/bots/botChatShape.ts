@@ -15,6 +15,7 @@ import type { ListsState } from '../../connection/types'
 import { botMessageFrom } from './botMessages'
 import { botGroupTime } from './messageGroups'
 import { guardTextCharacters } from './textGuard'
+import { collapseBotLimits } from '../lib/usageLimit'
 
 /** How long a thread the bot started stays under "Recent" after it was last updated: six hours. */
 export const BOT_LAUNCHED_RECENT_MS = 6 * 60 * 60 * 1000
@@ -209,7 +210,9 @@ export function askAnsweredLine(botName: string, ask: Pick<BotAskCard, 'title' |
   return undefined
 }
 
-export function chatRows(messages: readonly BotChatMessage[], botName: string): { rows: BotChatRow[]; marks: Map<string, OwnerMarks> } {
+export function chatRows(all: readonly BotChatMessage[], botName: string): { rows: BotChatRow[]; marks: Map<string, OwnerMarks> } {
+  // A run that hit a usage limit, again and again, reads as one calm line.
+  const messages = collapseBotLimits(all)
   const rows: BotChatRow[] = []
   const marks = new Map<string, OwnerMarks>()
   let lastOwner: string | undefined
@@ -412,7 +415,7 @@ export function botHeaderStatus(
   if (link === 'connecting') return { kind: 'connecting', label: 'Connecting…' }
   if (link === 'reconnecting') return { kind: 'connecting', label: 'Reconnecting…' }
   if (!bot) return undefined
-  if (bot.state === 'paused') return { kind: 'paused', label: 'Paused' }
+  if (bot.state === 'paused') return { kind: 'paused', label: pausedText(bot) }
   // Only these states' text is about what the bot needs; with the flag alone it describes other work.
   if (bot.state === 'needs_you' || bot.state === 'stuck') return { kind: 'needs', label: bot.stateText || (bot.state === 'stuck' ? 'Stuck' : 'Needs you') }
   if (bot.needsOwner) return { kind: 'needs', label: 'Needs you' }
@@ -424,6 +427,11 @@ export function botHeaderStatus(
   return { kind: 'free', label: presence.text === 'free' ? 'Free' : `Free: ${presence.text}` }
 }
 
+/** A paused bot's state: the computer's "Paused until 14:00" when a usage limit paused it, else "Paused". */
+export function pausedText(bot: Pick<ListBot, 'stateText'>): string {
+  return bot.stateText.startsWith('Paused') ? bot.stateText.replace(/\.$/, '') : 'Paused'
+}
+
 export type BotRowTone = 'working' | 'needs' | 'idle'
 
 /**
@@ -432,7 +440,7 @@ export type BotRowTone = 'working' | 'needs' | 'idle'
  */
 export function botRowLine(bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>): { tone: BotRowTone; text: string; resting: boolean } {
   const line = (tone: BotRowTone, text: string, resting = false) => ({ tone, text, resting })
-  if (bot.state === 'paused') return line('idle', 'Paused')
+  if (bot.state === 'paused') return line('idle', pausedText(bot))
   if (bot.needsOwner || bot.state === 'needs_you' || bot.state === 'stuck') return line('needs', bot.stateText || 'Needs you')
   const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'
   const presence = presenceOf(bot, { typing: Boolean(bot.chat) && !offline, offline })

@@ -1056,7 +1056,9 @@ describe('timeline', () => {
     expect(alert.querySelector('.m-tl-error__meta')).toHaveTextContent('Reference ab-12')
     cleanup()
     render(<Timeline items={[items[0], { ...failed, error: { message: 'Limit hit.', code: 'provider_usage_limit' } }]} display={idle} active={false} />)
-    expect(screen.getByRole('alert')).toHaveTextContent('Usage limit reached')
+    // A usage limit is a wait, not a failure: a calm line, never the red alert.
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByTestId('usage-limit')).toHaveTextContent('Usage limit reached.')
   })
 
   it('keeps the tool name the runtime gave a row, and guesses only from a sentence', () => {

@@ -648,8 +648,8 @@ function useNow(active: boolean): number {
   return now
 }
 
-const SUBAGENT_TONES: Record<SubagentState, string> = { starting: 'running', working: 'running', done: 'done', failed: 'failed', interrupted: 'failed' }
-const SUBAGENT_LABELS: Record<SubagentState, string> = { starting: 'Starting', working: 'Working', done: 'Done', failed: 'Failed', interrupted: 'Interrupted' }
+const SUBAGENT_TONES: Record<SubagentState, string> = { starting: 'running', working: 'running', done: 'done', failed: 'failed', interrupted: 'failed', limited: 'limited' }
+const SUBAGENT_LABELS: Record<SubagentState, string> = { starting: 'Starting', working: 'Working', done: 'Done', failed: 'Failed', interrupted: 'Interrupted', limited: 'Hit a usage limit' }
 
 /**
  * The provider's icon in a round chip, with a status dot on its corner. A runtime's own subagent runs on its thread's
@@ -681,7 +681,7 @@ function SubagentRow({ item, tool, live, nested }: { item: ChatItem; tool: ChatT
   const report = subagentReport(tool)
   const plain = plainResultText(report)
   // The avatar's dot says the state (its name is read): the line shows only what the subagent wrote.
-  const text = plain
+  const text = state === 'limited' ? 'Hit a usage limit' : plain
   const duration = running ? (item.createdAt > 0 ? now - item.createdAt : undefined) : subagentDuration(tool)
   const expandable = nested.length > 0 || !!report
   return (
@@ -738,12 +738,12 @@ export function SubagentGroup({ items, live, nested }: { items: ChatItem[]; live
   const rows = shown.map((item) => <ToolItem key={item.id} item={item} live={live} nested={nested.get(item.id)} />)
   if (shown.length < 2) return <div className="m-tl-subs">{rows}</div>
   const open = chosen ?? running
-  const parts = (['running', 'failed', 'done'] as const)
+  const parts = (['running', 'failed', 'limited', 'done'] as const)
     .map((tone) => {
       const count = states.filter((state) => SUBAGENT_TONES[state] === tone).length
-      return count ? { tone, text: `${count} ${tone === 'running' ? 'working' : tone}` } : undefined
+      return count ? { tone, text: `${count} ${tone === 'running' ? 'working' : tone === 'limited' ? 'hit a usage limit' : tone}` } : undefined
     })
-    .filter((part): part is { tone: 'running' | 'failed' | 'done'; text: string } => !!part)
+    .filter((part): part is { tone: 'running' | 'failed' | 'limited' | 'done'; text: string } => !!part)
   const starts = shown.map((item) => item.createdAt).filter((at) => at > 0)
   const elapsed = running && starts.length ? formatElapsed(now - Math.min(...starts)) : undefined
   return (

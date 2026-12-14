@@ -368,7 +368,7 @@ function metaOf(value: unknown): ChatResponseMeta | undefined {
   return Object.keys(meta).length ? meta : undefined
 }
 
-function errorOf(value: unknown): { message: string; code?: string } | undefined {
+function errorOf(value: unknown): { message: string; code?: string; resetsAt?: number; estimated?: boolean } | undefined {
   if (!value) return undefined
   if (typeof value === 'string') return { message: value }
   if (isObject(value)) {
@@ -376,7 +376,15 @@ function errorOf(value: unknown): { message: string; code?: string } | undefined
     // The reference the error was logged under, when the message does not name it (mousseToUI.ts errorText).
     const supportId = isObject(value.details) ? str(value.details.supportId) : ''
     if (supportId && !message.includes(supportId)) message = `${message} Reference: ${supportId}`
-    return { message, ...(str(value.code) ? { code: str(value.code) } : {}) }
+    // A usage limit's reset (providerErrors.ts usageLimitError): when the run can go on, or Mousse's own guess.
+    const details = isObject(value.details) ? value.details : undefined
+    const resetsAt = details && typeof details.resetsAt === 'string' ? Date.parse(details.resetsAt) : NaN
+    return {
+      message,
+      ...(str(value.code) ? { code: str(value.code) } : {}),
+      ...(Number.isFinite(resetsAt) ? { resetsAt } : {}),
+      ...(details?.estimated === true ? { estimated: true } : {}),
+    }
   }
   return { message: 'The computer reported an error.' }
 }

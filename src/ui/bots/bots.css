@@ -879,7 +879,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 
 /* Error line (#1630). */
 .bot-error { display: flex; align-items: center; gap: 10px; margin-top: 10px; max-width: 520px; padding: 10px 12px 10px 14px; border-radius: 12px; background: var(--danger-tint); color: var(--danger-text); font-size: 13px; line-height: 1.4; }
-.bot-error.is-settled { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); color: var(--text-secondary); }
+.bot-error.is-limit, .bot-error.is-settled { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); color: var(--text-secondary); }
 .bot-error > svg { flex: none; }
 .bot-error span { flex: 1; }
 .bot-error button { flex: none; min-height: 34px; color: var(--text-primary); font-weight: 500; font-size: 13px; padding: 6px 12px; border-radius: 8px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
