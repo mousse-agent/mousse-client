@@ -2095,7 +2095,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-browser__frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .m-browser__frame canvas[hidden] { display: none; }
 .m-browser__frame:not([data-live]) canvas, .m-browser__frame:not([data-live]) img { opacity: .72; transition: opacity 200ms ease; }
-.m-browser__frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.m-browser__frame img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; }
 .m-browser__wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 20px; text-align: center; }
 .m-browser__wait > p { display: inline-flex; align-items: center; gap: 8px; }
 .m-browser__exit { position: absolute; top: calc(8px + var(--safe-top, 0px)); right: 8px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 70%, transparent); }

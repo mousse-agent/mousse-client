@@ -8,7 +8,7 @@ import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { PAGE_RESIZE_MS } from '../../src/ui/browser/BrowserView'
-import { closeTopLayer } from '../../src/ui/state/backLayers'
+import { closeTopLayer, openLayerCount } from '../../src/ui/state/backLayers'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import { installMatchMedia, renderApp } from './helpers'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
@@ -419,6 +419,55 @@ describe('a thread’s page', () => {
       act(() => { expect(closeTopLayer()).toBe(true) })
       await waitFor(() => expect(topBar()).toBeInTheDocument())
       expect(screen.getByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+    })
+
+    it('leaves full screen, and everything it holds, once the page can’t show: closed, in a window, or the panel gone', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
+      const marked = () => document.documentElement.hasAttribute('data-browser-fullscreen')
+      const topBar = () => document.querySelector('.m-browser-panel .m-topbar')
+      const enter = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+        expect(marked()).toBe(true)
+        expect(screen.getByRole('button', { name: 'Leave full screen' })).toBeVisible()
+        expect(openLayerCount()).toBe(1)
+      }
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture, live: true }))
+      // Moved into a window on the computer.
+      enter()
+      act(() => listeners[0]!({ state: { ...state, windowed: true }, picture, live: true }))
+      expect(marked()).toBe(false)
+      expect(openLayerCount()).toBe(0)
+      expect(topBar()).toBeInTheDocument()
+      // Back as a page: full screen stays off until asked again.
+      act(() => listeners[0]!({ state, picture, live: true }))
+      expect(screen.queryByRole('button', { name: 'Leave full screen' })).not.toBeInTheDocument()
+      // The browser closed.
+      enter()
+      act(() => listeners[0]!({ state: { ...state, open: false }, live: true }))
+      expect(marked()).toBe(false)
+      expect(openLayerCount()).toBe(0)
+      expect(topBar()).toBeInTheDocument()
+      // The panel closes while full screen.
+      act(() => listeners[0]!({ state, picture, live: true }))
+      enter()
+      vi.useFakeTimers()
+      try {
+        cleanup()
+        expect(marked()).toBe(false)
+        expect(openLayerCount()).toBe(0)
+        // Kept only for a moment, in case the app lays the screen out anew (a rotation).
+        vi.advanceTimersByTime(2000)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('says calmly when the computer only lets the phone watch the page', async () => {

@@ -8,7 +8,7 @@ import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, 
 import { Maximize, Minimize } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
 import { decodePicture, decodesBitmaps, LatestPictureDecoder } from './frameDecoder'
-import { drawnRect, pictureShape, type Size } from './viewTransform'
+import { drawnRect, fitScale, pageAt as pageAtView, pictureShape, type Size, type ViewTransform } from './viewTransform'
 import { useZoomPan } from './useZoomPan'
 
 /** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
@@ -173,32 +173,52 @@ export interface BrowserPageHandle {
   frameId(): number | undefined
 }
 
-/** A decoded picture drawn on the box's canvas through the view's draw matrix, at the screen's pixel ratio. */
-function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap | undefined, box: Size, page: Size | undefined, view: { z: number; panX: number; panY: number }): boolean {
-  // No picture yet: the canvas is hidden, so there is nothing to draw.
-  if (!bitmap || !page) return false
+/**
+ * The last picture really put on screen, with everything a touch needs to be aimed at it: its number, the page size it
+ * shows, and the draw matrix and box it was drawn with. "Live", the page's label, input readiness, `pageAt()` and
+ * `frameId()` all read this one record, so they never mix one picture's number with another's coordinates.
+ */
+export interface DrawReceipt {
+  picture: BrowserPicture
+  page: Size
+  view: ViewTransform
+  box: Size
+}
+
+/** The image fallback's CSS placing the page at the draw matrix: its own page size, moved and scaled from its corner. */
+export function imageStyle(box: Size, page: Size, view: ViewTransform): { width: string; height: string; transform: string; transformOrigin: string } {
+  const scale = fitScale(box, page) * view.z
+  return { width: `${page.width}px`, height: `${page.height}px`, transform: `translate(${view.panX}px, ${view.panY}px) scale(${scale})`, transformOrigin: '0 0' }
+}
+
+/**
+ * Draws a decoded picture on the box's canvas through the view's draw matrix, at the screen's pixel ratio. Says whether
+ * it touched the canvas (resized or cleared it: what was on it is gone) and whether the picture is now on it.
+ */
+function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap, box: Size, page: Size, view: ViewTransform): { touched: boolean; drawn: boolean } {
   const ratio = window.devicePixelRatio || 1
   const width = Math.max(1, Math.round(box.width * ratio))
   const height = Math.max(1, Math.round(box.height * ratio))
-  if (canvas.width !== width) canvas.width = width
-  if (canvas.height !== height) canvas.height = height
+  let touched = false
+  if (canvas.width !== width) { canvas.width = width; touched = true }
+  if (canvas.height !== height) { canvas.height = height; touched = true }
   let context: CanvasRenderingContext2D | null = null
   try {
     context = canvas.getContext('2d')
   } catch {
-    return false
+    return { touched, drawn: false }
   }
-  if (!context) return false
+  if (!context) return { touched, drawn: false }
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
   context.clearRect(0, 0, box.width, box.height)
   const rect = drawnRect(box, page, view)
   context.imageSmoothingQuality = 'high'
   try {
     context.drawImage(bitmap, rect.left, rect.top, rect.width, rect.height)
-    return true
+    return { touched: true, drawn: true }
   } catch {
     // A bitmap already freed (a newer one replaced it): the newer one draws next.
-    return false
+    return { touched: true, drawn: false }
   }
 }
 
@@ -206,7 +226,7 @@ function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap | undefined,
  * The live picture of the page, filling its box; a calm "Getting the page…" until the first one comes. The computer
  * sends a picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (picture: BrowserPicture) => void }) {
+function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (receipt: DrawReceipt | undefined) => void }) {
   const stage = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [waited, setWaited] = useState(false)
@@ -219,42 +239,70 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
   const bitmap = shown?.bitmap
   const page = shown ? pictureShape(shown.picture) : undefined
   const frame = useRef<number | undefined>(undefined)
-  // The picture the canvas last drew, or shows as an image: the one a touch is aimed at.
-  const drawnPicture = useRef<BrowserPicture | undefined>(undefined)
-  if (shown && !shown.bitmap) drawnPicture.current = shown.picture
-  const latest = useRef<{ bitmap?: ImageBitmap; page?: Size; picture?: BrowserPicture; onDrawn?: (picture: BrowserPicture) => void }>({})
+  const image = useRef<HTMLImageElement>(null)
+  // The last picture really on screen, with how it was drawn.
+  const receipt = useRef<DrawReceipt | undefined>(undefined)
+  const latest = useRef<{ bitmap?: ImageBitmap; page?: Size; picture?: BrowserPicture; onDrawn?: (receipt: DrawReceipt | undefined) => void }>({})
   latest.current = { ...(bitmap ? { bitmap } : {}), ...(page ? { page } : {}), ...(shown ? { picture: shown.picture } : {}), ...(onDrawn ? { onDrawn } : {}) }
+  const give = (next: DrawReceipt | undefined) => {
+    receipt.current = next
+    latest.current.onDrawn?.(next)
+  }
   // Drawn once per animation frame at most, however often the view moves.
   const draw = useCallback(() => {
     if (frame.current !== undefined) return
     const run = () => {
       frame.current = undefined
-      const element = canvas.current
       const now = latest.current
-      // The picture counts as on screen only once the canvas really drew it.
-      if (element && drawPicture(element, now.bitmap, zoom.box.current, now.page, zoom.view.current) && now.picture) {
-        drawnPicture.current = now.picture
-        now.onDrawn?.(now.picture)
+      const box = { ...zoom.box.current }
+      const view = { ...zoom.view.current }
+      if (!now.picture || !now.page) return
+      if (now.bitmap) {
+        const element = canvas.current
+        if (!element) return
+        // The picture counts as on screen only once the canvas really drew it; a draw that cleared it and failed takes
+        // back what was on screen.
+        const result = drawPicture(element, now.bitmap, box, now.page, view)
+        if (result.drawn) give({ picture: now.picture, page: now.page, view, box })
+        else if (result.touched && receipt.current) give(undefined)
+        return
       }
+      // Without bitmaps the picture is an image, placed by the same matrix.
+      const element = image.current
+      if (!element) return
+      Object.assign(element.style, imageStyle(box, now.page, view))
+      give({ picture: now.picture, page: now.page, view, box })
     }
-    if (typeof requestAnimationFrame === 'function') frame.current = requestAnimationFrame(run)
+    // An image is placed at once (no pixels to draw); a bitmap draws on the next animation frame.
+    if (typeof requestAnimationFrame === 'function' && latest.current.bitmap) frame.current = requestAnimationFrame(run)
     else run()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const zoom = useZoomPan(stage, page, draw, onBox)
-  useLayoutEffect(() => { draw() }, [bitmap, draw])
+  const shownUrl = shown?.url
+  useLayoutEffect(() => { draw() }, [bitmap, shownUrl, draw])
   useEffect(() => () => { if (frame.current !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame.current) }, [])
   useEffect(() => {
     if (!handle) return undefined
-    handle.current = { pageAt: zoom.pageAt, frameId: () => drawnPicture.current?.id }
+    handle.current = {
+      // Aimed through the matrix the picture on screen was drawn with, at that picture's number.
+      pageAt: (clientX, clientY) => {
+        const now = receipt.current
+        const element = stage.current
+        if (!now || !element) return undefined
+        const rect = element.getBoundingClientRect()
+        return pageAtView({ left: rect.left, top: rect.top, ...now.box }, now.page, now.view, clientX, clientY)
+      },
+      frameId: () => receipt.current?.picture.id,
+    }
     return () => { handle.current = null }
-  }, [handle, zoom.pageAt])
+  }, [handle])
 
   const waiting = !picture || !shown || otherPage
   const label = title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'
   return (
     <div ref={stage} className="m-browser__frame" data-live={(live && !waiting) || undefined} data-input-ready={(inputReady && !waiting) || undefined} data-waiting={waiting || undefined}>
-      {shown && !otherPage && (shown.bitmap ? null : <img src={shown.url} alt={label} draggable={false} />)}
+      {shown && !otherPage && (shown.bitmap ? null : <img ref={image} src={shown.url} alt={label} draggable={false} />)}
       <canvas ref={canvas} role={bitmap && !otherPage ? 'img' : undefined} aria-label={bitmap && !otherPage ? label : undefined} aria-hidden={bitmap && !otherPage ? undefined : true} hidden={!bitmap || otherPage} />
       {waiting && (
         <div className="m-browser__wait">
@@ -289,10 +337,10 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const decoded = useShownPicture(picture)
   // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
-  // leaves it not current until a later draw works). A picture shown as an image counts at once.
+  // leaves it not current until a later draw works). An image counts once it is placed by the same matrix.
   const [drawn, setDrawn] = useState<BrowserPicture>()
-  const onDrawn = useCallback((each: BrowserPicture) => setDrawn((before) => (before === each ? before : each)), [])
-  const shown = decoded && (!decoded.bitmap || drawn === decoded.picture) ? decoded : undefined
+  const onDrawn = useCallback((receipt: DrawReceipt | undefined) => setDrawn(receipt?.picture), [])
+  const shown = decoded && drawn === decoded.picture ? decoded : undefined
   // Every picture seen before the watch went stale is stale for good: the one received last, and an older one the
   // decoder may still show or hold. Only a picture that arrived after (from the stream now open) is current, so "Live"
   // and input readiness come back only once one of those is on screen.

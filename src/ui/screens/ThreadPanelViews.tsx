@@ -335,16 +335,24 @@ const FULLSCREEN_KEPT_MS = 1500
  * Full screen for the page: the panel's top bar and the page's details hide, and on Android the status bar too, so the
  * page shows edge to edge. Back (or the button) leaves it.
  */
-function useBrowserFullscreen(threadId: string): [boolean, (on: boolean) => void] {
+function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (on: boolean) => void] {
   const [fullscreen, setShown] = useState(() => fullscreenThreads.has(threadId))
   const setFullscreen = useCallback((on: boolean) => {
     if (on) fullscreenThreads.set(threadId, undefined)
     else fullscreenThreads.delete(threadId)
     setShown(on)
   }, [threadId])
-  useBackLayer(fullscreen, () => setFullscreen(false))
+  // Full screen holds only while the page can show: closed, or moved into a window on the computer, it ends, and with
+  // it the Back layer, the status bar and the page's marker.
+  const on = fullscreen && showable
+  const wasShowable = useRef(showable)
   useEffect(() => {
-    if (!fullscreen) return undefined
+    if (wasShowable.current && !showable && fullscreen) setFullscreen(false)
+    wasShowable.current = showable
+  }, [showable, fullscreen, setFullscreen])
+  useBackLayer(on, () => setFullscreen(false))
+  useEffect(() => {
+    if (!on) return undefined
     window.clearTimeout(fullscreenThreads.get(threadId))
     fullscreenThreads.set(threadId, undefined)
     document.documentElement.dataset.browserFullscreen = ''
@@ -356,8 +364,8 @@ function useBrowserFullscreen(threadId: string): [boolean, (on: boolean) => void
       // Gone for good unless the screen shows again at once (the app laid out anew).
       if (fullscreenThreads.has(threadId)) fullscreenThreads.set(threadId, window.setTimeout(() => fullscreenThreads.delete(threadId), FULLSCREEN_KEPT_MS))
     }
-  }, [fullscreen, threadId])
-  return [fullscreen, setFullscreen]
+  }, [on, threadId])
+  return [on, setFullscreen]
 }
 
 /** Whether the computer lets this phone use the page, not only watch it; undefined until it says. */
@@ -380,9 +388,11 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const shown = usePageShown()
   // The page laid out at the phone's width, or twice it for a site made for computers.
   const [layout, setLayout] = useState<BrowserLayout>(1)
-  const [fullscreen, setFullscreen] = useBrowserFullscreen(threadId)
   const { live, restart, boxChanged } = useLiveBrowser(panels, threadId, box, shown, layout)
   const control = useBrowserControl(panels)
+  // The page can show full screen: watched live, open, and not in a window on the computer.
+  const showable = live?.unsupported === undefined && live?.state?.open === true && !live.state.windowed
+  const [fullscreen, setFullscreen] = useBrowserFullscreen(threadId, showable)
   // Without a live view (an older Mousse, a connection without one), the state is read every few seconds instead, while
   // the app is in front as the live view is.
   const reading = live?.unsupported !== undefined
@@ -419,7 +429,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
-  const full = fullscreen && liveOpen
+  const full = fullscreen
   return (
     <div className="m-screen m-panel m-browser-panel" data-fullscreen={full || undefined}>
       {!full && <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reading ? reload : restart}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />}
