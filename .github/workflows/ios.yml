@@ -1,7 +1,6 @@
-# Compiles the iOS app for the simulator, twice: as shipped (the Xcode project does not link the
-# mousse-net engine yet, so its Swift code is compiled out) and with the engine linked by
-# scripts/ios-link-engine.rb, which compiles MousseNetPlugin.swift, the identity and Plus keys and the
-# UniFFI bindings against the Rust library. Nothing is signed or run on a device.
+# Builds the iOS app with the mousse-net engine for the simulator (nothing signed), then runs it there:
+# launch, screenshot the entry screen, and check from the app's log that the engine answers the
+# Mousse Plus probe. The screenshot and the log are uploaded as the run's artifact.
 name: iOS
 
 on:
@@ -45,25 +44,40 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap sync ios
-      - name: Build for the simulator, as shipped (no engine)
+      - name: Build for the simulator
         working-directory: ios/App
         run: |
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-plain" \
-            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/plain.log" 2>&1 \
-            || { grep -E "error:|ld: " "$RUNNER_TEMP/plain.log" | sort -u | head -80; tail -n 60 "$RUNNER_TEMP/plain.log"; exit 1; }
-          tail -n 5 "$RUNNER_TEMP/plain.log"
-      - name: Link the engine into the project (CI only)
-        run: ruby scripts/ios-link-engine.rb ios/App/App.xcodeproj ios/App/MousseNet
-      - name: Build for the simulator, with the engine
-        working-directory: ios/App
-        run: |
-          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-engine" \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/engine.log" 2>&1 \
-            || { grep -E "error:|ld: |Undefined symbols|referenced from" "$RUNNER_TEMP/engine.log" | sort -u | head -120; tail -n 60 "$RUNNER_TEMP/engine.log"; exit 1; }
-          tail -n 5 "$RUNNER_TEMP/engine.log"
-          # The engine's Swift code really compiled: the Plus key's file name (MousseNetPlusKey.swift,
-          # compiled only with the engine) is in the app.
-          grep -rqa "mousse-plus-key-v1" "$RUNNER_TEMP/dd-engine/Build/Products/Debug-iphonesimulator/App.app"
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { grep -E "error:|ld: |Undefined symbols|referenced from" "$RUNNER_TEMP/build.log" | sort -u | head -120; tail -n 60 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -n 5 "$RUNNER_TEMP/build.log"
+          # The engine's Swift code is in the app: the Plus key's file name (MousseNetPlusKey.swift).
+          grep -rqa "mousse-plus-key-v1" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
           echo "The engine's Swift code is in the app"
+      - name: Run in the simulator and screenshot the entry screen
+        run: |
+          mkdir -p "$RUNNER_TEMP/sim"
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [d for runtime, ds in devices.items() if "iOS" in runtime for d in ds if d["name"].startswith("iPhone")]
+          print(phones[-1]["udid"])')
+          echo "Simulator $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b > /dev/null
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" com.ryspa.mousse.client > "$RUNNER_TEMP/sim/app.log" 2>&1 &
+          LAUNCH=$!
+          for i in $(seq 1 60); do grep -q "Mousse Plus sign-in:" "$RUNNER_TEMP/sim/app.log" && break; sleep 2; done
+          sleep 5
+          xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/sim/entry-screen.png"
+          kill "$LAUNCH" || true
+          grep -E "Mousse Plus sign-in|MousseNet|error" "$RUNNER_TEMP/sim/app.log" | head -40 || true
+          grep -q "Mousse Plus sign-in: available" "$RUNNER_TEMP/sim/app.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: ${{ runner.temp }}/sim
+          if-no-files-found: ignore
