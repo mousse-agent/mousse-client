@@ -392,6 +392,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   private visited: Array<{ url: string; title: string }> = []
   private at = 0
   private pageLoading = false
+  private loads = 0
 
   /** Navigation in the demo page: its address and title change after a short load. */
   private navigated(input: BrowserInput): boolean {
@@ -406,7 +407,10 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     } else if (input.kind === 'back') this.at = Math.max(0, this.at - 1)
     else if (input.kind === 'forward') this.at = Math.min(this.visited.length - 1, this.at + 1)
     this.pageLoading = true
+    // Only the latest load ends the loading: an earlier one's timer finds a newer load and leaves it.
+    const load = ++this.loads
     setTimeout(() => {
+      if (load !== this.loads) return
       this.pageLoading = false
       for (const repaint of this.repaints) repaint()
     }, 600)

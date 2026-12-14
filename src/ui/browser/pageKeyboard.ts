@@ -13,6 +13,7 @@
 // Typed text is never logged, kept or shown: it goes straight to the hold's input channel, and what is said of a
 // refusal never holds it.
 import type { BrowserAck, BrowserInput } from '../../connection/browserInput'
+import { NOT_CONFIRMED_TEXT } from '../../connection/browserInput'
 
 /** What the field holds between edits: a caret after one zero-width space, so Backspace always has something to delete. */
 export const SENTINEL = '​'
@@ -46,13 +47,17 @@ export interface KeyboardSink {
 
 type Field = HTMLTextAreaElement | HTMLInputElement
 
+/** Typed text sent but never confirmed: it may be in the field already. */
+export const NOT_CONFIRMED_TYPING = 'Not confirmed: check the field before typing again.'
+
 /** What a refusal of typed text says: why, never what. */
 export function notTypedText(ack: BrowserAck): string {
   switch (ack.reason) {
     case 'focus-changed': return 'Not typed: the focused field changed. Check it, then type again.'
     case 'not-held': return 'Not typed: you don’t have control now.'
     case 'dialog': return 'Not typed: answer the page’s dialog first.'
-    case 'dropped': return 'Not typed: the page didn’t answer in time.'
+    // Sent but never answered: it may have been typed. Saying "Not typed" would invite typing it twice.
+    case 'dropped': return ack.text === NOT_CONFIRMED_TEXT ? NOT_CONFIRMED_TYPING : 'Not typed: the page didn’t answer in time.'
     case 'busy': return 'Not typed: the page isn’t taking input now.'
     default: return 'Not typed.'
   }

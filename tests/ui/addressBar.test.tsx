@@ -170,3 +170,38 @@ describe('the address bar with the rest of the Browser screen', () => {
     expect(screen.queryByText('Take control to use the page')).toBeNull()
   })
 })
+
+describe('the address bar, round two', () => {
+  const held = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }
+  const stateAt = (url: string) => ({ open: true, control: 'owner' as const, tab: { url, title: url }, tabs: [], loading: false, windowed: false, holder: 'this-view' as const })
+
+  it('keeps the pages seen while held across full screen: Back after leaving it goes to the page before', async () => {
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    const sent: BrowserInput[] = []
+    const control = { send: (input: BrowserInput) => { sent.push(input); return { seq: 1, done: new Promise(() => undefined) } }, setInputReady: () => undefined, current: held } as never
+    const handle = { state: held, control }
+    const view = render(<BrowserView state={stateAt('https://a.test/')} live control={handle} onFullscreen={() => undefined} />)
+    view.rerender(<BrowserView state={stateAt('https://b.test/')} live control={handle} onFullscreen={() => undefined} />)
+    // Full screen hides the address bar, then it comes back.
+    view.rerender(<BrowserView state={stateAt('https://b.test/')} live control={handle} fullscreen onFullscreen={() => undefined} />)
+    expect(screen.queryByRole('button', { name: /^Address/ })).toBeNull()
+    view.rerender(<BrowserView state={stateAt('https://b.test/')} live control={handle} onFullscreen={() => undefined} />)
+    act(() => { expect(closeTopLayer()).toBe(true) })
+    expect(sent).toEqual([{ kind: 'back' }])
+  })
+
+  it('sends the address on a pointer tap of Go: the button never takes focus from the field', () => {
+    const { sent } = bar(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
+    const field = screen.getByRole('textbox', { name: 'Address' })
+    field.focus()
+    fireEvent.change(field, { target: { value: 'example.com' } })
+    const go = screen.getByRole('button', { name: 'Go' })
+    // The browser moves focus on a press unless the press's default is stopped.
+    expect(fireEvent.pointerDown(go)).toBe(false)
+    expect(fireEvent.mouseDown(go)).toBe(false)
+    expect(document.activeElement).toBe(field)
+    fireEvent.click(go)
+    expect(sent).toEqual([{ kind: 'navigate', url: 'https://example.com/' }])
+  })
+})

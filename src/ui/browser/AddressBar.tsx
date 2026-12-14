@@ -76,13 +76,15 @@ export interface AddressBarProps {
   send(input: BrowserInput): void
   /** Not held: say how to use the page. */
   hint(): void
+  /** The pages seen while held, from an owner that outlives the bar (`useHeldHistory`). */
+  history?: HeldHistory
 }
 
-export function AddressBar({ url, loading, held, backActive, send, hint }: AddressBarProps) {
-  const [editing, setEditing] = useState(false)
-  const [text, setText] = useState(url)
-  const [error, setError] = useState<string>()
-  const input = useRef<HTMLInputElement>(null)
+/**
+ * The pages seen while held, kept by an owner that stays on screen while the bar comes and goes (full screen hides
+ * it): reset when the hold starts or ends, never when the bar unmounts.
+ */
+export function useHeldHistory(held: boolean, url: string | undefined): HeldHistory {
   const [history] = useState(() => new HeldHistory())
   const [, setVersion] = useState(0)
   useEffect(() => {
@@ -91,10 +93,21 @@ export function AddressBar({ url, loading, held, backActive, send, hint }: Addre
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [held])
   useEffect(() => {
-    if (!held) return
+    if (!held || !url) return
     history.saw(url)
     setVersion((n) => n + 1)
   }, [url, held, history])
+  return history
+}
+
+export function AddressBar({ url, loading, held, backActive, send, hint, history: shared }: AddressBarProps) {
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState(url)
+  const [error, setError] = useState<string>()
+  const input = useRef<HTMLInputElement>(null)
+  const own = useHeldHistory(held, url)
+  const history = shared ?? own
+  const [, setVersion] = useState(0)
   // Control ended while editing: the address is read only again.
   useEffect(() => { if (!held) { setEditing(false); setError(undefined) } }, [held])
   useEffect(() => { if (editing) input.current?.select() }, [editing])
@@ -141,7 +154,7 @@ export function AddressBar({ url, loading, held, backActive, send, hint }: Addre
               onChange={(event) => { setText(event.target.value); setError(undefined) }}
               onBlur={() => { if (!error) setEditing(false) }}
             />
-            <button type="submit" className="m-browser__go">Go</button>
+            <button type="submit" className="m-browser__go" onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}>Go</button>
           </form>
         ) : (
           <button

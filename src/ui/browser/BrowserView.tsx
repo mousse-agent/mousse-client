@@ -15,7 +15,7 @@ import { useZoomPan, type TouchHooks } from './useZoomPan'
 import { TouchMarks, usePageTouch, type TapMark } from './PageTouchLayer'
 import { DialogSheet, PickerSheet } from './BrowserSheets'
 import { BrowserKeyboard } from './BrowserKeyboard'
-import { AddressBar } from './AddressBar'
+import { AddressBar, useHeldHistory } from './AddressBar'
 import { ReconnectChip } from './ReconnectChip'
 
 /** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
@@ -414,6 +414,8 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const stage = useRef<HTMLDivElement | null>(null)
   const touch = usePageTouch(controller, inputReady, pageHandle, stage, state.tab?.pageKey ?? state.tab?.url)
   const held = control?.state.phase === 'held'
+  // Pages seen while held: kept here, so full screen (which hides the address bar) doesn't forget them.
+  const heldHistory = useHeldHistory(held, state.tab?.url)
   // The page's dialog, answered once: the sheet closes at the answer, before the computer says it closed.
   // Keyed by the opening's number, not its text: the same question asked again is a new opening and shows again.
   const [answered, setAnswered] = useState<string>()
@@ -443,6 +445,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
               backActive={!fullscreen}
               send={(input) => { controller?.send(input) }}
               hint={touch.showHint}
+              history={heldHistory}
             />
           )}
           <div className="m-browser__line">

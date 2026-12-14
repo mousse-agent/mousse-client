@@ -1,7 +1,7 @@
 // The page's own questions, answered from the phone: its alert, confirm, prompt or leave-page dialog (the desktop
 // refuses other input while one is open), and the list of a native dropdown the person's tap opened (a browser without
 // a window never draws it). Both answer as input of the hold (`dialog`, `pick`).
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check } from '../components/icons'
 import { Button, ListRow } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -20,7 +20,15 @@ export function DialogSheet({ dialog, onAnswer }: { dialog: BrowserDialog | unde
   const [text, setText] = useState('')
   const message = dialog?.message
   const defaultPrompt = dialog?.defaultPrompt
-  useEffect(() => setText(defaultPrompt ?? ''), [message, defaultPrompt])
+  // The draft belongs to one opening of the dialog: kept while the sheet hides as an answer waits (a refusal shows it
+  // again with what was typed), reset only for a new opening.
+  const opening = dialog ? (dialog.instance !== undefined ? `#${dialog.instance}` : JSON.stringify([dialog.type, message, defaultPrompt])) : undefined
+  const lastOpening = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (opening === undefined || opening === lastOpening.current) return
+    lastOpening.current = opening
+    setText(defaultPrompt ?? '')
+  }, [opening, defaultPrompt])
   const shown = dialog
   const alert = shown?.type === 'alert'
   const leave = shown?.type === 'beforeunload'
