@@ -796,6 +796,32 @@ export class BotStaleError extends Error {
 }
 
 /** The bot methods of one computer. Every call fails with a plain message when the computer is older and has none. */
+/** One entry of a folder in a bot's files folder (`BotFolderEntry`). */
+export interface BotFolderEntry {
+  name: string
+  kind: 'file' | 'directory'
+  size?: number
+}
+
+/** A folder of a bot's files folder: its entries, folders first; `more` when the computer left some out. */
+export interface BotFolderListing {
+  entries: BotFolderEntry[]
+  more?: true
+}
+
+/** A folder listing as the computer sends it, kept to plain names of a known kind. */
+export function botFolderListingOf(value: unknown): BotFolderListing {
+  const raw = isObject(value) && Array.isArray(value.entries) ? value.entries : []
+  const entries: BotFolderEntry[] = []
+  for (const entry of raw) {
+    if (!isObject(entry) || typeof entry.name !== 'string' || !entry.name || entry.name.includes('/') || entry.name.includes('\\')) continue
+    if (entry.kind !== 'file' && entry.kind !== 'directory') continue
+    entries.push({ name: entry.name, kind: entry.kind, ...(typeof entry.size === 'number' && Number.isSafeInteger(entry.size) && entry.size >= 0 ? { size: entry.size } : {}) })
+  }
+  entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'directory' ? -1 : 1))
+  return { entries, ...(isObject(value) && value.more === true ? { more: true as const } : {}) }
+}
+
 export interface ComputerBots {
   /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
   readonly saved?: BotChatCacheScope
@@ -899,6 +925,11 @@ export interface ComputerBots {
    * The file at `path` in the bot's files folder (`bots.chat.file`), whole. `types`: only a file the computer calls one
    * of these types is read; any other is refused after its first page.
    */
+  /**
+   * One folder of the bot's files folder (`bots.files.list`: '' for the folder itself), folders first; undefined from a
+   * computer that doesn't offer it to this phone.
+   */
+  folder?(botId: string, path?: string): Promise<BotFolderListing | undefined>
   /** `onProgress` hears the bytes read so far and the file's size after each page. */
   file?(botId: string, path: string, types?: ReadonlySet<string>, onProgress?: (received: number, size: number) => void, limit?: number, options?: BotReadOptions): Promise<BotFile>
   /**
@@ -2426,6 +2457,11 @@ export class SessionBots implements ComputerBots {
   }
 
   /** The computer takes reactions from version 1 of `bots.chat.react`. */
+  async folder(botId: string, path = ''): Promise<BotFolderListing | undefined> {
+    if ((await this.botVersion('bots.files.list')) < 1) return undefined
+    return botFolderListingOf(await this.call('bots.files.list', { botId, ...(path ? { path } : {}) }, false))
+  }
+
   async canReact(): Promise<boolean> {
     return (await this.botVersion('bots.chat.react')) >= 1
   }

@@ -8,7 +8,7 @@ import { beginThreadOpen } from '../../perf/threadOpen'
 import type { PullRequestIdentity } from '../../connection/threadPanels'
 
 /** A tab of a bot's page: what it does and owns now, its checklist, its models and usage, its settings. */
-export type BotPageTab = 'now' | 'checklist' | 'models' | 'settings'
+export type BotPageTab = 'now' | 'panels' | 'checklist' | 'models' | 'settings'
 /** What opens over a bot's chat: a tab of its page, or its own browser (`browser`). */
 export type BotPanel = BotPageTab | 'browser'
 

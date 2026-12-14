@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
 - Anything waiting on you leads the chips above the message box, one tap away.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
+- A bot's page has a Panels tab with its live browser and its files. Open page takes you to a page it needs you in.
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
 - The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.
 - A pasted key or token shows in your sent message exactly as pasted, with no italics or strikethrough.

@@ -62,6 +62,7 @@ import {
   X,
   type IconComponent,
 } from '../components/icons'
+import { Button } from '../components/primitives'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
@@ -439,6 +440,8 @@ interface MessageProps {
   onOpenMemory?(focus?: string): void
   onOpenAbout?(): void
   onOpenThread?(threadId: string): void
+  /** The bot asked its owner to act in its browser: an open question shows Open page, which opens it full screen. */
+  onOpenPage?(): void
   /** The reaction shown: the computer's, or a pick still waiting for it. */
   reaction?: string
   reactionPhase?: PendingPhase
@@ -470,7 +473,7 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
   a.onRefresh === b.onRefresh && a.onServerAddress === b.onServerAddress && a.computerName === b.computerName &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
-  a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread &&
+  a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread && a.onOpenPage === b.onOpenPage &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
   a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name &&
@@ -510,6 +513,7 @@ const Message = memo(function Message({
   onOpenMemory,
   onOpenAbout,
   onOpenThread,
+  onOpenPage,
   reaction,
   reactionPhase,
   onReact,
@@ -792,6 +796,11 @@ const Message = memo(function Message({
         {message.reminder && (
           <BotReminderReplies reminder={message.reminder} onSnooze={(choice) => onSnoozeReminder(message.id, choice)} />
         )}
+        {question && onOpenPage && (question.status === 'open' || question.status === 'moved_on') && (
+          <div className="bot-open-page">
+            <Button variant="primary" icon={<Globe size={16} aria-hidden="true" />} onClick={onOpenPage}>Open page</Button>
+          </div>
+        )}
         {question && (
           <BotQuestionReplies
             question={question}
@@ -949,6 +958,8 @@ export interface BotChatProps {
   onOpenTasks?(): void
   /** Opens the bot's page on Now, where its work and commands each have Stop: what a chip of the rail above the composer does. */
   onOpenWork?(): void
+  /** Opens the bot's browser full screen: shown on a question while the bot asks its owner to act in a page. */
+  onOpenBrowser?(): void
   /** The computer's speech models: the composer's microphone types a transcript, as in a thread. */
   speech?: ComputerSpeech
   /** The bot's computer, by name: where a folder ask's folder is, where a memory export is saved, and where `/secform` stores the secrets. */
@@ -998,6 +1009,7 @@ export function BotChat({
   onOpenMemory,
   onOpenAbout,
   onOpenWork,
+  onOpenBrowser,
   onOpenThread,
   onOpenTasks,
   speech,
@@ -1006,6 +1018,8 @@ export function BotChat({
   pastedKeys,
   needsExtra,
 }: BotChatProps) {
+  const pageAsks = useBrowserAsks(bots, bot.id, bot.needsOwner === true)
+  const openPage = pageAsks && onOpenBrowser ? onOpenBrowser : undefined
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
   const appletActions = useMemo<TimelineActions>(
@@ -2158,6 +2172,7 @@ export function BotChat({
                               onOpenMemory={onOpenMemory}
                               onOpenAbout={onOpenAbout}
                               onOpenThread={onOpenThread}
+                              {...(openPage ? { onOpenPage: openPage } : {})}
                             />
                           ))}
                         </details>
@@ -2221,6 +2236,7 @@ export function BotChat({
                       onOpenMemory={onOpenMemory}
                       onOpenAbout={onOpenAbout}
                       onOpenThread={onOpenThread}
+                      {...(openPage ? { onOpenPage: openPage } : {})}
                       reaction={message.author === 'bot' ? reactionJournal.shown(bot.id, message) : undefined}
                       reactionPhase={message.author === 'bot' ? waitingPhase(reactionJournal.get(bot.id, message.id)?.phase) : undefined}
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
@@ -2319,4 +2335,25 @@ export function BotChat({
     </BotFilesComputer.Provider>
     </SpeechProvider>
   )
+}
+
+/**
+ * Whether the bot asks its owner to act in its browser now (the browser's `asks`), read while it needs its owner: an
+ * open question then shows Open page.
+ */
+export function useBrowserAsks(bots: ComputerBots, botId: string, needsOwner: boolean): boolean {
+  const [asks, setAsks] = useState(false)
+  const browsers = bots.browsers
+  useEffect(() => {
+    if (!browsers || !needsOwner) {
+      setAsks(false)
+      return undefined
+    }
+    let current = true
+    void browsers.offered()
+      .then((offered) => (offered ? browsers.browser(botId) : undefined))
+      .then((state) => { if (current) setAsks(Boolean(state?.open && state.asks)) }, () => { if (current) setAsks(false) })
+    return () => { current = false }
+  }, [browsers, botId, needsOwner])
+  return asks
 }

@@ -5,7 +5,7 @@
 // tabs are icons; the title names the open one. Opened from the chat's header or by swiping right on the chat.
 import { useRef, type KeyboardEvent, type ReactNode } from 'react'
 import type { ComputerBots, ListBot } from '../../connection/bots'
-import { Activity, ChevronLeft, Cpu, RowTodo, Settings, type IconComponent } from '../components/icons'
+import { Activity, ChevronLeft, Cpu, LayoutGrid, RowTodo, Settings, type IconComponent } from '../components/icons'
 import { IconButton, TopBar } from '../components/primitives'
 import {
   BotAutomationsSection,
@@ -31,11 +31,13 @@ import { BotFace } from './face/BotFace'
 import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSetting'
 import type { BotHeaderStatusKind } from './botChatShape'
 import type { BotPageTab } from '../state/router'
+import { BotPanelsTab } from './BotPanelsTab'
 
 export type { BotPageTab }
 
 export const BOT_PAGE_TABS: ReadonlyArray<{ tab: BotPageTab; label: string; icon: IconComponent }> = [
   { tab: 'now', label: 'Now', icon: Activity },
+  { tab: 'panels', label: 'Panels', icon: LayoutGrid },
   { tab: 'checklist', label: 'Checklist', icon: RowTodo },
   { tab: 'models', label: 'Models and usage', icon: Cpu },
   { tab: 'settings', label: 'Settings', icon: Settings },
@@ -59,9 +61,11 @@ export interface BotPageProps {
   onOpenMemory(): void
   onRename?(): void
   onLook?(): void
+  /** Opens the bot's browser full screen (the Panels tab's card). */
+  onOpenBrowser?(): void
 }
 
-export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError, onStopWork, onOpenThread, onOpenMemory, onRename, onLook }: BotPageProps) {
+export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError, onStopWork, onOpenThread, onOpenMemory, onRename, onLook, onOpenBrowser }: BotPageProps) {
   const about = useBotAbout(bot, bots, onError)
   const pose = useBotPose(bot)
   const tabs = useRef<Array<HTMLButtonElement | null>>([])
@@ -99,6 +103,8 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
         <BotRemindersSection bot={bot} bots={bots} about={about} />
       </>
     )
+  } else if (tab === 'panels') {
+    body = <BotPanelsTab bot={bot} bots={bots} onOpenBrowser={() => onOpenBrowser?.()} />
   } else if (tab === 'checklist') {
     body = (
       <>
