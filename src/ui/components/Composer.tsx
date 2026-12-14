@@ -324,10 +324,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const save = keyHint?.save
     if (!keyShape || !save || keySaving) return
     const span = text.slice(keyShape.start, keyShape.end)
-    // What stood right beside the key when Save was pressed: a key typed against meanwhile (a character added at its
-    // edge) is an edited key, and stays as it is.
+    // What stood right beside the key when Save was pressed. A character typed against it meanwhile makes it an edited
+    // key, which stays as it is; a space or the draft's edge beside it (words added around the key) does not.
     const before = text[keyShape.start - 1]
     const after = text[keyShape.end]
+    const edgeKept = (now: string | undefined, was: string | undefined) => now === was || now === undefined || /\s/.test(now)
     setKeySaving(true)
     setKeyError(undefined)
     const result: KeySaveResult = await save(span, keyShape.name).catch(() => ({ ok: false, message: SECRET_NOT_SAVED }))
@@ -340,7 +341,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       setText((current) => {
         for (let at = current.indexOf(span); at >= 0; at = current.indexOf(span, at + 1)) {
           const there = pastedSecretShape(current.slice(at))
-          if (there?.start === 0 && there.end === span.length && current[at - 1] === before && current[at + span.length] === after) return current.slice(0, at) + pastedSecretReplacement(span, result.name) + current.slice(at + span.length)
+          if (there?.start === 0 && there.end === span.length && edgeKept(current[at - 1], before) && edgeKept(current[at + span.length], after)) return current.slice(0, at) + pastedSecretReplacement(span, result.name) + current.slice(at + span.length)
         }
         return current
       })
