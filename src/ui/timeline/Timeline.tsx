@@ -679,6 +679,7 @@ const TurnView = memo(function TurnView({
   phase,
   waiting = false,
   hideEnd = false,
+  unfold,
 }: {
   turn: Turn
   live: boolean
@@ -689,6 +690,8 @@ const TurnView = memo(function TurnView({
   waiting?: boolean
   /** The last turn's Stopped mark gives way while the "Run interrupted" notice shows for it. */
   hideEnd?: boolean
+  /** Changes when the view is sent to a message behind this turn's Worked line: the fold opens. */
+  unfold?: number
 }) {
   // Mousse's line that a Stop or a restart cut the turn off shows nothing itself: the Worked line reads it.
   const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd)?.turnEnd, [turn.replies])
@@ -737,6 +740,7 @@ const TurnView = memo(function TurnView({
     return { replies, subagents: subagents.size }
   }, [segments, folded])
   const [workOpen, setWorkOpen] = useState(false)
+  useEffect(() => { if (unfold) setWorkOpen(true) }, [unfold])
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
   const renderGroup = (grouped: ChatItem[]) => {
@@ -767,7 +771,7 @@ const TurnView = memo(function TurnView({
   }
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
-      <div className="m-tl-turn" data-settled={live ? undefined : true}>
+      <div className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} />}
         {turn.user && (
           <WorkStatus
@@ -863,6 +867,12 @@ export interface TurnWindow {
   showLatest(): void
   /** Stops keeping the turn the reader saw in place: the view is sent elsewhere (a quote shown). */
   letGo(): void
+  /**
+   * Draws from the turn holding the item `itemId` (and the one before it, for context) in one step, with nothing kept
+   * in place: the view is about to go to that item. Older turns drawn above it go. With `openFold`, the turn's Worked
+   * fold opens too, so an item behind it gets a row. The turn's key, or false when no turn holds it.
+   */
+  showTurnOf(itemId: string, options?: { openFold?: boolean }): string | false
 }
 
 /**
@@ -1040,7 +1050,21 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     revealing.current = undefined
     setFrom(undefined)
   }, [letGo])
-  useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo }), [showEarlier, showLatest, letGo])
+  // Turns whose Worked fold a jump opened, by key: when it last asked.
+  const [unfolded, setUnfolded] = useState<ReadonlyMap<string, number>>(() => new Map())
+  const showTurnOf = useCallback((itemId: string, options?: { openFold?: boolean }): string | false => {
+    const { turns: all } = windowState.current
+    const index = all.findIndex((turn) => turn.user?.id === itemId || turn.replies.some((item) => item.id === itemId))
+    if (index < 0) return false
+    letGo()
+    revealing.current = undefined
+    const next = Math.max(0, index - 1)
+    setFrom({ key: all[next]!.key, count: all.length - next })
+    const key = all[index]!.key
+    if (options?.openFold && all[index]!.user?.id !== itemId) setUnfolded((current) => new Map(current).set(key, Date.now()))
+    return key
+  }, [letGo])
+  useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo, showTurnOf }), [showEarlier, showLatest, letGo, showTurnOf])
   useLayoutEffect(() => {
     const held = revealing.current
     revealing.current = undefined
@@ -1078,6 +1102,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 phase={last && active ? display.phase : undefined}
                 waiting={last && active && waiting}
                 hideEnd={last && stoppedAfterLast}
+                unfold={unfolded.get(turn.key)}
               />
             </TurnProvider>
           )
@@ -1118,6 +1143,16 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
  * reply streams. Mounted while the thread has messages so it fades both ways; hidden and inert while the
  * view follows the end of the thread.
  */
+/** Takes the reader back to where they were before a quote sent them to the message it quoted. */
+export function BackToSpot({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="m-tl-jump m-tl-jump--back" data-testid="back-to-spot" onClick={onClick}>
+      <ChevronRight size={14} className="m-tl-jump__icon" aria-hidden />
+      <span>Back to where you were</span>
+    </button>
+  )
+}
+
 export function JumpToLatest({ live, shown, onClick }: { live: boolean; shown: boolean; onClick: () => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   // React 18 has no `inert` prop; set the attribute so a hidden pill takes no taps or focus.

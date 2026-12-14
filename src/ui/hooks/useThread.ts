@@ -5,6 +5,7 @@ import { answerStillWaits, describeAnswerOutcome, NO_LONGER_WAITING } from '../l
 import { showToast } from '../toast/toastStore'
 import { errorMessage } from './useAsync'
 import { markThreadOpen } from '../../perf/threadOpen'
+import { seekEarlier, type SeekResult } from '../lib/seekEarlier'
 
 export interface ThreadState {
   items: ChatItem[]
@@ -38,6 +39,11 @@ export interface ThreadState {
   pauseAction?: (action: 'resume' | 'cancel', runId: string) => Promise<void>
   /** Shows the page of messages before the oldest one shown, when `display.earlier` is loadable. */
   loadEarlier?: () => Promise<void>
+  /**
+   * Reads older pages back to back, in big pages, until the message `id` is among `items` (a quote tapped on an old
+   * reply). Resolves without waiting for anything to be drawn.
+   */
+  seekEarlier(id: string, current?: () => boolean): Promise<SeekResult>
   /** True while a page of older messages is on its way. */
   loadingEarlier: boolean
   /** Why the thread could not be opened, when nothing of it could be shown; `retry` opens it again. */
@@ -87,6 +93,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const [sending, setSending] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const earlierRead = useRef<Promise<void>>()
+  /** The items and display state as the session last gave them, ahead of the render that shows them. */
+  const held = useRef<{ items: ChatItem[]; display: ThreadDisplayState }>({ items: [], display: NO_DISPLAY })
   const recheck = useRef<ReturnType<typeof setTimeout>>()
   /** Number of items present when the last message was sent. */
   const baseline = useRef<number | null>(null)
@@ -134,6 +142,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setError(undefined)
     setOpenError(undefined)
     setItems([])
+    held.current = { items: [], display: NO_DISPLAY }
     waiting.current = []
     setDisplay(NO_DISPLAY)
     // The release comes at once: leaving while the thread opens, or while it catches up, stops that too.
@@ -141,6 +150,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       if (cancelled) return
       if (next.length) requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
       setItems(next)
+      held.current = { items: next, display: state ?? held.current.display }
       if (state) { waiting.current = state.questions; setDisplay(state) }
       // A thread with nothing to show yet stays loading while it catches up.
       if (next.length || !state?.catchingUp) setLoading(false)
@@ -259,6 +269,23 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     return read
   }, [session, threadId])
 
+  const seek = useCallback(async (id: string, current: () => boolean = () => true): Promise<SeekResult> => {
+    const load = session?.loadEarlier?.bind(session)
+    await earlierRead.current
+    const owned = () => alive.current && shownThread.current === threadId && current()
+    return seekEarlier({
+      has: () => held.current.items.some((item) => item.id === id),
+      loadable: () => !!load && held.current.display.earlier?.loadable === true,
+      progress: () => `${held.current.display.earlier?.count ?? 0}\n${held.current.items.find((item) => item.id !== 'local-earlier')?.id ?? ''}`,
+      // A read that failed is the thread's error, as a plain read's is (an older computer says where the messages are).
+      load: (limit) => load!(threadId, limit ? { limit } : undefined).catch((cause: unknown) => {
+        if (owned()) setError(errorMessage(cause))
+        throw cause
+      }),
+      current: owned,
+    })
+  }, [session, threadId])
+
   return {
     items,
     loading,
@@ -274,6 +301,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     ...(openError ? { openError } : {}),
     retry,
     ...(session?.loadEarlier ? { loadEarlier } : {}),
+    seekEarlier: seek,
     ...(sender ? { answer } : {}),
     answerStatus,
     stopAnswers,

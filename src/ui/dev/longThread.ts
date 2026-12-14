@@ -9,6 +9,10 @@ export const LONG_THREAD_TURNS = 600
 export const LONG_THREAD_SNAPSHOT_TURNS = 300
 /** Turns in each older page read from the computer. */
 export const LONG_THREAD_PAGE_TURNS = 50
+/** Messages in an older page read with no `limit`, as a computer sends by default. */
+export const LONG_THREAD_PAGE_MESSAGES = 100
+/** The turn the newest message quotes, near the start of the thread (thousands of messages back). */
+const QUOTED_TURN = 1
 
 const WORDS = 'the relay socket closes after a sleep and the backoff starts again from its first step so the phone reconnects at once while the session keeps its queue and the reader sees no gap in the reply'.split(' ')
 
@@ -60,6 +64,8 @@ function turnItems(turn: number, at: number): ChatItem[] {
     })
   }
   // Now and then a reply points at another thread, to go there and come back.
+  // The newest message quotes a reply from the start of the thread, to tap and jump far back.
+  if (turn === LONG_THREAD_TURNS - 1) items[0] = { ...items[0]!, text: `"${LONG_THREAD_QUOTE.text}"\n\nIs this still true after the last change?` }
   const link = turn % 20 === 19 ? ' The same fix went into [the relay thread](mousse://thread/t-relay).' : ''
   const code = turn % 4 === 0 ? `\n\n\`\`\`ts\n${lines(turn, 30, '// ')}\n\`\`\`` : ''
   items.push({
@@ -74,4 +80,12 @@ export function longThreadItems(base: number, from: number, to: number): ChatIte
   const items: ChatItem[] = []
   for (let turn = from; turn < to; turn += 1) items.push(...turnItems(turn, base - (LONG_THREAD_TURNS - turn) * 120_000))
   return items
+}
+
+/** The quote the newest message replied to, and the message it came from. */
+export const LONG_THREAD_QUOTE = { text: sentence(QUOTED_TURN + 2, 9 + ((QUOTED_TURN + 2) % 8)), sourceId: `long-${QUOTED_TURN}-a` }
+
+/** How many messages each turn has, to read pages by message count. */
+export function longTurnSize(turn: number): number {
+  return turnItems(turn, 0).length
 }

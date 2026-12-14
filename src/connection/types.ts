@@ -675,8 +675,11 @@ export interface ComputerSession {
    * it, on open and after every change. Returns an unsubscribe.
    */
   openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening
-  /** Reads the page of messages before the oldest one an open thread shows (`state.earlier`), and shows it. */
-  loadEarlier?(threadId: string): Promise<void>
+  /**
+   * Reads the page of messages before the oldest one an open thread shows (`state.earlier`), and shows it. `limit`
+   * asks for a bigger page than the computer's default (up to `SEEK_PAGE_LIMIT`, `ui/lib/seekEarlier.ts`).
+   */
+  loadEarlier?(threadId: string, options?: { limit?: number }): Promise<void>
   /**
    * Answers questions the computer is waiting on, with `key` as the call's idempotency key: every try of one answer
    * passes the same key, so the computer takes it once (`answerSender.ts`). An aborted `signal` (the answer was

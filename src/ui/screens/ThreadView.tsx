@@ -2,12 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
+import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace } from '../lib/keepInPlace'
-import { JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
+import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
@@ -25,7 +26,7 @@ import { ShowQuotedContext } from '../components/SentQuotes'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
-import { showToast } from '../toast/toastStore'
+import { dismissToast, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
 import type { AnswerSender } from '../../connection/answerSender'
 import type { SecretAnswerSender, SecretChoice, SecretRequestView } from '../../connection/secretRequests'
@@ -64,6 +65,30 @@ const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[da
 
 /** How far from the top (in screens) older turns the phone holds start to be drawn. */
 const EARLIER_AHEAD = 1.5
+
+/** Where the reader was before a quote sent them to the message it quoted: following the latest, or a row and its top. */
+type BackSpot = { following: boolean; id?: string; at?: number; turns?: string[]; turnAt?: number }
+
+/**
+ * The turn of the reader's top row, where its top was, and the turns drawn after it, nearest first: where to go back to
+ * if the row is gone.
+ */
+function turnsFrom(scroller: HTMLElement, id: string | undefined): { turns?: string[]; turnAt?: number } {
+  const own = id ? rowOf(scroller, id)?.closest<HTMLElement>('.m-tl-turn[data-turn-key]') : null
+  if (!own) return {}
+  const turns = Array.from(scroller.querySelectorAll<HTMLElement>('.m-tl-turn[data-turn-key]'))
+  const first = turns.indexOf(own)
+  return { turns: turns.slice(first, first + 20).map((turn) => turn.dataset.turnKey!), turnAt: own.getBoundingClientRect().top }
+}
+
+/** A search for a quoted message shorter than this shows nothing. */
+export const FINDING_HINT_MS = 300
+/** The jump itself moves the view: "Back to where you were" stays at least this long. */
+const BACK_ARM_MS = 600
+/** Scrolled back this close to where they were, the button goes. */
+const NEAR_BACK_PX = 48
+/** Frames Back waits for the saved row (a fold opening) before it settles for the row's turn. */
+const BACK_ROW_FRAMES = 5
 
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
 
@@ -231,43 +256,115 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // Another thread: its own rows set where new replies start, never the last thread's.
   useEffect(() => { restart(); setAddition(undefined) }, [threadId, restart])
 
-  // A sent reply's quote goes to the message it quoted; one not loaded yet is loaded first, page by page, as the
-  // bot chat's quotes do.
+  // A sent reply's quote goes to the message it quoted. One not held yet is found first: older pages are read back to
+  // back, in big pages, and only then is the thread drawn, from that message's turn, in one step. A button then takes
+  // the reader back to where they were.
   const latest = useRef(thread)
   latest.current = thread
+  const [back, setBack] = useState<BackSpot>()
+  const backArmed = useRef(0)
+  /**
+   * Each quote search's owner: the token changes with the thread or session, on a send and when the view closes. A
+   * search whose token is no longer current reads no further page and shows nothing.
+   */
+  const searchToken = useRef(0)
+  /** The token of the search running now; a tap waits only for a search of the thread on screen. */
+  const seeking = useRef<number>()
+  useEffect(() => {
+    searchToken.current += 1
+    setBack(undefined)
+    return () => { searchToken.current += 1 }
+  }, [threadId, session])
   const showQuoted = useCallback(async (id: string) => {
-    const find = () => scroller.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`) ?? null
-    // Older turns the phone holds are drawn, a step at a time, until the message is.
-    const draw = async () => {
-      for (let step = 0; step < 1000 && !find() && turnWindow.current?.showEarlier(); step += 1) await nextFrame()
-      return find()
+    const element0 = scroller.current
+    if (!element0 || seeking.current === searchToken.current) return
+    const token = searchToken.current
+    const current = () => searchToken.current === token
+    seeking.current = token
+    const top = topRow(element0)
+    const spot: BackSpot = { following: following.current === true, ...top, ...turnsFrom(element0, top?.id) }
+    let finding: number | undefined
+    const timer = window.setTimeout(() => { if (current()) finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, FINDING_HINT_MS)
+    let element: HTMLElement | null = null
+    let result: SeekResult = 'stale'
+    try {
+      result = await latest.current.seekEarlier(id, current)
+      if (result === 'found') {
+        // The items are held; the turn holding the message is drawn once the timeline has them.
+        // A message behind its turn's Worked line gets its row once the fold opens.
+        let turnKey: string | false | undefined = false
+        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(id, { openFold: true })); frame += 1) await nextFrame()
+        for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, id) as HTMLElement | null); frame += 1) await nextFrame()
+        // Found but drawn with no row of its own: its turn instead. A found message never reads as not found.
+        if (!element && turnKey) element = element0.querySelector<HTMLElement>(`.m-tl-turn[data-turn-key="${CSS.escape(turnKey)}"]`)
+      }
+    } finally {
+      if (seeking.current === token) seeking.current = undefined
+      window.clearTimeout(timer)
+      if (finding !== undefined) dismissToast(finding)
     }
-    let element = await draw()
-    for (let pages = 0; !element && pages < 40; pages += 1) {
-      const before = latest.current
-      if (!before.loadEarlier || before.display.earlier?.loadable !== true || before.items.some((item) => item.id === id)) break
-      // A read moved on when the computer has fewer older messages left, or the oldest message shown changed (the line
-      // saying more are on the computer stays until the last page). A page can hold only messages the phone does not
-      // show, so the rows alone do not tell.
-      const progress = (state: typeof before) =>
-        `${state.display.earlier?.count ?? 0}\n${state.items.find((item) => item.id !== 'local-earlier')?.id ?? ''}`
-      const at = progress(before)
-      await before.loadEarlier()
-      for (let frame = 0; frame < 10 && progress(latest.current) === at; frame += 1) await nextFrame()
-      if (progress(latest.current) === at) break
-      element = await draw()
+    if (!current()) return
+    if (!element) {
+      // A read that failed is the thread's error, which shows already; not finding it is something else.
+      if (result !== 'failed') showToast({ key: 'quote-seek', message: "Couldn't find that message. It may be too far back or deleted." })
+      return
     }
-    for (let frame = 0; frame < 10 && !(element = find()); frame += 1) await nextFrame()
-    if (!element) return
     letGo.current?.()
-    turnWindow.current?.letGo()
     setFollowing(false)
-    element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    element.scrollIntoView({ block: 'center' })
     element.classList.remove('is-shown')
     void element.offsetWidth
     element.classList.add('is-shown')
-    window.setTimeout(() => element!.classList.remove('is-shown'), 1400)
-  }, [setFollowing])
+    const shown = element
+    window.setTimeout(() => shown.classList.remove('is-shown'), 1400)
+    backArmed.current = Date.now() + BACK_ARM_MS
+    setBack(spot)
+  }, [setFollowing, following])
+  const goBack = useCallback(async () => {
+    const spot = back
+    setBack(undefined)
+    const element = scroller.current
+    if (!spot || !element) return
+    if (spot.following || !spot.id) return toEnd()
+    // A send (or another thread) while Back waits for its row: the view stays where that put it.
+    const token = searchToken.current
+    // A row behind a Worked line that closed when its turn was drawn anew: the fold opens again.
+    if (!turnWindow.current?.showTurnOf(spot.id, { openFold: true }) && !spot.turns?.some((key) => turnWindow.current?.showTurnOf(key))) return toEnd()
+    for (let frame = 0; frame < 20; frame += 1) {
+      await nextFrame()
+      if (searchToken.current !== token) return
+      const row = rowOf(element, spot.id)
+      if (row) {
+        element.scrollTop += row.getBoundingClientRect().top - (spot.at ?? 0)
+        return
+      }
+      // Still no row after a few frames: its turn, or the next one drawn, instead.
+      if (frame < BACK_ROW_FRAMES) continue
+      const turnIndex = (spot.turns ?? []).findIndex((key) => element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(key)}"]`))
+      const turn = turnIndex >= 0 ? element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(spot.turns![turnIndex]!)}"]`) : null
+      if (turn) {
+        // Its own turn goes back where it was; a later one, where the row was.
+        element.scrollTop += turn.getBoundingClientRect().top - (turnIndex === 0 ? spot.turnAt ?? spot.at ?? 0 : spot.at ?? 0)
+        return
+      }
+    }
+  }, [back, toEnd])
+  const onGoBack = useCallback(() => { void goBack() }, [goBack])
+  // Back where they were by themselves: the button goes.
+  const checkBack = useCallback((element: HTMLElement) => {
+    if (!back || Date.now() < backArmed.current) return
+    if (back.following || !back.id) {
+      if (element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_BACK_PX) setBack(undefined)
+      return
+    }
+    const row = rowOf(element, back.id)
+    if (row && Math.abs(row.getBoundingClientRect().top - (back.at ?? 0)) < NEAR_BACK_PX) setBack(undefined)
+  }, [back])
+  const onSend = useCallback(() => {
+    searchToken.current += 1
+    setBack(undefined)
+    toEnd()
+  }, [toEnd])
   const onShowQuoted = useCallback((id: string) => { void showQuoted(id) }, [showQuoted])
 
   return (
@@ -286,6 +383,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
           const held = prepended.current
           if (held) Object.assign(held, topRow(event.currentTarget))
           readEarlier()
+          checkBack(event.currentTarget)
         }}
       >
         <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={thread.active || undefined}>
@@ -335,13 +433,14 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         </div>
       </div>
       <div ref={composerArea} className="m-thread__composer">
-        {thread.items.length > 0 && <JumpToLatest live={thread.active} shown={away} onClick={toEnd} />}
+        {thread.items.length > 0 && <JumpToLatest live={thread.active} shown={away && !back} onClick={toEnd} />}
+        {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         <SelectionActions source={scroller} />
         {thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={toEnd} />
+        <ThreadComposer key={threadId} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} />
       </div>
     </div>
     </SubagentProvidersContext.Provider>

@@ -1,6 +1,7 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
+import { registerQuote } from '../lib/composerQuotes'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
@@ -41,7 +42,7 @@ import type {
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
-import { LONG_THREAD_ID, LONG_THREAD_PAGE_TURNS, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
+import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
 import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
@@ -144,6 +145,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
   if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
   if (threadId === LONG_MESSAGES_THREAD_ID) return longMessageItems(BASE_TIME)
+  if (threadId === LONG_THREAD_ID) registerQuote(LONG_THREAD_QUOTE)
   if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
   if (threadId === 't-redesign') {
@@ -652,12 +654,23 @@ export class FakeSession implements ComputerSession {
 
   /** The long demo thread's turns still on the computer, older than the first one the phone has. */
   private longThreadOlder = LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS
+  /** For tests: the `limit` each older read of the long thread asked for. */
+  readonly earlierReads: Array<number | undefined> = []
+  /** For tests: a read with no limit brings `LONG_THREAD_PAGE_TURNS` turns. */
+  pageTurns = false
 
-  /** Reads the page before the first message the phone has; only the long demo thread has one. */
-  async loadEarlier(threadId: string): Promise<void> {
+  /**
+   * Reads the page before the first message the phone has; only the long demo thread has one. With `limit`, the page
+   * holds whole turns up to that many messages; without, the computer's default of 100 (or `LONG_THREAD_PAGE_TURNS`
+   * turns when `pageTurns` is set, as older tests expect).
+   */
+  async loadEarlier(threadId: string, options: { limit?: number } = {}): Promise<void> {
     if (threadId !== LONG_THREAD_ID || this.longThreadOlder <= 0) return
+    this.earlierReads.push(options.limit)
     await sleep(Math.max(this.opts.latencyMs, 400))
-    const from = Math.max(0, this.longThreadOlder - LONG_THREAD_PAGE_TURNS)
+    let from = this.longThreadOlder
+    if (!options.limit && this.pageTurns) from = Math.max(0, this.longThreadOlder - LONG_THREAD_PAGE_TURNS)
+    else for (let size = 0, limit = options.limit ?? LONG_THREAD_PAGE_MESSAGES; from > 0 && (from === this.longThreadOlder || size + longTurnSize(from - 1) <= limit); from -= 1) size += longTurnSize(from - 1)
     this.itemsFor(threadId).unshift(...longThreadItems(BASE_TIME, from, this.longThreadOlder))
     this.longThreadOlder = from
     this.emit(threadId)
