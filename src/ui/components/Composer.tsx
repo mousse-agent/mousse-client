@@ -26,7 +26,7 @@ import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, rele
 import { ListRow } from './primitives'
 import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
-import { appendSharedText, COMPOSER_SHARE_EVENT, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, takeHandoff, type SharedFile } from '../lib/sharedItems'
+import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
 import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
@@ -104,7 +104,10 @@ const noteText = (note: ComposerNote) => note.parts.map((part) => part.text).joi
 
 /** A shared file not read yet, for the limits: its name, type and the size the sharing app gave (1 byte if unknown). */
 function sharedStandIn(item: SharedFile): File {
-  const file = new File([], item.name, { type: item.mimeType })
+  // No type from the share (its lookup did not finish, and the share named none): the name's, so a picture still
+  // counts as one; the read tells the real type.
+  const kind = /^[a-z]+\/\*$/i.test(item.mimeType.trim()) ? item.mimeType.trim().toLowerCase() : ''
+  const file = new File([], item.name, { type: specificType(item.mimeType) || typeByName(item.name) || kind })
   Object.defineProperty(file, 'size', { value: item.size >= 0 ? item.size : 1 })
   return file
 }
@@ -912,11 +915,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
   }
 
-  async function addFiles(files: File[]): Promise<ComposerNote | undefined> {
+  /** `alive`: false once the composer is gone (a share's add), so nothing is added to an abandoned composer. */
+  async function addFiles(files: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
     if (!files.length) return undefined
     const room = MAX_IMAGES - images.length
     if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return plainNote(`Up to ${MAX_IMAGES} images per message.`) }
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
+    if (alive && !alive()) return undefined
     const ok = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     const failed = read.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     setImages((current) => [...current, ...ok].slice(0, MAX_IMAGES))
@@ -1037,15 +1042,16 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   }
 
   /** Adds picked files through the limits; resolves with the note it showed, if any. */
-  function take(picked: File[]): Promise<ComposerNote | undefined> {
+  function take(picked: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
     if (fileOptions) { const { note } = addAnyFiles(picked); return Promise.resolve(note ? plainNote(note) : undefined) }
-    if (!threadFiles) return addFiles(picked)
+    if (!threadFiles) return addFiles(picked, alive)
     // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
     const pictures = picked.filter((file) => file.type.startsWith('image/'))
     const others = picked.filter((file) => !file.type.startsWith('image/'))
-    if (!others.length) return addFiles(pictures)
+    if (!others.length) return addFiles(pictures, alive)
     // The files' note comes last, so it is the one that shows.
-    return (pictures.length ? addFiles(pictures) : Promise.resolve(undefined)).then((picturesNote) => {
+    return (pictures.length ? addFiles(pictures, alive) : Promise.resolve(undefined)).then((picturesNote) => {
+      if (alive && !alive()) return undefined
       const note = addThreadFiles(others)
       if (note) setNote(note)
       else if (!pictures.length) setNote(undefined)
@@ -1057,7 +1063,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
    * Which shared files fit, checked before any is read, by the size the sharing app gave: the same limits and notes
    * as a pick. Files that don't fit are never read.
    */
-  function sharedFit(items: readonly SharedFile[], read: readonly File[] = []): { fits: SharedFile[]; note?: ComposerNote } {
+  function sharedFit(all: readonly SharedFile[], read: readonly File[] = []): { fits: SharedFile[]; note?: ComposerNote } {
+    // A file of unknown type (none, `*/*`, `application/octet-stream`, no known extension) is never refused before
+    // it is read: it is read under the usual budget, and the add decides by its real type.
+    const unknown = new Set(all.filter((item) => !sharedStandIn(item).type))
+    const items = all.filter((item) => !unknown.has(item))
+    const fit = sharedFitKnown(items, read)
+    const fits = new Set([...fit.fits, ...unknown])
+    return { fits: all.filter((item) => fits.has(item)), ...(fit.note ? { note: fit.note } : {}) }
+  }
+
+  function sharedFitKnown(items: readonly SharedFile[], read: readonly File[]): { fits: SharedFile[]; note?: ComposerNote } {
     const byStandIn = new Map(items.map((item) => [sharedStandIn(item), item] as const))
     const standIns = [...byStandIn.keys(), ...read]
     const back = (list: readonly File[]) => list.flatMap((file) => { const item = byStandIn.get(file); return item ? [item] : [] })
@@ -1086,6 +1102,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const shareReads = useRef(new Map<string, AbortController>())
   // Shared files whose tile was removed: not read if still waiting, not attached if already read.
   const shareRemoved = useRef(new Set<string>())
+  // Shared files not yet added, refused or removed: handed back to this chat if the composer goes away mid-share
+  // (another chat opened), so they are read again when it comes back, never lost or sent elsewhere.
+  const shareUnfinished = useRef(new Map<string, SharedFile>())
   const sharedFitLatest = useRef(sharedFit)
   sharedFitLatest.current = sharedFit
   /**
@@ -1112,10 +1131,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (limitNote) setNote(limitNote)
       const entries = fits.map((item, index) => ({ id: `share-${Date.now()}-${index}-${item.uri}`, item, read: 0 }))
       setReadying((current) => [...current, ...entries])
+      for (const { id, item } of entries) shareUnfinished.current.set(id, item)
       const loaded: Array<{ id: string; file: File }> = []
       const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
       // Each over-budget note as it was when its read stopped, not worked out again from the room left at the end.
       const overLimitNotes: ComposerNote[] = []
+      // The files read so far whose tile is still there: a removed one no longer takes room from the rest.
+      const keptSoFar = () => loaded.filter((entry) => !shareRemoved.current.has(entry.id)).map((entry) => entry.file)
       for (const { id, item } of entries) {
         if (!shareMounted.current) break
         // Removed before its turn: never read.
@@ -1123,6 +1145,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         const stop = new AbortController()
         shareReads.current.set(id, stop)
         let shown = 0
+        let budgetBefore: File[] = []
         const onProgress = (read: number) => {
           // A few updates a second at most: one per percent.
           if (item.size > 0 && read - shown < item.size / 100) return
@@ -1130,13 +1153,21 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           if (shareMounted.current) setReadying((current) => current.map((entry) => (entry.id === id ? { ...entry, read } : entry)))
         }
         try {
-          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, loaded.map((entry) => entry.file)) })
+          // The files the budget counted, kept so a refusal can say why even if one of them is removed meanwhile.
+          const before = keptSoFar()
+          budgetBefore = before
+          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, before) })
           loaded.push({ id, file })
         } catch (error) {
           if (stop.signal.aborted) continue
           if (error instanceof SharedFileError && error.reason === 'limit') {
-            const note = sharedFitLatest.current([], [sharedStandIn({ ...item, size: error.read })]).note
-            if (note) overLimitNotes.push(note)
+            // Counted with the files read before it, as its budget was, so the note says why even when those are
+            // the reason; taken now and kept as it is.
+            const standIn = sharedStandIn({ ...item, size: error.read })
+            const note = sharedFitLatest.current([], [...keptSoFar(), standIn]).note
+              ?? sharedFitLatest.current([], [...budgetBefore, standIn]).note
+              ?? plainInfo(`${item.name} wasn’t added. It’s over the size limit.`)
+            overLimitNotes.push(note)
           }
           else failed.push({ name: item.name, reason: error instanceof SharedFileError && error.reason === 'space' ? 'space' : 'unreadable' })
         } finally {
@@ -1146,10 +1177,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (!shareMounted.current) return
       // One add for the whole share, checked again against what the composer holds now; then one note for it all.
       // A tile removed after its read is not attached.
-      const kept = loaded.filter((entry) => !shareRemoved.current.has(entry.id)).map((entry) => entry.file)
-      for (const { id } of entries) shareRemoved.current.delete(id)
-      const takeNote = kept.length ? await takeLatest.current(kept) : undefined
+      const kept = keptSoFar()
+      // Still unfinished until added: a composer left while pictures are prepared hands them back, and adds nothing.
+      const takeNote = kept.length ? await takeLatest.current(kept, () => shareMounted.current) : undefined
       if (!shareMounted.current) return
+      for (const { id } of entries) { shareRemoved.current.delete(id); shareUnfinished.current.delete(id) }
       setReadying((current) => current.filter((entry) => !entries.some((done) => done.id === entry.id)))
       const notes = [limitNote, ...overLimitNotes, takeNote, failed.length ? plainInfo(sharedLoadNote(failed)) : undefined]
         .filter((note): note is ComposerNote => !!note)
@@ -1167,6 +1199,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         if (shareMounted.current) return
         for (const stop of shareReads.current.values()) stop.abort()
         shareReads.current.clear()
+        const unfinished = [...shareUnfinished.current].filter(([id]) => !shareRemoved.current.has(id)).map(([, item]) => item)
+        shareUnfinished.current.clear()
+        shareRemoved.current.clear()
+        if (unfinished.length) handToComposer(key, unfinished)
       }, 0)
     }
   }, [draftKey])

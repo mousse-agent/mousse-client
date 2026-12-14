@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Terminal tabs show when they are closing and disappear as soon as the computer confirms.
 - Anything waiting on you leads the chips above the message box, one tap away.
 - Your recent threads and bot chats show in Android's share sheet, so a share goes straight to one.
+- When you remove a shared file before it's added, the other shared files get its room.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
 - The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.
