@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { PairComputerScreen } from '../../src/ui/screens/PairComputerScreen'
+import { App } from '../../src/ui/App'
+import { installMatchMedia } from './helpers'
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
-import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
+import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface, PairingUpdateEvent, PlusLinkStatus } from '../../src/net/engine/contract'
 
 afterEach(cleanup)
 
@@ -125,6 +127,67 @@ describe('PairComputerScreen', () => {
     expect(screen.queryByLabelText('Host or IP')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID (legacy)' }))
     expect(onLegacy).toHaveBeenCalled()
+  })
+})
+
+describe('Entry screen', () => {
+  it('opens on Mousse Plus sign-in, with relay pairing behind a link and no legacy Mousse ID link', async () => {
+    installMatchMedia()
+    const { conn } = setup()
+    await conn.start()
+    render(<App connection={conn} />)
+    expect(await screen.findByRole('heading', { name: 'Sign in to Mousse' })).toBeInTheDocument()
+    // No engine in the test has Plus sign-in, so the screen says so once it has asked.
+    expect(await screen.findByText('Mousse Plus sign-in isn’t in this version of the app yet. Use a self-hosted relay for now.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with email' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID (legacy)' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Use a self-hosted relay' }))
+    expect(screen.getByRole('heading', { name: 'Pair a computer' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('heading', { name: 'Sign in to Mousse' })).toBeInTheDocument()
+  })
+
+  /** An engine with Mousse Plus: its status answers in the contract's shape, one after another. */
+  function withPlus(statuses: PlusLinkStatus[]) {
+    const fake = setup()
+    const queue = [...statuses]
+    const plus = {
+      plusLinkStart: vi.fn(async () => ({ userCode: 'KQ7M-4TXD', verifyUrl: 'https://dash.mousse.work/link', expiresAt: 0, pollMs: 1 })),
+      plusLinkStatus: vi.fn(async () => (queue.length > 1 ? queue.shift()! : queue[0])),
+      plusLinkCancel: vi.fn(async () => undefined),
+    }
+    Object.assign(fake.plugin, plus)
+    return { ...fake, plus }
+  }
+
+  it('signs in with Mousse Plus through the engine and goes into the app once approved', async () => {
+    installMatchMedia()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { conn, plus } = withPlus([
+      { linked: false, pending: false },
+      { linked: false, pending: false },
+      { linked: false, pending: true },
+      { linked: true, pending: false, linkResult: 'approved' },
+    ])
+    await conn.start()
+    render(<App connection={conn} />)
+    const google = await screen.findByRole('button', { name: 'Continue with Google' })
+    await waitFor(() => expect(google).toBeEnabled())
+    expect(screen.queryByText(/isn’t in this version of the app/)).not.toBeInTheDocument()
+    fireEvent.click(google)
+    await waitFor(() => expect(plus.plusLinkStart).toHaveBeenCalled())
+    await waitFor(() => expect(open).toHaveBeenCalledWith('https://dash.mousse.work/link#code=KQ7M-4TXD&provider=google', '_blank'))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Sign in to Mousse' })).not.toBeInTheDocument())
+    open.mockRestore()
+  })
+
+  it('goes straight into the app on a phone already linked to Mousse Plus', async () => {
+    installMatchMedia()
+    const { conn } = withPlus([{ linked: true, pending: false, linkResult: 'approved' }])
+    await conn.start()
+    render(<App connection={conn} />)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Sign in to Mousse' })).not.toBeInTheDocument())
   })
 })
 

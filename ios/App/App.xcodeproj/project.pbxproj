@@ -13,6 +13,7 @@
 		A1D5EC010000000000000004 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000003 /* MainViewController.swift */; };
 		A1D5EC010000000000000006 /* MousseNetPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000005 /* MousseNetPlugin.swift */; };
 		A1D5EC010000000000000008 /* MousseNetKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000007 /* MousseNetKeys.swift */; };
+		A1D5EC0100000000000000A2 /* MousseNetPlusKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC0100000000000000A1 /* MousseNetPlusKey.swift */; };
 		A1D5EC01000000000000000A /* MousseNetLanBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */; };
 		A1D5EC01000000000000000C /* MoussePrivacyPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC01000000000000000B /* MoussePrivacyPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
@@ -20,6 +21,8 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
+		A1D5EC0100000000000000B3 /* mousse_phone_net.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D5EC0100000000000000B1 /* mousse_phone_net.swift */; };
+		A1D5EC0100000000000000B4 /* MoussePhoneNet.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1D5EC0100000000000000B2 /* MoussePhoneNet.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -30,6 +33,7 @@
 		A1D5EC010000000000000003 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000005 /* MousseNetPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetPlugin.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000007 /* MousseNetKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetKeys.swift; sourceTree = "<group>"; };
+		A1D5EC0100000000000000A1 /* MousseNetPlusKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetPlusKey.swift; sourceTree = "<group>"; };
 		A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MousseNetLanBrowser.swift; sourceTree = "<group>"; };
 		A1D5EC01000000000000000B /* MoussePrivacyPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoussePrivacyPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
@@ -40,6 +44,8 @@
 		AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.release.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>"; };
 		FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.debug.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig"; sourceTree = "<group>"; };
+		A1D5EC0100000000000000B1 /* mousse_phone_net.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Generated/mousse_phone_net.swift; sourceTree = "<group>"; };
+		A1D5EC0100000000000000B2 /* MoussePhoneNet.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = MoussePhoneNet.xcframework; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -48,6 +54,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */,
+				A1D5EC0100000000000000B4 /* MoussePhoneNet.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -66,6 +73,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3061FED79650016851F /* App */,
+				A1D5EC0100000000000000B5 /* MousseNet */,
 				504EC3051FED79650016851F /* Products */,
 				7F8756D8B27F46E3366F6CEA /* Pods */,
 				27E2DDA53C4D2A4D1A88CE4A /* Frameworks */,
@@ -89,6 +97,7 @@
 				A1D5EC01000000000000000B /* MoussePrivacyPlugin.swift */,
 				A1D5EC010000000000000009 /* MousseNetLanBrowser.swift */,
 				A1D5EC010000000000000007 /* MousseNetKeys.swift */,
+				A1D5EC0100000000000000A1 /* MousseNetPlusKey.swift */,
 				A1D5EC010000000000000005 /* MousseNetPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -98,6 +107,15 @@
 				50B271D01FEDC1A000F3C39B /* public */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		A1D5EC0100000000000000B5 /* MousseNet */ = {
+			isa = PBXGroup;
+			children = (
+				A1D5EC0100000000000000B2 /* MoussePhoneNet.xcframework */,
+				A1D5EC0100000000000000B1 /* mousse_phone_net.swift */,
+			);
+			path = MousseNet;
 			sourceTree = "<group>";
 		};
 		7F8756D8B27F46E3366F6CEA /* Pods */ = {
@@ -224,11 +242,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1D5EC0100000000000000B3 /* mousse_phone_net.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				A1D5EC010000000000000004 /* MainViewController.swift in Sources */,
 				A1D5EC01000000000000000C /* MoussePrivacyPlugin.swift in Sources */,
 				A1D5EC01000000000000000A /* MousseNetLanBrowser.swift in Sources */,
 				A1D5EC010000000000000008 /* MousseNetKeys.swift in Sources */,
+				A1D5EC0100000000000000A2 /* MousseNetPlusKey.swift in Sources */,
 				A1D5EC010000000000000006 /* MousseNetPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -370,6 +390,14 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+					"-lresolv",
+				);
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0;
@@ -390,6 +418,14 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+					"-lresolv",
+				);
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0;

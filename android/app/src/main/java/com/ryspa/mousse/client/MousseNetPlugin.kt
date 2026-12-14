@@ -122,7 +122,20 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun onBackground(call: PluginCall) = run(call, "onBackground")
     @PluginMethod fun onNetworkChange(call: PluginCall) = run(call, "onNetworkChange")
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
+
+    // Mousse Plus sign-in (src/net/engine/contract.ts). The engine polls Plus; the app reads the status.
+    @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
+    @PluginMethod fun plusLinkStatus(call: PluginCall) = run(call, "plusLinkStatus")
+    @PluginMethod fun plusLinkCancel(call: PluginCall) = run(call, "plusLinkCancel")
+    @PluginMethod fun plusUnlink(call: PluginCall) = run(call, "plusUnlink")
+    @PluginMethod fun plusAccount(call: PluginCall) = run(call, "plusAccount")
 }
+
+/**
+ * The Plus origin: `MOUSSE_PLUS_URL` when the build set one (a dev server), else empty, which the engine
+ * reads as https://mousse.work.
+ */
+internal fun plusUrl(): String = BuildConfig.MOUSSE_PLUS_URL.trim()
 
 /** What a start of the activity tells the engine: foreground in picture-in-picture, where no resume follows. */
 internal fun startMethod(inPictureInPicture: Boolean): String? = if (inPictureInPicture) "onForeground" else null

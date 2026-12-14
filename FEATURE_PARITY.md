@@ -3,6 +3,7 @@
 | Electron GUI surface | Mobile client | MMS method family / adaptation |
 | --- | --- | --- |
 | Server connection and owner approval | Full | Discovery, dynamic registration, external browser OAuth + PKCE |
+| Mousse Plus sign-in and pairing (mousse-net engine) | Full on Android and iOS; not on the web | Engine plugin `MousseNet`: `plusLink*`, pairing; the web build has no engine and keeps Mousse ID |
 | Projects and thread lifecycle | Full core | `projects.*`, `threads.*`, `thread.snapshot` |
 | Chat streaming, tool events, steering, retries, stop | Full core | SSE plus `orchestrator.*`, `queue.*` |
 | Pending questions | Full core | `orchestrator.answerQuestions`, `orchestrator.dismissQuestions` |

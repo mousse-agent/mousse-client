@@ -14,6 +14,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
         "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
         "reaches", "forgetComputer", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
+        "plusLinkStart", "plusLinkStatus", "plusLinkCancel", "plusUnlink", "plusAccount",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     /// Calls in flight by callback id, cancelled when the plugin goes away.
@@ -103,6 +104,12 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func onBackground(_ call: CAPPluginCall) { run(call, "onBackground") }
     @objc func onNetworkChange(_ call: CAPPluginCall) { run(call, "onNetworkChange") }
     @objc func perfSpans(_ call: CAPPluginCall) { run(call, "perfSpans") }
+    // Mousse Plus sign-in (src/net/engine/contract.ts). The engine polls Plus; the app reads the status.
+    @objc func plusLinkStart(_ call: CAPPluginCall) { run(call, "plusLinkStart") }
+    @objc func plusLinkStatus(_ call: CAPPluginCall) { run(call, "plusLinkStatus") }
+    @objc func plusLinkCancel(_ call: CAPPluginCall) { run(call, "plusLinkCancel") }
+    @objc func plusUnlink(_ call: CAPPluginCall) { run(call, "plusUnlink") }
+    @objc func plusAccount(_ call: CAPPluginCall) { run(call, "plusAccount") }
 }
 
 /// One engine per process, shared by the pre-warm hook and the plugin.
@@ -124,6 +131,8 @@ final class MousseNetHost: @unchecked Sendable {
     #if canImport(mousse_phone_netFFI)
     static let available = true
     private var engine: PhoneNetEngine?
+    /// Mousse Plus, opened on its first call; its key is made on the first link.
+    private var plus: PhonePlus?
 
     private final class Events: PhoneNetEvents, @unchecked Sendable {
         func computersChanged(event: EngineComputersChanged) {
@@ -178,6 +187,16 @@ final class MousseNetHost: @unchecked Sendable {
         )
         made.setLocalNetworkBrowser(browser: MousseNetLanBrowser.shared)
         engine = made
+        return made
+    }
+
+    private func currentPlus() throws -> PhonePlus {
+        lock.lock()
+        defer { lock.unlock() }
+        if let plus { return plus }
+        let directory = try mousseNetDirectory()
+        let made = try PhonePlus(url: moussePlusURL(), sandbox: directory.path, key: MousseNetPlusKey(directory: directory))
+        plus = made
         return made
     }
 
@@ -294,6 +313,27 @@ final class MousseNetHost: @unchecked Sendable {
                         ]
                     },
                 ])
+            case "plusLinkStart":
+                let link = try self.currentPlus().linkStart()
+                return Events.encode([
+                    "userCode": link.userCode,
+                    "verifyUrl": link.verifyUrl,
+                    "expiresAt": Int(link.expiresAt),
+                    "pollMs": Int(link.pollMs),
+                ])
+            case "plusLinkStatus":
+                let state = try self.currentPlus().linkStatus()
+                var d: [String: Any] = ["linked": state.linked, "pending": state.pending]
+                if let result = state.linkResult { d["linkResult"] = result }
+                return Events.encode(d)
+            case "plusLinkCancel":
+                try self.currentPlus().linkCancel()
+                return nil
+            case "plusUnlink":
+                try self.currentPlus().unlink()
+                return nil
+            case "plusAccount":
+                return try self.currentPlus().account()
             default:
                 throw NSError(domain: "MousseNet", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown method \(method)"])
             }

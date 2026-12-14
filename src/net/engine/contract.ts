@@ -142,6 +142,22 @@ export interface EngineComputersChangedEvent {
   computers: EngineComputerStatus[]
 }
 
+/** A Plus device link the engine started: the user approves `userCode` at `verifyUrl`. */
+export interface PlusLinkStart {
+  userCode: string
+  verifyUrl: string
+  /** Unix seconds. */
+  expiresAt: number
+  pollMs: number
+}
+
+/** The engine's Plus link state; `linkResult` is set once Plus has answered. */
+export interface PlusLinkStatus {
+  linked: boolean
+  pending: boolean
+  linkResult?: 'approved' | 'denied' | 'expired' | 'gone'
+}
+
 export interface MousseNetListenerHandle {
   remove(): Promise<void>
 }
@@ -168,6 +184,18 @@ export interface MousseNetPluginInterface {
   onBackground(): Promise<void>
   onNetworkChange(): Promise<void>
   perfSpans(): Promise<{ spans: EnginePerfSpan[] }>
+  /**
+   * Mousse Plus device link (mousse-net helper `plus.link.*`). Optional: a build without it
+   * answers unimplemented, and the app then shows Plus sign-in as unavailable. The engine polls Plus itself;
+   * the app reads the result with plusLinkStatus().
+   */
+  plusLinkStart?(): Promise<PlusLinkStart>
+  plusLinkStatus?(): Promise<PlusLinkStatus>
+  plusLinkCancel?(): Promise<void>
+  /** Unlink this phone from its Mousse Plus account. */
+  plusUnlink?(): Promise<void>
+  /** The account and usage, fresh from Plus (the helper's `plus.status` shape). */
+  plusAccount?(): Promise<Record<string, unknown>>
   addListener(
     eventName: 'computersChanged',
     listener: (event: EngineComputersChangedEvent) => void,

@@ -13,6 +13,8 @@ npm run build
 
 Use `npm run cap:sync` to copy a production build into the Android and iOS projects, then `npm run cap:android` or `npm run cap:ios` to open the platform project. The app ID is `com.ryspa.mousse.client`.
 
+Both apps embed the Rust mousse-net engine (`native/mousse-phone-net`), built before the native build and not checked in. For Android, `bash scripts/build-rust-android.sh` writes the `.so` files and Kotlin bindings under `android/app/build/rust`. Without them the APK still builds, and the engine answers "unavailable". For iOS (macOS with Xcode), `npm run ios:engine` (`scripts/build-rust-ios.sh`) writes `ios/App/MousseNet/MoussePhoneNet.xcframework` and the Swift bindings in `ios/App/MousseNet/Generated`. The Xcode project links them, so build the engine first; `npm run cap:ios` does it. CI builds both: `.github/workflows/ci.yml` for Android and `.github/workflows/ios.yml` for the iOS simulator.
+
 For a no-account local UI check, run `node scripts/mock-mms.mjs`, then connect to `http://127.0.0.1:28478`. Plain HTTP is deliberately accepted only for loopback URLs; real remote connections require trusted HTTPS.
 
 ## Connection and security

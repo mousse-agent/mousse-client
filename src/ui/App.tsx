@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useAccount, useConnection, type ConnectionProviderProps } from './hooks/connection'
@@ -15,6 +15,8 @@ import { SettingsScreen } from './screens/SettingsScreen'
 import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
+import { PlusSignInScreen } from './screens/PlusSignInScreen'
+import type { PlusLinkClient } from '../plus/plusLink'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -84,21 +86,33 @@ function RouteScreen({ route }: { route: Route }) {
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
   const account = useAccount()
-  const [legacySignIn, setLegacySignIn] = useState(false)
+  const [useRelay, setUseRelay] = useState(false)
   const [entered, setEntered] = useState(false)
+  // undefined while the engine is asked whether it has Plus sign-in, null when it has none.
+  const [plus, setPlus] = useState<PlusLinkClient | null>()
+  useEffect(() => {
+    if (!isEngineConnection(connection)) return
+    let live = true
+    void connection.plusLink().then(async (client) => {
+      // One line in the native log: CI's simulator run checks that the engine answers.
+      console.info(`Mousse Plus sign-in: ${client ? 'available' : 'unavailable'}`)
+      if (!live) return
+      // A phone already linked to Mousse Plus goes straight in, as after a pairing.
+      const linked = client ? await client.status().then((s) => s.linked, () => false) : false
+      if (!live) return
+      if (linked) setEntered(true)
+      setPlus(client ?? null)
+    })
+    return () => { live = false }
+  }, [connection])
   useVisualViewport()
 
   if (isEngineConnection(connection)) {
     const ready = entered || connection.hasPairedComputers() || account.status === 'signed-in'
     if (!ready) {
-      if (legacySignIn) return <SignInScreen />
-      return (
-        <PairComputerScreen
-          connection={connection}
-          onPaired={() => setEntered(true)}
-          onLegacySignIn={() => setLegacySignIn(true)}
-        />
-      )
+      // Mousse Plus is the main way in; pairing with a computer or a self-hosted relay sits behind a link.
+      if (useRelay) return <PairComputerScreen connection={connection} onPaired={() => setEntered(true)} onClose={() => setUseRelay(false)} />
+      return <PlusSignInScreen plus={plus ?? undefined} checking={plus === undefined} unavailable="build" onSignedIn={() => setEntered(true)} onUseRelay={() => setUseRelay(true)} />
     }
     return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /></MousseLinksProvider></RouterProvider>
   }
