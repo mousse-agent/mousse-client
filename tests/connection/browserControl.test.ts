@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { BrowserControl, HOLD_BEAT_MS, IDLE_GIVE_BACK_MS, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
-import { BrowserInputSender, GIVE_UP_AFTER_MS, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
+import { BrowserInputSender, GIVE_UP_AFTER_MS, NOT_CONFIRMED_TEXT, NOT_SENT_TEXT, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
 
 const click = (x = 1) => ({ kind: 'click', x, y: 2 })
 const flush = async () => {
@@ -127,6 +127,35 @@ describe('taking control of the browser', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(await applied.done).toMatchObject({ status: 'applied' })
     expect(sent).toHaveLength(1)
+  })
+
+  it('lets a dialog answer go while held without a fresh picture, but no page gesture', async () => {
+    const { control, sent } = setup()
+    await control.take()
+    expect(await control.send(click()).done).toMatchObject({ status: 'refused', reason: 'not-held' })
+    const answer = control.send({ kind: 'dialog', accept: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await answer.done).toMatchObject({ status: 'applied' })
+    expect(sent.flat().map((one) => (one as { input?: { kind: string } }).input?.kind)).toEqual(['dialog'])
+    // Not held: refused like anything else.
+    await control.release()
+    expect(await control.send({ kind: 'dialog', accept: true }).done).toMatchObject({ status: 'refused', reason: 'not-held' })
+  })
+
+  it('lets a held button go when the picture blips, but no new press', async () => {
+    const { control, sent } = setup()
+    await control.take()
+    control.setInputReady(true)
+    const down = control.send({ kind: 'pointer', type: 'down', x: 10, y: 10, button: 'left', buttons: 1 }, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await down.done).toMatchObject({ status: 'applied' })
+    // A redraw failed: no fresh picture on screen, the hold goes on.
+    control.setInputReady(false)
+    expect(await control.send({ kind: 'pointer', type: 'down', x: 20, y: 20, button: 'left', buttons: 1 }, 1).done).toMatchObject({ status: 'refused', reason: 'not-held' })
+    const up = control.send({ kind: 'pointer', type: 'up', x: 10, y: 10, button: 'left', buttons: 0 }, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await up.done).toMatchObject({ status: 'applied' })
+    expect(sent.flat().map((one) => (one as { input?: { type?: string } }).input?.type)).toEqual(['down', 'up'])
   })
 
   it('on a drop bumps the generation, drops what waits, and takes a fresh hold once back, never going on from lastSeq + 1', async () => {
@@ -257,6 +286,57 @@ describe('the input sender', () => {
     await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS - UNREACHABLE_AFTER_MS)
     expect(await done).toMatchObject({ status: 'refused', reason: 'dropped' })
     expect(health).toContain('unreachable')
+  })
+
+  it('says a sent input that timed out was not confirmed, and one never sent was not sent', async () => {
+    const tried = sender(never)
+    const first = tried.made.push(click(1)).done
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 1_000)
+    expect(await first).toMatchObject({ reason: 'dropped', text: NOT_CONFIRMED_TEXT })
+
+    // Its send never ran: the time passed before any of its timers did.
+    const calls: BrowserSent[] = []
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    const stuck = new BrowserInputSender({
+      send: (inputs) => { calls.push(...inputs); return never() },
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return { clear: () => undefined } },
+    })
+    const second = stuck.push(click(2)).done
+    vi.setSystemTime(Date.now() + GIVE_UP_AFTER_MS + 1_000)
+    for (const timer of timers.filter((t) => t.ms > 0)) timer.fn()
+    expect(await second).toMatchObject({ reason: 'dropped', text: NOT_SENT_TEXT })
+    // Only its number went, as a skip: the input itself never did.
+    expect(calls.every((call) => 'skip' in call)).toBe(true)
+  })
+
+  it('stays unreachable after an input becomes a skip, until a reply takes it away', async () => {
+    let answer: (() => void) | undefined
+    const { made } = sender((inputs) => new Promise((resolve) => {
+      answer = () => resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'refused' as const, reason: 'skipped' })), lastSeq: inputs.at(-1)!.seq })
+    }))
+    made.push(click())
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 5_000)
+    expect(made.health).toBe('unreachable')
+    answer!()
+    await vi.advanceTimersByTimeAsync(10)
+    // The skip may go out again on its own; once a reply removes it, health is ok.
+    answer?.()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(made.unanswered).toBe(0)
+    expect(made.health).toBe('ok')
+  })
+
+  it('stays unreachable when a new input comes while an older skip waits for its reply', async () => {
+    const { made } = sender(never)
+    made.push(click(1))
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 1_000)
+    expect(made.health).toBe('unreachable')
+    // A fresh input: the skip before it is still unanswered.
+    made.push(click(2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(made.health).toBe('unreachable')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(made.health).toBe('unreachable')
   })
 
   it('sends nothing after it closes, and has no later replay', async () => {

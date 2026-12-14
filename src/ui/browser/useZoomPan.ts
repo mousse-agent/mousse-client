@@ -12,6 +12,19 @@ interface Gesture {
   downs: Map<number, { x: number; y: number }>
 }
 
+/**
+ * One finger's input to the page (`PageTouch`), told by the zoom: when a first finger goes down, moves (with how much of
+ * the move is the page's to scroll), lifts, and when the gesture must end (a second finger, a new box).
+ */
+export interface TouchHooks {
+  down(id: number, clientX: number, clientY: number): void
+  move(id: number, clientX: number, clientY: number, scroll?: { dx: number; dy: number }): void
+  up(id: number): void
+  cancel(): void
+  /** A long-press is down on the page: its moves are the page's, not the local view's. */
+  holding?(): boolean
+}
+
 export interface ZoomPan {
   /** The view now: read when drawing. */
   readonly view: { current: ViewTransform }
@@ -25,7 +38,7 @@ export interface ZoomPan {
  * Zoom and pan of a picture of page size `page` in `stage`; `changed` runs after each change of the view or the box (to
  * draw again). The stage must have `touch-action: none`.
  */
-export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | undefined, changed: () => void, resized?: () => void): ZoomPan {
+export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | undefined, changed: () => void, resized?: () => void, touch?: { current: TouchHooks | null }): ZoomPan {
   const view = useRef<ViewTransform>({ z: 1, panX: 0, panY: 0 })
   const box = useRef<Size>({ width: 0, height: 0 })
   const shape = useRef(page)
@@ -37,10 +50,12 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
   boxed.current = resized
 
   const refit = useCallback(() => {
+    touch?.current?.cancel()
     gesture.current = undefined
     pointers.current.clear()
     view.current = shape.current ? fitted(box.current, shape.current) : { z: 1, panX: 0, panY: 0 }
     latest.current()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // A new page size (the page laid out again, or the first picture) fits whole again; the same one keeps the zoom.
@@ -88,18 +103,37 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
       // A third finger ends the gesture where it is; lifting back to two starts a fresh one.
       if (pointers.current.size > 2) gesture.current = undefined
       else begin()
+      // One finger may be input to the page; a second makes it a local pinch, and ends that input.
+      if (pointers.current.size === 1) touch?.current?.down(event.pointerId, event.clientX, event.clientY)
+      else touch?.current?.cancel()
     }
     const move = (event: PointerEvent) => {
-      if (!pointers.current.has(event.pointerId)) return
-      pointers.current.set(event.pointerId, local(event))
+      const before = pointers.current.get(event.pointerId)
+      if (!before) return
+      const here = local(event)
+      pointers.current.set(event.pointerId, here)
       const now = gesture.current
       const page = shape.current
-      if (!now || !page) return
+      const single = pointers.current.size === 1
+      if (!now || !page) {
+        // Zoom 1: the page scrolls with the finger.
+        if (single) touch?.current?.move(event.pointerId, event.clientX, event.clientY, { dx: here.x - before.x, dy: here.y - before.y })
+        return
+      }
+      const was = view.current
       if (now.kind === 'pan') {
-        const [id, from] = [...now.downs][0]!
-        const at = pointers.current.get(id)
-        if (!at) return
-        view.current = panned(box.current, page, now.start, at.x - from.x, at.y - from.y)
+        // A long-press held on the page: the finger moves the page's button, never the local view.
+        if (single && touch?.current?.holding?.()) {
+          touch.current.move(event.pointerId, event.clientX, event.clientY)
+          return
+        }
+        // Zoomed in, the local view pans first, move by move (so a reversal after an edge pans back at once); what it
+        // can't take at its top or bottom edge scrolls the page.
+        const dx = here.x - before.x
+        const dy = here.y - before.y
+        view.current = panned(box.current, page, was, dx, dy)
+        const rest = dy - (view.current.panY - was.panY)
+        if (single) touch?.current?.move(event.pointerId, event.clientX, event.clientY, Math.abs(rest) > 0.01 ? { dx: 0, dy: rest } : undefined)
       } else {
         const ids = [...now.downs.keys()]
         const a0 = now.downs.get(ids[0]!)!
@@ -116,6 +150,8 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
     }
     const up = (event: PointerEvent) => {
       if (!pointers.current.delete(event.pointerId)) return
+      if (event.type === 'pointercancel') touch?.current?.cancel()
+      else touch?.current?.up(event.pointerId)
       // The fingers left go on from where the view is now.
       if (pointers.current.size <= 2) begin()
     }
@@ -131,6 +167,7 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
       element.removeEventListener('pointerup', up)
       element.removeEventListener('pointercancel', up)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage, refit])
 
   const pageAt = useCallback((clientX: number, clientY: number) => {

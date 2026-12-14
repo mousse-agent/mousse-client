@@ -197,6 +197,29 @@ describe('a thread’s browser, watched live', () => {
     watch.stop()
   })
 
+  it('numbers each opening of a page dialog, the same text asked twice too, and keeps the number across a renewal', async () => {
+    vi.useFakeTimers()
+    const dialog = { type: 'confirm', message: 'Again?' }
+    let open = true
+    const { panels, seen, views, listen } = computer((_watch, stream) => stream.send({ t: 'view', browser: { ...BROWSER_OPEN, ...(open ? { dialog } : {}) } }))
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    const first = seen.at(-1)!.state!.dialog!
+    expect(first).toMatchObject(dialog)
+    // Renewed while it is still open: the same opening.
+    await vi.advanceTimersByTimeAsync(THREAD_VIEW_RENEW_MS)
+    expect(seen.at(-1)!.state!.dialog!.instance).toBe(first.instance)
+    // Answered: it closes, and the page asks the same again. Each update is sent as the dialog changes.
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', dialog: null } })
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', dialog } })
+    await vi.advanceTimersByTimeAsync(0)
+    const second = seen.at(-1)!.state!.dialog!
+    expect(second).toMatchObject(dialog)
+    expect(second.instance).not.toBe(first.instance)
+    open = false
+    watch.stop()
+  })
+
   it('takes each answer over the updates sent before it, keeping their picture as one of the page it showed', async () => {
     vi.useFakeTimers()
     const { panels, seen, listen } = computer((_watch, stream) => {

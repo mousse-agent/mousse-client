@@ -4,7 +4,7 @@ import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
 import type { BrowserAck, BrowserSent } from '../../connection/browserInput'
 import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
-import type { BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserDialog, BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {
@@ -59,7 +59,9 @@ const PAGE_TEXT = [
 ]
 
 /** The demo page laid out at `page` (CSS px), drawn at its scale: wrapped text, as a real page reflows at that width. */
-export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }): { bytes: Uint8Array; width: number; height: number } {
+const DEMO_OPTIONS = [{ index: 0, label: 'India' }, { index: 1, label: 'Germany' }, { index: 2, label: 'Japan' }, { index: 3, label: 'United States' }]
+
+export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}): { bytes: Uint8Array; width: number; height: number } {
   const { width, height } = page
   const margin = 16
   const lines: Array<{ text: string; size: number; bold?: boolean }> = []
@@ -84,8 +86,21 @@ export function pagePicture(page: { width: number; height: number; scale: number
   const pixels = { width: Math.round(width * page.scale), height: Math.round(height * page.scale) }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels.width}" height="${pixels.height}" viewBox="0 0 ${width} ${height}">`
     + `<rect width="${width}" height="${height}" fill="#f6f4f1"/><rect width="${width}" height="56" fill="#2b2622"/>`
-    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}</svg>`
+    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}${printedMarks(printed, width, height)}</svg>`
   return { bytes: new TextEncoder().encode(svg), ...pixels }
+}
+
+/** The fixture's own words on the page: a cross at the last click and its page point, and what was answered. */
+function printedMarks(printed: { click?: { x: number; y: number }; said?: string }, width: number, height: number): string {
+  let out = ''
+  const at = height - 40
+  if (printed.click) {
+    const { x, y } = printed.click
+    out += `<path d="M${x - 10} ${y}H${x + 10}M${x} ${y - 10}V${y + 10}" stroke="#c2410c" stroke-width="2"/>`
+    out += `<text x="16" y="${at}" font-family="monospace" font-size="16" fill="#c2410c">Last click: ${x.toFixed(1)}, ${y.toFixed(1)}</text>`
+  }
+  if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${printed.said.replace(/[<&]/g, '')}</text>`
+  return width > 0 ? out : ''
 }
 
 /** A pull request of another repository that a message of the demo thread links (fakeConnection.ts). */
@@ -126,7 +141,15 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   /** The agent asks for a person (`?browserAsks` in the demo). */
   browserAsks = demoFlag('browserAsks') ? 'Sign in to GitHub so I can open the pull request.' : undefined
   /** The computer lets this phone use the page (`?browserControl`, or either flag above, in the demo). */
-  controlOffered = demoFlag('browserControl') || this.heldElsewhere || Boolean(this.browserAsks)
+  /** The page shows a confirm (`?browserDialog`) until it is answered. */
+  browserDialog: BrowserDialog | undefined = demoFlag('browserDialog') ? { type: 'confirm', message: 'Leave the sign-in page? Your changes may not be saved.' } : undefined
+  /** A tap on the page opens a dropdown (`?browserSelect`). */
+  browserSelect = demoFlag('browserSelect')
+  controlOffered = demoFlag('browserControl') || this.heldElsewhere || Boolean(this.browserAsks) || Boolean(this.browserDialog) || this.browserSelect
+  /** What the fixture page prints: the last click's page point, and what was last picked or answered. */
+  private printed: { click?: { x: number; y: number }; said?: string } = {}
+  /** Each live watch's "send the page again" (an input changed what it shows). */
+  private readonly repaints = new Set<() => void>()
   /** Every hold request and sent batch, for tests. */
   readonly holds: HoldRequest[] = []
   readonly sent: BrowserSent[][] = []
@@ -201,8 +224,8 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     // As the computer does: the page laid out at the size the full screen asks, else at the default 1280x800.
     const send = () => {
       const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
-      const picture = pagePicture(page)
-      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
+      const picture = pagePicture(page, this.printed)
+      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
       listener({
         state,
         picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
@@ -212,6 +235,8 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     void this.wait().then(() => {
       if (!stopped) send()
     })
+    const repaint = () => { if (!stopped) send() }
+    this.repaints.add(repaint)
     return {
       viewId: `fake-${threadId}`,
       resize: (next) => {
@@ -222,6 +247,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       stop: () => {
         stopped = true
         this.watches.delete(watch)
+        this.repaints.delete(repaint)
       },
     }
   }
@@ -244,6 +270,27 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   async sendBrowser(_threadId: string, _viewId: string, _holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     this.sent.push(inputs)
     await this.wait()
-    return { acks: inputs.map((input) => ({ seq: input.seq, status: 'skip' in input ? 'refused' : 'applied', ...('skip' in input ? { reason: 'skipped' } : {}) })), lastSeq: inputs.at(-1)?.seq ?? 0 }
+    let changed = false
+    const acks = inputs.map((sent): BrowserAck => {
+      if ('skip' in sent) return { seq: sent.seq, status: 'refused', reason: 'skipped' }
+      const input = sent.input
+      // As the computer does: an open dialog takes nothing else until it is answered.
+      if (this.browserDialog && input.kind !== 'dialog') return { seq: sent.seq, status: 'refused', reason: 'dialog', text: 'Answer the page\'s dialog first' }
+      if (input.kind === 'dialog') {
+        this.browserDialog = undefined
+        this.printed = { ...this.printed, said: input.accept ? 'Dialog: OK' : 'Dialog: Cancel' }
+        changed = true
+      } else if (input.kind === 'pick') {
+        this.printed = { ...this.printed, said: `Picked: ${String(input.label)}` }
+        changed = true
+      } else if (input.kind === 'click') {
+        this.printed = { ...this.printed, click: { x: Number(input.x), y: Number(input.y) } }
+        changed = true
+        if (this.browserSelect) return { seq: sent.seq, status: 'applied', picker: { options: DEMO_OPTIONS, selected: 0 } }
+      }
+      return { seq: sent.seq, status: 'applied' }
+    })
+    if (changed) for (const repaint of this.repaints) repaint()
+    return { acks, lastSeq: inputs.at(-1)?.seq ?? 0 }
   }
 }

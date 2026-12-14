@@ -24,6 +24,14 @@ export interface BrowserAck {
   status: 'applied' | 'duplicate' | 'refused'
   reason?: string
   text?: string
+  /** A press that opened a native dropdown: its list, for the phone to draw (`BrowserSelectPicker`). */
+  picker?: BrowserSelectPicker
+}
+
+/** A native `<select>`'s list as the computer sends it with an ack: a browser without a window never draws it. */
+export interface BrowserSelectPicker {
+  options: Array<{ index: number; label: string; group?: string; disabled?: true }>
+  selected: number
 }
 
 export type InputHealth = 'ok' | 'sending' | 'unreachable'
@@ -36,6 +44,9 @@ export const UNREACHABLE_AFTER_MS = 3_000
 export const GIVE_UP_AFTER_MS = 10_000
 /** How long a move or a scroll waits to merge with the next. */
 export const MERGE_MS = 25
+/** What an input given up on says: sent but never answered, or never sent at all. */
+export const NOT_CONFIRMED_TEXT = 'Not confirmed: the page didn’t answer in time'
+export const NOT_SENT_TEXT = 'Not sent: the page didn’t answer in time'
 /** The most inputs waiting for an answer. */
 export const MAX_UNANSWERED = 24
 /** The most inputs one call carries (the desktop's `MAX_WATCHED_BROWSER_SENT`). */
@@ -263,23 +274,31 @@ export class BrowserInputSender {
     const now = this.now()
     for (const entry of this.entries) {
       if (entry.skip || now - entry.at < GIVE_UP_AFTER_MS) continue
-      this.settle(entry, { seq: entry.seq, status: 'refused', reason: 'dropped', text: 'Not sent: the page didn’t answer in time' })
+      // Sent once already, it may have arrived: the page just never confirmed it. Never tried: it was not sent.
+      this.settle(entry, { seq: entry.seq, status: 'refused', reason: 'dropped', text: entry.tried ? NOT_CONFIRMED_TEXT : NOT_SENT_TEXT })
       entry.skip = true
       entry.sent = false
       entry.notBefore = 0
-      entry.at = now
+      // Its time stays as it was: health stays unreachable until a reply takes the skip away.
     }
-    const oldest = this.entries.find((entry) => !entry.skip) ?? this.entries[0]
+    // Health follows the oldest input still unanswered, a skip too: a new input never makes it look well while an
+    // older skip still waits for a reply.
+    const oldestOf = (entries: Entry[]) => entries.reduce<Entry | undefined>((best, entry) => (!best || entry.at < best.at ? entry : best), undefined)
+    const oldest = oldestOf(this.entries)
     if (!oldest) return this.setHealth('ok')
     const age = now - oldest.at
     this.setHealth(age >= UNREACHABLE_AFTER_MS || this.entries.length >= MAX_UNANSWERED ? 'unreachable' : age >= SENDING_AFTER_MS ? 'sending' : 'ok')
-    // Only skips left: nothing to give up on, so no deadline is kept (an answer re-checks).
-    const nextAt = age < SENDING_AFTER_MS ? SENDING_AFTER_MS : age < UNREACHABLE_AFTER_MS ? UNREACHABLE_AFTER_MS : !oldest.skip && age < GIVE_UP_AFTER_MS ? GIVE_UP_AFTER_MS : undefined
-    if (nextAt === undefined) return
+    // The next check: when health would change, or when the oldest input not yet given up on reaches its limit.
+    const waits: number[] = []
+    if (age < SENDING_AFTER_MS) waits.push(SENDING_AFTER_MS - age)
+    else if (age < UNREACHABLE_AFTER_MS) waits.push(UNREACHABLE_AFTER_MS - age)
+    const live = oldestOf(this.entries.filter((entry) => !entry.skip))
+    if (live) waits.push(GIVE_UP_AFTER_MS - (now - live.at))
+    if (!waits.length) return
     this.healthTimer = this.setTimer(() => {
       this.watchHealth()
       this.flush()
-    }, Math.max(1, nextAt - age))
+    }, Math.max(1, Math.min(...waits)))
   }
 
   private setHealth(health: InputHealth): void {
