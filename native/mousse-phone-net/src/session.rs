@@ -136,7 +136,7 @@ async fn within_open<T>(
 /// worker stopped.
 async fn until_foreground(
     foreground: impl Fn() -> bool,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     signal: &mut watch::Receiver<()>,
 ) -> Result<bool, ()> {
     let mut network_changed = false;
@@ -263,7 +263,7 @@ struct Worker {
     refresh: watch::Sender<()>,
     /// Probe direct paths now: `false` on return to the foreground, `true` when the
     /// person asked (which also lifts a flap hold-off).
-    kick: watch::Sender<bool>,
+    kick: watch::Sender<u64>,
     link: watch::Sender<Link>,
 }
 
@@ -417,7 +417,8 @@ impl MobileSessions {
         // Back on screen: a computer still reached through the relay looks for a
         // direct path again now.
         for worker in state.workers.values() {
-            worker.kick.send_replace(false);
+            // A notice only: an ask still pending is kept.
+            worker.kick.send_modify(|_| ());
         }
         if let Err(error) = self.reconcile(&mut state) {
             state.foreground = false;
@@ -471,7 +472,7 @@ impl MobileSessions {
         self.finder.forget();
         let state = self.book.state.lock().unwrap();
         for worker in state.workers.values() {
-            worker.kick.send_replace(true);
+            worker.kick.send_modify(|asks| *asks += 1);
         }
     }
 
@@ -739,7 +740,7 @@ fn reconcile(
             continue;
         }
         let (refresh, signal) = watch::channel(());
-        let (kick, kicks) = watch::channel(false);
+        let (kick, kicks) = watch::channel(0u64);
         let initial = if state.foreground {
             ComputerStatusKind::Connecting
         } else {
@@ -911,7 +912,7 @@ enum Ended {
     Closed(CloseReason),
 }
 
-async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::Receiver<bool>) {
+async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::Receiver<u64>) {
     use ComputerStatusKind::*;
     let (book, link) = (&peer.book, &peer.link);
     let Ok(pin) = peer.record.pin() else {
@@ -1130,7 +1131,7 @@ async fn online(
     pin: PublicKey,
     live: &mut Live,
     signal: &mut watch::Receiver<()>,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     ahead: &mut Ahead,
     learned: &mut Option<LocalRoute>,
 ) -> Ended {
@@ -1252,17 +1253,14 @@ async fn upgrade(
     peer: &Peer,
     pin: PublicKey,
     current: &Connection,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     probes: &mut Probes,
     learned: Option<&LocalRoute>,
     lan_only: bool,
 ) -> Found {
-    let kicked = |kick: &mut watch::Receiver<bool>, probes: &mut Probes| {
-        let asked = *kick.borrow_and_update();
-        if asked {
-            probes.clear_hold();
-        }
-        probes.kick(time::Instant::now(), asked);
+    let kicked = |kick: &mut watch::Receiver<u64>, probes: &mut Probes| {
+        let asks = *kick.borrow_and_update();
+        probes.notice(time::Instant::now(), asks);
     };
     loop {
         tokio::select! {
@@ -1417,7 +1415,7 @@ async fn punch(
     peer: &Peer,
     pin: PublicKey,
     relayed: &Connection,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     schedule: &mut PunchSchedule,
 ) -> Found {
     if !punches_for(&peer.record.role) {
@@ -1803,7 +1801,7 @@ mod background_tests {
     async fn nothing_dials_in_the_background_and_return_starts_fresh() {
         let foreground = Arc::new(AtomicBool::new(false));
         let dials = Arc::new(AtomicUsize::new(0));
-        let (kick_tx, mut kick) = watch::channel(false);
+        let (kick_tx, mut kick) = watch::channel(0u64);
         let (signal_tx, mut signal) = watch::channel(());
         let (fg, count) = (foreground.clone(), dials.clone());
         let worker = tokio::spawn(async move {
@@ -1817,13 +1815,13 @@ mod background_tests {
         // Four minutes away, with a network change and a stray kick on the way.
         time::sleep(Duration::from_secs(60)).await;
         signal_tx.send_replace(());
-        kick_tx.send_replace(false);
+        kick_tx.send_modify(|_| ());
         time::sleep(Duration::from_secs(180)).await;
         assert_eq!(dials.load(Ordering::SeqCst), 0);
         assert!(!worker.is_finished());
         // Back on screen.
         foreground.store(true, Ordering::SeqCst);
-        kick_tx.send_replace(false);
+        kick_tx.send_modify(|_| ());
         let (gate, opened, took) = worker.await.unwrap();
         assert_eq!(gate, Ok(true));
         assert_eq!(dials.load(Ordering::SeqCst), 1);
@@ -1849,7 +1847,7 @@ mod background_tests {
 
     #[tokio::test]
     async fn a_stopped_worker_leaves_the_background_wait() {
-        let (kick_tx, mut kick) = watch::channel(false);
+        let (kick_tx, mut kick) = watch::channel(0u64);
         let (_signal_tx, mut signal) = watch::channel(());
         drop(kick_tx);
         assert_eq!(

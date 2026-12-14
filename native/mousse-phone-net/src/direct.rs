@@ -448,6 +448,10 @@ pub(crate) struct Probes {
     /// On direct QUIC: no probe runs unless one is asked for (`once`).
     quiet: bool,
     once: bool,
+    /// The last probe found nothing to try: a foreground return keeps its wait.
+    empty: bool,
+    /// How many times the person asked, as last seen.
+    asks: u64,
 }
 
 impl Probes {
@@ -459,6 +463,8 @@ impl Probes {
             hold_next: FLAP_HOLD_FIRST,
             quiet: false,
             once: false,
+            empty: false,
+            asks: 0,
         }
     }
 
@@ -492,6 +498,10 @@ impl Probes {
             }
             self.once = true;
         }
+        // A foreground return does not cut short the wait after an empty search.
+        if !asked && self.empty {
+            return;
+        }
         self.wait = PROBE_FIRST;
         self.due = now;
     }
@@ -501,6 +511,7 @@ impl Probes {
     /// wait is at least [`NO_ADDRESS_WAIT`]. On direct QUIC, probes stop again.
     pub fn failed(&mut self, now: Instant, random: u64, no_address: bool) {
         self.once = false;
+        self.empty = no_address;
         if no_address {
             self.wait = self.wait.max(NO_ADDRESS_WAIT);
         }
@@ -510,6 +521,19 @@ impl Probes {
         }
         self.due = now + delay;
         self.wait = upgrade::next_wait(self.wait, PROBE_MAX);
+    }
+
+    /// A kick arrived with the person's ask count at `asks`: an ask not seen yet
+    /// is served (and clears a flap hold), even when foreground notices came after
+    /// it; otherwise it is a foreground notice. Returns whether it was an ask.
+    pub fn notice(&mut self, now: Instant, asks: u64) -> bool {
+        let asked = asks != self.asks;
+        self.asks = asks;
+        if asked {
+            self.clear_hold();
+        }
+        self.kick(now, asked);
+        asked
     }
 
     /// A probe could not run (another path change holds the turn): try again
@@ -661,6 +685,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_ask_survives_a_foreground_notice_that_came_after_it() {
+        let now = Instant::now();
+        let mut probes = Probes::new(now);
+        probes.on_quic();
+        // Asked once, then the app came back before the kick was read: one read,
+        // the count still says asked.
+        assert!(probes.notice(now, 1));
+        assert_eq!(probes.due(), Some(now));
+        // A later foreground notice with the same count is not an ask.
+        probes.failed(now, 20, false);
+        assert!(!probes.notice(now, 1));
+        assert_eq!(probes.due(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_foreground_return_keeps_the_empty_search_minimum() {
+        let now = Instant::now();
+        let mut probes = Probes::new(now);
+        probes.failed(now, 0, true);
+        let due = probes.due().unwrap();
+        assert_eq!(due - now, NO_ADDRESS_WAIT);
+        // Back on screen 5 s later: still waits.
+        let later = now + Duration::from_secs(5);
+        assert!(!probes.notice(later, 0));
+        assert_eq!(probes.due(), Some(due));
+        // The person asking searches at once, and so does a network change.
+        assert!(probes.notice(later, 1));
+        assert_eq!(probes.due(), Some(later));
+        probes.failed(later, 0, true);
+        probes.network_changed(later);
+        assert_eq!(probes.due(), Some(later));
+        // After a search that had something to try, a return probes now.
+        probes.failed(later, 20, false);
+        probes.kick(later, false);
+        assert_eq!(probes.due(), Some(later));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn when_quic_drops_probes_go_on_with_their_backoff() {
         let now = Instant::now();
         let mut probes = Probes::new(now);
@@ -688,10 +750,10 @@ mod tests {
             now = due;
         }
         assert_eq!(waits, [60, 120, 240, 300]);
-        // The app coming back does not make it spin: the next one still waits.
+        // The app coming back keeps the backoff: the next one still waits as long.
         probes.kick(now, false);
         probes.failed(now, 20, true);
-        assert_eq!(probes.due().unwrap() - now, NO_ADDRESS_WAIT);
+        assert_eq!(probes.due().unwrap() - now, PROBE_MAX);
         // 300 s in an hour's window at most: well under one a minute.
         let mut count = 0;
         let end = now + Duration::from_secs(3600);
