@@ -133,6 +133,15 @@ describe('a bot at its usage limit', () => {
     expect(pinnedOf(messages, { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } })).toEqual([])
   })
 
+  it('never folds away a usage-limit message with something else to act on, and pins the calm line until one loads', () => {
+    const held = { ...limitMessage('h1'), action: { id: 'act', title: 'Send the reply', status: 'held' } }
+    const pick = { ...limitMessage('p1'), error: { text: 'Paused until 14:00 (your Claude usage limit)', action: { kind: 'pick_model' as const, label: 'Pick a model' } } }
+    expect(collapseBotLimits([held, limitMessage('m9')]).map((message) => message.id)).toEqual(['h1', 'm9'])
+    expect(collapseBotLimits([pick, limitMessage('m9')]).map((message) => message.id)).toEqual(['p1', 'm9'])
+    // An unpaused bot whose limit row has not loaded yet: its calm line is pinned rather than nothing showing.
+    expect(pinnedOf([], { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } }).map((item) => item.kind)).toEqual(['error'])
+  })
+
   it('never folds away a usage-limit message that also asks a question or shows an applet', () => {
     const asks = { ...limitMessage('q1'), question: { id: 'q', text: 'Which inbox?', options: [{ label: 'Work' }] } }
     const applet = { ...limitMessage('a1'), applets: [{ reference: { appletId: 'x', revisionId: 'r' } }] }

@@ -199,11 +199,15 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<ListBot,
   const pinned: BotPinned[] = []
   const ask = messages.filter((message) => message.ask?.status === 'open').at(-1)
   if (ask) pinned.push({ kind: 'ask', id: ask.id, text: `${bot.name} wants to ${ask.ask!.title}` })
-  // A usage limit is not pinned: it is a wait, and its one calm line in the chat says until when.
-  if (bot.error && !(bot.state === 'paused' && bot.error.action?.kind === 'resume') && !isBotUsageLimit(bot.error)) {
+  // A usage limit is not pinned once its one calm line is in the chat: it is a wait, and that line says until when.
+  // Until a usage-limit row has loaded (the bot's state and its pages come apart), the calm line is pinned instead.
+  if (bot.error && !(bot.state === 'paused' && bot.error.action?.kind === 'resume')) {
     const errors = messages.filter((message) => message.error)
-    const shown = errors.filter((message) => message.error!.text === bot.error!.text).at(-1) ?? errors.at(-1)
-    pinned.push({ kind: 'error', ...(shown ? { id: shown.id } : {}), text: bot.error.text })
+    const limit = isBotUsageLimit(bot.error)
+    if (!limit || !errors.some((message) => isBotUsageLimit(message.error))) {
+      const shown = errors.filter((message) => message.error!.text === bot.error!.text).at(-1) ?? (limit ? undefined : errors.at(-1))
+      pinned.push({ kind: 'error', ...(shown ? { id: shown.id } : {}), text: bot.error.text })
+    }
   }
   return pinned
 }
