@@ -1,5 +1,6 @@
 // The real MousseConnection: Mousse ID sign-in and inventory, phone enrollment through enrollment
 // requests or QR offers, and sessions with the user's computers over the hosted relay.
+import { clearShareShortcuts } from '../ui/share/shareShortcuts'
 import { Capacitor } from '@capacitor/core'
 import { FOLDED_MESSAGE, MousseIdError, checkedOrigin, type FetchLike, MousseIdHttp } from '../mousseId/http'
 import { MousseIdNet, type ControlIdentity, type Inventory, type InventoryBinding, type InventoryRegistration, type Registration, type RegistrationGrant } from '../mousseId/net'
@@ -220,8 +221,9 @@ class RealConnection implements MousseConnection {
     this.session.onChange((current) => {
       // Saved threads and bot chats belong to the account: a signed-out phone keeps none of them.
       if (this.signedInAs && this.signedInAs !== current?.account.id) {
-        // Kept so sign-out can wait for it; never run twice, so a later sign-in's saves are never purged.
-        this.accountCleanup = Promise.all([this.threads.clearAccount(this.signedInAs), this.botChats.clearAccount(this.signedInAs)]).then(() => undefined)
+        // Kept so sign-out can wait for it; never run twice, so a later sign-in's saves are never purged. The account's
+        // chat names leave Android's share sheet too, before the signed-in screens go.
+        this.accountCleanup = Promise.all([this.threads.clearAccount(this.signedInAs), this.botChats.clearAccount(this.signedInAs), clearShareShortcuts()]).then(() => undefined)
       }
       this.signedInAs = current?.account.id
       if (!current) this.devices = undefined

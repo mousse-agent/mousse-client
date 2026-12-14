@@ -39,6 +39,8 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
   }
 })
 
+const { setSendModeWhileReplying } = await import('../../src/ui/lib/composerPrefs')
+const { recentDestinations, resetRecentDestinations } = await import('../../src/ui/share/shareShortcuts')
 const { appendSharedText, handToComposer, loadSharedFile: _mocked, parseShare, sharedLoadNote, shareSubtitle } = await import('../../src/ui/lib/sharedItems')
 const realItems = await vi.importActual<typeof import('../../src/ui/lib/sharedItems')>('../../src/ui/lib/sharedItems')
 void _mocked
@@ -288,6 +290,117 @@ describe('Share to', () => {
     fireEvent.click(await within(sheet).findByText('Pip'))
     expect(await attached('Remove beach.jpg')).toBeInTheDocument()
     expect(await screen.findByText(/broken\.mov couldn’t be added: your phone is short of space/)).toBeInTheDocument()
+  })
+})
+
+describe('a share through a direct-share shortcut', () => {
+  const saved = [
+    { id: 's00000000000000a1', destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, name: 'Phone app redesign', at: 3 },
+    { id: 's00000000000000a2', destination: { kind: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }, name: 'Pip', at: 2 },
+    { id: 's00000000000000a3', destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-icons' }, name: 'Swap lucide for Hugeicons', at: 1 }
+  ]
+  beforeEach(() => {
+    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify(saved))
+    resetRecentDestinations()
+  })
+  afterEach(() => resetRecentDestinations())
+
+  it('opens that thread’s composer with the items in it, unsent, and no picker', async () => {
+    native.pending = { id: 'share-s1', items: [{ kind: 'text', text: 'Have a look' }, doc], shortcutId: 's00000000000000a1' }
+    renderApp({ signedIn: true })
+    const box = await screen.findByLabelText('Message')
+    await waitFor(() => expect(box).toHaveValue('Have a look'))
+    expect(await attached('Remove notes.pdf')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Share to' })).not.toBeInTheDocument()
+    expect(native.cleared).toEqual(['share-s1'])
+  })
+
+  it('opens that bot chat’s composer', async () => {
+    native.pending = { id: 'share-s2', items: [photo], shortcutId: 's00000000000000a2' }
+    renderApp({ signedIn: true })
+    expect(await attached('Remove beach.jpg')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Share to' })).not.toBeInTheDocument()
+  })
+
+  it('a send from this phone puts its thread first, named from the lists', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    const box = await screen.findByLabelText('Message')
+    fireEvent.change(box, { target: { value: 'Hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(recentDestinations()[0]).toMatchObject({ destination: { kind: 'thread', nodeId: 'node-studio', threadId: 't-voices' }, name: 'Fetch extra Kokoro voices on first use' }))
+    expect(JSON.stringify(recentDestinations())).not.toContain('Hello')
+  })
+
+  it('a steer into a running reply puts its thread first too, once', async () => {
+    setSendModeWhileReplying('steer')
+    try {
+      renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' }] })
+      const box = await screen.findByLabelText('Message')
+      await waitFor(() => expect(box).toHaveAttribute('placeholder', 'Steer the reply'))
+      fireEvent.change(box, { target: { value: 'Use the smaller one' } })
+      fireEvent.click(await screen.findByRole('button', { name: 'Steer message' }))
+      await waitFor(() => expect(recentDestinations().map((e) => e.destination)).toContainEqual({ kind: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' }))
+      expect(recentDestinations().filter((entry) => entry.destination.kind === 'thread' && entry.destination.threadId === 't-showcase-live')).toHaveLength(1)
+    } finally {
+      setSendModeWhileReplying('queue')
+    }
+  })
+
+  it('a steer that fails does not count', async () => {
+    setSendModeWhileReplying('steer')
+    const { FakeSession } = await import('../../src/ui/dev/fakeConnection')
+    const steer = vi.spyOn(FakeSession.prototype, 'steer').mockRejectedValue(new Error('The computer could not take it.'))
+    try {
+      renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' }] })
+      const box = await screen.findByLabelText('Message')
+      await waitFor(() => expect(box).toHaveAttribute('placeholder', 'Steer the reply'))
+      fireEvent.change(box, { target: { value: 'Use the smaller one' } })
+      fireEvent.click(await screen.findByRole('button', { name: 'Steer message' }))
+      await waitFor(() => expect(steer).toHaveBeenCalled())
+      expect(await screen.findByText(/could not take it/)).toBeInTheDocument()
+      expect(recentDestinations().map((entry) => entry.destination)).not.toContainEqual({ kind: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' })
+    } finally {
+      steer.mockRestore()
+      setSendModeWhileReplying('queue')
+    }
+  })
+
+  it('keeps a missing computer’s destinations while the computer list is partial', async () => {
+    const { FakeMousseConnection } = await import('../../src/ui/dev/fakeConnection')
+    const proto = FakeMousseConnection.prototype as { computersComplete?: () => boolean }
+    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify([...saved, { id: 's00000000000000b1', destination: { kind: 'thread', nodeId: 'node-legacy', threadId: 't-1' }, name: 'Laptop work', at: 4 }]))
+    resetRecentDestinations()
+    proto.computersComplete = () => false
+    try {
+      renderApp({ signedIn: true })
+      // The archived thread still goes: its computer listed it as archived.
+      await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000a3'))
+      expect(recentDestinations().map((entry) => entry.id)).toContain('s00000000000000b1')
+    } finally {
+      delete proto.computersComplete
+    }
+  })
+
+  it('drops a missing computer’s destinations once the computer list is whole', async () => {
+    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify([...saved, { id: 's00000000000000b1', destination: { kind: 'thread', nodeId: 'node-legacy', threadId: 't-1' }, name: 'Laptop work', at: 4 }]))
+    resetRecentDestinations()
+    renderApp({ signedIn: true })
+    await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000b1'))
+  })
+
+  it('shows the picker for an id it does not know', async () => {
+    native.pending = { id: 'share-s3', items: [photo], shortcutId: 's00000000000000ff' }
+    renderApp({ signedIn: true })
+    const sheet = await screen.findByRole('dialog', { name: 'Share to' })
+    expect(await within(sheet).findByText('Phone app redesign')).toBeInTheDocument()
+    expect(native.cleared).toEqual([])
+  })
+
+  it('shows the picker for an archived thread, and forgets it', async () => {
+    native.pending = { id: 'share-s4', items: [photo], shortcutId: 's00000000000000a3' }
+    renderApp({ signedIn: true })
+    expect(await screen.findByRole('dialog', { name: 'Share to' })).toBeInTheDocument()
+    await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000a3'))
   })
 })
 
