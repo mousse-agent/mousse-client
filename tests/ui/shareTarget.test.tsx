@@ -678,5 +678,9 @@ describe('a pictures-only chat', () => {
     const file = await realItems.loadSharedFile({ ...photo, name: 'IMG_0002', mimeType: '', size: -1 }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: body(), blob: async () => new Blob() }) })
     expect(file.type).toBe('image/jpeg')
     expect(realItems.sniffPicture(PNG)).toBe('image/png')
+    // A first piece of only 2 bytes: the signature is gathered across pieces.
+    const split = () => new ReadableStream<Uint8Array<ArrayBuffer>>({ start(c) { c.enqueue(PNG.slice(0, 2)); c.enqueue(PNG.slice(2)); c.close() } })
+    const png = await realItems.loadSharedFile({ ...photo, name: 'IMG_0003', mimeType: 'image/*', size: -1 }, { convert: capacitorConvert, fetcher: async () => ({ ok: true, body: split(), blob: async () => new Blob() }) })
+    expect(png.type).toBe('image/png')
   })
 })

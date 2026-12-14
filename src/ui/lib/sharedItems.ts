@@ -227,7 +227,14 @@ export async function loadSharedFile(item: SharedFile, options: LoadSharedOption
           if (signal?.aborted) throw stopped()
           if (done) break
           read += value.byteLength
-          if (!head) head = value.slice(0, 16)
+          // Gathered across pieces: the first may be only a few bytes.
+          if (!head || head.length < 16) {
+            const more = value.subarray(0, 16 - (head?.length ?? 0))
+            const joined = new Uint8Array((head?.length ?? 0) + more.length)
+            if (head) joined.set(head)
+            joined.set(more, head?.length ?? 0)
+            head = joined
+          }
           if (maxBytes !== undefined && read > maxBytes) {
             parts = []
             blobs = []
