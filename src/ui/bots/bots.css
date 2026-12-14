@@ -1692,7 +1692,8 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-panels__chip::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); }
 .bot-panels__chip[data-kind='live']::before { background: var(--success); }
 .bot-panels__chip[data-kind='needs'] { color: var(--warning); box-shadow: 0 0 0 1px color-mix(in srgb, var(--warning) 55%, transparent); }
-.bot-panels__chip[data-kind='needs']::before { background: var(--warning); }
+/* Needs you is marked by its solid label and accent text alone, never a dot. */
+.bot-panels__chip[data-kind='needs']::before { content: none; }
 .bot-panels__body { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px 14px; }
 .bot-panels__body p { margin: 0; }
 .bot-panels__title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
