@@ -110,7 +110,7 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
   }
 
   return (
-    <section className="m-tl-question" data-testid="question-prompt" aria-label={isApproval ? 'Approval needed' : 'Questions from the computer'}>
+    <section className="m-tl-question" data-testid="question-prompt" data-needs={pending.requestId} aria-label={isApproval ? 'Approval needed' : 'Questions from the computer'}>
       <header className="m-tl-question__header">
         <MessageQuestion size={16} />
         <span className="m-tl-question__title">{isApproval ? 'Approval needed' : 'Question'}</span>

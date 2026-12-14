@@ -1,3 +1,4 @@
+import { openBrowserFullscreen } from './ThreadPanelViews'
 import { shownStatus } from '../../connection/lists'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { RECONNECTING_HINT_MS, type ComputerView } from '../../connection/computerStore'
@@ -706,7 +707,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (connecting && saved?.length) {

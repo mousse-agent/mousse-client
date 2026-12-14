@@ -4,6 +4,7 @@
 // reminders, structured cards, expandable steps, memory tag, slash commands (#1266), find in chat,
 // pinned open ask/error, the background rail of its work above the composer (chips that open its page, where Stop is),
 // and pill composer.
+import { byUrgency, firstLine, focusIn, type NeedsYou } from '../components/needsYou'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   botFileRefusal,
@@ -186,6 +187,17 @@ export function quoteOf(message: BotChatMessage): BotChatQuote {
   const own = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
   const line = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
+}
+
+/** The chat's own needs-you chips (needsYou.ts): open asks and held actions to review, and open questions to answer. */
+export function botNeeds(messages: readonly BotChatMessage[], botName: string, reveal: (id: string) => void): NeedsYou[] {
+  const needs: NeedsYou[] = []
+  for (const message of messages) {
+    if (message.ask?.status === 'open') needs.push({ key: `ask:${message.id}`, kind: 'approval', title: `${botName} wants to ${message.ask.title}`, open: () => reveal(message.id) })
+    if (message.action?.status === 'open') needs.push({ key: `action:${message.id}`, kind: 'approval', title: message.action.title, open: () => reveal(message.id) })
+    if (message.question?.status === 'open') needs.push({ key: `question:${message.id}`, kind: 'question', title: firstLine(message.text) || 'A question', open: () => reveal(message.id) })
+  }
+  return needs
 }
 
 /** Something waiting on the owner, pinned above the composer: the message it is on (absent when not loaded) and its line. */
@@ -945,6 +957,11 @@ export interface BotChatProps {
   nodeId?: string
   /** Keys pasted in the composer kept by the computer (`secrets.keepPasted` with `botId`), where it offers it. */
   pastedKeys?: { secrets: SecretAnswerSender; offered(): Promise<boolean | undefined> }
+  /**
+   * More that waits on the owner, as needs-you chips: the bot browser's ask for a person, and a secret request, where
+   * the screen knows of them (they come from elsewhere than the chat's messages).
+   */
+  needsExtra?: readonly NeedsYou[]
 }
 
 const NO_WORK: BotWorkItem[] = []
@@ -987,6 +1004,7 @@ export function BotChat({
   computerName,
   nodeId,
   pastedKeys,
+  needsExtra,
 }: BotChatProps) {
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
   const [addition, setAddition] = useState<{ text: string; key: number; append: true }>()
@@ -1661,7 +1679,14 @@ export function BotChat({
     setOnScreen(visible)
   }, [pinnedKey])
   useLayoutEffect(() => { measure() }, [measure, messages.length, allPending.length])
-  const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
+  // What waits on the owner in the chat, as chips leading the rail: an open ask or held action to review, and an open
+  // question to answer. A tap shows its card and focuses it; each goes away once answered.
+  const needs = useMemo(() => byUrgency([
+    ...botNeeds(messages, bot.name, (id) => { void revealMessage(id).then((element) => { if (element) focusIn(element) }) }),
+    ...(needsExtra ?? []),
+  ]), [messages, bot.name, revealMessage, needsExtra])
+  // An open ask has its chip in the rail: it isn't pinned again above it.
+  const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind) && !(item.kind === 'ask' && needs.some((need) => need.key === `ask:${item.id}`)))
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = []) => {
     const previous = failedSend.current
@@ -2247,7 +2272,7 @@ export function BotChat({
               </div>
             )}
             {/* The thread's rail of small chips: none stops anything; a tap opens the bot's page on Now, where Stop is. */}
-            <BackgroundRail jobs={jobs} threadId={bot.id} {...(onOpenWork ? { onOpen: () => onOpenWork() } : {})} />
+            <BackgroundRail needs={needs} jobs={jobs} threadId={bot.id} {...(onOpenWork ? { onOpen: () => onOpenWork() } : {})} />
             {replying && (
               <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
                 <QuoteLine quote={replying} botName={bot.name} />

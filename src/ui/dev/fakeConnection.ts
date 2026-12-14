@@ -272,7 +272,11 @@ export class FakeSession implements ComputerSession {
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
   private watchers = new Map<string, Set<(items: ChatItem[], state?: ThreadDisplayState) => void>>()
-  private questions = new Map<string, PendingQuestions[]>([[SHOWCASE_THREAD_ID, showcaseQuestions()]])
+  private questions = new Map<string, PendingQuestions[]>([
+    [SHOWCASE_THREAD_ID, showcaseQuestions()],
+    // `?needsYou`: the demo thread with running work waits on the person too, for the needs-you chips.
+    ...(typeof location !== 'undefined' && new URLSearchParams(location.search).has('needsYou') ? [['t-redesign', showcaseQuestions()] as [string, PendingQuestions[]]] : []),
+  ])
   private streams = new Map<string, ReturnType<typeof setInterval>>()
   private nextId = 1
   private endedWith?: string
