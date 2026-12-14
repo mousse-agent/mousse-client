@@ -4,7 +4,7 @@
 // one shows at its own shape with plain bars beside it, never stretched. Nothing here sends input to the page yet.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
-import { BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
+import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
 import { Maximize, Minimize } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
 import { decodePicture, decodesBitmaps, LatestPictureDecoder } from './frameDecoder'
@@ -37,7 +37,9 @@ class PageSizer {
     const size = { width: frame?.clientWidth || width, height: frame?.clientHeight || window.innerHeight || 640 }
     const page = pageWhileTyping(this.asked, browserPageSize(size, window.devicePixelRatio || 1, layout), keyboardShown(visible, tallest))
     this.asked = page
-    return { width: page.width * page.scale, fps: BROWSER_VIEW_FPS, page }
+    // The picture keeps to the relay's cap even when the page is laid out wider (Wider page on a wide screen): the page
+    // width sets the layout, the picture width only what is sent.
+    return { width: Math.min(page.width * page.scale, BROWSER_PICTURE_CAP.relay), fps: BROWSER_VIEW_FPS, page }
   }
 }
 
@@ -172,9 +174,9 @@ export interface BrowserPageHandle {
 }
 
 /** A decoded picture drawn on the box's canvas through the view's draw matrix, at the screen's pixel ratio. */
-function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap | undefined, box: Size, page: Size | undefined, view: { z: number; panX: number; panY: number }): void {
+function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap | undefined, box: Size, page: Size | undefined, view: { z: number; panX: number; panY: number }): boolean {
   // No picture yet: the canvas is hidden, so there is nothing to draw.
-  if (!bitmap || !page) return
+  if (!bitmap || !page) return false
   const ratio = window.devicePixelRatio || 1
   const width = Math.max(1, Math.round(box.width * ratio))
   const height = Math.max(1, Math.round(box.height * ratio))
@@ -184,17 +186,19 @@ function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap | undefined,
   try {
     context = canvas.getContext('2d')
   } catch {
-    return
+    return false
   }
-  if (!context) return
+  if (!context) return false
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
   context.clearRect(0, 0, box.width, box.height)
   const rect = drawnRect(box, page, view)
   context.imageSmoothingQuality = 'high'
   try {
     context.drawImage(bitmap, rect.left, rect.top, rect.width, rect.height)
+    return true
   } catch {
     // A bitmap already freed (a newer one replaced it): the newer one draws next.
+    return false
   }
 }
 
@@ -202,7 +206,7 @@ function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap | undefined,
  * The live picture of the page, filling its box; a calm "Getting the page…" until the first one comes. The computer
  * sends a picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void }) {
+function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (picture: BrowserPicture) => void }) {
   const stage = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [waited, setWaited] = useState(false)
@@ -215,15 +219,23 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
   const bitmap = shown?.bitmap
   const page = shown ? pictureShape(shown.picture) : undefined
   const frame = useRef<number | undefined>(undefined)
-  const latest = useRef<{ bitmap?: ImageBitmap; page?: Size }>({})
-  latest.current = { ...(bitmap ? { bitmap } : {}), ...(page ? { page } : {}) }
+  // The picture the canvas last drew, or shows as an image: the one a touch is aimed at.
+  const drawnPicture = useRef<BrowserPicture | undefined>(undefined)
+  if (shown && !shown.bitmap) drawnPicture.current = shown.picture
+  const latest = useRef<{ bitmap?: ImageBitmap; page?: Size; picture?: BrowserPicture; onDrawn?: (picture: BrowserPicture) => void }>({})
+  latest.current = { ...(bitmap ? { bitmap } : {}), ...(page ? { page } : {}), ...(shown ? { picture: shown.picture } : {}), ...(onDrawn ? { onDrawn } : {}) }
   // Drawn once per animation frame at most, however often the view moves.
   const draw = useCallback(() => {
     if (frame.current !== undefined) return
     const run = () => {
       frame.current = undefined
       const element = canvas.current
-      if (element) drawPicture(element, latest.current.bitmap, zoom.box.current, latest.current.page, zoom.view.current)
+      const now = latest.current
+      // The picture counts as on screen only once the canvas really drew it.
+      if (element && drawPicture(element, now.bitmap, zoom.box.current, now.page, zoom.view.current) && now.picture) {
+        drawnPicture.current = now.picture
+        now.onDrawn?.(now.picture)
+      }
     }
     if (typeof requestAnimationFrame === 'function') frame.current = requestAnimationFrame(run)
     else run()
@@ -232,12 +244,11 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
   const zoom = useZoomPan(stage, page, draw, onBox)
   useLayoutEffect(() => { draw() }, [bitmap, draw])
   useEffect(() => () => { if (frame.current !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame.current) }, [])
-  const frameId = shown?.picture.id
   useEffect(() => {
     if (!handle) return undefined
-    handle.current = { pageAt: zoom.pageAt, frameId: () => frameId }
+    handle.current = { pageAt: zoom.pageAt, frameId: () => drawnPicture.current?.id }
     return () => { handle.current = null }
-  }, [handle, zoom.pageAt, frameId])
+  }, [handle, zoom.pageAt])
 
   const waiting = !picture || !shown || otherPage
   const label = title ? `The page “${title}” in the thread’s browser` : 'The page in the thread’s browser'
@@ -276,13 +287,25 @@ export interface BrowserViewProps {
 
 export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox }: BrowserViewProps) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
-  const shown = useShownPicture(picture)
-  // A picture once stale stays so (only a newer picture is current), so the one on screen is judged by what was said of
-  // it, not of a fresh one of the same page still on its way.
-  const [stalePictures] = useState(() => new WeakSet<BrowserPicture>())
-  if (stale && picture) stalePictures.add(picture)
-  const shownStale = shown !== undefined && stalePictures.has(shown.picture)
+  const decoded = useShownPicture(picture)
+  // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
+  // leaves it not current until a later draw works). A picture shown as an image counts at once.
+  const [drawn, setDrawn] = useState<BrowserPicture>()
+  const onDrawn = useCallback((each: BrowserPicture) => setDrawn((before) => (before === each ? before : each)), [])
+  const shown = decoded && (!decoded.bitmap || drawn === decoded.picture) ? decoded : undefined
+  // Every picture seen before the watch went stale is stale for good: the one received last, and an older one the
+  // decoder may still show or hold. Only a picture that arrived after (from the stream now open) is current, so "Live"
+  // and input readiness come back only once one of those is on screen.
+  const [epochs] = useState(() => ({ now: 0, staleUpTo: -1, of: new WeakMap<BrowserPicture, number>() }))
+  if (picture && !epochs.of.has(picture)) epochs.of.set(picture, epochs.now)
+  if (stale && picture) {
+    epochs.staleUpTo = epochs.now
+    epochs.now += 1
+  }
+  const shownStale = shown !== undefined && (epochs.of.get(shown.picture) ?? epochs.now) <= epochs.staleUpTo
   const otherPage = shown !== undefined && showsOtherPage(state, shown.picture)
+  // What the canvas draws, before it counts as shown: hidden while it is of another page than the state's.
+  const drawing = decoded && !showsOtherPage(state, decoded.picture) ? decoded : undefined
   const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
   // Input may be aimed at the picture on screen only once its number and the page's size it shows are known. Nothing
   // sends input yet.
@@ -335,7 +358,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {note && <p className="m-pr__meta m-browser__note">{note}</p>}
         </div>
       )}
-      {showsPage && <LivePage live={Boolean(live) && !shownStale && !onAnotherTab(state)} title={title} otherPage={otherPage} inputReady={inputReady} {...(picture ? { picture } : {})} {...(shown ? { shown } : {})} {...(handle ? { handle } : {})} {...(onBox ? { onBox } : {})} />}
+      {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={decoded !== undefined && !drawing} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} {...(handle ? { handle } : {})} {...(onBox ? { onBox } : {})} />}
       {fullscreen && fullscreenButton && <div className="m-browser__exit">{fullscreenButton}</div>}
     </div>
   )

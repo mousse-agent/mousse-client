@@ -25,6 +25,13 @@ const THREAD = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'n
 const pageAt = (panel: string) => [...THREAD, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: panel as 'choose' }]
 const heading = () => document.querySelector('.thread-page-layer h1')?.textContent
 
+/** A canvas that draws (jsdom has none): `fails` makes every draw throw. */
+function drawsOnCanvas(draw: { fails: boolean } = { fails: false }) {
+  const context = { setTransform: () => undefined, clearRect: () => undefined, drawImage: () => { if (draw.fails) throw new Error('No draw') }, imageSmoothingQuality: 'low' }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as never)
+  return draw
+}
+
 let clock = 0
 function touch(type: string, target: Element, x: number, y: number, lifted = false, after = 16) {
   const event = new Event(type, { bubbles: true, cancelable: true })
@@ -389,6 +396,8 @@ describe('a thread’s page', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Wider page', pressed: false }))
       await waitFor(() => expect(page().width).toBe(Math.min(3840, narrow * 2)))
       expect(screen.getByRole('button', { name: 'Wider page' })).toHaveAttribute('aria-pressed', 'true')
+      // The page is laid out wider, but the picture sent keeps to the relay's cap.
+      expect([...panels.watches][0]!.need.width).toBeLessThanOrEqual(1080)
     })
 
     it('fills the box with the page, and full screen hides the top bar until Back or the button', async () => {
@@ -583,6 +592,63 @@ describe('a thread’s page', () => {
       expect(screen.getByRole('img', { name: /Page B/ }).getAttribute('src')).not.toBe(pictureOfA)
       expect(seen.some((view) => view.title === 'Page B')).toBe(true)
       expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
+    })
+
+    it('counts a picture as shown, Live and ready for input only once the canvas drew it', async () => {
+      const draw = drawsOnCanvas({ fails: true })
+      vi.stubGlobal('createImageBitmap', vi.fn(() => Promise.resolve({ width: 640, height: 400, close: () => undefined })))
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      try {
+        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+        const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        await waitFor(() => expect(listeners).toHaveLength(1))
+        await act(async () => { listeners[0]!({ state, picture: a, live: true }) })
+        await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+        // Decoded, but the draw failed: not shown, not Live, not ready.
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+        expect(document.querySelector('.m-browser__frame[data-input-ready]')).toBeNull()
+        expect(document.querySelector('.m-browser__frame[data-live]')).toBeNull()
+        // A later picture draws: now it counts.
+        draw.fails = false
+        await act(async () => { listeners[0]!({ state, picture: { ...a, bytes: new Uint8Array([2]), at: 2, id: 2 }, live: true }) })
+        expect(await screen.findByText('Live')).toBeInTheDocument()
+        expect(document.querySelector('.m-browser__frame[data-input-ready]')).not.toBeNull()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('never calls a picture from before the stream was lost "Live", even one the decoder still shows', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      // A decodes at once; B's decode is still under way when the stream is lost.
+      let decodes = 0
+      drawsOnCanvas()
+      vi.stubGlobal('createImageBitmap', vi.fn(() => (decodes++ === 0 ? Promise.resolve({ width: 640, height: 400, close: () => undefined }) : new Promise(() => undefined))))
+      try {
+        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+        const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
+        const b = { ...a, bytes: new Uint8Array([2]), at: 2, id: 2 }
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        await waitFor(() => expect(listeners).toHaveLength(1))
+        await act(async () => { listeners[0]!({ state, picture: a, live: true }) })
+        expect(await screen.findByText('Live')).toBeInTheDocument()
+        await act(async () => { listeners[0]!({ state, picture: b, live: true }) })
+        // Lost, then a new stream answers live before sending a picture of its own: the one before stays, stale.
+        await act(async () => { listeners[0]!({ state, picture: b, live: false, stale: true }) })
+        await act(async () => { listeners[0]!({ state, picture: b, live: true, stale: true }) })
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('keeps a stale picture dimmed and not "Live" until the fresh one of the same page shows, even for a moment', async () => {
