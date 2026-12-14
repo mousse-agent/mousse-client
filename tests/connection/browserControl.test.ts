@@ -208,6 +208,22 @@ describe('taking control of the browser', () => {
     expect(control.current.typable).toBe(true)
   })
 
+  it('marks focus pending from a press until its answer comes', async () => {
+    let answer: (() => void) | undefined
+    const { control, last } = setup({
+      answer: (inputs) => new Promise((resolve) => { answer = () => resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const, focus: { kind: 'password' as const, generation: 5 } })), lastSeq: inputs.at(-1)!.seq }) }),
+    })
+    await control.take()
+    control.setInputReady(true)
+    control.send(click())
+    expect(last().focusPending).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    answer!()
+    await flush()
+    expect(last().focusPending).toBeUndefined()
+    expect(last().focus).toEqual({ kind: 'password', generation: 5 })
+  })
+
   it('after a drop stays view only when someone else has it', async () => {
     const { control, holds, last } = setup()
     await control.take()

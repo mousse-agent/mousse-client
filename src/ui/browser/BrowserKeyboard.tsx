@@ -42,21 +42,24 @@ export function focusToSend(input: BrowserInput, mode: 'none' | 'field' | 'secur
   return input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' ? focus.generation : undefined
 }
 
-export function BrowserKeyboard({ control, usable, focus, focusChecks }: { control: BrowserControl | undefined; usable: boolean; focus: BrowserFocus | undefined; focusChecks: boolean | undefined }) {
+export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPending = false }: { control: BrowserControl | undefined; usable: boolean; focus: BrowserFocus | undefined; focusChecks: boolean | undefined; focusPending?: boolean }) {
   const [secure, setSecure] = useState(false)
   const [note, setNote] = useState<string>()
   const [open, setOpen] = useState(false)
   const text = useRef<HTMLTextAreaElement>(null)
   const password = useRef<HTMLInputElement>(null)
   const mode = typingMode({ usable, focusChecks, focus, secure })
-  const live = useRef({ control, mode, focus })
-  live.current = { control, mode, focus }
+  // After a tap on the page, until its answer says where focus went: the field may be a password now.
+  const pending = focusPending && mode === 'field'
+  const live = useRef({ control, mode, focus, pending })
+  live.current = { control, mode, focus, pending }
   const noteTimer = useRef<number | undefined>(undefined)
 
   const keyboard = useMemo(() => new PageKeyboard({
     send: (input) => {
       const now = live.current
-      if (now.mode === 'none' || !now.control) return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: 'not-held' }) }
+      // Nothing goes while focus is pending: it may be a password field that the keyboard must not learn from.
+      if (now.mode === 'none' || now.pending || !now.control) return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: 'not-held' }) }
       return now.control.send(input, undefined, focusToSend(input, now.mode, now.focus))
     },
     note: (line) => {
@@ -71,7 +74,7 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks }: { contr
   }, [keyboard])
 
   // The password field while the page's field is a password, or always for the Secure keyboard.
-  const usePassword = mode === 'secure' || (mode === 'field' && focus?.kind === 'password')
+  const usePassword = mode === 'secure' || pending || (mode === 'field' && focus?.kind === 'password')
   useEffect(() => {
     const next = usePassword ? password.current : text.current
     const other = usePassword ? text.current : password.current

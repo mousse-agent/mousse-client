@@ -220,6 +220,40 @@ describe('the keyboard bar', () => {
     expect(sent).toEqual([{ input: { kind: 'type', text: 'h' }, focus: 1 }])
   })
 
+  it('after a tap on the page, sends no text and moves to the password field until the answer says where focus went', () => {
+    const { control, sent } = fakeControl()
+    const text = { kind: 'text' as const, generation: 1 }
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={text} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    const textarea = container.querySelector('textarea')!
+    const password = container.querySelector('input[type="password"]')!
+    expect(document.activeElement).toBe(textarea)
+    // A tap went to the page; its answer hasn't come.
+    rerender(<BrowserKeyboard control={control} usable focus={text} focusChecks focusPending />)
+    expect(document.activeElement).toBe(password)
+    before(password, 'insertText', 'p')
+    compose(password, ['pa'])
+    expect(sent).toEqual([])
+
+    // The answer: a password field, newer generation. It stays on the password field and types with that generation.
+    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 2 }} focusChecks />)
+    expect(document.activeElement).toBe(password)
+    commit(password, '')
+    before(password, 'insertText', 'q')
+    expect(sent.at(-1)).toEqual({ input: { kind: 'type', text: 'q' }, focus: 2 })
+  })
+
+  it('goes back to the text field when the answer says text', () => {
+    const { control } = fakeControl()
+    const text = { kind: 'text' as const, generation: 1 }
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={text} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    rerender(<BrowserKeyboard control={control} usable focus={text} focusChecks focusPending />)
+    expect(document.activeElement).toBe(container.querySelector('input[type="password"]'))
+    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 3 }} focusChecks />)
+    expect(document.activeElement).toBe(container.querySelector('textarea'))
+  })
+
   it('never puts a typed password in logs, toasts or the line it shows', async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((name) => vi.spyOn(console, name).mockImplementation(() => undefined))
     const toast = vi.spyOn(toasts, 'showToast')
@@ -235,5 +269,21 @@ describe('the keyboard bar', () => {
     expect(document.body.textContent).not.toContain('hunter2-dummy')
     for (const spy of spies) for (const call of spy.mock.calls) expect(JSON.stringify(call)).not.toContain('hunter2-dummy')
     expect(toast).not.toHaveBeenCalled()
+  })
+})
+
+describe('the keyboard in picture-in-picture', () => {
+  it('shows no Keyboard or Secure keyboard button, and no typing field, in picture-in-picture', async () => {
+    const { BrowserView } = await import('../../src/ui/browser/BrowserView')
+    const current = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }
+    const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, current } as never
+    const handle = { state: current, control, focusChecks: true }
+    const state = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, focus: { kind: 'text' as const, generation: 1 } }
+    const view = render(<BrowserView state={state} live control={handle} />)
+    expect(screen.getByRole('button', { name: 'Keyboard' })).toBeInTheDocument()
+    view.rerender(<BrowserView state={state} live control={handle} pip />)
+    expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Secure keyboard' })).toBeNull()
+    expect(view.container.querySelector('textarea, input[type="password"]')).toBeNull()
   })
 })

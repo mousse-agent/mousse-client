@@ -47,6 +47,11 @@ export interface ControlState {
    * it holds through the moment each new picture takes to show, so typing (which a new picture follows) isn't cut.
    */
   typable: boolean
+  /**
+   * A tap or press went to the page and its answer (which says where the keyboard is now) hasn't come: focus may have
+   * moved to another field, so no text goes until it does.
+   */
+  focusPending?: boolean
   /** The latest focus report an answer to this hold's input carried; dropped with the hold or the link. */
   focus?: BrowserFocus
 }
@@ -98,6 +103,8 @@ export class BrowserControl {
   private idle?: { clear(): void }
   private asks = false
   private inputReady = false
+  /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
+  private pressesOut = 0
   /** A fresh picture was on screen since this hold began (or since the link came back). */
   private readyOnce = false
   /** The person wants control: kept through a dropped link, so it is taken again once back. */
@@ -185,6 +192,7 @@ export class BrowserControl {
     this.hold = undefined
     this.inputReady = false
     this.readyOnce = false
+    this.pressesOut = 0
     if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok', focus: undefined })
     else if (this.state.focus) this.publish({ focus: undefined })
   }
@@ -217,6 +225,18 @@ export class BrowserControl {
     }
     const sent = this.sender.push(input, pictureId, focus)
     this.armIdle()
+    // A press may move focus to another field (a password one): typing waits for its answer, which says where it went.
+    const press = input.kind === 'click' || (input.kind === 'pointer' && input.type === 'down')
+    if (press) {
+      const generation = this.generation
+      this.pressesOut += 1
+      this.publish({ focusPending: true })
+      void sent.done.then(() => {
+        if (generation !== this.generation) return
+        this.pressesOut = Math.max(0, this.pressesOut - 1)
+        if (!this.pressesOut) this.publish({ focusPending: undefined })
+      })
+    }
     return sent
   }
 
@@ -308,6 +328,7 @@ export class BrowserControl {
   private end(reason: ControlEnd | undefined, tell: boolean): void {
     const hold = this.hold
     this.readyOnce = false
+    this.pressesOut = 0
     this.generation += 1
     this.stopTimers()
     this.sender?.close()
@@ -330,6 +351,7 @@ export class BrowserControl {
     for (const key of Object.keys(patch) as Array<keyof ControlState>) if (patch[key] === undefined) delete next[key]
     next.usable = next.phase === 'held' && this.inputReady
     next.typable = next.phase === 'held' && this.readyOnce
+    if (!this.pressesOut) delete next.focusPending
     this.state = next as ControlState
     this.options.listener(this.state)
   }

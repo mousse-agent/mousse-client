@@ -88,7 +88,7 @@ describe('the Browser screen’s view', () => {
     const { frames } = bitmapsAndCanvas()
     const ready: boolean[] = []
     const control = { setInputReady: (on: boolean) => { ready.push(on) }, send: () => ({ seq: 0, done: new Promise(() => undefined) }), current: { phase: 'held', health: 'ok', usable: true } }
-    const handle = { state: { phase: 'held' as const, health: 'ok' as const, usable: true }, control: control as never }
+    const handle = { state: { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }, control: control as never }
     const view = render(<BrowserView state={state} live picture={pictureOf(1)} control={handle} />)
     await act(async () => { await Promise.resolve() })
     frames.run()
