@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { BrowserControl, HOLD_BEAT_MS, IDLE_GIVE_BACK_MS, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
-import { BrowserInputSender, GIVE_UP_AFTER_MS, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
+import { BrowserInputSender, GIVE_UP_AFTER_MS, NOT_CONFIRMED_TEXT, NOT_SENT_TEXT, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
 
 const click = (x = 1) => ({ kind: 'click', x, y: 2 })
 const flush = async () => {
@@ -257,6 +257,44 @@ describe('the input sender', () => {
     await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS - UNREACHABLE_AFTER_MS)
     expect(await done).toMatchObject({ status: 'refused', reason: 'dropped' })
     expect(health).toContain('unreachable')
+  })
+
+  it('says a sent input that timed out was not confirmed, and one never sent was not sent', async () => {
+    const tried = sender(never)
+    const first = tried.made.push(click(1)).done
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 1_000)
+    expect(await first).toMatchObject({ reason: 'dropped', text: NOT_CONFIRMED_TEXT })
+
+    // Its send never ran: the time passed before any of its timers did.
+    const calls: BrowserSent[] = []
+    const timers: Array<{ fn: () => void; ms: number }> = []
+    const stuck = new BrowserInputSender({
+      send: (inputs) => { calls.push(...inputs); return never() },
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return { clear: () => undefined } },
+    })
+    const second = stuck.push(click(2)).done
+    vi.setSystemTime(Date.now() + GIVE_UP_AFTER_MS + 1_000)
+    for (const timer of timers.filter((t) => t.ms > 0)) timer.fn()
+    expect(await second).toMatchObject({ reason: 'dropped', text: NOT_SENT_TEXT })
+    // Only its number went, as a skip: the input itself never did.
+    expect(calls.every((call) => 'skip' in call)).toBe(true)
+  })
+
+  it('stays unreachable after an input becomes a skip, until a reply takes it away', async () => {
+    let answer: (() => void) | undefined
+    const { made } = sender((inputs) => new Promise((resolve) => {
+      answer = () => resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'refused' as const, reason: 'skipped' })), lastSeq: inputs.at(-1)!.seq })
+    }))
+    made.push(click())
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 5_000)
+    expect(made.health).toBe('unreachable')
+    answer!()
+    await vi.advanceTimersByTimeAsync(10)
+    // The skip may go out again on its own; once a reply removes it, health is ok.
+    answer?.()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(made.unanswered).toBe(0)
+    expect(made.health).toBe('ok')
   })
 
   it('sends nothing after it closes, and has no later replay', async () => {

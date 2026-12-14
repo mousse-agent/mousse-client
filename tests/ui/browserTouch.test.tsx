@@ -1,0 +1,168 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { FLING_MS, LONG_PRESS_MS, PageTouch, TAP_MS, type TouchClock, type TouchTarget } from '../../src/ui/browser/touchInput'
+import { pageAt, type ViewTransform } from '../../src/ui/browser/viewTransform'
+import { markState } from '../../src/ui/browser/PageTouchLayer'
+import { DialogSheet, PickerSheet } from '../../src/ui/browser/BrowserSheets'
+import type { BrowserAck, BrowserInput } from '../../src/connection/browserInput'
+
+const BOX = { left: 0, top: 0, width: 360, height: 640 }
+const PAGE = { width: 360, height: 640 }
+
+const clock: TouchClock = {
+  now: () => Date.now(),
+  setTimer: (fn, ms) => { const t = setTimeout(fn, ms); return { clear: () => clearTimeout(t) } },
+  frame: (fn) => { const t = setTimeout(fn, 16); return { clear: () => clearTimeout(t) } },
+}
+
+function setup(options: { view?: ViewTransform; usable?: boolean } = {}) {
+  const view = options.view ?? { z: 1, panX: 0, panY: 0 }
+  const sent: Array<{ input: BrowserInput; picture?: number }> = []
+  const marks: Array<[number, number]> = []
+  let hints = 0
+  let usable = options.usable ?? true
+  const target: TouchTarget = {
+    pageAt: (x, y) => pageAt(BOX, PAGE, view, x, y),
+    frameId: () => 42,
+    scale: () => view.z,
+  }
+  const touch = new PageTouch(target, {
+    usable: () => usable,
+    send: (input, picture) => {
+      sent.push({ input, ...(picture !== undefined ? { picture } : {}) })
+      return { done: Promise.resolve<BrowserAck>({ seq: sent.length, status: 'applied' }) }
+    },
+    hint: () => { hints += 1 },
+    mark: (x, y) => { marks.push([x, y]) },
+  }, clock)
+  return { touch, sent, marks, hints: () => hints, setUsable: (next: boolean) => { usable = next } }
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('a finger on the thread browser’s page', () => {
+  it('lands a tap within 2 page px at zoom 1 and at zoom 3 with a pan', () => {
+    const flat = setup()
+    flat.touch.down(1, 120, 300)
+    flat.touch.up(1)
+    const click = flat.sent[0]!.input as unknown as { x: number; y: number }
+    expect(Math.abs(click.x - 120)).toBeLessThan(2)
+    expect(Math.abs(click.y - 300)).toBeLessThan(2)
+
+    // Zoom 3, panned so page point (150, 250) is under screen (60, 90): 60 = -390 + 3 * 150, 90 = -660 + 3 * 250.
+    const zoomed = setup({ view: { z: 3, panX: -390, panY: -660 } })
+    zoomed.touch.down(1, 60, 90)
+    zoomed.touch.up(1)
+    const at = zoomed.sent[0]!.input as unknown as { x: number; y: number }
+    expect(Math.abs(at.x - 150)).toBeLessThan(2)
+    expect(Math.abs(at.y - 250)).toBeLessThan(2)
+    expect(zoomed.sent[0]!.picture).toBe(42)
+  })
+
+  it('tells a tap, a slow tap, a long-press and a drag apart', async () => {
+    const tap = setup()
+    tap.touch.down(1, 10, 10)
+    await vi.advanceTimersByTimeAsync(TAP_MS - 50)
+    tap.touch.up(1)
+    expect(tap.sent.map((s) => s.input.kind)).toEqual(['click'])
+    expect(tap.marks).toEqual([[10, 10]])
+
+    const slow = setup()
+    slow.touch.down(1, 10, 10)
+    await vi.advanceTimersByTimeAsync(TAP_MS + 50)
+    slow.touch.up(1)
+    expect(slow.sent).toEqual([])
+
+    const press = setup()
+    press.touch.down(1, 10, 10)
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
+    expect(press.sent.map((s) => s.input)).toEqual([{ kind: 'pointer', type: 'down', x: 10, y: 10, button: 'left', buttons: 1, clicks: 1 }])
+    press.touch.up(1)
+    expect(press.sent.at(-1)!.input).toMatchObject({ kind: 'pointer', type: 'up', button: 'left' })
+
+    const drag = setup()
+    drag.touch.down(1, 10, 100)
+    drag.touch.move(1, 10, 120, { dx: 0, dy: 20 })
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
+    expect(drag.sent.every((s) => s.input.kind === 'scroll')).toBe(true)
+  })
+
+  it('sends a held press’s up when the gesture is cancelled', async () => {
+    const { touch, sent } = setup()
+    touch.down(1, 30, 40)
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
+    touch.cancel()
+    expect(sent.map((s) => (s.input as { type?: string }).type)).toEqual(['down', 'up'])
+  })
+
+  it('scrolls by -finger / (s0 * z), merged per frame, then flings for at most 400 ms', async () => {
+    const { touch, sent } = setup({ view: { z: 2, panX: 0, panY: 0 } })
+    touch.down(1, 100, 300)
+    touch.move(1, 100, 290, { dx: 0, dy: -10 })
+    touch.move(1, 100, 280, { dx: 0, dy: -10 })
+    await vi.advanceTimersByTimeAsync(16)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.input).toMatchObject({ kind: 'scroll', deltaX: 0, deltaY: 10, x: 50, y: 150 })
+    touch.up(1)
+    await vi.advanceTimersByTimeAsync(FLING_MS + 200)
+    const fling = sent.slice(1).map((s) => (s.input as unknown as { deltaY: number }).deltaY)
+    expect(fling.length).toBeGreaterThan(3)
+    expect(fling[0]).toBeCloseTo(10 * 0.95, 1)
+    for (let i = 1; i < fling.length; i++) expect(fling[i]!).toBeLessThan(fling[i - 1]!)
+    expect(fling.length).toBeLessThanOrEqual(Math.ceil(FLING_MS / 16) + 1)
+  })
+
+  it('sends nothing without control or a fresh picture, and asks to take control on a tap', async () => {
+    const { touch, sent, hints } = setup({ usable: false })
+    touch.down(1, 10, 10)
+    touch.up(1)
+    touch.down(1, 10, 10)
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
+    touch.move(1, 10, 60, { dx: 0, dy: 50 })
+    touch.up(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent).toEqual([])
+    expect(hints()).toBe(1)
+  })
+
+  it('ignores a tap in the letterbox', () => {
+    const { touch, sent, hints } = setup({ view: { z: 1, panX: 0, panY: 100 } })
+    touch.down(1, 50, 40)
+    touch.up(1)
+    expect(sent).toEqual([])
+    expect(hints()).toBe(0)
+  })
+})
+
+describe('tap marks', () => {
+  it('shows applied, "Tap again" for a page that moved, and a quiet miss otherwise', () => {
+    expect(markState({ seq: 1, status: 'applied' })).toBe('applied')
+    expect(markState({ seq: 1, status: 'refused', reason: 'page-changed' })).toBe('again')
+    expect(markState({ seq: 1, status: 'refused', reason: 'dialog' })).toBe('refused')
+  })
+})
+
+describe('the page’s dialog and dropdown sheets', () => {
+  it('answers a confirm and a prompt', () => {
+    vi.useRealTimers()
+    const answers: Array<[boolean, string | undefined]> = []
+    const { rerender } = render(<DialogSheet dialog={{ type: 'confirm', message: 'Leave?' }} onAnswer={(accept, text) => answers.push([accept, text])} />)
+    expect(screen.getByText('Leave?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    rerender(<DialogSheet dialog={{ type: 'prompt', message: 'Name?', defaultPrompt: 'Ada' }} onAnswer={(accept, text) => answers.push([accept, text])} />)
+    fireEvent.change(screen.getByLabelText('Answer'), { target: { value: 'Grace' } })
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    expect(answers).toEqual([[false, undefined], [true, undefined], [true, 'Grace']])
+  })
+
+  it('picks an option of a dropdown', () => {
+    vi.useRealTimers()
+    const picks: Array<[number, string]> = []
+    render(<PickerSheet picker={{ selected: 0, options: [{ index: 0, label: 'India' }, { index: 1, label: 'Japan' }, { index: 2, label: 'Gone', disabled: true }] }} onPick={(index, label) => picks.push([index, label])} onClose={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Japan' }))
+    expect(screen.getByRole('button', { name: 'Gone' })).toBeDisabled()
+    expect(picks).toEqual([[1, 'Japan']])
+  })
+})

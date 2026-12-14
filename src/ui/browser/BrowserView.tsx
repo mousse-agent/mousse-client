@@ -1,7 +1,8 @@
 // The Browser screen's live view: the thread agent's page filling the area under the top bar, edge to edge, drawn on one
 // canvas with one draw matrix (viewTransform.ts), with pinch zoom and pan kept on the phone (useZoomPan.ts). The page is
 // laid out at the box's size and asked again after a rotation settles; until the new size comes, the picture of the old
-// one shows at its own shape with plain bars beside it, never stretched. Nothing here sends input to the page yet.
+// one shows at its own shape with plain bars beside it, never stretched. While this phone holds the browser, a finger
+// on the page is input to it (PageTouchLayer.tsx), and the page's dialogs and dropdowns are answered in sheets.
 import { AskTakeControl, BrowserControlButton, BrowserControlChip, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
@@ -10,7 +11,9 @@ import { Maximize, Minimize } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
 import { decodePicture, decodesBitmaps, LatestPictureDecoder } from './frameDecoder'
 import { drawnRect, fitScale, pageAt as pageAtView, pictureShape, type Size, type ViewTransform } from './viewTransform'
-import { useZoomPan } from './useZoomPan'
+import { useZoomPan, type TouchHooks } from './useZoomPan'
+import { TouchMarks, usePageTouch, type TapMark } from './PageTouchLayer'
+import { DialogSheet, PickerSheet } from './BrowserSheets'
 
 /** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
 export type BrowserLayout = 1 | 2
@@ -174,6 +177,8 @@ export const PICTURE_WAIT_MS = 2000
 export interface BrowserPageHandle {
   pageAt(clientX: number, clientY: number): { x: number; y: number } | undefined
   frameId(): number | undefined
+  /** Screen pixels per page pixel of the picture on screen (`s0 * z`); 0 with none. */
+  scale(): number
 }
 
 /**
@@ -229,8 +234,9 @@ function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap, box: Size, 
  * The live picture of the page, filling its box; a calm "Getting the page…" until the first one comes. The computer
  * sends a picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (receipt: DrawReceipt | undefined) => void }) {
-  const stage = useRef<HTMLDivElement>(null)
+function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn, stageRef, touch, marks, hint }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (receipt: DrawReceipt | undefined) => void; stageRef?: MutableRefObject<HTMLDivElement | null>; touch?: MutableRefObject<TouchHooks | null>; marks?: TapMark[]; hint?: boolean }) {
+  const ownStage = useRef<HTMLDivElement>(null)
+  const stage = stageRef ?? ownStage
   const canvas = useRef<HTMLCanvasElement>(null)
   const [waited, setWaited] = useState(false)
   const pictured = Boolean(picture)
@@ -281,7 +287,7 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
     else run()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const zoom = useZoomPan(stage, page, draw, onBox)
+  const zoom = useZoomPan(stage, page, draw, onBox, touch)
   const shownUrl = shown?.url
   // The image is made anew when it shows again after another page's picture: placed again before it paints.
   useLayoutEffect(() => { draw() }, [bitmap, shownUrl, otherPage, draw])
@@ -298,6 +304,10 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
         return pageAtView({ left: rect.left, top: rect.top, ...now.box }, now.page, now.view, clientX, clientY)
       },
       frameId: () => receipt.current?.picture.id,
+      scale: () => {
+        const now = receipt.current
+        return now ? fitScale(now.box, now.page) * now.view.z : 0
+      },
     }
     return () => { handle.current = null }
   }, [handle])
@@ -308,6 +318,7 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
     <div ref={stage} className="m-browser__frame" data-live={(live && !waiting) || undefined} data-input-ready={(inputReady && !waiting) || undefined} data-waiting={waiting || undefined}>
       {shown && !otherPage && (shown.bitmap ? null : <img ref={image} src={shown.url} alt={label} draggable={false} />)}
       <canvas ref={canvas} role={bitmap && !otherPage ? 'img' : undefined} aria-label={bitmap && !otherPage ? label : undefined} aria-hidden={bitmap && !otherPage ? undefined : true} hidden={!bitmap || otherPage} />
+      <TouchMarks marks={marks ?? []} hint={Boolean(hint)} />
       {waiting && (
         <div className="m-browser__wait">
           {waited && !picture
@@ -368,6 +379,17 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
   useEffect(() => controller?.setInputReady(inputReady), [controller, inputReady])
+  // A finger on the page: input while this phone holds the browser; a hint to take control while it doesn't.
+  const ownHandle = useRef<BrowserPageHandle | null>(null)
+  const pageHandle = handle ?? ownHandle
+  const stage = useRef<HTMLDivElement | null>(null)
+  const touch = usePageTouch(controller, inputReady, pageHandle, stage)
+  const held = control?.state.phase === 'held'
+  // The page's dialog, answered once: the sheet closes at the answer, before the computer says it closed.
+  const [answered, setAnswered] = useState<string>()
+  const dialogKey = state.dialog ? JSON.stringify(state.dialog) : undefined
+  useEffect(() => { if (!dialogKey) setAnswered(undefined) }, [dialogKey])
+  const dialog = held && state.dialog && dialogKey !== answered ? state.dialog : undefined
   const showsPage = live !== undefined && !state.windowed
   const fullscreenButton = onFullscreen && showsPage
     ? <IconButton label={fullscreen ? 'Leave full screen' : 'Full screen'} onClick={() => onFullscreen(!fullscreen)}>{fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}</IconButton>
@@ -411,13 +433,19 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta m-browser__note">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
           {control && <BrowserControlChip handle={control} />}
           {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}{control && <AskTakeControl handle={control} />}</Notice>}
+          {state.dialog && !held && <p className="m-pr__meta m-browser__note">The page shows a dialog. Take control to answer it.</p>}
           {state.problem && <Notice>{state.problem}</Notice>}
           {state.stalled && <Notice tone="info">{state.stalled}</Notice>}
           {error && <Notice>{error}</Notice>}
           {note && <p className="m-pr__meta m-browser__note">{note}</p>}
         </div>
       )}
-      {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={decoded !== undefined && !drawing} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} {...(handle ? { handle } : {})} {...(onBox ? { onBox } : {})} />}
+      {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={decoded !== undefined && !drawing} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} touch={touch.hooks} marks={touch.marks} hint={touch.hint} {...(onBox ? { onBox } : {})} />}
+      <DialogSheet dialog={dialog} onAnswer={(accept, text) => {
+        setAnswered(dialogKey)
+        controller?.send({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })
+      }} />
+      <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
       {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} />}{fullscreenButton}</div>}
     </div>
   )

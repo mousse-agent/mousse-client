@@ -2236,3 +2236,13 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 @media (prefers-reduced-motion: reduce) {
   .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
 }
+/* Touch on the live page (PageTouchLayer.tsx): a mark where a tap went, and a calm hint to take control. */
+.m-browser__mark { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; transition: opacity 300ms ease, transform 300ms ease; }
+.m-browser__mark[data-state="applied"] { background: color-mix(in srgb, var(--accent) 35%, transparent); transform: scale(1.2); }
+.m-browser__mark[data-state="refused"], .m-browser__mark[data-state="again"] { border-color: var(--text-secondary, #aaa); }
+.m-browser__mark-text { position: absolute; top: 32px; left: 50%; transform: translateX(-50%); padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-primary, #fff); font-size: 12px; white-space: nowrap; }
+.m-browser__hint { position: absolute; left: 50%; bottom: calc(16px + var(--safe-bottom, 0px)); transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 85%, transparent); color: var(--text-primary, #fff); font-size: 13px; white-space: nowrap; pointer-events: none; }
+.m-browser__sheet-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.m-browser__sheet-message { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-browser__sheet-input { width: 100%; }
+@media (prefers-reduced-motion: reduce) { .m-browser__mark { transition: none; } }

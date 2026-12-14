@@ -24,6 +24,14 @@ export interface BrowserAck {
   status: 'applied' | 'duplicate' | 'refused'
   reason?: string
   text?: string
+  /** A press that opened a native dropdown: its list, for the phone to draw (`BrowserSelectPicker`). */
+  picker?: BrowserSelectPicker
+}
+
+/** A native `<select>`'s list as the computer sends it with an ack: a browser without a window never draws it. */
+export interface BrowserSelectPicker {
+  options: Array<{ index: number; label: string; group?: string; disabled?: true }>
+  selected: number
 }
 
 export type InputHealth = 'ok' | 'sending' | 'unreachable'
@@ -36,6 +44,9 @@ export const UNREACHABLE_AFTER_MS = 3_000
 export const GIVE_UP_AFTER_MS = 10_000
 /** How long a move or a scroll waits to merge with the next. */
 export const MERGE_MS = 25
+/** What an input given up on says: sent but never answered, or never sent at all. */
+export const NOT_CONFIRMED_TEXT = 'Not confirmed: the page didn’t answer in time'
+export const NOT_SENT_TEXT = 'Not sent: the page didn’t answer in time'
 /** The most inputs waiting for an answer. */
 export const MAX_UNANSWERED = 24
 /** The most inputs one call carries (the desktop's `MAX_WATCHED_BROWSER_SENT`). */
@@ -263,11 +274,12 @@ export class BrowserInputSender {
     const now = this.now()
     for (const entry of this.entries) {
       if (entry.skip || now - entry.at < GIVE_UP_AFTER_MS) continue
-      this.settle(entry, { seq: entry.seq, status: 'refused', reason: 'dropped', text: 'Not sent: the page didn’t answer in time' })
+      // Sent once already, it may have arrived: the page just never confirmed it. Never tried: it was not sent.
+      this.settle(entry, { seq: entry.seq, status: 'refused', reason: 'dropped', text: entry.tried ? NOT_CONFIRMED_TEXT : NOT_SENT_TEXT })
       entry.skip = true
       entry.sent = false
       entry.notBefore = 0
-      entry.at = now
+      // Its time stays as it was: health stays unreachable until a reply takes the skip away.
     }
     const oldest = this.entries.find((entry) => !entry.skip) ?? this.entries[0]
     if (!oldest) return this.setHealth('ok')

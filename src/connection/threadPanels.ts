@@ -9,7 +9,7 @@
 import { NetError } from '../net/errors'
 import { THREAD_VIEW_REFUSALS, THREAD_VIEW_RENEW_MS, type ThreadViewHandlers, type ThreadViewPicture, type ThreadViewStream } from '../net/engine/threadView'
 import type { SessionLink } from '../net/session'
-import type { BrowserAck, BrowserSent } from './browserInput'
+import type { BrowserAck, BrowserSelectPicker, BrowserSent } from './browserInput'
 import type { BrowserHold, HoldRequest } from './browserControl'
 import { needsComputerGrant } from './terminals'
 import { routedRead } from './workspaceFiles'
@@ -87,6 +87,12 @@ export interface PullRequestIdentity {
 
 export interface DiffStats { additions: number; deletions: number; filesChanged: number }
 
+export interface BrowserDialog {
+  type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'
+  message: string
+  defaultPrompt?: string
+}
+
 export interface BrowserTab { id: string; url: string; title: string }
 
 export interface BrowserState {
@@ -108,6 +114,8 @@ export interface BrowserState {
   windowed: boolean
   /** Who holds it, as this view sees it (`WatchedBrowserHolder`), when the computer says. */
   holder?: 'bot' | 'this-view' | 'another-view'
+  /** The page's open alert, confirm, prompt or leave-page question (`WatchedBrowserDialog`). */
+  dialog?: BrowserDialog
 }
 
 /** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
@@ -520,7 +528,7 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     const result = await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs })
     const acks = list(result.acks, (ack): BrowserAck | undefined => (typeof ack.seq === 'number' && (ack.status === 'applied' || ack.status === 'duplicate' || ack.status === 'refused')
-      ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}) }
+      ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}), ...(pickerOf(ack.picker) ? { picker: pickerOf(ack.picker)! } : {}) }
       : undefined))
     return { acks, lastSeq: count(result.lastSeq) }
   }
@@ -559,7 +567,25 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(view.behind === true ? { behind: true } : {}),
     windowed: view.windowed === true,
     ...(holderOf(view.holder) ? { holder: holderOf(view.holder)! } : {}),
+    ...(dialogOf(view.dialog) ? { dialog: dialogOf(view.dialog)! } : {}),
   }
+}
+
+/** A page's dialog as the computer says it; undefined when it is not one. */
+function dialogOf(value: unknown): BrowserDialog | undefined {
+  if (!isObject(value) || typeof value.message !== 'string') return undefined
+  const type = value.type
+  if (type !== 'alert' && type !== 'confirm' && type !== 'prompt' && type !== 'beforeunload') return undefined
+  return { type, message: value.message, ...(typeof value.defaultPrompt === 'string' ? { defaultPrompt: value.defaultPrompt } : {}) }
+}
+
+/** A dropdown's list on an ack; undefined without options. */
+function pickerOf(value: unknown): BrowserSelectPicker | undefined {
+  if (!isObject(value) || !Array.isArray(value.options)) return undefined
+  const options = list(value.options, (option) => (typeof option.index === 'number' && typeof option.label === 'string'
+    ? { index: option.index, label: option.label, ...(typeof option.group === 'string' ? { group: option.group } : {}), ...(option.disabled === true ? { disabled: true as const } : {}) }
+    : undefined))
+  return options.length ? { options, selected: typeof value.selected === 'number' ? value.selected : -1 } : undefined
 }
 
 const holderOf = (value: unknown): BrowserState['holder'] =>
@@ -599,6 +625,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
   if (event.live === true) delete next.stalled
+  if (event.dialog === null) delete next.dialog
+  else if (dialogOf(event.dialog)) next.dialog = dialogOf(event.dialog)!
   const holder = holderOf(event.holder)
   if (holder) next.holder = holder
   return next
