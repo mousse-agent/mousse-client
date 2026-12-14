@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit",
     "cap:sync": "npm run build && cap sync",
     "cap:android": "npm run cap:sync && cap open android",
-    "cap:ios": "npm run cap:sync && cap open ios",
+    "cap:ios": "npm run ios:engine && npm run cap:sync && cap open ios",
+    "ios:engine": "bash scripts/build-rust-ios.sh",
     "screens": "node scripts/screen-walk.mjs"
   },
   "dependencies": {
