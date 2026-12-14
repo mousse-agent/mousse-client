@@ -132,4 +132,12 @@ describe('a bot at its usage limit', () => {
     expect(collapseBotLimits(messages, 'm3').map((message) => message.id)).toEqual([])
     expect(pinnedOf(messages, { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } })).toEqual([])
   })
+
+  it('never folds away a usage-limit message that also asks a question or shows an applet', () => {
+    const asks = { ...limitMessage('q1'), question: { id: 'q', text: 'Which inbox?', options: [{ label: 'Work' }] } }
+    const applet = { ...limitMessage('a1'), applets: [{ reference: { appletId: 'x', revisionId: 'r' } }] }
+    expect(collapseBotLimits([asks, limitMessage('m9')]).map((message) => message.id)).toEqual(['q1', 'm9'])
+    // The pause line itself shows under the chat (m9), and the applet message before it stays.
+    expect(collapseBotLimits([applet, limitMessage('m9')], 'm9').map((message) => message.id)).toEqual(['a1'])
+  })
 })

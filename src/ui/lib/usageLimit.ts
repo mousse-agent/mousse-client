@@ -56,11 +56,12 @@ export function botUsageLimitText(error: { text: string }): string {
   return /^Paused\b/.test(error.text) ? error.text : 'Usage limit reached.'
 }
 
-type BotLimitMessage = { id: string; author: string; text: string; error?: { text: string }; cards?: readonly unknown[]; attachments?: readonly unknown[] }
+type BotLimitMessage = { id: string; author: string; text: string; error?: { text: string }; cards?: readonly unknown[]; attachments?: readonly unknown[]; applets?: readonly unknown[]; question?: unknown }
 
 /** A bot message that says only that a run hit a usage limit. */
 function botLimitOnly(message: BotLimitMessage | undefined): boolean {
-  return !!message && message.author !== 'owner' && isBotUsageLimit(message.error) && !message.cards?.length && !message.attachments?.length && (!message.text.trim() || message.text.trim() === message.error!.text.trim())
+  // Anything else it carries (a question to answer, an applet, cards, files) keeps it in the chat.
+  return !!message && message.author !== 'owner' && isBotUsageLimit(message.error) && !message.question && !message.applets?.length && !message.cards?.length && !message.attachments?.length && (!message.text.trim() || message.text.trim() === message.error!.text.trim())
 }
 
 /**
