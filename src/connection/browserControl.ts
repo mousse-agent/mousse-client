@@ -188,9 +188,13 @@ export class BrowserControl {
     void this.ask(false)
   }
 
-  /** The person's input on picture `pictureId` (P4/P5 send through here). Refused here unless the page is usable. */
+  /**
+   * The person's input on picture `pictureId` (P4/P5 send through here). Refused here unless the page is usable. An
+   * answer to the page's dialog aims at no point of a picture: it needs only the hold, not a fresh picture.
+   */
   send(input: BrowserInput, pictureId?: number): { seq: number; done: Promise<BrowserAck> } {
-    if (!this.sender || !this.state.usable) {
+    const allowed = input.kind === 'dialog' ? this.state.phase === 'held' : this.state.usable
+    if (!this.sender || !allowed) {
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
     const sent = this.sender.push(input, pictureId)

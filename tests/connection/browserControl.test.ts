@@ -129,6 +129,19 @@ describe('taking control of the browser', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it('lets a dialog answer go while held without a fresh picture, but no page gesture', async () => {
+    const { control, sent } = setup()
+    await control.take()
+    expect(await control.send(click()).done).toMatchObject({ status: 'refused', reason: 'not-held' })
+    const answer = control.send({ kind: 'dialog', accept: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await answer.done).toMatchObject({ status: 'applied' })
+    expect(sent.flat().map((one) => (one as { input?: { kind: string } }).input?.kind)).toEqual(['dialog'])
+    // Not held: refused like anything else.
+    await control.release()
+    expect(await control.send({ kind: 'dialog', accept: true }).done).toMatchObject({ status: 'refused', reason: 'not-held' })
+  })
+
   it('on a drop bumps the generation, drops what waits, and takes a fresh hold once back, never going on from lastSeq + 1', async () => {
     const pending: Array<() => void> = []
     const { control, holds, sent, last } = setup({
