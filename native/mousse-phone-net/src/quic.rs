@@ -1075,7 +1075,9 @@ mod loopback_tests {
             .unwrap();
         relayed.hello_minor().await;
         let again = within("punch on return", quic.punch(&c.caller, &relayed, c.pin())).await;
-        assert!(again.is_ok(), "{again:?}");
+        // A busy or held-back answer fails here: the punch must land, and carry.
+        let (again, _) = again.unwrap_or_else(|miss| panic!("no QUIC path on return: {miss:?}"));
+        echo(&again).await;
         assert_eq!(quic.socket_state(), (true, true));
         quic.set_on(false);
         assert_eq!(quic.socket_state(), (true, false), "bound while off");

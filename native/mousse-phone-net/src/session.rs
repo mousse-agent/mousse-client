@@ -110,6 +110,14 @@ const DIRECT_HEAD_START: Duration = Duration::from_millis(300);
 static BACKGROUND_GRACE_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(20_000);
 
+/// The computers whose link is up, of `(identity, up)` pairs.
+fn live_links<'a>(links: impl IntoIterator<Item = (&'a String, bool)>) -> Vec<&'a String> {
+    links
+        .into_iter()
+        .filter_map(|(identity, up)| up.then_some(identity))
+        .collect()
+}
+
 /// Note on each computer's speed log why its link closed.
 fn note_background_close<'a>(identities: impl IntoIterator<Item = &'a String>, grace: Duration) {
     for identity in identities {
@@ -502,7 +510,13 @@ impl MobileSessions {
                         if state.foreground || state.background != trip {
                             return;
                         }
-                        note_background_close(state.workers.keys(), grace);
+                        // Only links that are up: an offline computer has nothing to close.
+                        note_background_close(
+                            live_links(state.workers.iter().map(|(identity, worker)| {
+                                (identity, worker.link.borrow().connection.is_some())
+                            })),
+                            grace,
+                        );
                         quic.sleep();
                         let _ =
                             reconcile(&identity, &caller, &name, &finder, &quic, &book, &mut state);
@@ -2082,6 +2096,13 @@ mod grace_tests {
             span.note.as_deref(),
             Some("closed cleanly after 20 s in the background")
         );
+    }
+
+    #[test]
+    fn only_live_links_are_noted_as_closed() {
+        let (up, offline) = ("04aa".to_string(), "04bb".to_string());
+        assert_eq!(live_links([(&up, true), (&offline, false)]), vec![&up]);
+        assert!(live_links([(&offline, false)]).is_empty());
     }
 
     #[tokio::test(start_paused = true)]
