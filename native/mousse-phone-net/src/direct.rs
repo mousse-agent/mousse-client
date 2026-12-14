@@ -642,7 +642,7 @@ mod tests {
         );
         assert_eq!(search_miss(None, false), (P::NoAddress, true));
         assert_eq!(search_miss(Some(Done), true), (P::NoAnswer, false));
-        assert_eq!(search_miss(Some(NoLocalNetwork), true).1, false);
+        assert!(!search_miss(Some(NoLocalNetwork), true).1);
     }
 
     #[tokio::test(start_paused = true)]
