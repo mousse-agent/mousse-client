@@ -2117,6 +2117,10 @@ span.m-browser__tab-show { min-height: 44px; }
 .m-browser__tabs[data-picker] li[aria-current] .m-browser__tab-show:disabled { opacity: 1; }
 .m-browser__tabs[data-picker] > .m-browser__note { margin-top: 4px; }
 .m-browser__open-tab { min-height: 44px; min-width: 44px; }
+.m-browser__close-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--warning, var(--accent)) 14%, transparent); }
+.m-browser__close-prompt > .m-browser__note { flex: 1 1 180px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.m-browser__close-actions { display: flex; gap: 8px; }
+.m-browser__close-actions > .m-browser__control { min-height: 44px; min-width: 64px; margin: 0; padding: 0 14px; font-size: 14px; }
 .m-browser__notes { display: flex; flex-direction: column; gap: 6px; padding: 0 14px; }
 .m-browser__notes:not(:empty) { padding-bottom: 6px; }
 .m-browser__note { margin: 0; font-size: 12px; }

@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { SessionBotBrowsers } from '../../src/connection/botBrowser'
 import { BrowserControl, type HoldRequest } from '../../src/connection/browserControl'
-import { browserStateOf, offeredTabOps, SessionThreadPanels } from '../../src/connection/threadPanels'
+import { browserStateOf, offeredTabOps, SessionThreadPanels, showsOtherPage, ThreadBrowserWatch, type LiveBrowser } from '../../src/connection/threadPanels'
+import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 
 const VIEW = { open: true, control: 'bot', tabs: [{ id: 't1', url: 'https://a.test/', title: 'A' }, { id: 't2', url: 'https://b.test/', title: 'B' }], tabId: 't1', loading: false }
 
@@ -112,5 +113,89 @@ describe('a hold a tab operation gives', () => {
     control.heardFocus({ kind: 'text', generation: 1 })
     expect(control.current.focusPending).toBeUndefined()
     control.dispose()
+  })
+})
+
+describe('a close the page answers', () => {
+  it('reads the close prompt, and its clearing by an update', async () => {
+    const view = { ...VIEW, closePrompt: { tabId: 't2', reason: 'beforeunload', promptId: 'p1' } }
+    expect(browserStateOf(view).closePrompt).toEqual({ tabId: 't2', reason: 'beforeunload', promptId: 'p1' })
+    expect(browserStateOf({ ...VIEW, closePrompt: { tabId: 't2', reason: 'force' } }).closePrompt).toBeUndefined()
+    const { watch, handlers, seen } = watched(view)
+    await Promise.resolve()
+    expect(seen.at(-1)!.state!.closePrompt?.promptId).toBe('p1')
+    handlers().update({ closePrompt: { tabId: 't2', reason: 'stalled' } })
+    expect(seen.at(-1)!.state!.closePrompt).toEqual({ tabId: 't2', reason: 'stalled' })
+    handlers().update({ closePrompt: null })
+    expect(seen.at(-1)!.state!.closePrompt).toBeUndefined()
+    watch.stop()
+  })
+
+  it('sends a thread’s answer with its prompt id, and never a bot’s', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const link = { rpc: vi.fn(async (method: string, params: Record<string, unknown>) => { calls.push({ method, params }); return method === 'net.info' ? { routed: { 'browser.view.tab': 1 } } : { browser: VIEW } }) }
+    const panels = new SessionThreadPanels(link)
+    expect(panels.answersClosePrompts).toBe(true)
+    await panels.tabBrowser('th1', 'v1', { op: 'close', tabId: 't2', answer: { promptId: 'p1', leave: false } })
+    expect(calls.at(-1)!.params.request).toEqual({ op: 'close', tabId: 't2', answer: { promptId: 'p1', leave: false } })
+    const rpc = vi.fn(async () => ({ browser: VIEW }))
+    const bots = new SessionBotBrowsers(rpc, async () => ({ 'bots.browser.tab': 1 }))
+    expect((bots as { answersClosePrompts?: boolean }).answersClosePrompts).toBeUndefined()
+    await expect(bots.tabBrowser('b1', 'v1', { op: 'close', tabId: 't2', answer: { promptId: 'p1', leave: true } })).rejects.toThrow()
+    expect(rpc).not.toHaveBeenCalled()
+  })
+})
+
+/** A watch on a hand-driven view stream that answers each watch with `view`. */
+function watched(view: Record<string, unknown>) {
+  let current: ThreadViewHandlers | undefined
+  const seen: LiveBrowser[] = []
+  const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (live) => seen.push(live), (_id, _watchId, handlers) => {
+    current = handlers
+    return { watch: async () => { handlers.answer(view) }, close: () => undefined } as never
+  })
+  return { watch, seen, handlers: () => current! }
+}
+
+describe('pictures across fast tab changes', () => {
+  const picture = (key: string, id: number) => ({ bytes: new Uint8Array([id]), type: 'image/jpeg', width: 400, height: 300, at: id, pageKey: key, id, viewport: { width: 400, height: 300 } })
+  const tabbed = (tabId: string, key: string) => ({ ...VIEW, tabId, tab: { url: `https://${tabId}.test/`, title: tabId, pageKey: key } })
+
+  it('never takes A’s picture as B’s when an answer selects B with A’s page key, until B’s own picture comes', async () => {
+    const { watch, handlers, seen } = watched(tabbed('t1', 'kA'))
+    await Promise.resolve()
+    handlers().update({}, picture('kA', 1))
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    // The computer's answer to Show B still names A's key (a real host bug).
+    watch.adopt(browserStateOf(tabbed('t2', 'kA')))
+    let live = seen.at(-1)!
+    expect(live.state!.tabId).toBe('t2')
+    expect(showsOtherPage(live.state!, live.picture!)).toBe(true)
+    expect(live.stale).toBe(true)
+    // A late picture of A changes nothing; B's own picture is B's page.
+    handlers().update({}, picture('kA', 2))
+    live = seen.at(-1)!
+    expect(showsOtherPage(live.state!, live.picture!)).toBe(true)
+    handlers().update({}, picture('kB', 3))
+    live = seen.at(-1)!
+    expect(live.state!.tab!.pageKey).toBe('kB')
+    expect(showsOtherPage(live.state!, live.picture!)).toBe(false)
+    expect(live.stale).toBeUndefined()
+    watch.stop()
+  })
+
+  it('on A, B, A before B’s picture: A’s picture before is kept only as a still that takes no input', async () => {
+    const { watch, handlers, seen } = watched(tabbed('t1', 'kA'))
+    await Promise.resolve()
+    handlers().update({}, picture('kA', 1))
+    watch.adopt(browserStateOf(tabbed('t2', 'kB')))
+    expect(showsOtherPage(seen.at(-1)!.state!, seen.at(-1)!.picture!)).toBe(true)
+    watch.adopt(browserStateOf(tabbed('t1', 'kA')))
+    const live = seen.at(-1)!
+    expect(showsOtherPage(live.state!, live.picture!)).toBe(false)
+    expect(live.stale).toBe(true)
+    handlers().update({}, picture('kA', 4))
+    expect(seen.at(-1)!.stale).toBeUndefined()
+    watch.stop()
   })
 })

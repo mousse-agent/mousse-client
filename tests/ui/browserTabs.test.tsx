@@ -22,7 +22,7 @@ const deferred = <T,>(): Deferred<T> => {
 }
 
 /** A computer's browser source the test drives: its watch's listener, what it was asked, and each answer by hand. */
-function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean } = {}) {
+function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean; answers?: boolean } = {}) {
   let watches = 0
   const needs: BrowserNeed[] = []
   const adopted: BrowserState[] = []
@@ -53,6 +53,7 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
     },
     sendBrowser: async (_id, _view, _hold, inputs) => (sent.push(...inputs.map((input) => ('input' in input ? input.input.kind : 'skip'))), { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }),
     ...(options.withTabs === false ? {} : {
+      ...(options.answers === false ? {} : { answersClosePrompts: true }),
       browserTabs: async () => options.row ?? true,
       tabBrowser: (id: string, viewId: string, request: BrowserTabRequest) => {
         tabCalls.push({ id, viewId, request })
@@ -426,5 +427,81 @@ describe('the Browser screen’s tab picker', () => {
     view.rerender(<BrowserTabs state={{ ...PILOT, tabs: [three[0]!, three[2]!], tabId: 't3' }} ops={ops} />)
     expect(strip.scrollLeft).toBe(100)
     expect(screen.getByRole('button', { name: 'Close A' })).toBeInTheDocument()
+  })
+
+  describe('a close the page asks about', () => {
+    const asks = (extra: Partial<BrowserState> = {}): BrowserState => ({ ...PILOT, closePrompt: { tabId: 't2', reason: 'beforeunload', promptId: 'p1' }, ...extra })
+    async function shown(fake: ReturnType<typeof source>, state: BrowserState) {
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      fake.emit(answered(state))
+    }
+
+    it('names Stay and Leave for a background tab, keeps the selection, and sends the answer with its prompt id', async () => {
+      const fake = source()
+      await shown(fake, asks())
+      const group = screen.getByRole('group', { name: 'Beta asks to leave' })
+      expect(within(tabs()).getByRole('button', { name: 'Alpha, shown' })).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(within(group).getByRole('button', { name: 'Leave Beta' }))
+      expect(fake.tabCalls).toEqual([{ id: 'th1', viewId: 'view-1', request: { op: 'close', tabId: 't2', answer: { promptId: 'p1', leave: true } } }])
+      // Nothing is removed until the computer says so.
+      expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeInTheDocument()
+      expect(within(group).getByRole('button', { name: 'Stay on Beta' })).toBeDisabled()
+      await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, closePrompt: undefined } }))
+      expect(screen.queryByRole('group', { name: 'Beta asks to leave' })).toBeNull()
+    })
+
+    it('answers nothing without the prompt’s id, from a bot’s browser, while reconnecting, or once Close is no longer offered', async () => {
+      const other = source()
+      await shown(other, asks({ closePrompt: { tabId: 't2', reason: 'beforeunload' } }))
+      expect(screen.getByText('“Beta” asks before it closes.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Leave Beta/ })).toBeNull()
+      cleanup()
+      const bot = source({ answers: false })
+      await shown(bot, asks())
+      fireEvent.click(screen.getByRole('button', { name: 'Leave Beta' }))
+      expect(screen.getByRole('button', { name: 'Leave Beta' })).toBeDisabled()
+      expect(bot.tabCalls).toHaveLength(0)
+      cleanup()
+      const fake = source()
+      await shown(fake, asks())
+      fake.emit({ ...fake.current(), live: false, connected: undefined, lost: 1 })
+      expect(screen.getByRole('button', { name: 'Stay on Beta' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: 'Stay on Beta' }))
+      fake.emit(answered(asks({ tabOperations: ['show'] }), { lost: 1 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Stay on Beta' }))
+      expect(screen.getByRole('button', { name: 'Stay on Beta' })).toBeDisabled()
+      expect(fake.tabCalls).toHaveLength(0)
+    })
+
+    it('never answers a question replaced meanwhile with the old id', async () => {
+      const fake = source()
+      await shown(fake, asks())
+      fake.emit(answered(asks({ closePrompt: { tabId: 't2', reason: 'beforeunload', promptId: 'p2' } })))
+      fireEvent.click(screen.getByRole('button', { name: 'Stay on Beta' }))
+      expect(fake.tabCalls.at(-1)!.request).toEqual({ op: 'close', tabId: 't2', answer: { promptId: 'p2', leave: false } })
+    })
+
+    it('shows one leave question, never the page’s generic sheet as well, for the shown tab', async () => {
+      const fake = source()
+      await shown(fake, { ...PILOT, holder: 'this-view' })
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+      fake.emit(answered({ ...PILOT, dialog: { type: 'beforeunload', message: '' }, closePrompt: { tabId: 't1', reason: 'beforeunload', promptId: 'p1' } }))
+      expect(screen.queryByText('Leave this page?')).toBeNull()
+      expect(screen.getAllByRole('button', { name: /^Leave/ })).toHaveLength(1)
+    })
+
+    it('says a stalled or given-up close did not close, and asks again only on Try again', async () => {
+      const fake = source()
+      await shown(fake, asks({ closePrompt: { tabId: 't2', reason: 'stalled' } }))
+      expect(screen.getByText('“Beta” didn’t close: the page didn’t answer.')).toBeInTheDocument()
+      await act(async () => { await new Promise((done) => setTimeout(done, 30)) })
+      expect(fake.tabCalls).toHaveLength(0)
+      fake.emit(answered(asks({ closePrompt: { tabId: 't2', reason: 'cancelled' } })))
+      expect(screen.getByText('“Beta” didn’t close.')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try closing Beta again' }))
+      expect(fake.tabCalls).toEqual([{ id: 'th1', viewId: 'view-1', request: { op: 'close', tabId: 't2' } }])
+    })
   })
 })

@@ -23,6 +23,18 @@ export interface TabOpsHandle {
   /** Why the operations can't be asked now (the view is not live, this phone may only view); undefined when they can. */
   blocked?: string
   run(request: BrowserTabRequest): void
+  /** This view may answer the page's leave question now (`closePrompt` with its id, a thread's browser, Close offered). */
+  canAnswer?: boolean
+  /** Answers the page's leave question: Stay or Leave. Checked again against the state now; never sent otherwise. */
+  answerClose?(leave: boolean): void
+}
+
+/** Whether `state`'s leave question can be answered by this view through `panels`, with Close `offered`. */
+export function answerableClose(panels: BrowserSource, state: BrowserState | undefined, offered: ReadonlySet<BrowserTabOp>): { tabId: string; promptId: string } | undefined {
+  const prompt = state?.closePrompt
+  if (!panels.answersClosePrompts || !offered.has('close') || prompt?.reason !== 'beforeunload' || !prompt.promptId) return undefined
+  if (!state?.tabs.some((tab) => tab.id === prompt.tabId)) return undefined
+  return { tabId: prompt.tabId, promptId: prompt.promptId }
 }
 
 export const TAB_VIEW_ONLY_TEXT = 'This computer lets this phone view the tabs only.'
@@ -137,7 +149,16 @@ export function useTabOps(
       setError(tabOpError(failure, request.op))
     })
   }, [])
-  return { offered, ...(pending ? { pending } : {}), ...(error ? { error } : {}), ...(blocked ? { blocked } : {}), run }
+  const answerable = answerableClose(panels, live?.state, offered)
+  const latestAnswer = useRef(answerable)
+  latestAnswer.current = answerable
+  const answerClose = useCallback((leave: boolean) => {
+    // Read at the moment of the tap: a prompt gone, replaced, or no longer this view's sends nothing.
+    const target = latestAnswer.current
+    if (!target) return
+    run({ op: 'close', tabId: target.tabId, answer: { promptId: target.promptId, leave } })
+  }, [run])
+  return { offered, ...(pending ? { pending } : {}), ...(error ? { error } : {}), ...(blocked ? { blocked } : {}), run, canAnswer: Boolean(answerable) && !blocked && !pending, answerClose }
 }
 
 const tabName = (tab: { title: string; url: string }): string => tab.title || tab.url || 'New tab'
@@ -226,10 +247,50 @@ function TabPicker({ state, ops, offered }: { state: BrowserState; ops: TabOpsHa
         </button>
       )}
       </div>
+      <ClosePromptNote state={state} ops={ops} />
       {(ops?.error || pending) && (
         <p className="m-pr__meta m-browser__note" role="status">{pending ? (pending.op === 'close' ? 'Closing the tab…' : pending.op === 'new' ? 'Opening a tab…' : 'Showing the tab…') : ops?.error}</p>
       )}
     </section>
+  )
+}
+
+/**
+ * A close this view asked for that has not finished. The page's leave question (`beforeunload`) is answered here, named
+ * for its tab, without showing that tab; a close the page did not answer in time, or that was given up, did not close
+ * the tab, and only the person's own Try again asks again.
+ */
+function ClosePromptNote({ state, ops }: { state: BrowserState; ops: TabOpsHandle }) {
+  const prompt = state.closePrompt
+  if (!prompt) return null
+  const tab = state.tabs.find((entry) => entry.id === prompt.tabId)
+  const name = tab ? tabName(tab) : 'The tab'
+  const quoted = tab ? `“${name}”` : name
+  if (prompt.reason === 'beforeunload') {
+    // Only the view that asked is given the question's id; another view only sees that the page asks.
+    if (!prompt.promptId) return <p className="m-pr__meta m-browser__note" role="status">{`${quoted} asks before it closes.`}</p>
+    const can = ops.canAnswer === true
+    return (
+      <div className="m-browser__close-prompt" role="group" aria-label={`${name} asks to leave`}>
+        <p className="m-browser__note" role="status">{`${quoted} has changes that may not be saved. Leave it?`}</p>
+        <div className="m-browser__close-actions">
+          <button type="button" className="m-browser__control" disabled={!can} aria-label={`Stay on ${name}`} onClick={() => ops.answerClose?.(false)}>Stay</button>
+          <button type="button" className="m-browser__control m-browser__control--ask" disabled={!can} aria-label={`Leave ${name}`} onClick={() => ops.answerClose?.(true)}>Leave</button>
+        </div>
+      </div>
+    )
+  }
+  const why = prompt.reason === 'stalled' ? `${quoted} didn’t close: the page didn’t answer.` : `${quoted} didn’t close.`
+  const retry = tab && ops.offered.has('close')
+  return (
+    <div className="m-browser__close-prompt" role="group" aria-label={`${name} did not close`}>
+      <p className="m-browser__note" role="status">{why}</p>
+      {retry && (
+        <div className="m-browser__close-actions">
+          <button type="button" className="m-browser__control" disabled={Boolean(ops.pending || ops.blocked)} aria-label={`Try closing ${name} again`} onClick={() => ops.run({ op: 'close', tabId: prompt.tabId })}>Try again</button>
+        </div>
+      )}
+    </div>
   )
 }
 

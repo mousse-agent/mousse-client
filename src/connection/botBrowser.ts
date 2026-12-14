@@ -103,6 +103,8 @@ export class SessionBotBrowsers implements BotBrowsers {
   }
 
   async tabBrowser(botId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer> {
+    // A bot's browser never answers a page's leave question from here.
+    if ('answer' in request) throw new Error('A bot’s browser can’t answer a page from the phone.')
     return tabAnswerOf(answer(await this.rpc(BOT_BROWSER_TAB_ROW, { botId, viewId, request }), BOT_BROWSER_TAB_ROW), BOT_BROWSER_TAB_ROW)
   }
 }

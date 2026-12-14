@@ -473,7 +473,9 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   useEffect(() => { if (!dialogKey) setAnswered(undefined) }, [dialogKey])
   // Control taken again: whatever was answered under the last hold is forgotten.
   useEffect(() => { if (held) return; setAnswered(undefined) }, [held])
-  const dialog = held && state.dialog && dialogKey !== answered ? state.dialog : undefined
+  // A leave question this view is asked through its close (`closePrompt`) is answered in the tabs, never twice here.
+  const closeAsks = state.dialog?.type === 'beforeunload' && state.closePrompt?.reason === 'beforeunload' && state.closePrompt.tabId === state.tabId
+  const dialog = held && state.dialog && !closeAsks && dialogKey !== answered ? state.dialog : undefined
   const showsPage = live !== undefined && !state.windowed
   const fullscreenButton = onFullscreen && showsPage
     ? <IconButton label={fullscreen ? 'Leave full screen' : 'Full screen'} onClick={() => onFullscreen(!fullscreen)}>{fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}</IconButton>
@@ -527,7 +529,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta m-browser__note">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
           {control && <BrowserControlChip handle={control} />}
           {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}{control && <AskTakeControl handle={control} />}</Notice>}
-          {state.dialog && !held && <p className="m-pr__meta m-browser__note">The page shows a dialog. Take control to answer it.</p>}
+          {state.dialog && !held && !closeAsks && <p className="m-pr__meta m-browser__note">The page shows a dialog. Take control to answer it.</p>}
           {state.problem && <Notice tone="info">{state.problem}</Notice>}
           {state.chooser && <p className="m-pr__meta m-browser__note" role="status">{chooserText(state.chooser)}</p>}
           {state.stalled && <Notice tone="info">{state.stalled}</Notice>}

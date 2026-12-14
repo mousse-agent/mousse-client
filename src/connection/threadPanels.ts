@@ -115,6 +115,18 @@ export type BrowserTabRequest =
   | { op: 'show'; tabId: string }
   | { op: 'new'; url?: string; platform: 'other' }
   | { op: 'close'; tabId: string }
+  /** A thread browser's close that answers the page's leave question it asked this view (`closePrompt`). Never a bot's. */
+  | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }
+
+/**
+ * A close this view asked for that has not finished (`WatchedBrowserClosePrompt`): the page asks to leave (with
+ * `promptId` only for this view's own question), it did not answer in time, or the close was given up. None is a close.
+ */
+export interface BrowserClosePrompt {
+  tabId: string
+  reason: 'beforeunload' | 'stalled' | 'cancelled'
+  promptId?: string
+}
 
 /** A tab operation's answer (`browser.view.tab`, `bots.browser.tab`): the view after it, and a hold it gave this view. */
 export interface BrowserTabAnswer {
@@ -155,6 +167,8 @@ export interface BrowserState {
    * computer that runs shared pages). Absent from an older computer: its tabs are listed only, never switched here.
    */
   tabOperations?: BrowserTabOp[]
+  /** A close this view asked for that has not finished; cleared by the computer (`null`) once it has. */
+  closePrompt?: BrowserClosePrompt
 }
 
 /**
@@ -310,7 +324,7 @@ export type PanelOffer = true | string | undefined
  * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
  * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
  */
-export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser'>
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
@@ -351,6 +365,8 @@ export interface ThreadPanelsApi {
    * browser's `tabOperations`; without both, the tabs are only listed. Absent where the phone never asks.
    */
   browserTabs?(): Promise<boolean>
+  /** Whether a close may answer the page's leave question (`answer`): a thread's browser only, never a bot's. */
+  readonly answersClosePrompts?: boolean
   /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
   tabBrowser?(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer>
 }
@@ -607,6 +623,8 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return holdAnswerOf(await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request }))
   }
 
+  readonly answersClosePrompts = true
+
   async browserTabs(): Promise<boolean> {
     const routed = await this.routed()
     return Boolean(routed && BROWSER_TAB_ROW in routed)
@@ -681,7 +699,16 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(focusOf(view.focus) ? { focus: focusOf(view.focus)! } : {}),
     ...(chooserOf(view.chooser) ? { chooser: chooserOf(view.chooser)! } : {}),
     ...(tabOperationsOf(view.tabOperations) ? { tabOperations: tabOperationsOf(view.tabOperations)! } : {}),
+    ...(closePromptOf(view.closePrompt) ? { closePrompt: closePromptOf(view.closePrompt)! } : {}),
   }
+}
+
+/** A close that did not finish, as the computer says it; undefined when it is not one. */
+function closePromptOf(value: unknown): BrowserClosePrompt | undefined {
+  if (!isObject(value) || typeof value.tabId !== 'string') return undefined
+  const reason = value.reason
+  if (reason !== 'beforeunload' && reason !== 'stalled' && reason !== 'cancelled') return undefined
+  return { tabId: value.tabId, reason, ...(typeof value.promptId === 'string' && value.promptId ? { promptId: value.promptId } : {}) }
 }
 
 /** The tab operations a computer names, known ones only; undefined when it names none (an older computer). */
@@ -738,6 +765,8 @@ const clampNeed = (need: BrowserNeed): BrowserNeed => ({
 })
 const sameNeed = (a: BrowserNeed, b: BrowserNeed): boolean => a.width === b.width && a.fps === b.fps && samePageSize(a.page, b.page)
 /** A view's id, as the computer takes one (`[A-Za-z0-9_-]{1,64}`). */
+/** The page key of a state whose own key is not known yet (`ThreadBrowserWatch.checked`): no picture names it. */
+const UNCONFIRMED = '\u0000unconfirmed:'
 const newViewId = (): string => `v${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
 
 /** The state after one update of the browser, as the desktop's viewer applies it (`watchedBrowserStore.ts`). */
@@ -770,6 +799,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   if (holder) next.holder = holder
   const operations = tabOperationsOf(event.tabOperations)
   if (operations) next.tabOperations = operations
+  if (event.closePrompt === null) delete next.closePrompt
+  else if (closePromptOf(event.closePrompt)) next.closePrompt = closePromptOf(event.closePrompt)!
   return next
 }
 
@@ -813,8 +844,29 @@ export class ThreadBrowserWatch implements BrowserWatch {
   adopt(state: BrowserState): void {
     if (this.stopped || !this.current.state) return
     const before = this.current.state.dialog
-    const next = state.dialog ? { ...state, dialog: numberedDialog(before, state.dialog) } : state
-    this.set({ ...this.current, state: next })
+    const next = this.checked(state.dialog ? { ...state, dialog: numberedDialog(before, state.dialog) } : state)
+    // Another tab shown: the picture on screen is of the tab before, so it takes no input until a new one comes.
+    const switched = next.tabId !== this.current.state.tabId
+    this.set({ ...this.current, state: next, ...(switched && this.current.picture ? { stale: true } : {}) })
+  }
+
+  /** Which tab each page key was seen with: a key the computer names for another tab is not this tab's page. */
+  private readonly pageTabs = new Map<string, string>()
+
+  /**
+   * The state with a page key that belongs to it: one the computer names for a tab it named with another tab before (an
+   * answer that selects B with A's key) is replaced by a key no picture has, so A's picture is never shown, or aimed
+   * at, as B's. B's own first picture confirms its key (`heard`).
+   */
+  private checked(state: BrowserState): BrowserState {
+    const key = state.tab?.pageKey
+    const tabId = state.tabId
+    if (!key || !tabId || !state.tab) return state
+    if (key.startsWith(UNCONFIRMED)) return state
+    const owner = this.pageTabs.get(key)
+    if (owner !== undefined && owner !== tabId) return { ...state, tab: { ...state.tab, pageKey: `${UNCONFIRMED}${tabId}` } }
+    this.pageTabs.set(key, tabId)
+    return state
   }
 
   stop(): void {
@@ -877,7 +929,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const fresh = browserStateOf(browser)
     // A dialog still open across an answer (the watch renewed) is the same opening: it keeps its number.
     const before = this.current.state?.dialog
-    const state = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
+    const state = this.checked(fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh)
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
     this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled, connected: true })
@@ -885,7 +937,16 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
-    const next: LiveBrowser = { ...this.current, ...(state ? { state: updatedState(state, event) } : {}) }
+    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(updatedState(state, event)) } : {}) }
+    // The shown tab's key was not known (`checked`): its first picture under a key no other tab has is its page.
+    const unconfirmed = next.state?.tab?.pageKey?.startsWith(UNCONFIRMED)
+    if (picture?.pageKey && unconfirmed && next.state?.tab && next.state.tabId) {
+      const owner = this.pageTabs.get(picture.pageKey)
+      if (owner === undefined || owner === next.state.tabId) {
+        this.pageTabs.set(picture.pageKey, next.state.tabId)
+        next.state = { ...next.state, tab: { ...next.state.tab, pageKey: picture.pageKey } }
+      }
+    }
     // A picture is of an open browser, and one shown here (not in a window on the computer): an agent that opened its
     // browser after the panel did shows it at once, not at the next answer.
     if (picture && next.state) next.state = { ...next.state, open: true, windowed: false }
