@@ -14,6 +14,7 @@ import KeyboardIcon from '@hugeicons/core-free-icons/KeyboardIcon'
 import File02Icon from '@hugeicons/core-free-icons/File02Icon'
 import Camera01Icon from '@hugeicons/core-free-icons/Camera01Icon'
 import Globe02Icon from '@hugeicons/core-free-icons/Globe02Icon'
+import PictureInPictureOnIcon from '@hugeicons/core-free-icons/PictureInPictureOnIcon'
 import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon'
 import MinimizeScreenIcon from '@hugeicons/core-free-icons/MinimizeScreenIcon'
 import PauseIcon from '@hugeicons/core-free-icons/PauseIcon'
@@ -240,6 +241,7 @@ export const Clock = /* @__PURE__ */ createIcon('Clock', Clock01Icon)
 export const Camera = /* @__PURE__ */ createIcon('Camera', Camera01Icon)
 export const FileText = /* @__PURE__ */ createIcon('FileText', File02Icon)
 export const Globe = /* @__PURE__ */ createIcon('Globe', Globe02Icon)
+export const PictureInPicture = /* @__PURE__ */ createIcon('PictureInPicture', PictureInPictureOnIcon)
 export const Maximize = /* @__PURE__ */ createIcon('Maximize', FullScreenIcon)
 export const Minimize = /* @__PURE__ */ createIcon('Minimize', MinimizeScreenIcon)
 export const Pause = /* @__PURE__ */ createIcon('Pause', PauseIcon)

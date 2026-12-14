@@ -61,7 +61,7 @@ const PAGE_TEXT = [
 /** The demo page laid out at `page` (CSS px), drawn at its scale: wrapped text, as a real page reflows at that width. */
 const DEMO_OPTIONS = [{ index: 0, label: 'India' }, { index: 1, label: 'Germany' }, { index: 2, label: 'Japan' }, { index: 3, label: 'United States' }]
 
-export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}): { bytes: Uint8Array; width: number; height: number } {
+export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}, clock?: string): { bytes: Uint8Array; width: number; height: number } {
   const { width, height } = page
   const margin = 16
   const lines: Array<{ text: string; size: number; bold?: boolean }> = []
@@ -86,7 +86,7 @@ export function pagePicture(page: { width: number; height: number; scale: number
   const pixels = { width: Math.round(width * page.scale), height: Math.round(height * page.scale) }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels.width}" height="${pixels.height}" viewBox="0 0 ${width} ${height}">`
     + `<rect width="${width}" height="${height}" fill="#f6f4f1"/><rect width="${width}" height="56" fill="#2b2622"/>`
-    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}${printedMarks(printed, width, height)}</svg>`
+    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}${printedMarks(printed, width, height)}${clock ? `<text x="${margin}" y="${y + 64}" font-family="monospace" font-size="40" font-weight="bold" fill="#c2410c">${clock}</text>` : ''}</svg>`
   return { bytes: new TextEncoder().encode(svg), ...pixels }
 }
 
@@ -224,7 +224,9 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     // As the computer does: the page laid out at the size the full screen asks, else at the default 1280x800.
     const send = () => {
       const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
-      const picture = pagePicture(page, this.printed)
+      const picture = pagePicture(page, this.printed, clock ? new Date().toLocaleTimeString('en-GB') : undefined)
+      // Demo builds with `?liveClock` count the pictures sent, to check from outside when the watch sends.
+      if (clock) (window as { fakeBrowserFrames?: number }).fakeBrowserFrames = ((window as { fakeBrowserFrames?: number }).fakeBrowserFrames ?? 0) + 1
       const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
       listener({
         state,
@@ -232,6 +234,9 @@ export class FakeThreadPanels implements ThreadPanelsApi {
         live: true,
       })
     }
+    // Demo builds with `?liveClock`: the page shows a clock and sends a new picture every second, as a page that changes.
+    const clock = typeof location !== 'undefined' && new URLSearchParams(location.search).has('liveClock')
+    const ticking = clock ? window.setInterval(() => { if (!stopped) send() }, 1000) : undefined
     void this.wait().then(() => {
       if (!stopped) send()
     })
@@ -246,6 +251,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       },
       stop: () => {
         stopped = true
+        window.clearInterval(ticking)
         this.watches.delete(watch)
         this.repaints.delete(repaint)
       },

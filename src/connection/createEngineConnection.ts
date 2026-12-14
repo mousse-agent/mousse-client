@@ -4,6 +4,7 @@ import type { HeldThreads } from '../net/engine/heldThreads'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { Network } from '@capacitor/network'
+import { followForeground } from '../ui/lib/pictureInPicture'
 import { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
 import {
@@ -130,9 +131,12 @@ export async function createNativeEngineConnection(
   void ensurePipe().catch(() => undefined)
 
   if (Capacitor.isNativePlatform()) {
-    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-      void (isActive ? plugin.onForeground() : plugin.onBackground()).catch(() => undefined)
+    // A picture-in-picture window on screen (Android) counts as the foreground: the app is paused there but its page
+    // still streams. Off screen (the screen turned off, the window closed), the app is in the background again.
+    const setActive = followForeground((foreground) => {
+      void (foreground ? plugin.onForeground() : plugin.onBackground()).catch(() => undefined)
     })
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
     // Android reports a status change on every capability update (often every few seconds); each
     // onNetworkChange drops and redials every session, so pass on only a real change of network.
     let lastNetwork: string | undefined

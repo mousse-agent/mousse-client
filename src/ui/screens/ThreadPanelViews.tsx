@@ -9,6 +9,8 @@ import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFi
 import { panelMessage } from '../../connection/threadPanels'
 import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'
+import { useAutoPip, usePipSupported } from '../browser/BrowserPip'
+import { enterPip, setImmersive, useInPictureInPicture, useShownInPictureInPicture } from '../lib/pictureInPicture'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
@@ -314,15 +316,20 @@ export const BROWSER_POLL_MS = 5000
 export { PICTURE_WAIT_MS } from '../browser/BrowserView'
 export type { BrowserLayout } from '../browser/BrowserView'
 
-/** Whether the app is in front: in the background (or with the screen off) the panel watches nothing. */
-function usePageShown(): boolean {
+/**
+ * Whether the app is in front: in the background (or with the screen off) the panel watches nothing. In Android's
+ * picture-in-picture the page still shows, in its small window, so it counts as shown while that window is on screen.
+ */
+export function usePageShown(): boolean {
+  // Only while the PiP window is on screen: with the screen off Android keeps PiP mode but stops the app.
+  const pip = useShownInPictureInPicture()
   const [shown, setShown] = useState(() => document.visibilityState !== 'hidden')
   useEffect(() => {
     const update = () => setShown(document.visibilityState !== 'hidden')
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
   }, [])
-  return shown
+  return shown || pip
 }
 
 /**
@@ -333,7 +340,8 @@ const fullscreenThreads = new Map<string, number | undefined>()
 const FULLSCREEN_KEPT_MS = 1500
 
 /**
- * Full screen for the page: the panel's top bar and the page's details hide, and on Android the status bar too, so the
+ * Full screen for the page: the panel's top bar and the page's details hide, and on Android the status and navigation
+ * bars too (immersive; a swipe from the edge shows them for a moment), so the
  * page shows edge to edge. Back (or the button) leaves it.
  */
 function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (on: boolean) => void] {
@@ -358,10 +366,13 @@ function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (o
     fullscreenThreads.set(threadId, undefined)
     document.documentElement.dataset.browserFullscreen = ''
     const native = Capacitor.isNativePlatform()
-    if (native) void StatusBar.hide().catch(() => undefined)
+    const android = Capacitor.getPlatform() === 'android'
+    if (android) void setImmersive(true)
+    else if (native) void StatusBar.hide().catch(() => undefined)
     return () => {
       delete document.documentElement.dataset.browserFullscreen
-      if (native) void StatusBar.show().catch(() => undefined)
+      if (android) void setImmersive(false)
+      else if (native) void StatusBar.show().catch(() => undefined)
       // Gone for good unless the screen shows again at once (the app laid out anew).
       if (fullscreenThreads.has(threadId)) fullscreenThreads.set(threadId, window.setTimeout(() => fullscreenThreads.delete(threadId), FULLSCREEN_KEPT_MS))
     }
@@ -387,9 +398,11 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   // The box the page fills: the page is laid out at its size.
   const box = useRef<HTMLDivElement>(null)
   const shown = usePageShown()
+  const pip = useInPictureInPicture()
+  const pipSupported = usePipSupported()
   // The page laid out at the phone's width, or twice it for a site made for computers.
   const [layout, setLayout] = useState<BrowserLayout>(1)
-  const { live, restart, boxChanged, viewId } = useLiveBrowser(panels, threadId, box, shown, layout)
+  const { live, restart, boxChanged, viewId } = useLiveBrowser(panels, threadId, box, shown, layout, pip)
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
   const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
   const control = useBrowserControl(panels)
@@ -420,6 +433,11 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const closed = <Empty icon={<Globe size={28} aria-hidden="true" />}>The thread’s browser is closed. It opens when the agent browses.</Empty>
   const viewOnly = control === false ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : undefined
   const liveOpen = !reading && live?.state?.open === true
+  // Leaving the app while a live page shows shrinks it into picture-in-picture (Android), at the page's shape.
+  const pageShape = live?.picture ? { width: live.picture.width, height: live.picture.height } : undefined
+  const livePage = liveOpen && live?.live === true && !live.state?.windowed
+  useAutoPip(pipSupported, livePage, pageShape)
+  const onPip = pipSupported && livePage ? () => { void enterPip(pageShape) } : undefined
   let body: ReactNode
   if (reading) {
     if (error && !value) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={error} onRetry={reload} />
@@ -428,13 +446,13 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
     body = live.state.open
-      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
+      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
-  const full = fullscreen
+  const full = fullscreen || pip
   return (
-    <div className="m-screen m-panel m-browser-panel" data-fullscreen={full || undefined}>
+    <div className="m-screen m-panel m-browser-panel" data-fullscreen={full || undefined} data-pip={pip || undefined}>
       {!full && <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reading ? reload : restart}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />}
       <div ref={box} className="m-files__body m-browser__body" data-live-page={liveOpen || undefined}>{body}</div>
     </div>
