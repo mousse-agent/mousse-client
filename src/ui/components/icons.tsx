@@ -20,8 +20,6 @@ import MinimizeScreenIcon from '@hugeicons/core-free-icons/MinimizeScreenIcon'
 import PauseIcon from '@hugeicons/core-free-icons/PauseIcon'
 import PlayIcon from '@hugeicons/core-free-icons/PlayIcon'
 import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon'
-import HelpCircleIcon from '@hugeicons/core-free-icons/HelpCircleIcon'
-import Key01Icon from '@hugeicons/core-free-icons/Key01Icon'
 import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon'
@@ -249,8 +247,6 @@ export const Minimize = /* @__PURE__ */ createIcon('Minimize', MinimizeScreenIco
 export const Pause = /* @__PURE__ */ createIcon('Pause', PauseIcon)
 export const Play = /* @__PURE__ */ createIcon('Play', PlayIcon)
 export const Shield = /* @__PURE__ */ createIcon('Shield', Shield01Icon)
-export const HelpCircle = /* @__PURE__ */ createIcon('HelpCircle', HelpCircleIcon)
-export const Key = /* @__PURE__ */ createIcon('Key', Key01Icon)
 export const Brain = /* @__PURE__ */ createIcon('Brain', Brain01Icon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)

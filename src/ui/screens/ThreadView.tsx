@@ -1,4 +1,4 @@
-import { byUrgency, pageAsk, questionNeeds, revealCard, type NeedsYou } from '../components/needsYou'
+import { threadPageNeeds, type NeedsYou } from '../components/needsYou'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
@@ -331,22 +331,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
   }, [setFollowing, following])
-  /**
-   * A needs-you chip's card, shown as a quote jump shows its message: the view stops following the reply, so the card
-   * stays in view while more of it streams in.
-   */
-  const revealNeed = useCallback((requestId: string) => {
-    letGo.current?.()
-    setFollowing(false)
-    revealCard(requestId)
-  }, [setFollowing])
-  // What waits on the person, as chips leading the rail above the composer: each goes away once handled.
-  const browserAsks = useMemo(() => pageAsk(thread.items), [thread.items])
-  const needs = useMemo<NeedsYou[]>(() => byUrgency([
-    ...questionNeeds(thread.display.questions, revealNeed),
-    ...secretRequests.requests.map((request): NeedsYou => ({ key: `secret:${request.requestId}`, kind: 'secret', title: request.label, open: () => revealNeed(request.requestId) })),
-    ...(browserAsks && onOpenBrowser ? [{ key: 'page', kind: 'page' as const, title: browserAsks, open: onOpenBrowser }] : []),
-  ]), [thread.display.questions, secretRequests.requests, browserAsks, onOpenBrowser, revealNeed])
+  // A page that waits on the person leads the rail above the composer; questions and the rest show as cards.
+  const needs = useMemo<NeedsYou[]>(() => threadPageNeeds(threadId, thread.items, onOpenBrowser), [threadId, thread.items, onOpenBrowser])
   const goBack = useCallback(async () => {
     const spot = back
     setBack(undefined)

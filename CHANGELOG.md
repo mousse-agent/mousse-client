@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Questions stay as cards in the chat; only a page that needs you goes in the chips above the message box.
 - Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
 - Terminal tabs show when they are closing and disappear as soon as the computer confirms.

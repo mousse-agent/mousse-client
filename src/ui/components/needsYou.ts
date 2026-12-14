@@ -1,75 +1,50 @@
-// What waits on the person in a thread or a bot chat, as chips leading the rail above the composer (BackgroundRail.tsx):
-// a page to act in, an approval, a secret, a question. Each is one chip, most urgent first, with its one action word;
-// a tap goes to it. A chip goes away as soon as what it points at is handled.
-import type { ChatItem, PendingQuestions } from '../../connection/types'
+// A page that waits on the person, as a chip leading the rail above the composer (BackgroundRail.tsx): a sign-in, a code
+// to type, a check only a person can pass, in the agent's or the bot's browser. Questions, approvals, asks and secrets
+// are not chips: they show as cards in the chat with their own buttons. One chip per page, keyed by its thread or bot
+// and its tab, so a reminder or a question asked again never adds a second one; it goes once the page is handed back.
+import type { BotChatMessage, ListBot } from '../../connection/bots'
+import type { ChatItem } from '../../connection/types'
 
-export type NeedsYouKind = 'approval' | 'page' | 'secret' | 'question'
+export type NeedsYouKind = 'page'
 
 export interface NeedsYou {
-  /** Stable while the same thing waits. */
+  /** Its thread or bot, and its tab: stable while the same page waits. */
   key: string
   kind: NeedsYouKind
-  /** What waits, in a few words. */
+  /** What the page needs, in a few words. */
   title: string
-  /** Goes to it: its card, or the page. */
+  /** Opens the page full screen, with Take control ready. */
   open(): void
 }
 
 /** The chip's action word, in accent beside its title. */
-export const NEEDS_YOU_ACTION: Record<NeedsYouKind, string> = {
-  page: 'Open page',
-  question: 'Answer',
-  approval: 'Review',
-  secret: 'Enter secret',
-}
-
-/**
- * Most urgent first: an approval holds the agent's next step; a page waits on a person typing (a code that expires); a
- * secret, then a question, wait for an answer.
- */
-const ORDER: Record<NeedsYouKind, number> = { approval: 0, page: 1, secret: 2, question: 3 }
-
-export function byUrgency(needs: readonly NeedsYou[]): NeedsYou[] {
-  return [...needs].sort((a, b) => ORDER[a.kind] - ORDER[b.kind])
-}
+export const NEEDS_YOU_ACTION: Record<NeedsYouKind, string> = { page: 'Open page' }
 
 /** One line of a longer text, for a chip. */
 export function firstLine(text: string): string {
   return (text.split('\n').find((line) => line.trim()) ?? '').trim()
 }
 
-/** A card waiting in the thread, found by `data-needs`: scrolled into view and its first control focused. */
-export function revealCard(id: string, root: ParentNode = document): boolean {
-  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/"/g, '\\"')
-  const card = root.querySelector<HTMLElement>(`[data-needs="${escaped}"]`)
-  if (!card) return false
-  focusIn(card)
-  return true
+/** A thread's page chip: one for the thread, while its agent waits on the person in its browser (`pageAsk`). */
+export function threadPageNeeds(threadId: string, items: readonly ChatItem[], open: (() => void) | undefined): NeedsYou[] {
+  const asks = pageAsk(items)
+  return asks && open ? [{ key: `page:thread:${threadId}`, kind: 'page', title: asks, open }] : []
 }
 
-/** Scrolls an element into view and focuses its first control (or the element itself). */
-export function focusIn(element: HTMLElement): void {
-  element.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-  const control = element.querySelector<HTMLElement>('input:not([type="hidden"]), textarea, button:not([disabled]), [tabindex]:not([tabindex="-1"])')
-  if (control) control.focus({ preventScroll: true })
-  else {
-    if (!element.hasAttribute('tabindex')) element.setAttribute('tabindex', '-1')
-    element.focus({ preventScroll: true })
-  }
-}
-
-/** A thread's questions and approvals waiting (`display.questions`): approvals are one question with id `approval`. */
-export function questionNeeds(pending: readonly PendingQuestions[], reveal: (requestId: string) => void): NeedsYou[] {
-  return pending.map((entry) => {
-    const approval = entry.questions.length === 1 && entry.questions[0]!.id === 'approval'
-    const prompt = firstLine(entry.questions[0]?.prompt ?? '')
-    return {
-      key: `${approval ? 'approval' : 'question'}:${entry.requestId}`,
-      kind: approval ? 'approval' : 'question',
-      title: prompt || (approval ? 'Approval needed' : 'A question'),
-      open: () => reveal(entry.requestId),
-    }
-  })
+/**
+ * A bot's page chip: its browser asks the owner to step in (`BotSummary.browser.asks`, from computers that send it).
+ * A computer that doesn't send `asks` yet: the bot waits on its owner with a page open in its browser, and no open
+ * card in the chat (an ask, a question, an action) says why.
+ */
+export function botPageNeeds(bot: Pick<ListBot, 'id' | 'state' | 'browser'>, messages: readonly BotChatMessage[], open: (() => void) | undefined): NeedsYou[] {
+  const browser = bot.browser
+  if (!browser || !open) return []
+  const key = `page:bot:${bot.id}:${browser.site}`
+  if (browser.asks !== undefined) return browser.asks.trim() ? [{ key, kind: 'page', title: firstLine(browser.asks), open }] : []
+  if (bot.state !== 'needs_you') return []
+  const cardWaits = messages.some((message) => message.ask?.status === 'open' || message.question?.status === 'open' || message.action?.status === 'open')
+  if (cardWaits) return []
+  return [{ key, kind: 'page', title: browser.title || browser.site || 'A page needs you', open }]
 }
 
 /** A browser tool call's own name: the provider's (`mcp__mousse__browser_request_human`), else the normalized one. */

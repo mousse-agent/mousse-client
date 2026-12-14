@@ -607,6 +607,11 @@ export interface ListBot {
   status?: string
   /** Messages to other bots or wake-ups held past the limit between bots, waiting on Continue or Stop. */
   chainHold?: BotChainHold
+  /**
+   * The page the bot's browser follows (`BotSummary.browser`): its title and site, and what it asks the owner to do
+   * there (`asks`, `browser_request_human`; sent by computers from desktop #3160, absent from older ones).
+   */
+  browser?: { title: string; site: string; asks?: string }
 }
 
 export interface BotChatPage {
@@ -1738,6 +1743,7 @@ export function parseBot(value: unknown): ListBot | undefined {
     state: BOT_STATES.has(value.state as BotState) ? (value.state as BotState) : 'idle',
     ...(value.needsOwner === true ? { needsOwner: true as const } : {}),
     stateText: typeof value.stateText === 'string' ? value.stateText : '',
+    ...(isObject(value.browser) ? { browser: { title: str(value.browser.title) ?? '', site: str(value.browser.site) ?? '', ...(typeof value.browser.asks === 'string' ? { asks: value.browser.asks } : {}) } } : {}),
     ...(value.waiting === 'internet' ? { waiting: 'internet' as const } : {}),
     ...(error ? { error } : {}),
     ...(last ? { last } : {}),

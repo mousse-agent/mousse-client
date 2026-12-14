@@ -104,6 +104,8 @@ function initialBots(): FakeBot[] {
         last: { text: 'I need to read your Gmail to sort it.', at: minutesAgo(12), author: 'bot' },
         lastReply: 'Sure. I need to read your Gmail to sort it, so I asked.',
         unread: 1, createdAt: minutesAgo(60 * 24 * 3),
+        // `?pageAsk`: its browser also asks the owner to type a dummy code on example.com, for the page chip.
+        ...(typeof location !== 'undefined' && new URLSearchParams(location.search).has('pageAsk') ? { browser: { title: 'Example Domain', site: 'example.com', asks: 'example.com: type the 6-digit code' } } : {}),
         tasks: [
           { id: 'tk-1', text: 'Scan unread bank emails', status: 'completed' },
           { id: 'tk-2', text: 'Draft reply list for morning summary', status: 'in_progress', note: 'Waiting on Gmail access' },
