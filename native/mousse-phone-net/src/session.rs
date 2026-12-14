@@ -103,10 +103,39 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 /// How long a direct search runs alone before the relay is tried beside it. A
 /// direct route on the same network answers well within this.
 const DIRECT_HEAD_START: Duration = Duration::from_millis(300);
-/// How long connections stay open after the app leaves the screen, so coming
-/// back within it needs no new handshake. The OS may still suspend the app.
+/// How long connections stay open after the app leaves the screen, so a quick
+/// switch back needs no new handshake. Then they close cleanly, before Android
+/// freezes the app's sockets and paths die by timeout. A send with files in the
+/// background keeps the app in the foreground (`MousseNetEngine.holdForeground`).
 static BACKGROUND_GRACE_MS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(180_000);
+    std::sync::atomic::AtomicU64::new(20_000);
+
+/// Note on each computer's speed log why its link closed.
+fn note_background_close<'a>(identities: impl IntoIterator<Item = &'a String>, grace: Duration) {
+    for identity in identities {
+        crate::perf::Timer::start_in("background", &crate::perf::short(identity), identity).note(
+            &format!(
+                "closed cleanly after {} s in the background",
+                grace.as_secs()
+            ),
+        );
+    }
+}
+
+/// After `grace`, if the app is still away (`still_away`), run `close` once.
+/// Returns whether it closed.
+async fn after_grace(
+    grace: Duration,
+    still_away: impl FnOnce() -> bool,
+    close: impl FnOnce(),
+) -> bool {
+    time::sleep(grace).await;
+    if !still_away() {
+        return false;
+    }
+    close();
+    true
+}
 
 /// A connection kept through the background must answer a ping this fast on
 /// return, or it is replaced.
@@ -406,13 +435,28 @@ impl MobileSessions {
             let quic = self.quic.clone();
             runtime()?.spawn(async move {
                 let grace = BACKGROUND_GRACE_MS.load(std::sync::atomic::Ordering::Relaxed);
-                time::sleep(Duration::from_millis(grace)).await;
-                let Some(book) = book.upgrade() else { return };
-                let mut state = book.state.lock().unwrap();
-                if !state.foreground && state.background == trip {
-                    quic.sleep();
-                    let _ = reconcile(&identity, &caller, &name, &finder, &quic, &book, &mut state);
-                }
+                let grace = Duration::from_millis(grace);
+                let away = |book: &Arc<Book>| {
+                    let state = book.state.lock().unwrap();
+                    !state.foreground && state.background == trip
+                };
+                after_grace(
+                    grace,
+                    || book.upgrade().is_some_and(|book| away(&book)),
+                    || {
+                        let Some(book) = book.upgrade() else { return };
+                        let mut state = book.state.lock().unwrap();
+                        // Checked again under the lock: the app may just have come back.
+                        if state.foreground || state.background != trip {
+                            return;
+                        }
+                        note_background_close(state.workers.keys(), grace);
+                        quic.sleep();
+                        let _ =
+                            reconcile(&identity, &caller, &name, &finder, &quic, &book, &mut state);
+                    },
+                )
+                .await;
             });
             return Ok(());
         }
@@ -1812,6 +1856,87 @@ mod race_tests {
         )
         .await;
         assert_eq!(picked, Err(CallFailureKind::Busy));
+    }
+}
+
+#[cfg(test)]
+mod grace_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn grace() -> Duration {
+        Duration::from_millis(BACKGROUND_GRACE_MS.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_switch_back_keeps_the_link() {
+        assert_eq!(grace(), Duration::from_secs(20));
+        let away = Arc::new(AtomicBool::new(true));
+        let closes = Arc::new(AtomicUsize::new(0));
+        let (a, c) = (away.clone(), closes.clone());
+        let task = tokio::spawn(after_grace(
+            grace(),
+            move || a.load(Ordering::SeqCst),
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        time::sleep(Duration::from_secs(19)).await;
+        away.store(false, Ordering::SeqCst);
+        assert!(!task.await.unwrap());
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn twenty_seconds_away_closes_cleanly_with_its_reason() {
+        let started = time::Instant::now();
+        let identity = "04c0ffee11223344".to_string();
+        let closed = after_grace(
+            grace(),
+            || true,
+            || note_background_close([&identity], grace()),
+        )
+        .await;
+        assert!(closed);
+        assert_eq!(started.elapsed(), Duration::from_secs(20));
+        let span = crate::perf::perf_spans()
+            .into_iter()
+            .rev()
+            .find(|span| span.action == "background" && span.key == crate::perf::short(&identity))
+            .expect("a background row");
+        assert_eq!(
+            span.note.as_deref(),
+            Some("closed cleanly after 20 s in the background")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_in_the_background_keeps_the_link_past_the_grace() {
+        // A send with files holds the app in the foreground for the engine.
+        let held_foreground = true;
+        let closes = AtomicUsize::new(0);
+        let closed = after_grace(
+            grace(),
+            || !held_foreground,
+            || {
+                closes.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert!(!closed);
+        time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(feature = "quic")]
+    #[test]
+    fn direct_quic_keeps_alive_every_20_s_within_a_60_s_idle_timeout() {
+        use mousse_net_io::quic::outer;
+        assert_eq!(outer::QUIC_KEEP_ALIVE_MS, 20_000);
+        assert_eq!(outer::QUIC_IDLE_TIMEOUT_MS, 60_000);
+        let config = format!("{:?}", outer::transport());
+        assert!(config.contains("20s"), "{config}");
+        assert!(config.contains("60000"), "{config}");
     }
 }
 
