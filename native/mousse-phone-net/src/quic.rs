@@ -1035,8 +1035,9 @@ mod loopback_tests {
         // The relayed session is untouched.
         echo(&c.relayed).await;
 
-        // Back in the foreground it punches again: the computer, which allows one
-        // attempt per grant every 10 s, answers busy, so the attempt went out.
+        // Back in the foreground it punches again: the attempt goes out (a won
+        // punch clears the computer's 10 s wait for its grant, so it is not
+        // answered busy any more), and is not held back on the phone.
         quic.set_foreground(true);
         let relayed = c
             .caller
@@ -1048,7 +1049,7 @@ mod loopback_tests {
             .unwrap();
         relayed.hello_minor().await;
         let again = within("punch on return", quic.punch(&c.caller, &relayed, c.pin())).await;
-        assert!(matches!(again, Err(PunchMiss::Busy(_))), "{again:?}");
+        assert!(!matches!(again, Err(PunchMiss::Later(_))), "{again:?}");
         assert_eq!(quic.socket_state(), (true, true));
         quic.set_on(false);
         assert_eq!(quic.socket_state(), (true, false), "bound while off");

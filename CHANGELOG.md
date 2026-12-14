@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.
 - Coming back to the app reconnects quickly, without the long wait before "Could not reach this computer".
 - With a direct link up, the app stops searching for another path every few seconds, which saves battery.
 - The thread browser has an address bar with back, forward and reload. Back goes back in the page while you have control.
