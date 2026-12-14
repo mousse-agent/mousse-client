@@ -46,15 +46,19 @@ export class SessionBotBrowsers implements BotBrowsers {
     private readonly openView?: OpenBotView,
   ) {}
 
-  private async version(method: string): Promise<number> {
-    const versions = await this.versions().catch(() => ({}) as Record<string, unknown>)
+  /** A failed read of the versions is not an older computer: `strict` lets it throw, so the caller can try again. */
+  private async version(method: string, strict = false): Promise<number> {
+    const versions = strict ? await this.versions() : await this.versions().catch(() => ({}) as Record<string, unknown>)
     const version = versions[method]
     return typeof version === 'number' && Number.isFinite(version) ? version : 0
   }
 
-  /** The computer offers a bot's browser to this phone at all. */
+  /**
+   * The computer offers a bot's browser to this phone at all; throws when the computer couldn't be asked (a link that
+   * dropped, a read that timed out), which says nothing of its version.
+   */
   async offered(): Promise<boolean> {
-    for (const row of BOT_BROWSER_VIEW_ROWS) if ((await this.version(row)) < 1) return false
+    for (const row of BOT_BROWSER_VIEW_ROWS) if ((await this.version(row, true)) < 1) return false
     return true
   }
 

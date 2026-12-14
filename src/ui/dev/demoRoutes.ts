@@ -21,7 +21,9 @@ export function demoRoutesFromQuery(search: string): Route[] | undefined {
   if (name === 'settings') return [root, { name: 'settings' }]
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]
   if (name === 'thread' && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }]
-  if (name === 'bot' && nodeId && threadId) return [root, { name: 'bot', nodeId, botId: threadId, ...(isBotPageTab(tab) || tab === 'browser' ? { panel: tab } : {}) }]
+  // A bot's browser opens over its chat, so Back to chat goes to the chat.
+  if (name === 'bot' && nodeId && threadId && tab === 'browser') return [root, { name: 'bot', nodeId, botId: threadId }, { name: 'bot', nodeId, botId: threadId, panel: 'browser' }]
+  if (name === 'bot' && nodeId && threadId) return [root, { name: 'bot', nodeId, botId: threadId, ...(isBotPageTab(tab) ? { panel: tab } : {}) }]
   if (name && PANELS.has(name) && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }, { name: 'thread', nodeId, threadId, panel: name as ThreadPanelView }]
   return undefined
 }
