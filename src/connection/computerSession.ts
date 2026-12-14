@@ -1024,6 +1024,8 @@ export class RealComputerSession implements ComputerSession {
       this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
       // A bot's file read for the person goes as one stream on the bulk lane where the link has it (`mousse.blob`).
       this.leaf.readBotFile ? (botId, path, maxBytes, readOptions) => this.leaf.readBotFile!(botId, path, maxBytes, readOptions) : undefined,
+      // A bot's browser's pictures come on a view stream of their own (`mousse.botview`) where the link has one.
+      this.leaf.openBotView ? (botId, watchId, handlers) => this.leaf.openBotView!(botId, watchId, handlers) : undefined,
     )
     this.secretRequests = new SessionSecretRequests(
       (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),

@@ -2,7 +2,7 @@
 // the top bar, a calm chip under it, and a Take control button inside the agent's "needs a person" note.
 import { useEffect, useRef, useState } from 'react'
 import { BrowserControl, CONTROL_END_TEXT, type ControlState } from '../../connection/browserControl'
-import type { LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserSource, LiveBrowser } from '../../connection/threadPanels'
 
 export interface BrowserControlHandle {
   state: ControlState
@@ -17,7 +17,7 @@ const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false, typable
  * The control of the browser this Browser screen watches as `viewId`, while it is shown and the computer offers it. The
  * app going to the background (`shown` false) gives it back; so does the screen closing.
  */
-export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean): BrowserControlHandle {
+export function useBrowserControl(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean): BrowserControlHandle {
   const [offered, setOffered] = useState(false)
   const [focusChecks, setFocusChecks] = useState<boolean>()
   const [state, setState] = useState<ControlState>(VIEW)

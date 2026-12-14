@@ -131,6 +131,11 @@ export interface BrowserState {
   dialog?: BrowserDialog
   /** The field that has the keyboard in the followed tab (`WatchedBrowserFocus`), when the computer reports it. */
   focus?: BrowserFocus
+  /**
+   * The page asks for files (`WatchedBrowserChooser`): only Mousse on the computer can answer it, from its own file
+   * dialog (`bots.browser.files` and the thread's are the desktop app's alone).
+   */
+  chooser?: { multiple: boolean; site?: string }
 }
 
 /** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
@@ -265,6 +270,12 @@ export const BROWSER_LIVE_ELSEWHERE = 'The live picture of the page shows in Mou
 
 /** A panel the computer offers this phone: `true`, a short reason it can't be opened, or undefined when it has none. */
 export type PanelOffer = true | string | undefined
+
+/**
+ * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
+ * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
+ */
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
@@ -549,20 +560,27 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   }
 
   async holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }> {
-    const result = await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request })
-    const hold = isObject(result.hold) && typeof result.hold.id === 'string' ? { id: result.hold.id, lastSeq: count(result.hold.lastSeq) } : undefined
-    // The hold's answer says where the keyboard is as it begins (`browser.focus`).
-    const focus = isObject(result.browser) ? focusOf(result.browser.focus) : undefined
-    return { ...(hold ? { hold } : {}), ...(focus ? { focus } : {}) }
+    return holdAnswerOf(await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request }))
   }
 
   async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
-    const result = await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs })
-    const acks = list(result.acks, (ack): BrowserAck | undefined => (typeof ack.seq === 'number' && (ack.status === 'applied' || ack.status === 'duplicate' || ack.status === 'refused')
-      ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}), ...(pickerOf(ack.picker) ? { picker: pickerOf(ack.picker)! } : {}), ...(focusOf(ack.focus) ? { focus: focusOf(ack.focus)! } : {}) }
-      : undefined))
-    return { acks, lastSeq: count(result.lastSeq) }
+    return sendAnswerOf(await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs }))
   }
+}
+
+/** A hold's answer (`browser.view.hold`, `bots.browser.hold`): the hold, and where the keyboard is as it begins. */
+export function holdAnswerOf(result: Record<string, unknown>): { hold?: BrowserHold; focus?: BrowserFocus } {
+  const hold = isObject(result.hold) && typeof result.hold.id === 'string' ? { id: result.hold.id, lastSeq: count(result.hold.lastSeq) } : undefined
+  const focus = isObject(result.browser) ? focusOf(result.browser.focus) : undefined
+  return { ...(hold ? { hold } : {}), ...(focus ? { focus } : {}) }
+}
+
+/** A send's answer (`browser.view.send`, `bots.browser.send`): each input's ack, and the last number the computer took. */
+export function sendAnswerOf(result: Record<string, unknown>): { acks: BrowserAck[]; lastSeq: number } {
+  const acks = list(result.acks, (ack): BrowserAck | undefined => (typeof ack.seq === 'number' && (ack.status === 'applied' || ack.status === 'duplicate' || ack.status === 'refused')
+    ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}), ...(pickerOf(ack.picker) ? { picker: pickerOf(ack.picker)! } : {}), ...(focusOf(ack.focus) ? { focus: focusOf(ack.focus)! } : {}) }
+    : undefined))
+  return { acks, lastSeq: count(result.lastSeq) }
 }
 
 /** A tab as the computer lists it; undefined without its address. */
@@ -600,7 +618,14 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(holderOf(view.holder) ? { holder: holderOf(view.holder)! } : {}),
     ...(dialogOf(view.dialog) ? { dialog: dialogOf(view.dialog)! } : {}),
     ...(focusOf(view.focus) ? { focus: focusOf(view.focus)! } : {}),
+    ...(chooserOf(view.chooser) ? { chooser: chooserOf(view.chooser)! } : {}),
   }
+}
+
+/** A page's request for files as the computer says it; undefined when it is not one. */
+function chooserOf(value: unknown): BrowserState['chooser'] {
+  if (!isObject(value)) return undefined
+  return { multiple: value.multiple === true, ...(text(value.site) ? { site: value.site as string } : {}) }
 }
 
 /** A page's dialog as the computer says it; undefined when it is not one. */
@@ -636,7 +661,7 @@ const OUTDATED = new Set(['not_supported', 'bad_request', 'incompatible_peer', '
 /** How long a lost watch waits before it is opened again, first; it doubles up to the renewal interval. */
 const WATCH_RETRY_MS = 1_000
 
-type OpenThreadView = (threadId: string, watchId: string, handlers: ThreadViewHandlers) => ThreadViewStream
+export type OpenThreadView = (threadId: string, watchId: string, handlers: ThreadViewHandlers) => ThreadViewStream
 
 const clampNeed = (need: BrowserNeed): BrowserNeed => ({
   width: Math.max(1, Math.min(BROWSER_VIEW_MAX_WIDTH, Math.round(need.width))),
@@ -668,6 +693,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   if (focusOf(event.focus)) next.focus = focusOf(event.focus)!
   // Another tab followed: its focus is not known until the computer says it.
   else if (typeof event.tabId === 'string' && event.tabId !== state.tabId) delete next.focus
+  if (event.chooser === null) delete next.chooser
+  else if (chooserOf(event.chooser)) next.chooser = chooserOf(event.chooser)!
   if (event.dialog === null) delete next.dialog
   // Sent only when it changes: anything sent is a new opening, even with the same text as the one before.
   else if (dialogOf(event.dialog)) next.dialog = numberedDialog(undefined, dialogOf(event.dialog)!)

@@ -7,7 +7,7 @@ import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
-import { useRouter, type BotPageTab, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
+import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
@@ -55,6 +55,7 @@ import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
 const BotPage = lazy(() => import('../bots/BotPage').then((module) => ({ default: module.BotPage })))
+const BotBrowserPage = lazy(() => import('../bots/BotBrowserPage').then((module) => ({ default: module.BotBrowserPage })))
 const BotMemorySheet = lazy(() => import('../bots/BotMemorySheet').then((module) => ({ default: module.BotMemorySheet })))
 const BotMenuSheet = lazy(() => import('../bots/BotMenuSheet').then((module) => ({ default: module.BotMenuSheet })))
 const NewBotSheet = lazy(() => import('../bots/NewBotSheet').then((module) => ({ default: module.NewBotSheet })))
@@ -101,7 +102,7 @@ const besideList = (route: Route) => route.name === 'thread' || route.name === '
  * Each row names its computer; a computer that is offline keeps its threads listed from the lists
  * saved on this phone. Opening a thread shows it on its computer, side by side at 768px and wider.
  */
-export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThread; selectedBot?: { nodeId: string; botId: string; panel?: BotPageTab } }) {
+export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThread; selectedBot?: { nodeId: string; botId: string; panel?: BotPanel } }) {
   const router = useRouter()
   const wide = useIsWide()
   const computers = useComputers()
@@ -788,7 +789,7 @@ function useHeldFor(on: boolean, ms: number): boolean {
 }
 
 /** One bot's chat on its computer, or why it cannot open; its page (BotPage.tsx) opens over it at `panel`. */
-function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: string; panel?: BotPageTab; name: string; wide: boolean }) {
+function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: string; panel?: BotPanel; name: string; wide: boolean }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, listsState, session, store } = computer
@@ -819,7 +820,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
     : undefined
 
   // The page is a step of its own: Back (and Android's back) closes it, and its tabs replace each other.
-  const openPage = useCallback((tab: BotPageTab) => {
+  const openPage = useCallback((tab: BotPanel) => {
     if (panel) router.replace({ name: 'bot', nodeId, botId, panel: tab })
     else router.push({ name: 'bot', nodeId, botId, panel: tab })
   }, [router, nodeId, botId, panel])
@@ -858,7 +859,9 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
         <div className="m-page-layer bot-page-layer" {...swipePage.layerProps}>
           <BotBoundary resetKey={botId}>
             <Suspense fallback={<div className="m-loading"><Spinner label="Loading" /></div>}>
-              <BotPage
+              {swipePage.shown === 'browser' ? (
+                <BotBrowserPage key={`${nodeId}/${bot.id}`} bot={bot} bots={botsApi} computerName={name} view={computer} onRetry={() => store.retry()} onClose={closePage} />
+              ) : <BotPage
                 bot={bot}
                 bots={botsApi}
                 tab={swipePage.shown ?? 'now'}
@@ -872,7 +875,7 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
                 onOpenMemory={() => openMemory()}
                 onRename={() => setMenu({ open: true, view: 'rename' })}
                 onLook={() => setMenu({ open: true, view: 'look' })}
-              />
+              />}
             </Suspense>
           </BotBoundary>
         </div>

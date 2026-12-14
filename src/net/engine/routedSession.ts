@@ -510,6 +510,12 @@ export class RoutedSessionLink implements SessionLink {
     return new ThreadViewStream(this.client, threadId, watchId, handlers)
   }
 
+  /** A live view of a bot's browser: a `mousse.botview` stream of its own to the bot's computer, opened now. */
+  openBotView(botId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
+    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    return new ThreadViewStream(this.client, botId, watchId, handlers, { target: 'bot' })
+  }
+
   async routedVersion(method: string): Promise<number> {
     const routed = obj((await this.netInfo()).routed)
     return typeof routed[method] === 'number' && Number.isFinite(routed[method]) ? (routed[method] as number) : 0

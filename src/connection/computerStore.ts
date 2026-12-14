@@ -5,6 +5,9 @@ import type { ComputerLists, ComputerSession, ListsState, ListThread, SessionEnd
 import { isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
+import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
+import { ThreadBrowserWatch } from './threadPanels'
+import { NetError } from '../net/errors'
 import { Outbox } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
@@ -583,7 +586,51 @@ export class ComputerStore {
       },
       isBotRead,
     )
-    return this.botsApi
+    const bots = this.botsApi
+    // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads.
+    this.botsView ??= new Proxy(bots, {
+      get: (target, prop) => (prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
+    })
+    return this.botsView
+  }
+
+  private botsView?: ComputerBots
+  private browsersApi?: BotBrowsers
+
+  /**
+   * A computer's bots' browsers across reconnects: reads wait for the link (`BOT_BROWSER_READS`), hold and input act
+   * only on a link open now, and each live view opens its stream on the session open at that time, so a view that
+   * lost its stream opens it again on the next session, quietly, as a thread's does.
+   */
+  private botBrowsers(): BotBrowsers {
+    if (this.browsersApi) return this.browsersApi
+    const source = {
+      latest: () => this.latestSession(),
+      whenOpen: () => this.whenOpen(),
+      openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
+    }
+    const calls = liveApi<BotBrowsers>(source, (session) => session.bots?.browsers, this.outbox, {}, (name) => BOT_BROWSER_READS.has(name))
+    this.browsersApi = {
+      offered: () => calls.offered(),
+      browser: (botId) => calls.browser(botId),
+      browserControl: () => calls.browserControl(),
+      browserFocusChecks: () => calls.browserFocusChecks(),
+      holdBrowser: (botId, viewId, request) => calls.holdBrowser(botId, viewId, request),
+      sendBrowser: (botId, viewId, holdId, inputs) => calls.sendBrowser(botId, viewId, holdId, inputs),
+      watchBrowser: (botId, need, listener) => {
+        // A session whose bots' browsers open no view streams of their own (no engine link) watches as it can.
+        const latest = this.latestSession()?.bots?.browsers
+        if (latest && !latest.openView) return latest.watchBrowser(botId, need, listener)
+        return new ThreadBrowserWatch(botId, need, listener, (id, watchId, handlers) => {
+          const session = source.openNow()
+          if (!session) throw new NetError('peer_offline')
+          const open = session.bots?.browsers?.openView
+          if (!open) throw new NetError('not_supported')
+          return open(id, watchId, handlers)
+        })
+      },
+    }
+    return this.browsersApi
   }
 
   private downError(): LinkDownError {

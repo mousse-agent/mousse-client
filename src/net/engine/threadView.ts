@@ -86,6 +86,12 @@ export interface ThreadViewHandlers {
 export interface ThreadViewOptions {
   answerMs?: number
   lingerMs?: number
+  /**
+   * Whose browser: a thread agent's (the default, a `mousse.rpc` stream whose watch is `browser.watch`), or a bot's (a
+   * `mousse.botview` stream of its own whose watch is `watch` with the bot's id, `RemoteBotBrowsers`). A bot's view never
+   * lays the bot's page out at the viewer's size: its watch carries no `page`.
+   */
+  target?: 'thread' | 'bot'
 }
 
 interface Answer {
@@ -138,7 +144,7 @@ export class ThreadViewStream {
     private readonly options: ThreadViewOptions = {},
   ) {
     if (client.state() !== 'open') throw client.closeReason ?? new NetError('peer_offline')
-    this.channel = client.open('mousse.rpc', PIPE_PRIORITY.BULK)
+    this.channel = client.open(options.target === 'bot' ? 'mousse.botview' : 'mousse.rpc', PIPE_PRIORITY.BULK)
     this.channel.onMessage((message) => this.heard(message))
     this.channel.onEnd((reason) => this.end(this.endReason ?? reason))
     this.offClosed = client.onClosed(() => this.end('peer_offline'))
@@ -165,16 +171,16 @@ export class ThreadViewStream {
       }, this.options.answerMs ?? THREAD_VIEW_ANSWER_MS)
       this.answers.push({ resolve, reject, timer })
       try {
-        this.channel.send({
-          t: 'browser.watch',
-          threadId: this.threadId,
-          watchId: this.watchId,
-          width: Math.max(1, Math.round(need.width)),
-          fps: Math.max(1, Math.round(need.fps)),
-          acks: 1,
-          ...(need.viewId ? { viewId: need.viewId } : {}),
-          ...(need.page ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
-        })
+        const sized = { width: Math.max(1, Math.round(need.width)), fps: Math.max(1, Math.round(need.fps)), acks: 1, ...(need.viewId ? { viewId: need.viewId } : {}) }
+        this.channel.send(this.options.target === 'bot'
+          ? { t: 'watch', botId: this.threadId, watchId: this.watchId, ...sized }
+          : {
+              t: 'browser.watch',
+              threadId: this.threadId,
+              watchId: this.watchId,
+              ...sized,
+              ...(need.page ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
+            })
       } catch {
         this.end('peer_offline')
       }
