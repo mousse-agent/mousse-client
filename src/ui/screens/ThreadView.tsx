@@ -326,10 +326,13 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const element = scroller.current
     if (!spot || !element) return
     if (spot.following || !spot.id) return toEnd()
+    // A send (or another thread) while Back waits for its row: the view stays where that put it.
+    const token = searchToken.current
     // A row behind a Worked line that closed when its turn was drawn anew: the fold opens again.
     if (!turnWindow.current?.showTurnOf(spot.id, { openFold: true }) && !spot.turns?.some((key) => turnWindow.current?.showTurnOf(key))) return toEnd()
     for (let frame = 0; frame < 20; frame += 1) {
       await nextFrame()
+      if (searchToken.current !== token) return
       const row = rowOf(element, spot.id)
       if (row) {
         element.scrollTop += row.getBoundingClientRect().top - (spot.at ?? 0)

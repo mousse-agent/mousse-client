@@ -297,6 +297,27 @@ describe('a quote tapped on an old reply', () => {
     expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
   })
 
+  it('lets a send made while Back waits for its row keep the view at the latest', async () => {
+    foldedTurn = true
+    foldedN = 50
+    const view = await open({ first: 0, quoted: 'a5' })
+    const turnOf = (id: string) => document.querySelector(`[data-item-id="${id}"]`)?.closest('.m-tl-turn') ?? null
+    await act(async () => { fireEvent.click(turnOf('q50')!.querySelector<HTMLElement>('[data-testid="work-status"] button')!) })
+    const rows = Array.from(document.querySelectorAll('[data-item-id]'))
+    await view.scrollBy(rows.findIndex((row) => row.getAttribute('data-item-id') === 'mid50') * 100 + 30)
+    await view.tap()
+    await waitFor(() => expect(view.back()).not.toBeNull())
+    await view.rename('q50', 'q50-again')
+    // Back starts waiting for the row; a message is sent before it is drawn.
+    await act(async () => {
+      fireEvent.click(view.back()!)
+      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Next step' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    })
+    await act(async () => { await new Promise((done) => setTimeout(done, 100)) })
+    expect(view.rowTop('mid50')).not.toBe(-30)
+  })
+
   it('opens the Worked fold again on Back when the saved reply was behind it, and puts the reply where it was', async () => {
     foldedTurn = true
     foldedN = 50
