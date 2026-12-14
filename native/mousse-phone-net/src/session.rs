@@ -118,6 +118,49 @@ const COMPARE_PING: Duration = Duration::from_secs(1);
 /// dropped; only then does it show as offline and back off.
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 const QUIET_RETRY: Duration = Duration::from_millis(500);
+/// The longest one connect attempt may take before it counts as a miss and is
+/// tried again. A socket frozen while the app was away must not hold it for minutes.
+const OPEN_WITHIN: Duration = Duration::from_secs(10);
+
+/// With direct held: how long the relay alone may take, so the direct search
+/// still has [`OPEN_WITHIN`] minus this in the same attempt.
+const HELD_RELAY_WITHIN: Duration = Duration::from_secs(8);
+
+/// The relay alone, for at most [`HELD_RELAY_WITHIN`]; `None` if it failed or
+/// took longer.
+async fn relay_first<T, E>(relay: impl Future<Output = Result<T, E>>) -> Option<T> {
+    time::timeout(HELD_RELAY_WITHIN, relay).await.ok()?.ok()
+}
+
+/// Bound one connect attempt by [`OPEN_WITHIN`].
+async fn within_open<T>(
+    attempt: impl Future<Output = Result<T, CallFailureKind>>,
+) -> Result<T, CallFailureKind> {
+    time::timeout(OPEN_WITHIN, attempt)
+        .await
+        .unwrap_or(Err(CallFailureKind::Offline))
+}
+
+/// Wait while the app is in the background: no connect attempt runs there. Once in
+/// the foreground, returns whether the network changed meanwhile; `Err` when the
+/// worker stopped.
+async fn until_foreground(
+    foreground: impl Fn() -> bool,
+    kick: &mut watch::Receiver<u64>,
+    signal: &mut watch::Receiver<()>,
+) -> Result<bool, ()> {
+    let mut network_changed = false;
+    while !foreground() {
+        tokio::select! {
+            changed = kick.changed() => if changed.is_err() { return Err(()); },
+            changed = signal.changed() => {
+                if changed.is_err() { return Err(()); }
+                network_changed = true;
+            }
+        }
+    }
+    Ok(network_changed)
+}
 
 /// One way this phone reaches a computer, as Settings shows it. Only the host: never a relay key or handle.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -230,7 +273,7 @@ struct Worker {
     refresh: watch::Sender<()>,
     /// Probe direct paths now: `false` on return to the foreground, `true` when the
     /// person asked (which also lifts a flap hold-off).
-    kick: watch::Sender<bool>,
+    kick: watch::Sender<u64>,
     link: watch::Sender<Link>,
 }
 
@@ -384,7 +427,8 @@ impl MobileSessions {
         // Back on screen: a computer still reached through the relay looks for a
         // direct path again now.
         for worker in state.workers.values() {
-            worker.kick.send_replace(false);
+            // A notice only: an ask still pending is kept.
+            worker.kick.send_modify(|_| ());
         }
         if let Err(error) = self.reconcile(&mut state) {
             state.foreground = false;
@@ -438,7 +482,7 @@ impl MobileSessions {
         self.finder.forget();
         let state = self.book.state.lock().unwrap();
         for worker in state.workers.values() {
-            worker.kick.send_replace(true);
+            worker.kick.send_modify(|asks| *asks += 1);
         }
     }
 
@@ -706,7 +750,7 @@ fn reconcile(
             continue;
         }
         let (refresh, signal) = watch::channel(());
-        let (kick, kicks) = watch::channel(false);
+        let (kick, kicks) = watch::channel(0u64);
         let initial = if state.foreground {
             ComputerStatusKind::Connecting
         } else {
@@ -878,7 +922,7 @@ enum Ended {
     Closed(CloseReason),
 }
 
-async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::Receiver<bool>) {
+async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::Receiver<u64>) {
     use ComputerStatusKind::*;
     let (book, link) = (&peer.book, &peer.link);
     let Ok(pin) = peer.record.pin() else {
@@ -898,6 +942,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     let mut why = MobilePathChange::Connected;
     // A direct path just ended: go back through the relay without the usual pause.
     let mut at_once = false;
+    // Connect attempts so far: each starts at the next relay.
+    let mut attempts: usize = 0;
     loop {
         if signal.has_changed().is_err() {
             return;
@@ -908,6 +954,22 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             ahead.probes.clear_hold();
             ahead.probes.network_changed(time::Instant::now());
             ahead.punches.rearm(0);
+        }
+        // Nothing dials in the background; on return, a fresh attempt.
+        if !peer.foreground() {
+            match until_foreground(|| peer.foreground(), &mut kick, &mut signal).await {
+                Err(()) => return,
+                Ok(network_changed) => {
+                    retry = Duration::from_secs(1);
+                    trying_since = time::Instant::now();
+                    ahead.punches.rearm(0);
+                    if network_changed {
+                        last_path = None;
+                        why = MobilePathChange::NetworkChanged;
+                        ahead.probes.clear_hold();
+                    }
+                }
+            }
         }
         update(book, link, Link::down(Connecting));
         let timer = crate::perf::Timer::start_in(
@@ -929,7 +991,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 why = MobilePathChange::NetworkChanged;
                 continue;
             }
-            result = open(&peer, pin, last_path, held, learned.as_ref(), &timer) => result,
+            result = within_open(open(&peer, pin, last_path, held, learned.as_ref(), &timer, {
+                attempts += 1;
+                attempts - 1
+            })) => result,
         };
         let kind = match opened {
             Ok(opened) => {
@@ -1081,7 +1146,7 @@ async fn online(
     pin: PublicKey,
     live: &mut Live,
     signal: &mut watch::Receiver<()>,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     ahead: &mut Ahead,
     learned: &mut Option<LocalRoute>,
 ) -> Ended {
@@ -1203,17 +1268,14 @@ async fn upgrade(
     peer: &Peer,
     pin: PublicKey,
     current: &Connection,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     probes: &mut Probes,
     learned: Option<&LocalRoute>,
     lan_only: bool,
 ) -> Found {
-    let kicked = |kick: &mut watch::Receiver<bool>, probes: &mut Probes| {
-        let asked = *kick.borrow_and_update();
-        if asked {
-            probes.clear_hold();
-        }
-        probes.kick(time::Instant::now(), asked);
+    let kicked = |kick: &mut watch::Receiver<u64>, probes: &mut Probes| {
+        let asks = *kick.borrow_and_update();
+        probes.notice(time::Instant::now(), asks);
     };
     loop {
         tokio::select! {
@@ -1368,7 +1430,7 @@ async fn punch(
     peer: &Peer,
     pin: PublicKey,
     relayed: &Connection,
-    kick: &mut watch::Receiver<bool>,
+    kick: &mut watch::Receiver<u64>,
     schedule: &mut PunchSchedule,
 ) -> Found {
     if !punches_for(&peer.record.role) {
@@ -1499,16 +1561,22 @@ async fn race(
     held: bool,
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
+    // Which relay this attempt starts at.
+    attempt: usize,
 ) -> Result<(Opened, MobileConnectionPath, bool), CallFailureKind> {
     let caller = &peer.caller;
     let observe = peer.quic.observe();
     if held {
-        // The direct path kept dropping: the relay alone first.
-        if let Ok((connection, token)) = peer
-            .identity
-            .relay()
-            .reconnect(caller, pin, &peer.record.routes, observe)
-            .await
+        // The direct path kept dropping: the relay alone first, leaving time in
+        // the attempt for the direct search if it does not answer.
+        if let Some((connection, token)) = relay_first(peer.identity.relay().reconnect(
+            caller,
+            pin,
+            &peer.record.routes,
+            observe,
+            attempt,
+        ))
+        .await
         {
             timer.note("relay, direct held");
             return Ok((
@@ -1538,7 +1606,7 @@ async fn race(
         async {
             peer.identity
                 .relay()
-                .reconnect(caller, pin, &peer.record.routes, observe)
+                .reconnect(caller, pin, &peer.record.routes, observe, attempt)
                 .await
                 .map(|(connection, token)| (connection, None, token))
         },
@@ -1640,9 +1708,11 @@ async fn open(
     held: bool,
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
+    // Which relay this attempt starts at.
+    attempt: usize,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token), path, direct_failed) =
-        race(peer, pin, last, held, learned, timer).await?;
+        race(peer, pin, last, held, learned, timer, attempt).await?;
     timer.mark("secure");
     let app_hello =
         hello::exchange(&connection, &peer.name)
@@ -1742,6 +1812,86 @@ mod race_tests {
         )
         .await;
         assert_eq!(picked, Err(CallFailureKind::Busy));
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_dials_in_the_background_and_return_starts_fresh() {
+        let foreground = Arc::new(AtomicBool::new(false));
+        let dials = Arc::new(AtomicUsize::new(0));
+        let (kick_tx, mut kick) = watch::channel(0u64);
+        let (signal_tx, mut signal) = watch::channel(());
+        let (fg, count) = (foreground.clone(), dials.clone());
+        let worker = tokio::spawn(async move {
+            let gate = until_foreground(|| fg.load(Ordering::SeqCst), &mut kick, &mut signal).await;
+            count.fetch_add(1, Ordering::SeqCst);
+            let started = time::Instant::now();
+            // The fresh attempt is bounded by the short timeout.
+            let opened: Result<(), _> = within_open(std::future::pending()).await;
+            (gate, opened, started.elapsed())
+        });
+        // Four minutes away, with a network change and a stray kick on the way.
+        time::sleep(Duration::from_secs(60)).await;
+        signal_tx.send_replace(());
+        kick_tx.send_modify(|_| ());
+        time::sleep(Duration::from_secs(180)).await;
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
+        assert!(!worker.is_finished());
+        // Back on screen.
+        foreground.store(true, Ordering::SeqCst);
+        kick_tx.send_modify(|_| ());
+        let (gate, opened, took) = worker.await.unwrap();
+        assert_eq!(gate, Ok(true));
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        assert_eq!(opened, Err(CallFailureKind::Offline));
+        assert_eq!(took, OPEN_WITHIN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_cannot_reach_fails_within_the_short_timeout() {
+        let started = time::Instant::now();
+        let slow = async {
+            time::sleep(Duration::from_secs(237)).await;
+            Ok::<_, CallFailureKind>(())
+        };
+        assert_eq!(within_open(slow).await, Err(CallFailureKind::Offline));
+        assert_eq!(started.elapsed(), OPEN_WITHIN);
+        // One that answers in time is kept.
+        assert_eq!(
+            within_open(async { Ok::<_, CallFailureKind>(7) }).await,
+            Ok(7)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_direct_held_a_silent_relay_leaves_time_for_direct() {
+        let started = time::Instant::now();
+        let opened = within_open(async {
+            let relay = relay_first(std::future::pending::<Result<&str, ()>>()).await;
+            assert!(relay.is_none());
+            time::sleep(Duration::from_millis(500)).await;
+            Ok::<_, CallFailureKind>("direct")
+        })
+        .await;
+        assert_eq!(opened, Ok("direct"));
+        assert!(started.elapsed() < OPEN_WITHIN);
+        assert!(OPEN_WITHIN - HELD_RELAY_WITHIN >= Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_worker_leaves_the_background_wait() {
+        let (kick_tx, mut kick) = watch::channel(0u64);
+        let (_signal_tx, mut signal) = watch::channel(());
+        drop(kick_tx);
+        assert_eq!(
+            until_foreground(|| false, &mut kick, &mut signal).await,
+            Err(())
+        );
     }
 }
 

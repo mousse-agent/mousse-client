@@ -209,7 +209,11 @@ export interface ConnStateEvent {
 
 export interface LoopbackPipeOptions {
   webSocketFactory?: PipeSocketFactory
+  /** How long the socket may take to open; 3 s by default. */
+  connectTimeoutMs?: number
 }
+
+const PIPE_CONNECT_MS = 3_000
 
 const WS_OPEN = 1
 
@@ -244,14 +248,23 @@ export class LoopbackPipeClient {
     this.socket = socket
     return new Promise<void>((resolve, reject) => {
       let opened = false
+      // A socket that never opens (a frozen WebView, an engine that is not up) must not hang its caller.
+      const timer = setTimeout(() => {
+        if (opened) return
+        reject(new NetError('route_unreachable', 'The loopback pipe did not open in time.'))
+        this.close('connect_timeout')
+      }, this.options.connectTimeoutMs ?? PIPE_CONNECT_MS)
       socket.onopen = () => {
+        clearTimeout(timer)
         opened = true
         resolve()
       }
       socket.onerror = () => {
+        clearTimeout(timer)
         if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
       }
       socket.onclose = (event) => {
+        clearTimeout(timer)
         if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
         this.teardown(event.reason || 'pipe_closed')
       }
