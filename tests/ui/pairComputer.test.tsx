@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { PairComputerScreen } from '../../src/ui/screens/PairComputerScreen'
+import { App } from '../../src/ui/App'
+import { installMatchMedia } from './helpers'
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
@@ -125,6 +127,23 @@ describe('PairComputerScreen', () => {
     expect(screen.queryByLabelText('Host or IP')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID (legacy)' }))
     expect(onLegacy).toHaveBeenCalled()
+  })
+})
+
+describe('Entry screen', () => {
+  it('opens on Mousse Plus sign-in, with relay pairing behind a link and no legacy Mousse ID link', async () => {
+    installMatchMedia()
+    const { conn } = setup()
+    await conn.start()
+    render(<App connection={conn} />)
+    expect(await screen.findByRole('heading', { name: 'Sign in to Mousse' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with email' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID (legacy)' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Use a self-hosted relay' }))
+    expect(screen.getByRole('heading', { name: 'Pair a computer' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('heading', { name: 'Sign in to Mousse' })).toBeInTheDocument()
   })
 })
 
