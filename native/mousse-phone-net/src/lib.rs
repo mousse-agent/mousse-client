@@ -17,6 +17,7 @@ mod identity;
 mod pairing;
 mod perf;
 pub mod pipe;
+mod plus;
 mod quic;
 mod routes;
 mod session;
@@ -32,6 +33,9 @@ pub use pairing::{
     PairingStatus, PairingStep,
 };
 pub use perf::*;
+pub use plus::{
+    PhonePlus, PlatformPlusKey, PlusError, PlusLinkStarted, PlusLinkState, DEFAULT_PLUS_URL,
+};
 pub use session::{
     MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
     SessionStatuses,
