@@ -85,7 +85,8 @@ impl InvitationRoute {
             Self::Direct(route) => caller.open_route(route).await.map(|(pipe, _)| pipe),
             Self::Relay(route) => {
                 let tag = invitation_tag(&ticket.invitation, &ticket.secret);
-                let pipe = dial_relay(caller.addr_policy(), route, None, Some(tag), false).await?;
+                let pipe =
+                    dial_relay(caller.addr_policy(), route, None, Some(tag), false, 0).await?;
                 Ok(Box::new(pipe))
             }
         }
@@ -251,7 +252,8 @@ impl RelayState {
             async move {
                 let policy = caller.addr_policy();
                 let mut pipe =
-                    dial_relay(policy, &route, Some(key), credentials.tag, observe).await?;
+                    dial_relay(policy, &route, Some(key), credentials.tag, observe, attempt)
+                        .await?;
                 let token = pipe.take_observe_token();
                 match tokio::time::timeout(WITHIN, caller.dial(pipe, pin)).await {
                     Ok(Ok(connection)) => Ok((connection, token)),
@@ -357,38 +359,44 @@ async fn dial_relay(
     key: Option<&RelayClientKey>,
     tag: Option<[u8; 32]>,
     observe: bool,
+    attempt: usize,
 ) -> Result<mousse_net_io::relay::WsPipe, NetError> {
-    let attempt = async {
-        let endpoint = &route.endpoint;
-        let name = match &endpoint.host {
-            EndpointHost::Dns(name) => Some(name.clone()),
-            _ => None,
-        };
-        let direct = LocalRoute::parse(&format!("tcp://{endpoint}"))?;
-        let resolver: Arc<dyn Resolver> = Arc::new(SystemResolver);
-        let addresses = pipe::resolve(&direct, policy, &resolver).await?;
-        let mut last = RelayError::Unreachable;
-        for (addr, class) in addresses.into_iter().take(16) {
-            let allowed = match class {
-                AddrClass::Public | AddrClass::Tailnet => true,
-                AddrClass::Lan => cfg!(debug_assertions) && addr.ip().is_loopback(),
-                AddrClass::Forbidden => false,
-            };
-            if !allowed {
-                continue;
-            }
-            let addr = RelayAddr {
-                addr,
-                name: name.clone(),
-            };
+    let deadline = tokio::time::Instant::now() + WITHIN;
+    let endpoint = &route.endpoint;
+    let name = match &endpoint.host {
+        EndpointHost::Dns(name) => Some(name.clone()),
+        _ => None,
+    };
+    let direct = LocalRoute::parse(&format!("tcp://{endpoint}"))?;
+    let resolver: Arc<dyn Resolver> = Arc::new(SystemResolver);
+    let addresses = tokio::time::timeout_at(deadline, pipe::resolve(&direct, policy, &resolver))
+        .await
+        .map_err(|_| NetError::Relay(RelayError::Timeout))??;
+    let allowed: Vec<_> = addresses
+        .into_iter()
+        .take(16)
+        .filter(|(addr, class)| match class {
+            AddrClass::Public | AddrClass::Tailnet => true,
+            AddrClass::Lan => cfg!(debug_assertions) && addr.ip().is_loopback(),
+            AddrClass::Forbidden => false,
+        })
+        .map(|(addr, _)| RelayAddr {
+            addr,
+            name: name.clone(),
+        })
+        .collect();
+    let tried = by_address(&allowed, attempt, deadline, |addr, budget| {
+        let addr = addr.clone();
+        async move {
+            let addr = &addr;
             let failure = match key {
                 Some(key) => match dial_call_as(
-                    &addr,
+                    addr,
                     route.relay,
                     route.handle,
                     key,
                     Class::Interactive,
-                    WITHIN,
+                    budget,
                     observe,
                 )
                 .await
@@ -398,21 +406,49 @@ async fn dial_relay(
                 },
                 None => RelayError::Unreachable,
             };
-            last = match tag {
+            match tag {
                 Some(tag) if matches!(failure, RelayError::Unreachable | RelayError::Timeout) => {
-                    match dial_join(&addr, route.relay, route.handle, tag, WITHIN).await {
-                        Ok(pipe) => return Ok(pipe),
-                        Err(error) => error,
-                    }
+                    dial_join(addr, route.relay, route.handle, tag, budget).await
                 }
-                _ => failure,
-            };
+                _ => Err(failure),
+            }
         }
-        Err(NetError::Relay(last))
-    };
-    tokio::time::timeout(WITHIN * 2, attempt)
-        .await
-        .unwrap_or(Err(NetError::Relay(RelayError::Timeout)))
+    })
+    .await;
+    tried.map_err(NetError::Relay)
+}
+
+/// How long one address of a relay may take, at most.
+pub(crate) const ADDRESS_WITHIN: Duration = Duration::from_secs(2);
+
+/// Try `addresses` one at a time, starting at `attempt` (mod their count), each
+/// for [`ADDRESS_WITHIN`] or the time left before `deadline`, whichever is less.
+pub(crate) async fn by_address<A, T, F, Fut>(
+    addresses: &[A],
+    attempt: usize,
+    deadline: tokio::time::Instant,
+    mut dial: F,
+) -> Result<T, RelayError>
+where
+    F: FnMut(&A, Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<T, RelayError>>,
+{
+    let count = addresses.len();
+    let mut last = RelayError::Unreachable;
+    for step in 0..count {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(RelayError::Timeout);
+        }
+        let budget = left.min(ADDRESS_WITHIN);
+        let addr = &addresses[(attempt + step) % count];
+        match tokio::time::timeout(budget, dial(addr, budget)).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => last = error,
+            Err(_) => last = RelayError::Timeout,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]
@@ -472,6 +508,64 @@ mod tests {
         assert_eq!(stale[0], ticket);
         assert_eq!(stale[1], fresh[0]);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod by_address_tests {
+    use super::*;
+    use tokio::time::{sleep, timeout, Instant};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_first_address_leaves_time_for_the_second() {
+        let started = Instant::now();
+        let deadline = started + WITHIN;
+        let got = timeout(
+            WITHIN,
+            by_address(&["dead", "live"], 0, deadline, |addr, _| {
+                let addr = *addr;
+                async move {
+                    if addr == "dead" {
+                        std::future::pending::<()>().await;
+                    }
+                    sleep(Duration::from_millis(300)).await;
+                    Ok::<_, RelayError>(addr)
+                }
+            }),
+        )
+        .await;
+        assert_eq!(got.ok().map(|r| r.ok()), Some(Some("live")));
+        assert_eq!(
+            started.elapsed(),
+            ADDRESS_WITHIN + Duration::from_millis(300)
+        );
+        // The next attempt starts at the second address.
+        let started = Instant::now();
+        let got = by_address(&["dead", "live"], 1, started + WITHIN, |addr, _| {
+            let addr = *addr;
+            async move {
+                if addr == "dead" {
+                    std::future::pending::<()>().await;
+                }
+                Ok::<_, RelayError>(addr)
+            }
+        })
+        .await;
+        assert_eq!(got.ok(), Some("live"));
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_address_dead_ends_at_the_deadline() {
+        let started = Instant::now();
+        let got = by_address(&[1, 2, 3, 4], 0, started + WITHIN, |_, budget| async move {
+            assert!(budget <= ADDRESS_WITHIN);
+            std::future::pending::<Result<(), RelayError>>().await
+        })
+        .await;
+        assert!(got.is_err());
+        // 2 s, 2 s, then the 1 s left; the fourth never starts.
+        assert_eq!(started.elapsed(), WITHIN);
     }
 }
 

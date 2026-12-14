@@ -122,6 +122,16 @@ const QUIET_RETRY: Duration = Duration::from_millis(500);
 /// tried again. A socket frozen while the app was away must not hold it for minutes.
 const OPEN_WITHIN: Duration = Duration::from_secs(5);
 
+/// With direct held: how long the relay alone may take, so the direct search
+/// still has [`OPEN_WITHIN`] minus this in the same attempt.
+const HELD_RELAY_WITHIN: Duration = Duration::from_secs(3);
+
+/// The relay alone, for at most [`HELD_RELAY_WITHIN`]; `None` if it failed or
+/// took longer.
+async fn relay_first<T, E>(relay: impl Future<Output = Result<T, E>>) -> Option<T> {
+    time::timeout(HELD_RELAY_WITHIN, relay).await.ok()?.ok()
+}
+
 /// Bound one connect attempt by [`OPEN_WITHIN`].
 async fn within_open<T>(
     attempt: impl Future<Output = Result<T, CallFailureKind>>,
@@ -1557,12 +1567,16 @@ async fn race(
     let caller = &peer.caller;
     let observe = peer.quic.observe();
     if held {
-        // The direct path kept dropping: the relay alone first.
-        if let Ok((connection, token)) = peer
-            .identity
-            .relay()
-            .reconnect(caller, pin, &peer.record.routes, observe, attempt)
-            .await
+        // The direct path kept dropping: the relay alone first, leaving time in
+        // the attempt for the direct search if it does not answer.
+        if let Some((connection, token)) = relay_first(peer.identity.relay().reconnect(
+            caller,
+            pin,
+            &peer.record.routes,
+            observe,
+            attempt,
+        ))
+        .await
         {
             timer.note("relay, direct held");
             return Ok((
@@ -1852,6 +1866,21 @@ mod background_tests {
             within_open(async { Ok::<_, CallFailureKind>(7) }).await,
             Ok(7)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_direct_held_a_silent_relay_leaves_time_for_direct() {
+        let started = time::Instant::now();
+        let opened = within_open(async {
+            let relay = relay_first(std::future::pending::<Result<&str, ()>>()).await;
+            assert!(relay.is_none());
+            time::sleep(Duration::from_millis(500)).await;
+            Ok::<_, CallFailureKind>("direct")
+        })
+        .await;
+        assert_eq!(opened, Ok("direct"));
+        assert!(started.elapsed() < OPEN_WITHIN);
+        assert!(OPEN_WITHIN - HELD_RELAY_WITHIN >= Duration::from_secs(2));
     }
 
     #[tokio::test]
