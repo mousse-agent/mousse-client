@@ -179,6 +179,26 @@ export class BrowserControl {
    */
   heardFocus(focus: BrowserFocus | undefined): void {
     if (!this.hold || !focus) return
+    this.storeFocus(focus)
+  }
+
+  /**
+   * The followed tab changed: where the keyboard is there isn't known, and its generations may not compare with this
+   * tab's. Focus is unknown (no text, the password field) until a report for the new tab comes, whatever its generation.
+   */
+  focusInvalidated(): void {
+    if (!this.hold) return
+    this.focusUnknown = true
+    this.publish({ focus: undefined })
+  }
+
+  /**
+   * Keeps a report unless it is older than the one kept: an answer to input sent before a focus change can arrive after
+   * the stream reported that change, and must not put the field before back.
+   */
+  private storeFocus(focus: BrowserFocus): void {
+    const known = this.state.focus
+    if (known && focus.generation < known.generation) return
     this.focusUnknown = false
     this.publish({ focus })
   }
@@ -306,9 +326,8 @@ export class BrowserControl {
       answered: (ack) => {
         const focus = ack.focus
         if (!focus || generation !== this.generation) return
-        // A fresh report: it says where the keyboard is now.
-        this.focusUnknown = false
-        this.publish({ focus })
+        // A report: it says where the keyboard is now, unless a newer one came first.
+        this.storeFocus(focus)
       },
       ...(this.options.setTimer ? { setTimer: this.options.setTimer } : {}),
       ...(this.options.now ? { now: this.options.now } : {}),

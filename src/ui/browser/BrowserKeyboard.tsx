@@ -50,7 +50,9 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
   const password = useRef<HTMLInputElement>(null)
   const mode = typingMode({ usable, focusChecks, focus, secure })
   // After a tap on the page, until its answer says where focus went: the field may be a password now.
-  const pending = focusPending && mode === 'field'
+  // Where focus is isn't known (a tap's answer hasn't come, a press timed out, another tab): on a computer that checks
+  // focus, the keyboard stays open on the password field and no text goes, until a report says where it is.
+  const pending = focusPending && usable && Boolean(focusChecks) && mode !== 'secure'
   const live = useRef({ control, mode, focus, pending })
   live.current = { control, mode, focus, pending }
   const noteTimer = useRef<number | undefined>(undefined)
@@ -100,7 +102,7 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
 
   // Nothing to type into any more (control ended, the link dropped, a stale picture, focus left the field): what was
   // being composed is dropped, and the keyboard closes.
-  const typing = mode !== 'none'
+  const typing = mode !== 'none' || pending
   useEffect(() => {
     if (typing) return
     keyboard.reset()
@@ -126,10 +128,10 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
           {mode === 'secure' ? 'Secure keyboard' : focus?.kind === 'password' ? 'Type password' : 'Keyboard'}
         </button>
       )}
-      {usable && !typing && !(focusChecks && focus) && (
+      {usable && !typing && !focusPending && !(focusChecks && focus) && (
         <button type="button" className="m-browser__secure" aria-pressed={secure} onClick={() => setSecure(true)}>Secure keyboard</button>
       )}
-      {usable && (mode === 'secure' || (!typing && !(focusChecks && focus))) && <p className="m-browser__note m-pr__meta">{SECURE_NOTE}</p>}
+      {usable && (mode === 'secure' || (!typing && !focusPending && !(focusChecks && focus))) && <p className="m-browser__note m-pr__meta">{SECURE_NOTE}</p>}
       {note && <p className="m-browser__note m-pr__meta" role="status">{note}</p>}
     </div>
   )

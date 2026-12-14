@@ -66,6 +66,13 @@ export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, vie
 
   // The view stream's focus reports go to the control, which keeps only those heard during the current hold.
   const focus = live?.state?.focus
+  // Another tab followed: focus there is unknown until its own report (told before that report is heard).
+  const tabId = live?.state?.tabId
+  const lastTab = useRef(tabId)
+  useEffect(() => {
+    if (lastTab.current !== undefined && tabId !== undefined && tabId !== lastTab.current) control?.focusInvalidated()
+    lastTab.current = tabId
+  }, [control, tabId])
   useEffect(() => control?.heardFocus(focus), [control, focus])
 
   const holder = live?.state?.holder

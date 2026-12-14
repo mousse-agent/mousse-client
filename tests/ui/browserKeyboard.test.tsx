@@ -354,3 +354,81 @@ describe('the keyboard in picture-in-picture', () => {
     expect(view.container.querySelector('textarea, input[type="password"]')).toBeNull()
   })
 })
+
+describe('the focus the keyboard types with', () => {
+  /** A held control whose sends are answered by `reply`, the keyboard drawn over its focus. */
+  async function heldControl(reply: (inputs: BrowserSent[]) => { acks: BrowserAck[]; lastSeq: number }) {
+    const { BrowserControl } = await import('../../src/connection/browserControl')
+    const sent: BrowserSent[][] = []
+    const control = new BrowserControl({
+      transport: {
+        hold: async () => ({ hold: { id: 'h', lastSeq: 0 } }),
+        send: async (_hold, inputs) => { sent.push(inputs); return reply(inputs) },
+      },
+      listener: () => undefined,
+    })
+    await control.take()
+    control.setInputReady(true)
+    return { control, sent }
+  }
+  const draw = (control: import('../../src/connection/browserControl').BrowserControl) => (
+    <BrowserKeyboard control={control} usable={control.current.typable} focus={control.current.focus} focusChecks focusPending={control.current.focusPending === true} />
+  )
+
+  it('keeps the newest report: a late answer carrying an older text field never puts it back over a password field', async () => {
+    const { control, sent } = await heldControl((inputs) => ({ acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const, focus: { kind: 'text' as const, generation: 4 } })), lastSeq: inputs.at(-1)!.seq }))
+    control.heardFocus({ kind: 'text', generation: 4 })
+    const view = render(draw(control))
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    // Input sent while the text field had focus; before its answer, the stream says focus moved to a password field.
+    before(view.container.querySelector('textarea')!, 'insertText', 'a')
+    control.heardFocus({ kind: 'password', generation: 5 })
+    view.rerender(draw(control))
+    // The answer to that input comes now, still naming the text field (generation 4).
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    view.rerender(draw(control))
+    expect(control.current.focus).toEqual({ kind: 'password', generation: 5 })
+    const password = view.container.querySelector('input[type="password"]')!
+    expect(document.activeElement).toBe(password)
+    before(password, 'insertText', 'b')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(sent.flat().at(-1)).toMatchObject({ focus: 5, input: { kind: 'type', text: 'b' } })
+  })
+
+  it('makes focus unknown when the followed tab changes, until that tab’s first report, whatever its generation', async () => {
+    const { renderHook } = await import('@testing-library/react')
+    const { useBrowserControl } = await import('../../src/ui/browser/BrowserControlBar')
+    const panels = {
+      browserControl: async () => true,
+      browserFocusChecks: async () => true,
+      holdBrowser: async () => ({ hold: { id: 'h', lastSeq: 0 } }),
+      sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+    } as never
+    const base = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false }
+    const liveOn = (tabId: string, focus?: BrowserFocus) => ({ live: true, state: { ...base, tabId, ...(focus ? { focus } : {}) } })
+    const hook = renderHook(({ live }) => useBrowserControl(panels, 't', 'v', live, true), { initialProps: { live: liveOn('A') } })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    await act(async () => { await hook.result.current.control!.take() })
+    hook.result.current.control!.setInputReady(true)
+    hook.rerender({ live: liveOn('A', { kind: 'text', generation: 9 }) })
+    expect(hook.result.current.state.focus).toEqual({ kind: 'text', generation: 9 })
+    const { control, sent } = fakeControl()
+    const keyboard = () => <BrowserKeyboard control={control} usable focus={hook.result.current.state.focus} focusChecks focusPending={hook.result.current.state.focusPending === true} />
+    const view = render(keyboard())
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    // Tab B, with no report yet: unknown, so nothing is typed and the keyboard keeps to the password field.
+    hook.rerender({ live: liveOn('B') })
+    expect(hook.result.current.state.focus).toBeUndefined()
+    expect(hook.result.current.state.focusPending).toBe(true)
+    view.rerender(keyboard())
+    const password = view.container.querySelector('input[type="password"]')!
+    expect(document.activeElement).toBe(password)
+    expect(screen.queryByRole('button', { name: 'Secure keyboard' })).toBeNull()
+    before(password, 'insertText', 'x')
+    expect(sent).toEqual([])
+    // B's first report counts though its generation is lower than A's.
+    hook.rerender({ live: liveOn('B', { kind: 'text', generation: 2 }) })
+    expect(hook.result.current.state.focus).toEqual({ kind: 'text', generation: 2 })
+    expect(hook.result.current.state.focusPending).toBeUndefined()
+  })
+})
