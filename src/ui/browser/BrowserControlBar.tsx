@@ -64,6 +64,10 @@ export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, vie
   useEffect(() => control?.setAsks(asks), [control, asks])
 
 
+  // The view stream's focus reports go to the control, which keeps only those heard during the current hold.
+  const focus = live?.state?.focus
+  useEffect(() => control?.heardFocus(focus), [control, focus])
+
   const holder = live?.state?.holder
   useEffect(() => {
     if (holder) control?.heard({ holder })

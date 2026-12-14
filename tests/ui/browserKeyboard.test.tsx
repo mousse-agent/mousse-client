@@ -108,6 +108,66 @@ describe('typing into the page', () => {
     ])
   })
 
+  it('sends two Enter presses 80 ms apart, and a lone line break, each once', async () => {
+    vi.useFakeTimers()
+    const field = document.createElement('textarea')
+    const { sent } = keyboardOn(field)
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 13 })
+    fireEvent.keyUp(field, { key: 'Enter', keyCode: 13 })
+    await vi.advanceTimersByTimeAsync(80)
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 13 })
+    fireEvent.keyUp(field, { key: 'Enter', keyCode: 13 })
+    before(field, 'insertLineBreak')
+    const downs = sent.filter((input) => input.kind === 'keys' && input.type === 'down' && input.key === 'Enter')
+    expect(downs).toHaveLength(3)
+  })
+
+  it('keeps a composition on the generation it began with, and cancels it when focus moves', () => {
+    const field = document.createElement('textarea')
+    const sent: Array<{ input: BrowserInput; focus?: number }> = []
+    let generation = 1
+    const keyboard = new PageKeyboard({
+      send: (input, focus) => { sent.push({ input, ...(focus !== undefined ? { focus } : {}) }); return { done: Promise.resolve<BrowserAck>({ seq: 1, status: 'applied' }) } },
+      generation: () => generation,
+      note: () => undefined,
+    })
+    keyboard.attach(field)
+    compose(field, ['ha'])
+    expect(sent).toEqual([{ input: { kind: 'compose', text: 'ha', selectionStart: 2, selectionEnd: 2 }, focus: 1 }])
+    // The page moves focus to field B mid-composition.
+    generation = 2
+    keyboard.focusMoved()
+    expect(sent.at(-1)).toEqual({ input: { kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 }, focus: 1 })
+    const count = sent.length
+    // The keyboard goes on with A's word: none of it goes, and its late end commits nothing into B.
+    fireEvent(field, new CompositionEvent('compositionupdate', { data: 'hal' }))
+    commit(field, 'hallo')
+    expect(sent).toHaveLength(count)
+    // A new composition in B goes with B's generation.
+    compose(field, ['x'])
+    commit(field, 'x')
+    expect(sent.slice(count)).toEqual([
+      { input: { kind: 'compose', text: 'x', selectionStart: 1, selectionEnd: 1 }, focus: 2 },
+      { input: { kind: 'type', text: 'x' }, focus: 2 },
+    ])
+  })
+
+  it('cancels a composition whose field changed before its next update', () => {
+    const field = document.createElement('textarea')
+    const sent: Array<{ input: BrowserInput; focus?: number }> = []
+    let generation = 1
+    const keyboard = new PageKeyboard({
+      send: (input, focus) => { sent.push({ input, ...(focus !== undefined ? { focus } : {}) }); return { done: Promise.resolve<BrowserAck>({ seq: 1, status: 'applied' }) } },
+      generation: () => generation,
+      note: () => undefined,
+    })
+    keyboard.attach(field)
+    compose(field, ['ha'])
+    generation = 2
+    commit(field, 'hallo')
+    expect(sent.map((s) => [s.input.kind, s.input.text, s.focus])).toEqual([['compose', 'ha', 1], ['compose', '', 1]])
+  })
+
   it('ignores the keydown Gboard sends for letters (keyCode 229)', () => {
     const field = document.createElement('textarea')
     const { sent } = keyboardOn(field)
@@ -272,10 +332,17 @@ describe('the keyboard bar', () => {
   })
 })
 
+describe('the demo fixture', () => {
+  it('escapes what was typed into its picture instead of dropping characters', async () => {
+    const { xmlText } = await import('../../src/ui/dev/fakePanels')
+    expect(xmlText('AT&T <b>')).toBe('AT&amp;T &lt;b&gt;')
+  })
+})
+
 describe('the keyboard in picture-in-picture', () => {
   it('shows no Keyboard or Secure keyboard button, and no typing field, in picture-in-picture', async () => {
     const { BrowserView } = await import('../../src/ui/browser/BrowserView')
-    const current = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }
+    const current = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
     const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, current } as never
     const handle = { state: current, control, focusChecks: true }
     const state = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, focus: { kind: 'text' as const, generation: 1 } }

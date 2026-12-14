@@ -224,6 +224,60 @@ describe('taking control of the browser', () => {
     expect(last().focus).toEqual({ kind: 'password', generation: 5 })
   })
 
+  it('keeps focus pending after a press that timed out, until a fresh report; a press refused recovers', async () => {
+    const answers: Array<(inputs: BrowserSent[]) => { acks: BrowserAck[]; lastSeq: number } | undefined> = []
+    const { control, last } = setup({
+      answer: (inputs) => {
+        const reply = answers.shift()?.(inputs)
+        return reply ? Promise.resolve(reply) : new Promise(() => undefined)
+      },
+    })
+    await control.take()
+    control.setInputReady(true)
+    // The first press is never answered: given up after 10 s, it may have moved focus anywhere.
+    answers.push(() => undefined)
+    control.send(click())
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS + 1_000)
+    expect(last().focusPending).toBe(true)
+    // A report from the stream ends it.
+    control.heardFocus({ kind: 'password', generation: 4 })
+    expect(last().focusPending).toBeUndefined()
+    expect(last().focus).toEqual({ kind: 'password', generation: 4 })
+
+    // A press the page refused changed nothing: it recovers as soon as it is answered.
+    answers.push((inputs) => ({ acks: inputs.map((i) => ({ seq: i.seq, status: 'refused' as const, reason: 'page-changed' })), lastSeq: inputs.at(-1)!.seq }))
+    control.send(click())
+    expect(last().focusPending).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    await flush()
+    expect(last().focusPending).toBeUndefined()
+  })
+
+  it('uses only focus reports heard during the current hold', async () => {
+    const { control, last } = setup()
+    // Before any hold: ignored.
+    control.heardFocus({ kind: 'text', generation: 1 })
+    expect(control.current.focus).toBeUndefined()
+    await control.take()
+    expect(last().focus).toBeUndefined()
+    control.heardFocus({ kind: 'text', generation: 2 })
+    expect(last().focus).toEqual({ kind: 'text', generation: 2 })
+    // Handed back and taken again: the report from the hold before is gone until a new one comes.
+    control.release()
+    await control.take()
+    expect(last().phase).toBe('held')
+    expect(last().focus).toBeUndefined()
+  })
+
+  it('takes the focus the take’s own answer reports', async () => {
+    const control = new BrowserControl({
+      transport: { hold: async () => ({ hold: { id: 'h', lastSeq: 0 }, focus: { kind: 'text', generation: 7 } }), send: async () => ({ acks: [], lastSeq: 0 }) },
+      listener: () => undefined,
+    })
+    await control.take()
+    expect(control.current.focus).toEqual({ kind: 'text', generation: 7 })
+  })
+
   it('after a drop stays view only when someone else has it', async () => {
     const { control, holds, last } = setup()
     await control.take()

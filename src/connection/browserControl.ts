@@ -13,7 +13,7 @@
 //   control takes a fresh hold (numbered anew, never from the old `lastSeq`) if nobody else has it; otherwise the page
 //   is view only. Input waits for a fresh picture (`setInputReady`).
 import { NetError } from '../net/errors'
-import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
+import { BrowserInputSender, NOT_CONFIRMED_TEXT, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
 
 /** How often a hold is renewed (the desktop's `WATCHED_BROWSER_HOLD_BEAT_MS`). */
 export const HOLD_BEAT_MS = 5_000
@@ -57,7 +57,7 @@ export interface ControlState {
 }
 
 export interface ControlTransport {
-  hold(request: HoldRequest): Promise<{ hold?: BrowserHold }>
+  hold(request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }>
   send(holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
 }
 
@@ -105,6 +105,11 @@ export class BrowserControl {
   private inputReady = false
   /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
   private pressesOut = 0
+  /**
+   * A press was sent and never answered (it timed out): it may have moved focus anywhere, so where the keyboard is stays
+   * unknown until a fresh report comes, from the view stream (`heardFocus`) or a later answer.
+   */
+  private focusUnknown = false
   /** A fresh picture was on screen since this hold began (or since the link came back). */
   private readyOnce = false
   /** The person wants control: kept through a dropped link, so it is taken again once back. */
@@ -168,6 +173,16 @@ export class BrowserControl {
   }
 
   /** What the watch says of the hold: who holds it, and why this view's hold ended (`holdEnded`). */
+  /**
+   * A focus report from the view stream. Only one heard during this hold counts: a report from before it began is never
+   * used, so after a hold boundary typing waits for a new one.
+   */
+  heardFocus(focus: BrowserFocus | undefined): void {
+    if (!this.hold || !focus) return
+    this.focusUnknown = false
+    this.publish({ focus })
+  }
+
   heard(update: { holder?: string; holdEnded?: string }): void {
     if (!this.hold) {
       if (this.state.phase === 'elsewhere' && update.holder && update.holder !== 'another-view') this.publish({ phase: 'view' })
@@ -193,6 +208,7 @@ export class BrowserControl {
     this.inputReady = false
     this.readyOnce = false
     this.pressesOut = 0
+    this.focusUnknown = false
     if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok', focus: undefined })
     else if (this.state.focus) this.publish({ focus: undefined })
   }
@@ -231,10 +247,13 @@ export class BrowserControl {
       const generation = this.generation
       this.pressesOut += 1
       this.publish({ focusPending: true })
-      void sent.done.then(() => {
+      void sent.done.then((ack) => {
         if (generation !== this.generation) return
+        // Sent, then given up on: it may have landed, so where focus went is unknown until a fresh report. One refused
+        // or never sent changed nothing, and its answer (or none) leaves the last report as it was.
+        if (ack.status === 'refused' && ack.reason === 'dropped' && ack.text === NOT_CONFIRMED_TEXT) this.focusUnknown = true
         this.pressesOut = Math.max(0, this.pressesOut - 1)
-        if (!this.pressesOut) this.publish({ focusPending: undefined })
+        this.publish({})
       })
     }
     return sent
@@ -246,8 +265,11 @@ export class BrowserControl {
     const generation = ++this.generation
     this.publish({ phase: 'taking', ended: undefined, note: undefined })
     let hold: BrowserHold | undefined
+    let focus: BrowserFocus | undefined
     try {
-      hold = (await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })).hold
+      const answer = await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })
+      hold = answer.hold
+      focus = answer.focus
     } catch (error) {
       if (generation !== this.generation) return
       this.wanted = false
@@ -266,6 +288,8 @@ export class BrowserControl {
       return this.publish({ phase: 'view', note: 'Couldn’t take control. Try again.' })
     }
     this.adopt(hold, generation)
+    // The take's own answer is the first report of this hold.
+    this.heardFocus(focus)
   }
 
   private adopt(hold: BrowserHold, generation: number): void {
@@ -282,13 +306,16 @@ export class BrowserControl {
       answered: (ack) => {
         const focus = ack.focus
         if (!focus || generation !== this.generation) return
-        const known = this.state.focus
-        if (!known || focus.generation > known.generation || (focus.generation === known.generation && focus.kind !== known.kind)) this.publish({ focus })
+        // A fresh report: it says where the keyboard is now.
+        this.focusUnknown = false
+        this.publish({ focus })
       },
       ...(this.options.setTimer ? { setTimer: this.options.setTimer } : {}),
       ...(this.options.now ? { now: this.options.now } : {}),
     })
-    this.publish({ phase: 'held', health: 'ok' })
+    // A new hold knows no focus yet: only a report heard from now on lets text go into a field.
+    this.focusUnknown = false
+    this.publish({ phase: 'held', health: 'ok', focus: undefined })
     this.renewLater(generation)
     this.armIdle()
   }
@@ -329,6 +356,7 @@ export class BrowserControl {
     const hold = this.hold
     this.readyOnce = false
     this.pressesOut = 0
+    this.focusUnknown = false
     this.generation += 1
     this.stopTimers()
     this.sender?.close()
@@ -351,7 +379,8 @@ export class BrowserControl {
     for (const key of Object.keys(patch) as Array<keyof ControlState>) if (patch[key] === undefined) delete next[key]
     next.usable = next.phase === 'held' && this.inputReady
     next.typable = next.phase === 'held' && this.readyOnce
-    if (!this.pressesOut) delete next.focusPending
+    if (this.pressesOut || this.focusUnknown) next.focusPending = true
+    else delete next.focusPending
     this.state = next as ControlState
     this.options.listener(this.state)
   }

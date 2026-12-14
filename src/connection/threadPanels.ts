@@ -297,7 +297,7 @@ export interface ThreadPanelsApi {
    */
   browserFocusChecks(): Promise<boolean>
   /** Takes, renews or gives back this view's hold of the browser (`browser.view.hold`). */
-  holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }>
+  holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }>
   /** Sends numbered inputs of a hold (`browser.view.send`). Never queued, never replayed. */
   sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
 }
@@ -548,10 +548,12 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return Boolean(routed && BROWSER_CONTROL_ROWS.every((row) => row in routed))
   }
 
-  async holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }> {
+  async holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }> {
     const result = await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request })
     const hold = isObject(result.hold) && typeof result.hold.id === 'string' ? { id: result.hold.id, lastSeq: count(result.hold.lastSeq) } : undefined
-    return hold ? { hold } : {}
+    // The hold's answer says where the keyboard is as it begins (`browser.focus`).
+    const focus = isObject(result.browser) ? focusOf(result.browser.focus) : undefined
+    return { ...(hold ? { hold } : {}), ...(focus ? { focus } : {}) }
   }
 
   async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {

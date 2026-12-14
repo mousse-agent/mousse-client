@@ -16,8 +16,6 @@ import type { BrowserAck, BrowserInput } from '../../connection/browserInput'
 
 /** What the field holds between edits: a caret after one zero-width space, so Backspace always has something to delete. */
 export const SENTINEL = '​'
-/** A second Enter this soon after one (its `keydown`, then its line break) is the same press. */
-export const ENTER_DEDUPE_MS = 120
 
 const KEYS: Record<string, { code: string; keyCode: number }> = {
   Backspace: { code: 'Backspace', keyCode: 8 },
@@ -32,8 +30,13 @@ const KEYS: Record<string, { code: string; keyCode: number }> = {
 }
 
 export interface KeyboardSink {
-  /** Sends one input; text-bearing ones (`type`, `compose`, `paste`) carry the focus they were typed for. */
-  send(input: BrowserInput): { done: Promise<BrowserAck> }
+  /**
+   * Sends one input; text-bearing ones (`type`, `compose`, `paste`) carry the focus they were typed for: `focus` when
+   * given (a composition's own), else the one reported now.
+   */
+  send(input: BrowserInput, focus?: number): { done: Promise<BrowserAck> }
+  /** The focus generation text would be typed for now; undefined when there is none (the Secure keyboard). */
+  generation?(): number | undefined
   /** Says a short line about typing that didn't go through; never the typed text. */
   note(text: string): void
   now?(): number
@@ -56,7 +59,12 @@ export function notTypedText(ack: BrowserAck): string {
 export class PageKeyboard {
   private field?: Field
   private composing = false
-  private lastEnter = -Infinity
+  /** The focus generation the composition began on: all of it goes with that one, never with a later field's. */
+  private compositionFocus?: number
+  /** The composition was cancelled (focus moved during it): its remaining events are ignored until it ends. */
+  private cancelled = false
+  /** An Enter went from its `keydown`: the line break the same press makes is not sent again. */
+  private enterKeyDown = false
   private resetTimer?: ReturnType<typeof setTimeout>
   private readonly listeners: Array<[string, EventListener]> = []
 
@@ -74,10 +82,11 @@ export class PageKeyboard {
     }
     on('beforeinput', (event: InputEvent) => this.beforeInput(event))
     on('input', (event: InputEvent) => this.input(event))
-    on('compositionstart', () => { this.composing = true })
+    on('compositionstart', () => this.compositionStart())
     on('compositionupdate', (event: CompositionEvent) => this.compositionUpdate(event))
     on('compositionend', (event: CompositionEvent) => this.compositionEnd(event))
     on('keydown', (event: KeyboardEvent) => this.keyDown(event))
+    on('keyup', (event: KeyboardEvent) => { if (event.key === 'Enter') this.enterKeyDown = false })
     on('paste', (event: ClipboardEvent) => this.paste(event))
     this.toSentinel()
   }
@@ -92,12 +101,41 @@ export class PageKeyboard {
   /** The link dropped or control ended: the composition is dropped here, and the field holds nothing typed. */
   reset(): void {
     this.composing = false
+    this.cancelled = false
+    this.compositionFocus = undefined
     clearTimeout(this.resetTimer)
     this.toSentinel()
   }
 
-  private now(): number {
-    return this.sink.now?.() ?? Date.now()
+  /**
+   * Focus moved (a new report with another generation): a composition under way belonged to the field before, so it is
+   * cancelled on the page and dropped here; what the keyboard still sends of it is ignored.
+   */
+  focusMoved(): void {
+    if (!this.composing || this.cancelled) return
+    if (this.sink.generation?.() === this.compositionFocus) return
+    this.cancelComposition()
+  }
+
+  private compositionStart(): void {
+    this.composing = true
+    this.cancelled = false
+    this.compositionFocus = this.sink.generation?.()
+  }
+
+  private cancelComposition(): void {
+    this.cancelled = true
+    this.sink.send({ kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 }, this.compositionFocus)
+  }
+
+  /** Whether the composition still belongs to the field it began in; if not, it is cancelled now. */
+  private stillSameField(): boolean {
+    if (this.cancelled) return false
+    if (this.sink.generation?.() !== this.compositionFocus) {
+      this.cancelComposition()
+      return false
+    }
+    return true
   }
 
   private beforeInput(event: InputEvent): void {
@@ -115,7 +153,8 @@ export class PageKeyboard {
       case 'insertLineBreak':
       case 'insertParagraph':
         event.preventDefault()
-        this.enter()
+        if (this.enterKeyDown) this.enterKeyDown = false
+        else this.key('Enter')
         return
       case 'insertReplacementText': {
         event.preventDefault()
@@ -150,15 +189,22 @@ export class PageKeyboard {
   }
 
   private compositionUpdate(event: CompositionEvent): void {
-    this.composing = true
+    if (!this.composing) this.compositionStart()
+    if (!this.stillSameField()) return
     const text = event.data ?? ''
-    this.text({ kind: 'compose', text, selectionStart: text.length, selectionEnd: text.length })
+    this.text({ kind: 'compose', text, selectionStart: text.length, selectionEnd: text.length }, this.compositionFocus)
   }
 
   private compositionEnd(event: CompositionEvent): void {
+    const focus = this.compositionFocus
+    const keep = this.composing && this.stillSameField()
     this.composing = false
-    if (event.data) this.text({ kind: 'type', text: event.data })
-    else this.text({ kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 })
+    this.cancelled = false
+    this.compositionFocus = undefined
+    if (keep) {
+      if (event.data) this.text({ kind: 'type', text: event.data }, focus)
+      else this.text({ kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 }, focus)
+    }
     // Back to the sentinel once the keyboard is done with this event, never during the composition.
     clearTimeout(this.resetTimer)
     this.resetTimer = setTimeout(() => { if (!this.composing) this.toSentinel() }, 0)
@@ -168,7 +214,9 @@ export class PageKeyboard {
     if (this.composing || event.isComposing || event.keyCode === 229 || event.key === 'Unidentified') return
     if (event.key === 'Enter') {
       event.preventDefault()
-      this.enter()
+      // Every Enter keydown is a press of its own; only the line break the same press makes is not sent again.
+      this.enterKeyDown = true
+      this.key('Enter')
       return
     }
     if (event.key in KEYS) {
@@ -183,13 +231,6 @@ export class PageKeyboard {
     if (text) this.text({ kind: 'paste', text })
   }
 
-  private enter(): void {
-    const now = this.now()
-    if (now - this.lastEnter < ENTER_DEDUPE_MS) return
-    this.lastEnter = now
-    this.key('Enter')
-  }
-
   /** A key down then up, as the desktop's own view sends one. */
   private key(name: string): void {
     const { code, keyCode } = KEYS[name] ?? { code: name, keyCode: 0 }
@@ -197,8 +238,8 @@ export class PageKeyboard {
     this.sink.send({ kind: 'keys', type: 'up', key: name, code, keyCode, modifiers: 0 })
   }
 
-  private text(input: BrowserInput): void {
-    this.watch(this.sink.send(input))
+  private text(input: BrowserInput, focus?: number): void {
+    this.watch(this.sink.send(input, focus))
   }
 
   /** A refusal is said in a short line: why it wasn't typed, never what. */

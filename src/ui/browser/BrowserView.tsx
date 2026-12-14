@@ -14,7 +14,7 @@ import { drawnRect, fitScale, pageAt as pageAtView, pictureShape, type Size, typ
 import { useZoomPan, type TouchHooks } from './useZoomPan'
 import { TouchMarks, usePageTouch, type TapMark } from './PageTouchLayer'
 import { DialogSheet, PickerSheet } from './BrowserSheets'
-import { BrowserKeyboard, currentFocus } from './BrowserKeyboard'
+import { BrowserKeyboard } from './BrowserKeyboard'
 
 /** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
 export type BrowserLayout = 1 | 2
@@ -488,7 +488,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
         })
       }} />
       <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
-      {showsPage && control && <BrowserKeyboard control={controller} usable={Boolean(held && control.state.typable)} focus={currentFocus(state.focus, control.state.focus)} focusChecks={control.focusChecks} focusPending={control.state.focusPending === true} />}
+      {showsPage && control && <BrowserKeyboard control={controller} usable={Boolean(held && control.state.typable)} focus={control.state.focus} focusChecks={control.focusChecks} focusPending={control.state.focusPending === true} />}
       {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} />}{fullscreenButton}</div>}
     </div>
   )

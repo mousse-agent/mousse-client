@@ -56,11 +56,17 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
   const noteTimer = useRef<number | undefined>(undefined)
 
   const keyboard = useMemo(() => new PageKeyboard({
-    send: (input) => {
+    send: (input, focus) => {
       const now = live.current
       // Nothing goes while focus is pending: it may be a password field that the keyboard must not learn from.
       if (now.mode === 'none' || now.pending || !now.control) return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: 'not-held' }) }
-      return now.control.send(input, undefined, focusToSend(input, now.mode, now.focus))
+      // A composition's text goes with the generation it began on; anything else with the one reported now.
+      const generation = focusToSend(input, now.mode, now.focus)
+      return now.control.send(input, undefined, generation !== undefined && focus !== undefined ? focus : generation)
+    },
+    generation: () => {
+      const now = live.current
+      return now.mode === 'field' ? now.focus?.generation : undefined
     },
     note: (line) => {
       setNote(line)
@@ -74,6 +80,10 @@ export function BrowserKeyboard({ control, usable, focus, focusChecks, focusPend
   }, [keyboard])
 
   // The password field while the page's field is a password, or always for the Secure keyboard.
+  // Focus moved to another field: a composition under way there is cancelled, never committed into the new one.
+  const generation = focus?.generation
+  useEffect(() => keyboard.focusMoved(), [generation, keyboard])
+
   const usePassword = mode === 'secure' || pending || (mode === 'field' && focus?.kind === 'password')
   useEffect(() => {
     const next = usePassword ? password.current : text.current

@@ -106,10 +106,13 @@ export function pagePicture(page: { width: number; height: number; scale: number
   return { bytes: new TextEncoder().encode(svg), ...pixels }
 }
 
+/** Text put into the fixture's SVG as it was typed: `&`, `<` and `>` escaped, never dropped. */
+export const xmlText = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
 /** The fixture's fields drawn on the page; the password only as dots. */
 function fieldMarks(fields: FixtureFields, width: number, height: number): string {
   const at = fixtureFields(width, height)
-  const clean = (text: string) => text.replace(/[<&>]/g, '')
+  const clean = xmlText
   const box = (name: 'name' | 'password', label: string, shown: string) => {
     const r = at[name]
     const focused = fields.focused === name
@@ -130,7 +133,7 @@ function printedMarks(printed: { click?: { x: number; y: number }; said?: string
     out += `<path d="M${x - 10} ${y}H${x + 10}M${x} ${y - 10}V${y + 10}" stroke="#c2410c" stroke-width="2"/>`
     out += `<text x="16" y="${at}" font-family="monospace" font-size="16" fill="#c2410c">Last click: ${x.toFixed(1)}, ${y.toFixed(1)}</text>`
   }
-  if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${printed.said.replace(/[<&]/g, '')}</text>`
+  if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${xmlText(printed.said)}</text>`
   return width > 0 ? out : ''
 }
 
@@ -307,13 +310,14 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     return this.controlOffered
   }
 
-  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }> {
+  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: { kind: 'text' | 'password' | 'none'; generation: number } }> {
     this.holds.push(request)
     await this.wait()
     if (request.op === 'take') {
       if (this.heldElsewhere && !request.force) throw new NetError('held_elsewhere', 'Held in another window.')
       this.heldElsewhere = false
-      return { hold: { id: `hold-${++this.holdCount}`, lastSeq: 0 } }
+      const focus = this.focusReport()
+      return { hold: { id: `hold-${++this.holdCount}`, lastSeq: 0 }, ...(focus ? { focus } : {}) }
     }
     return {}
   }
