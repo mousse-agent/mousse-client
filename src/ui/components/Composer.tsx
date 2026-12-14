@@ -1116,6 +1116,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
       // Each over-budget note as it was when its read stopped, not worked out again from the room left at the end.
       const overLimitNotes: ComposerNote[] = []
+      // The files read so far whose tile is still there: a removed one no longer takes room from the rest.
+      const keptSoFar = () => loaded.filter((entry) => !shareRemoved.current.has(entry.id)).map((entry) => entry.file)
       for (const { id, item } of entries) {
         if (!shareMounted.current) break
         // Removed before its turn: never read.
@@ -1130,12 +1132,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           if (shareMounted.current) setReadying((current) => current.map((entry) => (entry.id === id ? { ...entry, read } : entry)))
         }
         try {
-          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, loaded.map((entry) => entry.file)) })
+          const file = await loadSharedFile(item, { onProgress, signal: stop.signal, maxBytes: sharedBudgetLatest.current(item, keptSoFar()) })
           loaded.push({ id, file })
         } catch (error) {
           if (stop.signal.aborted) continue
           if (error instanceof SharedFileError && error.reason === 'limit') {
-            const note = sharedFitLatest.current([], [sharedStandIn({ ...item, size: error.read })]).note
+            // Counted with the files read before it, as its budget was, so the note says why even when those are
+            // the reason; taken now and kept as it is.
+            const note = sharedFitLatest.current([], [...keptSoFar(), sharedStandIn({ ...item, size: error.read })]).note
             if (note) overLimitNotes.push(note)
           }
           else failed.push({ name: item.name, reason: error instanceof SharedFileError && error.reason === 'space' ? 'space' : 'unreadable' })
@@ -1146,7 +1150,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (!shareMounted.current) return
       // One add for the whole share, checked again against what the composer holds now; then one note for it all.
       // A tile removed after its read is not attached.
-      const kept = loaded.filter((entry) => !shareRemoved.current.has(entry.id)).map((entry) => entry.file)
+      const kept = keptSoFar()
       for (const { id } of entries) shareRemoved.current.delete(id)
       const takeNote = kept.length ? await takeLatest.current(kept) : undefined
       if (!shareMounted.current) return

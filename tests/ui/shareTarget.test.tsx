@@ -14,7 +14,9 @@ const native = vi.hoisted(() => ({
   release() { for (const go of this.waiting.splice(0)) go() },
   releaseOne() { this.waiting.shift()?.() },
   reading: 0,
-  mostAtOnce: 0
+  mostAtOnce: 0,
+  budgets: {} as Record<string, number | undefined>,
+  overBudget: new Set<string>()
 }))
 
 vi.mock('../../src/ui/lib/sharedItems', async (original) => {
@@ -24,13 +26,15 @@ vi.mock('../../src/ui/lib/sharedItems', async (original) => {
     pendingShare: async () => native.pending,
     onShareReceived: () => () => undefined,
     clearShare: async (id: string) => { native.cleared.push(id); native.pending = undefined },
-    loadSharedFile: async (item: SharedFile) => {
+    loadSharedFile: async (item: SharedFile, options: { maxBytes?: number } = {}) => {
       native.reads.push(item.name)
+      native.budgets[item.name] = options.maxBytes
       native.reading += 1
       native.mostAtOnce = Math.max(native.mostAtOnce, native.reading)
       try {
         await new Promise<void>((resolve) => { if (native.slow) native.waiting.push(resolve); else setTimeout(resolve, 5) })
         if (native.broken.has(item.name)) throw new real.SharedFileError('space', item.name)
+        if (native.overBudget.has(item.name)) throw new real.SharedFileError('limit', item.name, (options.maxBytes ?? 0) + 1)
         return new File([new Uint8Array(Math.max(1, item.size))], item.name, { type: item.mimeType })
       } finally {
         native.reading -= 1
@@ -59,6 +63,8 @@ beforeEach(() => {
   native.mostAtOnce = 0
   native.slow = false
   native.waiting = []
+  native.budgets = {}
+  native.overBudget.clear()
 })
 
 /** A shared file's tile once it is in the composer (not while it is getting ready, which has a Remove of its own). */
@@ -482,11 +488,51 @@ describe('a composer already open', () => {
     expect(await screen.findByText(/huge\.mp4 wasn’t added\./)).toBeInTheDocument()
   })
 
+  it('lets a removed file’s room go to the files read after it', async () => {
+    native.slow = true
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const mb = 1024 * 1024
+    const first = { ...doc, name: 'first.pdf', uri: 'content://docs/21', size: 6 * mb }
+    const second = { ...doc, name: 'second.pdf', uri: 'content://docs/22', size: 2 * mb }
+    const third = { ...doc, name: 'third.pdf', uri: 'content://docs/23', size: 1 * mb }
+    act(() => handToComposer('node-studio.t-voices', [first, second, third]))
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf']))
+    act(() => native.releaseOne())
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf', 'second.pdf']))
+    const full = native.budgets['first.pdf']!
+    expect(native.budgets['second.pdf']).toBe(full - first.size)
+    fireEvent.click(within(screen.getByRole('status', { name: /^first\.pdf: Getting it ready/ })).getByRole('button', { name: 'Remove first.pdf' }))
+    act(() => native.releaseOne())
+    await waitFor(() => expect(native.reads).toEqual(['first.pdf', 'second.pdf', 'third.pdf']))
+    expect(native.budgets['third.pdf']).toBe(full - second.size)
+    act(() => native.release())
+    expect(await attached('Remove third.pdf')).toBeInTheDocument()
+  })
+
+  it('says why a file of unknown size went over, counting the files read before it', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    await screen.findByLabelText('Message')
+    const big = { ...doc, name: 'big.pdf', uri: 'content://docs/31', size: 12 * 1024 * 1024 }
+    const stream = { ...video, name: 'stream.mp4', uri: 'content://media/32', size: -1 }
+    native.overBudget.add('stream.mp4')
+    act(() => handToComposer('node-studio.t-voices', [big, stream]))
+    expect(await attached('Remove big.pdf')).toBeInTheDocument()
+    expect(await screen.findByText(/stream\.mp4 wasn’t added\./)).toBeInTheDocument()
+  })
+
   it('takes a share handed to it at once', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     const box = await screen.findByLabelText('Message')
     act(() => handToComposer('node-studio.t-voices', [{ kind: 'text', text: 'https://example.com/x' }, doc]))
     await waitFor(() => expect(box).toHaveValue('https://example.com/x'))
     expect(await attached('Remove notes.pdf')).toBeInTheDocument()
+  })
+})
+
+describe('the thread composer’s key', () => {
+  it('names the computer too, so a read still going never lands in another computer’s thread of the same id', async () => {
+    const { threadComposerKey } = await import('../../src/ui/screens/ThreadView')
+    expect(threadComposerKey('node-a', 't-1')).not.toBe(threadComposerKey('node-b', 't-1'))
   })
 })

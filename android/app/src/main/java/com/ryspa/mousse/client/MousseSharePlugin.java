@@ -42,9 +42,13 @@ public class MousseSharePlugin extends Plugin {
     /**
      * Each file's name, size and type lookup (the ContentResolver's `query` and `getType`) runs here, so a stalled
      * provider holds only its own worker: the share is published after `LOOKUP_DEADLINE_MS` with what the URI and the
-     * intent tell, and a lookup that ends later is ignored.
+     * intent tell, and a lookup that ends later is ignored. A few workers at most: a sender can't tie up more on a
+     * stalled provider, and lookups past them wait their turn within the same deadline.
      */
-    private final ExecutorService lookups = Executors.newCachedThreadPool();
+    private final ExecutorService lookups = newLookupPool();
+    static final int LOOKUP_WORKERS = 4;
+    /** The most files taken from one share; the rest are left out. */
+    static final int MAX_SHARED_FILES = 50;
     private static final long LOOKUP_DEADLINE_MS = 3_000;
     /** Guards `pending`, its id, its intent and the sequence numbers: published, taken and cleared as one. */
     private final Object lock = new Object();
@@ -192,6 +196,7 @@ public class MousseSharePlugin extends Plugin {
         List<Uri> uris = new ArrayList<>();
         List<Future<JSObject>> found = new ArrayList<>();
         for (Uri uri : streams(intent)) {
+            if (uris.size() >= MAX_SHARED_FILES) break;
             if (!isForeignContent(uri)) continue;
             uris.add(uri);
             try {
@@ -224,6 +229,10 @@ public class MousseSharePlugin extends Plugin {
         return share;
     }
 
+    static ExecutorService newLookupPool() {
+        return Executors.newFixedThreadPool(LOOKUP_WORKERS);
+    }
+
     @SuppressWarnings("deprecation")
     private static List<Uri> streams(Intent intent) {
         List<Uri> uris = new ArrayList<>();
@@ -231,7 +240,7 @@ public class MousseSharePlugin extends Plugin {
             ArrayList<Uri> list = Build.VERSION.SDK_INT >= 33
                 ? intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class)
                 : intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (list != null) for (Uri uri : list) if (uri != null && !uris.contains(uri)) uris.add(uri);
+            if (list != null) for (Uri uri : list) if (uri != null && uris.size() < MAX_SHARED_FILES && !uris.contains(uri)) uris.add(uri);
         } else {
             Uri uri = Build.VERSION.SDK_INT >= 33
                 ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
@@ -245,7 +254,7 @@ public class MousseSharePlugin extends Plugin {
         if (uris.isEmpty() && !textPreview) {
             ClipData clip = intent.getClipData();
             if (clip != null) {
-                for (int i = 0; i < clip.getItemCount(); i++) {
+                for (int i = 0; i < clip.getItemCount() && uris.size() < MAX_SHARED_FILES; i++) {
                     Uri uri = clip.getItemAt(i).getUri();
                     if (uri != null && !uris.contains(uri)) uris.add(uri);
                 }
