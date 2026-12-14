@@ -64,6 +64,8 @@ interface Entry {
   skip?: boolean
   at: number
   sent: boolean
+  /** Sent at least once: its number may already be applied, so what it carries never changes again. */
+  tried?: boolean
   notBefore: number
   backoff: number
   settled?: boolean
@@ -117,7 +119,8 @@ export class BrowserInputSender {
   push(input: BrowserInput, picture?: number): { seq: number; done: Promise<BrowserAck> } {
     if (this.closed) return this.refuseHere(input, 'not-held', 'You don’t have control now')
     const last = this.entries.at(-1)
-    if (last?.input && !last.sent && !last.skip && merges(last.input, input)) {
+    // Merged only into one never sent: a retry goes under the same number, which the computer may already have applied.
+    if (last?.input && !last.tried && !last.skip && merges(last.input, input)) {
       last.input = merged(last.input, input)
       if (picture !== undefined) last.picture = picture
       this.schedule(input)
@@ -190,7 +193,10 @@ export class BrowserInputSender {
   }
 
   private call(batch: Entry[]): void {
-    for (const entry of batch) entry.sent = true
+    for (const entry of batch) {
+      entry.sent = true
+      entry.tried = true
+    }
     this.inFlight += 1
     const sent: BrowserSent[] = batch.map((entry) => (entry.skip || !entry.input
       ? { seq: entry.seq, skip: true }

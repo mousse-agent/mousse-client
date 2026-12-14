@@ -750,17 +750,18 @@ export class ThreadBrowserWatch implements BrowserWatch {
     // Every loss, a refusal too, is told: control held through it is gone.
     const lost = (this.current.lost ?? 0) + 1
     const code = error instanceof NetError ? error.code : undefined
-    if (code && OUTDATED.has(code)) return this.set({ ...this.current, lost, live: false, unsupported: BROWSER_LIVE_OUTDATED })
+    // The picture stays, as what the page was: it is current again only once a next stream sends one.
+    const stale = this.current.picture ? { stale: true } : {}
+    if (code && OUTDATED.has(code)) return this.set({ ...this.current, lost, live: false, ...stale, unsupported: BROWSER_LIVE_OUTDATED })
     // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
-    if (code === 'stream_unknown') return this.set({ ...this.current, lost, live: false, unsupported: BROWSER_LIVE_ELSEWHERE })
+    if (code === 'stream_unknown') return this.set({ ...this.current, lost, live: false, ...stale, unsupported: BROWSER_LIVE_ELSEWHERE })
     if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
-      return this.set({ ...this.current, lost, live: false, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
-    // The picture stays, as what the page was: it is current again only once the next stream sends one.
+      return this.set({ ...this.current, lost, live: false, ...stale, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
     this.set({
       ...this.current,
       live: false,
       lost,
-      ...(this.current.picture ? { stale: true } : {}),
+      ...stale,
       ...(this.current.state ? {} : { error: panelMessage(error, 'Couldn’t watch the thread’s browser.') }),
     })
     this.retryTimer = setTimeout(() => this.start(), this.retryMs)

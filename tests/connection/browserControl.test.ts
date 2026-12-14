@@ -207,6 +207,27 @@ describe('the input sender', () => {
     expect(sent).toEqual([[{ seq: 1, input: { kind: 'pointer', type: 'move', x: 3, y: 3, buttons: 0 } }]])
   })
 
+  it('never changes what an input carries once sent: a move after a failed send gets its own number', async () => {
+    let round = 0
+    const { made, sent } = sender((inputs) => {
+      round += 1
+      // The first send fails on the way: it may or may not have reached the page.
+      if (round === 1) return Promise.reject(new Error('link lost'))
+      return apply(inputs)
+    })
+    const move = (x: number) => ({ kind: 'pointer' as const, type: 'move' as const, x, y: x, buttons: 0 })
+    made.push(move(1))
+    await vi.advanceTimersByTimeAsync(MERGE_MS)
+    expect(sent).toHaveLength(1)
+    // During the backoff another move comes: it is not merged into the one already tried.
+    const second = made.push(move(2))
+    expect(second.seq).toBe(2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    const resent = sent.slice(1).flat()
+    expect(resent.find((s) => s.seq === 1)).toEqual({ seq: 1, input: move(1) })
+    expect(resent.find((s) => s.seq === 2)).toEqual({ seq: 2, input: move(2) })
+  })
+
   it('takes at most 24 unanswered', async () => {
     const { made } = sender(never)
     for (let i = 0; i < MAX_UNANSWERED; i++) made.push(click(i))
