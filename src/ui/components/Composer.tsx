@@ -1529,11 +1529,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         <div className="m-composer__note m-composer__note--info m-composer__key-hint" role="status" data-testid="key-hint">
           <Lock size={16} aria-hidden="true" />
           {/* As on the desktop, a refusal takes the words' place. */}
-          <p className={keyError ? undefined : 'm-composer__key-hint-words'}>{keyError ?? 'Looks like a key.'}</p>
-          {keyHint?.save && (
-            <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { void saveKey() }}>Save as secret</button>
-          )}
-          <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>Send as is</button>
+          <p className="m-composer__key-hint-words">{keyError ?? 'Looks like a key.'}</p>
+          {/* The two buttons stay together: beside the words where they fit, else on the next line at the right. */}
+          <div className="m-composer__key-hint-actions">
+            {keyHint?.save && (
+              <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { void saveKey() }}>Save as secret</button>
+            )}
+            <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>Send as is</button>
+          </div>
         </div>
       )}
       <Sheet open={attaching} title={cameraChoice ? 'Camera' : 'Attach'} onClose={() => { setAttaching(false); setCameraChoice(false) }}>

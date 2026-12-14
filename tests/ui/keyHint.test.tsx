@@ -103,3 +103,13 @@ it('leaves a key edited while it was being saved as it is', async () => {
   await act(async () => { finish({ ok: true, name: 'OPENAI_API_KEY' }) })
   expect(screen.getByLabelText('Message')).toHaveValue(`use ${KEY}x`)
 })
+
+it('keeps both buttons together in one group after the words, so they wrap as one', () => {
+  render(<Composer active={false} onSend={async () => true} onStop={() => undefined} keyHint={{ chat: 'n:thread:w', save: async () => ({ ok: true, name: 'X' }) }} />)
+  type(KEY)
+  const hint = screen.getByTestId('key-hint')
+  const words = within(hint).getByText('Looks like a key.')
+  const group = words.nextElementSibling as HTMLElement
+  expect(group).toHaveClass('m-composer__key-hint-actions')
+  expect([...group.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Save as secret', 'Send as is'])
+})
