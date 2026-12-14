@@ -2112,6 +2112,7 @@ span.m-browser__tab-show { min-height: 44px; }
 .m-browser__tab-show:disabled, .m-browser__tab-close:disabled { opacity: .55; }
 .m-browser__tabs[data-picker] li[aria-current] .m-browser__tab-show:disabled { opacity: 1; }
 .m-browser__tabs[data-picker] > .m-browser__note { margin-top: 4px; }
+.m-browser__open-tab { min-height: 44px; min-width: 44px; }
 .m-browser__notes { display: flex; flex-direction: column; gap: 6px; padding: 0 14px; }
 .m-browser__notes:not(:empty) { padding-bottom: 6px; }
 .m-browser__note { margin: 0; font-size: 12px; }

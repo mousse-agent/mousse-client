@@ -210,7 +210,7 @@ export function OpenTabButton({ ops }: { ops?: TabOpsHandle }) {
   if (!ops?.offered.has('new')) return null
   return (
     <>
-      <button type="button" className="m-browser__control m-browser__control--ask" disabled={Boolean(ops.pending || ops.blocked)} onClick={() => ops.run({ op: 'new', platform: 'other' })}>
+      <button type="button" className="m-browser__control m-browser__control--ask m-browser__open-tab" disabled={Boolean(ops.pending || ops.blocked)} onClick={() => ops.run({ op: 'new', platform: 'other' })}>
         {ops.pending ? 'Opening…' : 'Open tab'}
       </button>
       {ops.error && <p className="m-pr__meta" role="status">{ops.error}</p>}
