@@ -33,6 +33,34 @@
 }
 .m-pair__legacy:hover { color: var(--text-primary); }
 
+
+/* Mousse Plus sign-in: the entry screen's primary way in. */
+.m-plus .m-plus__email { min-height: 52px; font-size: 17px; }
+.m-plus__hint { color: var(--text-secondary); font-size: 14px; }
+.m-plus__code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--text-primary);
+  user-select: all;
+}
+/* Pairing with a computer or a self-hosted relay is the secondary way in: a quiet dotted link. */
+.m-plus__relay {
+  align-self: center;
+  background: none;
+  border: 0;
+  padding: 10px 12px;
+  min-height: 44px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 14px;
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.m-plus__relay:hover { color: var(--text-primary); }
+
 .m-conn { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 16px 16px max(24px, env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
 /* One raised surface per section, edged by light rather than a border (as Settings). */
 .m-conn > section { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--ui-raised, var(--bg-secondary)); box-shadow: var(--ui-specular); }
