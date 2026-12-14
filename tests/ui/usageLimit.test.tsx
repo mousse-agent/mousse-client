@@ -9,7 +9,7 @@ import { botHeaderStatus, botRowLine, chatRows } from '../../src/ui/bots/botChat
 import { pinnedOf } from '../../src/ui/bots/BotChat'
 import { toChatItem } from '../../src/connection/timelineItems'
 import { formatResetAt } from '../../src/ui/lib/pausedRun'
-import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../../src/ui/lib/usageLimit'
+import { collapseBotLimits, collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../../src/ui/lib/usageLimit'
 
 afterEach(cleanup)
 
@@ -127,6 +127,9 @@ describe('a bot at its usage limit', () => {
     const messages = [limitMessage('m1'), limitMessage('m2'), limitMessage('m3')]
     const { rows } = chatRows(messages, 'Scout')
     expect(rows.map((row) => (row.kind === 'message' ? row.message.id : row.id))).toEqual(['m3'])
+    // While the bot is paused, its pause line says it: the runs before it go too.
+    expect(collapseBotLimits([...messages, { ...limitMessage('m4'), author: 'owner', error: undefined, text: 'Hi' }], 'm3').map((message) => message.id)).toEqual(['m4'])
+    expect(collapseBotLimits(messages, 'm3').map((message) => message.id)).toEqual([])
     expect(pinnedOf(messages, { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } })).toEqual([])
   })
 })

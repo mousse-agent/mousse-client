@@ -108,7 +108,7 @@ import {
   type BotWindowLine,
   type OwnerMarks,
 } from './botChatShape'
-import { botUsageLimitText, isBotUsageLimit } from '../lib/usageLimit'
+import { botUsageLimitText, collapseBotLimits, isBotUsageLimit } from '../lib/usageLimit'
 import { parseBotCommand, statusText } from './botCommands'
 import { SecformCard, type SecformSent, type SecformSubmission } from './SecformCard'
 import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
@@ -1479,7 +1479,7 @@ export function BotChat({
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
 
   const { rows, marks } = useMemo(() => {
-    const shaped = chatRows(resumeOn ? messages.filter((message) => message.id !== resumeOn) : messages, bot.name)
+    const shaped = chatRows(resumeOn ? collapseBotLimits(messages, resumeOn).filter((message) => message.id !== resumeOn) : messages, bot.name)
     return { rows: withNotes(shaped.rows, notes), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes])
 

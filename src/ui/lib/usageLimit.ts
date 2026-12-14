@@ -56,9 +56,24 @@ export function botUsageLimitText(error: { text: string }): string {
   return /^Paused\b/.test(error.text) ? error.text : 'Usage limit reached.'
 }
 
-/** Bot messages that say only that a run hit a usage limit, several in a row, as one: the newest stays. */
-export function collapseBotLimits<T extends { author: string; text: string; error?: { text: string }; cards?: readonly unknown[]; attachments?: readonly unknown[] }>(messages: readonly T[]): readonly T[] {
-  const only = (message: T | undefined) => !!message && message.author !== 'owner' && isBotUsageLimit(message.error) && !message.cards?.length && !message.attachments?.length && (!message.text.trim() || message.text.trim() === message.error!.text.trim())
-  const kept = messages.filter((message, index) => !(only(message) && only(messages[index + 1])))
+type BotLimitMessage = { id: string; author: string; text: string; error?: { text: string }; cards?: readonly unknown[]; attachments?: readonly unknown[] }
+
+/** A bot message that says only that a run hit a usage limit. */
+function botLimitOnly(message: BotLimitMessage | undefined): boolean {
+  return !!message && message.author !== 'owner' && isBotUsageLimit(message.error) && !message.cards?.length && !message.attachments?.length && (!message.text.trim() || message.text.trim() === message.error!.text.trim())
+}
+
+/**
+ * Bot messages that say only that a run hit a usage limit, several in a row, as one: the newest stays. While the bot
+ * is paused, its pause line under the chat (`pauseLine`, that message's id) says it, so those before it go too.
+ */
+export function collapseBotLimits<T extends BotLimitMessage>(messages: readonly T[], pauseLine?: string): readonly T[] {
+  const kept = messages.filter((message, index) => {
+    if (!botLimitOnly(message)) return true
+    for (let next = index + 1; next < messages.length && botLimitOnly(messages[next]); next++) {
+      if (!pauseLine || messages[next]!.id === pauseLine) return false
+    }
+    return message.id !== pauseLine
+  })
   return kept.length === messages.length ? messages : kept
 }
