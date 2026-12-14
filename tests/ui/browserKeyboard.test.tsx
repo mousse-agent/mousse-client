@@ -1,0 +1,228 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { PageKeyboard, SENTINEL, notTypedText } from '../../src/ui/browser/pageKeyboard'
+import { BrowserKeyboard, currentFocus, focusToSend, SECURE_NOTE, typingMode } from '../../src/ui/browser/BrowserKeyboard'
+import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent } from '../../src/connection/browserInput'
+import * as toasts from '../../src/ui/toast/toastStore'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+/** A page field as the computer applies typing: committed text, the word being composed, and Backspace. */
+function pageModel() {
+  let committed = ''
+  let composing = ''
+  return {
+    apply(input: BrowserInput) {
+      if (input.kind === 'compose') composing = String(input.text)
+      else if (input.kind === 'type' || input.kind === 'paste') { committed += String(input.text); composing = '' }
+      else if (input.kind === 'keys' && input.type === 'down' && input.key === 'Backspace') committed = [...committed].slice(0, -1).join('')
+    },
+    get shown() { return committed + composing },
+  }
+}
+
+function keyboardOn(field: HTMLTextAreaElement | HTMLInputElement) {
+  const sent: BrowserInput[] = []
+  const notes: string[] = []
+  let ack: BrowserAck = { seq: 1, status: 'applied' }
+  const keyboard = new PageKeyboard({
+    send: (input) => { sent.push(input); return { done: Promise.resolve(ack) } },
+    note: (text) => notes.push(text),
+  })
+  keyboard.attach(field)
+  return { keyboard, sent, notes, refuseWith: (next: BrowserAck) => { ack = next } }
+}
+
+const compose = (field: Element, words: string[]) => {
+  fireEvent(field, new CompositionEvent('compositionstart', { data: '' }))
+  for (const word of words) {
+    fireEvent(field, new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: word, isComposing: true, cancelable: true }))
+    fireEvent(field, new CompositionEvent('compositionupdate', { data: word }))
+  }
+}
+const commit = (field: Element, word: string) => fireEvent(field, new CompositionEvent('compositionend', { data: word }))
+const before = (field: Element, inputType: string, data?: string) => fireEvent(field, new InputEvent('beforeinput', { inputType, ...(data !== undefined ? { data } : {}), cancelable: true }))
+
+describe('typing into the page', () => {
+  it('types "hello wörld" as Gboard sends it, then two Backspaces leave "hello wör"', () => {
+    const field = document.createElement('textarea')
+    document.body.append(field)
+    const { sent } = keyboardOn(field)
+    compose(field, ['h', 'he', 'hel', 'hell', 'hello'])
+    commit(field, 'hello')
+    before(field, 'insertText', ' ')
+    compose(field, ['w', 'wö', 'wör', 'wörl', 'wörld'])
+    commit(field, 'wörld')
+    before(field, 'deleteContentBackward')
+    before(field, 'deleteContentBackward')
+    const page = pageModel()
+    for (const input of sent) page.apply(input)
+    expect(page.shown).toBe('hello wör')
+    // Each commit goes once, as `type`; composition goes as `compose`.
+    expect(sent.filter((input) => input.kind === 'type').map((input) => input.text)).toEqual(['hello', ' ', 'wörld'])
+    expect(sent.filter((input) => input.kind === 'keys' && input.type === 'down')).toEqual([
+      { kind: 'keys', type: 'down', key: 'Backspace', code: 'Backspace', keyCode: 8, modifiers: 0 },
+      { kind: 'keys', type: 'down', key: 'Backspace', code: 'Backspace', keyCode: 8, modifiers: 0 },
+    ])
+  })
+
+  it('never touches the field while composing, and goes back to the sentinel after the composition ends', async () => {
+    vi.useFakeTimers()
+    const field = document.createElement('textarea')
+    const { keyboard } = keyboardOn(field)
+    expect(field.value).toBe(SENTINEL)
+    compose(field, ['ab'])
+    field.value = `${SENTINEL}ab`
+    fireEvent(field, new InputEvent('input', { inputType: 'insertCompositionText', data: 'ab', isComposing: true }))
+    expect(field.value).toBe(`${SENTINEL}ab`)
+    commit(field, 'ab')
+    expect(field.value).toBe(`${SENTINEL}ab`)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(field.value).toBe(SENTINEL)
+    expect(field.selectionStart).toBe(1)
+    keyboard.detach()
+  })
+
+  it('sends an autocorrection as Backspaces for what it replaced, then the new text', () => {
+    const field = document.createElement('textarea')
+    const { sent } = keyboardOn(field)
+    field.value = `${SENTINEL}wrold`
+    field.setSelectionRange(1, 6)
+    before(field, 'insertReplacementText', 'world')
+    expect(sent.filter((input) => input.kind === 'keys' && input.type === 'down').length).toBe(5)
+    expect(sent.at(-1)).toEqual({ kind: 'type', text: 'world' })
+  })
+
+  it('sends Enter once when it comes as a key and as a line break', () => {
+    const field = document.createElement('textarea')
+    const { sent } = keyboardOn(field)
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 13 })
+    before(field, 'insertLineBreak')
+    expect(sent).toEqual([
+      { kind: 'keys', type: 'down', key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0 },
+      { kind: 'keys', type: 'up', key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0 },
+    ])
+  })
+
+  it('ignores the keydown Gboard sends for letters (keyCode 229)', () => {
+    const field = document.createElement('textarea')
+    const { sent } = keyboardOn(field)
+    fireEvent.keyDown(field, { key: 'Unidentified', keyCode: 229 })
+    expect(sent).toEqual([])
+  })
+})
+
+describe('the focus typed text goes with', () => {
+  const field: BrowserFocus = { kind: 'text', generation: 7 }
+  it('is attached only with a current report on a computer that checks it', () => {
+    expect(focusToSend({ kind: 'type', text: 'a' }, 'field', field)).toBe(7)
+    expect(focusToSend({ kind: 'compose', text: 'a' }, 'field', field)).toBe(7)
+    expect(focusToSend({ kind: 'keys', type: 'down', key: 'Enter' }, 'field', field)).toBeUndefined()
+    expect(focusToSend({ kind: 'type', text: 'a' }, 'secure', undefined)).toBeUndefined()
+    expect(focusToSend({ kind: 'type', text: 'a' }, 'none', field)).toBeUndefined()
+    expect(currentFocus({ kind: 'text', generation: 3 }, { kind: 'password', generation: 4 })).toEqual({ kind: 'password', generation: 4 })
+  })
+
+  it('types into a field only with a report; otherwise only through the explicit Secure keyboard', () => {
+    expect(typingMode({ usable: true, focusChecks: true, focus: field, secure: false })).toBe('field')
+    expect(typingMode({ usable: true, focusChecks: true, focus: { kind: 'none', generation: 1 }, secure: true })).toBe('none')
+    expect(typingMode({ usable: true, focusChecks: true, focus: undefined, secure: false })).toBe('none')
+    expect(typingMode({ usable: true, focusChecks: false, focus: field, secure: false })).toBe('none')
+    expect(typingMode({ usable: true, focusChecks: false, focus: undefined, secure: true })).toBe('secure')
+    expect(typingMode({ usable: false, focusChecks: true, focus: field, secure: true })).toBe('none')
+  })
+
+  it('skips a focus-changed refusal and never sends it again', async () => {
+    vi.useFakeTimers()
+    const sent: BrowserSent[][] = []
+    const sender = new BrowserInputSender({
+      send: (inputs) => {
+        sent.push(inputs)
+        return Promise.resolve({ acks: inputs.map((input) => ({ seq: input.seq, status: 'refused' as const, reason: 'focus-changed', focus: { kind: 'text' as const, generation: 9 } })), lastSeq: inputs.at(-1)!.seq })
+      },
+    })
+    const done = sender.push({ kind: 'type', text: 'secret' }, undefined, 8).done
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sent).toEqual([[{ seq: 1, focus: 8, input: { kind: 'type', text: 'secret' } }]])
+    const ack = await done
+    expect(ack).toMatchObject({ status: 'refused', reason: 'focus-changed' })
+    expect(notTypedText(ack)).not.toContain('secret')
+  })
+})
+
+function fakeControl() {
+  const sent: Array<{ input: BrowserInput; focus?: number }> = []
+  let answer: BrowserAck = { seq: 1, status: 'applied' }
+  const control = {
+    send: (input: BrowserInput, _picture?: number, focus?: number) => {
+      sent.push({ input, ...(focus !== undefined ? { focus } : {}) })
+      return { seq: 1, done: Promise.resolve(answer) }
+    },
+  }
+  return { control: control as never, sent, refuse: (ack: BrowserAck) => { answer = ack } }
+}
+
+describe('the keyboard bar', () => {
+  it('switches to the password field when the page’s field is a password, blurring the text field', () => {
+    const { control } = fakeControl()
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    const textarea = container.querySelector('textarea')!
+    const password = container.querySelector('input[type="password"]')!
+    expect(document.activeElement).toBe(textarea)
+    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 2 }} focusChecks />)
+    expect(document.activeElement).toBe(password)
+    expect(password.getAttribute('autocomplete')).toBe('off')
+    expect(password.getAttribute('spellcheck')).toBe('false')
+  })
+
+  it('offers the Secure keyboard on a computer without focus checks, typing with no generation', () => {
+    const { control, sent } = fakeControl()
+    const { container } = render(<BrowserKeyboard control={control} usable focus={undefined} focusChecks={false} />)
+    expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
+    expect(screen.getByText(SECURE_NOTE)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Secure keyboard' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Secure keyboard' }))
+    const password = container.querySelector('input[type="password"]')!
+    expect(document.activeElement).toBe(password)
+    before(password, 'insertText', 'x')
+    expect(sent).toEqual([{ input: { kind: 'type', text: 'x' } }])
+  })
+
+  it('drops the composition and closes the keyboard when the page stops being usable', () => {
+    const { control, sent } = fakeControl()
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    const textarea = container.querySelector('textarea')!
+    compose(textarea, ['hal'])
+    textarea.value = `${SENTINEL}hal`
+    // The link dropped: the generation went on, so the page isn't usable until a fresh picture and focus report.
+    rerender(<BrowserKeyboard control={control} usable={false} focus={undefined} focusChecks />)
+    expect(textarea.value).toBe(SENTINEL)
+    expect(document.activeElement).not.toBe(textarea)
+    const before = sent.length
+    commit(textarea, 'hallo')
+    expect(sent.length).toBe(before)
+  })
+
+  it('never puts a typed password in logs, toasts or the line it shows', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((name) => vi.spyOn(console, name).mockImplementation(() => undefined))
+    const toast = vi.spyOn(toasts, 'showToast')
+    const { control, refuse } = fakeControl()
+    refuse({ seq: 1, status: 'refused', reason: 'focus-changed', text: 'The focused field changed: check it, then type again' })
+    const { container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 3 }} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Type password' }))
+    const password = container.querySelector('input[type="password"]')!
+    before(password, 'insertText', 'hunter2-dummy')
+    await act(async () => { await Promise.resolve() })
+    const line = await screen.findByRole('status')
+    expect(line.textContent).toMatch(/^Not typed:/)
+    expect(document.body.textContent).not.toContain('hunter2-dummy')
+    for (const spy of spies) for (const call of spy.mock.calls) expect(JSON.stringify(call)).not.toContain('hunter2-dummy')
+    expect(toast).not.toHaveBeenCalled()
+  })
+})

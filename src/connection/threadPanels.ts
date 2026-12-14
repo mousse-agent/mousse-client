@@ -9,7 +9,7 @@
 import { NetError } from '../net/errors'
 import { THREAD_VIEW_REFUSALS, THREAD_VIEW_RENEW_MS, type ThreadViewHandlers, type ThreadViewPicture, type ThreadViewStream } from '../net/engine/threadView'
 import type { SessionLink } from '../net/session'
-import type { BrowserAck, BrowserSelectPicker, BrowserSent } from './browserInput'
+import type { BrowserAck, BrowserFocus, BrowserSelectPicker, BrowserSent } from './browserInput'
 import type { BrowserHold, HoldRequest } from './browserControl'
 import { needsComputerGrant } from './terminals'
 import { routedRead } from './workspaceFiles'
@@ -129,6 +129,8 @@ export interface BrowserState {
   holder?: 'bot' | 'this-view' | 'another-view'
   /** The page's open alert, confirm, prompt or leave-page question (`WatchedBrowserDialog`). */
   dialog?: BrowserDialog
+  /** The field that has the keyboard in the followed tab (`WatchedBrowserFocus`), when the computer reports it. */
+  focus?: BrowserFocus
 }
 
 /** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
@@ -289,11 +291,19 @@ export interface ThreadPanelsApi {
    * the panel needs: a computer without them still shows the page.
    */
   browserControl(): Promise<boolean>
+  /**
+   * Whether this computer checks the focus typed text was made for (`browser.view.send` version 2 or higher): only then
+   * does the phone type into a field it knows of.
+   */
+  browserFocusChecks(): Promise<boolean>
   /** Takes, renews or gives back this view's hold of the browser (`browser.view.hold`). */
   holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }>
   /** Sends numbered inputs of a hold (`browser.view.send`). Never queued, never replayed. */
   sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
 }
+
+/** The `browser.view.send` version with focus checks (`focus` on typed text, the `focus-changed` refusal). */
+export const BROWSER_FOCUS_CHECKS_VERSION = 2
 
 /** The rows a device needs to use the page, not only watch it. */
 export const BROWSER_CONTROL_ROWS = ['browser.view.hold', 'browser.view.send'] as const
@@ -527,6 +537,12 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return new ThreadBrowserWatch(threadId, need, listener, open)
   }
 
+  async browserFocusChecks(): Promise<boolean> {
+    const routed = await this.routed()
+    const version = routed?.['browser.view.send']
+    return typeof version === 'number' && version >= BROWSER_FOCUS_CHECKS_VERSION
+  }
+
   async browserControl(): Promise<boolean> {
     const routed = await this.routed()
     return Boolean(routed && BROWSER_CONTROL_ROWS.every((row) => row in routed))
@@ -541,7 +557,7 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     const result = await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs })
     const acks = list(result.acks, (ack): BrowserAck | undefined => (typeof ack.seq === 'number' && (ack.status === 'applied' || ack.status === 'duplicate' || ack.status === 'refused')
-      ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}), ...(pickerOf(ack.picker) ? { picker: pickerOf(ack.picker)! } : {}) }
+      ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}), ...(pickerOf(ack.picker) ? { picker: pickerOf(ack.picker)! } : {}), ...(focusOf(ack.focus) ? { focus: focusOf(ack.focus)! } : {}) }
       : undefined))
     return { acks, lastSeq: count(result.lastSeq) }
   }
@@ -581,6 +597,7 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     windowed: view.windowed === true,
     ...(holderOf(view.holder) ? { holder: holderOf(view.holder)! } : {}),
     ...(dialogOf(view.dialog) ? { dialog: dialogOf(view.dialog)! } : {}),
+    ...(focusOf(view.focus) ? { focus: focusOf(view.focus)! } : {}),
   }
 }
 
@@ -590,6 +607,14 @@ function dialogOf(value: unknown): BrowserDialog | undefined {
   const type = value.type
   if (type !== 'alert' && type !== 'confirm' && type !== 'prompt' && type !== 'beforeunload') return undefined
   return { type, message: value.message, ...(typeof value.defaultPrompt === 'string' ? { defaultPrompt: value.defaultPrompt } : {}) }
+}
+
+/** A focus report as the computer says it; undefined when it is not one. */
+export function focusOf(value: unknown): BrowserFocus | undefined {
+  if (!isObject(value) || typeof value.generation !== 'number' || !Number.isFinite(value.generation)) return undefined
+  const kind = value.kind
+  if (kind !== 'text' && kind !== 'password' && kind !== 'textarea' && kind !== 'contenteditable' && kind !== 'none') return undefined
+  return { kind, generation: value.generation }
 }
 
 /** A dropdown's list on an ack; undefined without options. */
@@ -638,6 +663,9 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
   if (event.live === true) delete next.stalled
+  if (focusOf(event.focus)) next.focus = focusOf(event.focus)!
+  // Another tab followed: its focus is not known until the computer says it.
+  else if (typeof event.tabId === 'string' && event.tabId !== state.tabId) delete next.focus
   if (event.dialog === null) delete next.dialog
   // Sent only when it changes: anything sent is a new opening, even with the same text as the one before.
   else if (dialogOf(event.dialog)) next.dialog = numberedDialog(undefined, dialogOf(event.dialog)!)
@@ -792,6 +820,11 @@ export class ThreadBrowserWatch implements BrowserWatch {
     stream?.close()
     clearTimeout(this.renewTimer)
     if (this.stopped) return
+    // Where the keyboard was is not known any more: only the next answer says it again.
+    if (this.current.state?.focus) {
+      const { focus: _focus, ...state } = this.current.state
+      this.current = { ...this.current, state }
+    }
     // Every loss, a refusal too, is told: control held through it is gone.
     const lost = (this.current.lost ?? 0) + 1
     const code = error instanceof NetError ? error.code : undefined

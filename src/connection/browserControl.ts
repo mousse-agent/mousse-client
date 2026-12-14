@@ -13,7 +13,7 @@
 //   control takes a fresh hold (numbered anew, never from the old `lastSeq`) if nobody else has it; otherwise the page
 //   is view only. Input waits for a fresh picture (`setInputReady`).
 import { NetError } from '../net/errors'
-import { BrowserInputSender, type BrowserAck, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
+import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
 
 /** How often a hold is renewed (the desktop's `WATCHED_BROWSER_HOLD_BEAT_MS`). */
 export const HOLD_BEAT_MS = 5_000
@@ -42,6 +42,8 @@ export interface ControlState {
   health: InputHealth
   /** Input goes to the page now: held, and a fresh picture is on screen. */
   usable: boolean
+  /** The latest focus report an answer to this hold's input carried; dropped with the hold or the link. */
+  focus?: BrowserFocus
 }
 
 export interface ControlTransport {
@@ -174,7 +176,8 @@ export class BrowserControl {
     this.sender = undefined
     this.hold = undefined
     this.inputReady = false
-    if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok' })
+    if (this.state.phase === 'held' || this.state.phase === 'taking') this.publish({ phase: 'view', health: 'ok', focus: undefined })
+    else if (this.state.focus) this.publish({ focus: undefined })
   }
 
   /** Back after a drop: a person who still wants control takes a fresh hold, unless someone else has it. */
@@ -189,18 +192,21 @@ export class BrowserControl {
   }
 
   /**
-   * The person's input on picture `pictureId` (P4/P5 send through here). Refused here unless the page is usable. An
-   * answer to the page's dialog aims at no point of a picture: it needs only the hold, not a fresh picture.
+   * The person's input on picture `pictureId` (P4/P5 send through here), refused here unless it may go now: an answer to
+   * the page's dialog aims at no point of a picture, so it needs only the hold; text and keys need a fresh picture seen
+   * this hold (`typable`); a point on the page needs the picture on screen now (`usable`).
    */
-  send(input: BrowserInput, pictureId?: number): { seq: number; done: Promise<BrowserAck> } {
+  send(input: BrowserInput, pictureId?: number, focus?: number): { seq: number; done: Promise<BrowserAck> } {
     // A dialog answer, and letting go of a held button, aim at no point of a picture: they need only the hold (the
-    // computer lets go of a held button without a spot), so a press never stays down when the picture blips.
+    // computer lets go of a held button without a spot), so a press never stays down when the picture blips. Text and
+    // keys aim at no point either: a fresh picture seen this hold is enough. A point on the page needs the one on screen.
     const holdOnly = input.kind === 'dialog' || (input.kind === 'pointer' && input.type === 'up')
-    const allowed = holdOnly ? this.state.phase === 'held' : this.state.usable
+    const textual = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' || input.kind === 'keys' || input.kind === 'key'
+    const allowed = holdOnly ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
-    const sent = this.sender.push(input, pictureId)
+    const sent = this.sender.push(input, pictureId, focus)
     this.armIdle()
     return sent
   }
@@ -240,6 +246,13 @@ export class BrowserControl {
       send: (inputs) => this.options.transport.send(hold.id, inputs),
       health: (health) => {
         if (generation === this.generation) this.publish({ health })
+      },
+      // Every answer says where the keyboard is now: the newest report is kept.
+      answered: (ack) => {
+        const focus = ack.focus
+        if (!focus || generation !== this.generation) return
+        const known = this.state.focus
+        if (!known || focus.generation > known.generation || (focus.generation === known.generation && focus.kind !== known.kind)) this.publish({ focus })
       },
       ...(this.options.setTimer ? { setTimer: this.options.setTimer } : {}),
       ...(this.options.now ? { now: this.options.now } : {}),
@@ -289,7 +302,7 @@ export class BrowserControl {
     this.sender = undefined
     this.hold = undefined
     if (tell && hold) void this.options.transport.hold({ op: 'release', holdId: hold.id }).catch(() => undefined)
-    this.publish({ phase: 'view', health: 'ok', ...(reason ? { ended: reason } : {}) })
+    this.publish({ phase: 'view', health: 'ok', focus: undefined, ...(reason ? { ended: reason } : {}) })
   }
 
   private stopTimers(): void {

@@ -7,6 +7,8 @@ import type { LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels
 export interface BrowserControlHandle {
   state: ControlState
   control?: BrowserControl
+  /** The computer checks the focus typed text was made for (`browser.view.send` version 2 or higher). */
+  focusChecks?: boolean
 }
 
 const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false }
@@ -17,6 +19,7 @@ const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false }
  */
 export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean): BrowserControlHandle {
   const [offered, setOffered] = useState(false)
+  const [focusChecks, setFocusChecks] = useState<boolean>()
   const [state, setState] = useState<ControlState>(VIEW)
   const [control, setControl] = useState<BrowserControl>()
   const wanted = useRef(false)
@@ -24,6 +27,7 @@ export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, vie
   useEffect(() => {
     let current = true
     panels.browserControl().then((yes) => current && setOffered(yes), () => current && setOffered(false))
+    panels.browserFocusChecks().then((yes) => current && setFocusChecks(yes), () => current && setFocusChecks(false))
     return () => {
       current = false
     }
@@ -83,7 +87,7 @@ export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, vie
     if (back) control?.reconnected(holder)
   }, [control, back, holder])
 
-  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}) }
+  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(focusChecks !== undefined ? { focusChecks } : {}) }
 }
 
 /** The top bar's Take control / Hand back / Take over. */
