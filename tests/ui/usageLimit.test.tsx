@@ -123,14 +123,16 @@ describe('a bot at its usage limit', () => {
     expect(screen.getByRole('status')).not.toHaveClass('is-limit')
   })
 
-  it('collapses runs that hit the limit in a row into one note, and does not pin it', () => {
+  it('collapses runs that hit the limit in a row into one note, and pins it only until its own row is in', () => {
     const messages = [limitMessage('m1'), limitMessage('m2'), limitMessage('m3')]
     const { rows } = chatRows(messages, 'Scout')
     expect(rows.map((row) => (row.kind === 'message' ? row.message.id : row.id))).toEqual(['m3'])
     // While the bot is paused, its pause line says it: the runs before it go too.
     expect(collapseBotLimits([...messages, { ...limitMessage('m4'), author: 'owner', error: undefined, text: 'Hi' }], 'm3').map((message) => message.id)).toEqual(['m4'])
     expect(collapseBotLimits(messages, 'm3').map((message) => message.id)).toEqual([])
-    expect(pinnedOf(messages, { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } })).toEqual([])
+    // The limit's own row is in the chat: nothing pinned. A limit whose row has not loaded is pinned as its calm line.
+    expect(pinnedOf(messages, { name: 'Scout', state: 'idle', error: { text: 'Paused until 14:00 (your Claude usage limit)' } })).toEqual([])
+    expect(pinnedOf(messages, { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } })).toEqual([{ kind: 'limit', text: 'Usage limit reached.' }])
   })
 
   it('never folds away a usage-limit message with something else to act on, and pins the calm line until one loads', () => {
@@ -139,7 +141,11 @@ describe('a bot at its usage limit', () => {
     expect(collapseBotLimits([held, limitMessage('m9')]).map((message) => message.id)).toEqual(['h1', 'm9'])
     expect(collapseBotLimits([pick, limitMessage('m9')]).map((message) => message.id)).toEqual(['p1', 'm9'])
     // An unpaused bot whose limit row has not loaded yet: its calm line is pinned rather than nothing showing.
-    expect(pinnedOf([], { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } }).map((item) => item.kind)).toEqual(['error'])
+    expect(pinnedOf([], { name: 'Scout', state: 'idle', error: { text: 'Provider error: 429 rate_limit_error' } })).toEqual([{ kind: 'limit', text: 'Usage limit reached.' }])
+    // Only the row for this very limit counts: an older limit's row still leaves the current one pinned, calmly.
+    const older = limitMessage('o1', 'Paused until 09:00 (your Claude usage limit)')
+    expect(pinnedOf([older], { name: 'Scout', state: 'idle', error: { text: 'Paused until 14:00 (your Claude usage limit)' } })).toEqual([{ kind: 'limit', text: 'Paused until 14:00 (your Claude usage limit)' }])
+    expect(pinnedOf([older, limitMessage('n1', 'Paused until 14:00 (your Claude usage limit)')], { name: 'Scout', state: 'idle', error: { text: 'Paused until 14:00 (your Claude usage limit)' } })).toEqual([])
   })
 
   it('never folds away a usage-limit message that also asks a question or shows an applet', () => {
