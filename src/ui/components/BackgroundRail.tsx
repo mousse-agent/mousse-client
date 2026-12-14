@@ -7,7 +7,7 @@
 import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
 import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
-import { Activity, Bell, ChevronRight, Clock, Globe, HelpCircle, Key, Pause, Repeat, Shield, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
+import { Activity, Bell, ChevronRight, Clock, Globe, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
 import { NEEDS_YOU_ACTION, type NeedsYou, type NeedsYouKind } from './needsYou'
 import { IconButton, Notice } from './primitives'
 import { ProviderIcon } from './providerIcons'
@@ -192,7 +192,7 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
  * The rail above the composer: hidden while nothing runs, it slides in when work starts and out when the last ends
  * (at once with reduced motion).
  */
-const NEEDS_ICON: Record<NeedsYouKind, IconComponent> = { page: Globe, question: HelpCircle, approval: Shield, secret: Key }
+const NEEDS_ICON: Record<NeedsYouKind, IconComponent> = { page: Globe }
 
 export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, onOpen, needs = [] }: {
   jobs: readonly BackgroundJob[]
