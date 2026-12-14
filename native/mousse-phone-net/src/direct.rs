@@ -55,6 +55,8 @@ pub(crate) const FLAP_HOLD_MAX: Duration = Duration::from_secs(30 * 60);
 pub(crate) const RELAY_SWITCH_MARGIN: Duration = Duration::from_millis(20);
 /// The shortest wait after a probe that had no address to try at all.
 pub(crate) const NO_ADDRESS_WAIT: Duration = Duration::from_secs(60);
+/// The retry after a probe found another path change in progress.
+pub(crate) const BUSY_RETRY: Duration = Duration::from_secs(2);
 /// How long one probe may search.
 pub(crate) const PROBE_WITHIN: Duration = Duration::from_secs(10);
 /// How long a browse listens.
@@ -411,6 +413,15 @@ pub enum MobileDirectProblem {
 }
 
 /// What a failed probe says about the direct path.
+/// What an empty search shows the person, and whether nothing was tried at all
+/// (then probes back off as for no address, whatever the reason shown).
+pub(crate) fn search_miss(
+    browse: Option<LocalNetworkOutcome>,
+    had_candidates: bool,
+) -> (MobileDirectProblem, bool) {
+    (problem_of(browse, had_candidates), !had_candidates)
+}
+
 pub(crate) fn problem_of(
     browse: Option<LocalNetworkOutcome>,
     had_candidates: bool,
@@ -493,8 +504,18 @@ impl Probes {
         if no_address {
             self.wait = self.wait.max(NO_ADDRESS_WAIT);
         }
-        self.due = now + upgrade::jitter_with(self.wait, random);
+        let mut delay = upgrade::jitter_with(self.wait, random);
+        if no_address {
+            delay = delay.max(NO_ADDRESS_WAIT);
+        }
+        self.due = now + delay;
         self.wait = upgrade::next_wait(self.wait, PROBE_MAX);
+    }
+
+    /// A probe could not run (another path change holds the turn): try again
+    /// shortly, keeping a search the person asked for.
+    pub fn busy(&mut self, now: Instant) {
+        self.due = now + BUSY_RETRY;
     }
 
     /// When the next probe may run; `None` on direct QUIC with none asked for.
@@ -589,6 +610,53 @@ mod tests {
         probes.kick(now, true);
         assert_eq!(probes.due(), Some(now));
         probes.failed(now, 20, true);
+        assert_eq!(probes.due(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_address_never_waits_under_the_minimum_at_the_low_jitter_end() {
+        let now = Instant::now();
+        let mut probes = Probes::new(now);
+        probes.failed(now, 0, true);
+        assert_eq!(probes.due().unwrap() - now, NO_ADDRESS_WAIT);
+        // The base still doubles from the minimum.
+        probes.failed(now, 0, true);
+        assert_eq!(probes.due().unwrap() - now, Duration::from_secs(96));
+    }
+
+    #[test]
+    fn any_empty_search_backs_off_but_shows_its_own_reason() {
+        use LocalNetworkOutcome::*;
+        use MobileDirectProblem as P;
+        assert_eq!(
+            search_miss(Some(NoLocalNetwork), false),
+            (P::NoLocalNetwork, true)
+        );
+        assert_eq!(
+            search_miss(Some(Denied), false),
+            (P::PermissionDenied, true)
+        );
+        assert_eq!(
+            search_miss(Some(NotAsked), false),
+            (P::PermissionNeeded, true)
+        );
+        assert_eq!(search_miss(None, false), (P::NoAddress, true));
+        assert_eq!(search_miss(Some(Done), true), (P::NoAnswer, false));
+        assert_eq!(search_miss(Some(NoLocalNetwork), true).1, false);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ask_on_quic_survives_a_busy_turn() {
+        let now = Instant::now();
+        let mut probes = Probes::new(now);
+        probes.on_quic();
+        probes.kick(now, true);
+        probes.busy(now);
+        assert_eq!(probes.due(), Some(now + BUSY_RETRY));
+        probes.busy(now + BUSY_RETRY);
+        assert_eq!(probes.due(), Some(now + 2 * BUSY_RETRY));
+        // Once it runs and misses, probes stop again.
+        probes.failed(now + 2 * BUSY_RETRY, 20, false);
         assert_eq!(probes.due(), None);
     }
 
