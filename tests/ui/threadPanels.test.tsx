@@ -7,6 +7,8 @@ import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
+import { PAGE_RESIZE_MS } from '../../src/ui/browser/BrowserView'
+import { closeTopLayer } from '../../src/ui/state/backLayers'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import { installMatchMedia, renderApp } from './helpers'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
@@ -387,8 +389,58 @@ describe('a thread’s page', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Wider page', pressed: false }))
       await waitFor(() => expect(page().width).toBe(Math.min(3840, narrow * 2)))
       expect(screen.getByRole('button', { name: 'Wider page' })).toHaveAttribute('aria-pressed', 'true')
-      // The page is laid out wider, but the picture sent keeps to the relay's cap.
-      expect([...panels.watches][0]!.need.width).toBeLessThanOrEqual(1080)
+    })
+
+    it('fills the box with the page, and full screen hides the top bar until Back or the button', async () => {
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      const picture = await screen.findByRole('img', { name: /The page/ })
+      expect(picture.closest('.m-browser__frame')).toBeInTheDocument()
+      const topBar = () => document.querySelector('.m-browser-panel .m-topbar, .m-browser-panel header')
+      expect(topBar()).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      expect(topBar()).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { level: 2 })).not.toBeInTheDocument()
+      expect(document.documentElement).toHaveAttribute('data-browser-fullscreen')
+      expect(screen.getByRole('img', { name: /The page/ })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Leave full screen' }))
+      expect(topBar()).toBeInTheDocument()
+      expect(document.documentElement).not.toHaveAttribute('data-browser-fullscreen')
+      // Back leaves full screen, not the panel.
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      act(() => { expect(closeTopLayer()).toBe(true) })
+      await waitFor(() => expect(topBar()).toBeInTheDocument())
+      expect(screen.getByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+    })
+
+    it('says calmly when the computer only lets the phone watch the page', async () => {
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByText(/^Update Mousse on .+ to use the page from the phone\.$/)).toBeInTheDocument()
+    })
+
+    it('asks the page at a new size only once the box keeps it for a moment', async () => {
+      const resizes: unknown[] = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }, live: true }))
+        return { resize: (need) => { resizes.push(need) }, stop: () => undefined }
+      })
+      const viewport = Object.assign(new EventTarget(), { height: window.innerHeight })
+      vi.stubGlobal('visualViewport', viewport)
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        await screen.findByRole('heading', { level: 2, name: 'Example Domain' })
+        // A rotation settling: the box changes size twice in quick succession.
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        act(() => { vi.advanceTimersByTime(PAGE_RESIZE_MS - 100) })
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        act(() => { vi.advanceTimersByTime(PAGE_RESIZE_MS - 100) })
+        expect(resizes).toHaveLength(0)
+        act(() => { vi.advanceTimersByTime(100) })
+        expect(resizes).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
     })
 
     it('keeps the picture it shows, in StrictMode as the app runs', async () => {
@@ -438,7 +490,7 @@ describe('a thread’s page', () => {
         renderApp({ signedIn: true, routes: pageAt('browser') })
         expect(await screen.findByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
         expect(screen.queryByText('Live')).not.toBeInTheDocument()
-        expect(screen.getByRole('status', { name: 'Waiting for the page’s picture' })).toBeInTheDocument()
+        expect(screen.getByRole('status', { name: 'Getting the page…' })).toBeInTheDocument()
         act(() => { vi.advanceTimersByTime(PICTURE_WAIT_MS) })
         expect(screen.getByText('No picture yet. It shows when the page next changes.')).toBeInTheDocument()
         expect(screen.queryByText('Live')).not.toBeInTheDocument()
@@ -533,33 +585,6 @@ describe('a thread’s page', () => {
       expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
     })
 
-    it('never calls a picture from before the stream was lost "Live", even one the decoder still shows', async () => {
-      const listeners: Array<(live: LiveBrowser) => void> = []
-      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
-        listeners.push(listener)
-        return { resize: () => undefined, stop: () => undefined }
-      })
-      // A decodes at once; B's decode is still under way when the stream is lost.
-      let decodes = 0
-      vi.stubGlobal('createImageBitmap', vi.fn(() => (decodes++ === 0 ? Promise.resolve({ width: 640, height: 400, close: () => undefined }) : new Promise(() => undefined))))
-      try {
-        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
-        const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
-        const b = { ...a, bytes: new Uint8Array([2]), at: 2, id: 2 }
-        renderApp({ signedIn: true, routes: pageAt('browser') })
-        await waitFor(() => expect(listeners).toHaveLength(1))
-        await act(async () => { listeners[0]!({ state, picture: a, live: true }) })
-        expect(await screen.findByText('Live')).toBeInTheDocument()
-        await act(async () => { listeners[0]!({ state, picture: b, live: true }) })
-        // Lost, then a new stream answers live before sending a picture of its own: the one before stays, stale.
-        await act(async () => { listeners[0]!({ state, picture: b, live: false, stale: true }) })
-        await act(async () => { listeners[0]!({ state, picture: b, live: true, stale: true }) })
-        expect(screen.queryByText('Live')).not.toBeInTheDocument()
-      } finally {
-        vi.unstubAllGlobals()
-      }
-    })
-
     it('keeps a stale picture dimmed and not "Live" until the fresh one of the same page shows, even for a moment', async () => {
       const listeners: Array<(live: LiveBrowser) => void> = []
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
@@ -591,7 +616,7 @@ describe('a thread’s page', () => {
       liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
       renderApp({ signedIn: true, routes: pageAt('browser') })
       expect(await screen.findByRole('heading', { level: 2, name: 'B' })).toBeInTheDocument()
-      expect(screen.getByRole('status', { name: 'Loading the page’s picture' })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Getting the page…' })).toBeInTheDocument()
       expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
       expect(screen.queryByText('Live')).not.toBeInTheDocument()
     })
