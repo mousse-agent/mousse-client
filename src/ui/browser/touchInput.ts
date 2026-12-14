@@ -126,7 +126,11 @@ export class PageTouch {
     if (now.kind === 'held') {
       // A press held and moved (selecting text): the button moves with the finger.
       const point = this.target.pageAt(clientX, clientY)
-      if (point) this.sink.send({ kind: 'pointer', type: 'move', x: point.x, y: point.y, button: 'left', buttons: 1 }, now.picture)
+      if (!point) return
+      // The button goes up where the finger is, on the picture it went down on.
+      now.x = point.x
+      now.y = point.y
+      this.sink.send({ kind: 'pointer', type: 'move', x: point.x, y: point.y, button: 'left', buttons: 1 }, now.picture)
       return
     }
     if (now.kind === 'drag' && scroll && (scroll.dx || scroll.dy)) {

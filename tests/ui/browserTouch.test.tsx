@@ -182,6 +182,20 @@ describe('a finger on the thread browser’s page', () => {
   })
 })
 
+describe('a held press that moves', () => {
+  it('lets the button up where the finger is, on its first picture, on release and on cancel', () => {
+    for (const end of ['up', 'cancel'] as const) {
+      const { touch, sent } = setup()
+      touch.down(1, 30, 40)
+      vi.advanceTimersByTime(LONG_PRESS_MS)
+      touch.move(1, 90, 100)
+      if (end === 'up') touch.up(1)
+      else touch.cancel()
+      expect(sent.at(-1)).toEqual({ input: { kind: 'pointer', type: 'up', x: 90, y: 100, button: 'left', buttons: 0 }, picture: 42 })
+    }
+  })
+})
+
 describe('tap marks', () => {
   it('shows applied, "Tap again" for a page that moved, and a quiet miss otherwise', () => {
     expect(markState({ seq: 1, status: 'applied' })).toBe('applied')
