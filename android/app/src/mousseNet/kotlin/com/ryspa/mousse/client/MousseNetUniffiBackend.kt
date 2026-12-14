@@ -16,6 +16,9 @@ import uniffi.mousse_phone_net.PairingUpdate
 import uniffi.mousse_phone_net.ParsedPairingInput
 import uniffi.mousse_phone_net.PhoneNetEngine
 import uniffi.mousse_phone_net.PhoneNetEvents
+import uniffi.mousse_phone_net.PhonePlus
+import uniffi.mousse_phone_net.PlusLinkStarted
+import uniffi.mousse_phone_net.PlusLinkState
 
 /** Loads the Rust library and hands rustls-platform-verifier the Android context it needs. */
 internal object MousseNetTls {
@@ -37,10 +40,16 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
     private val appContext: Context = context.applicationContext
     /** Pairing-time mDNS browses, by attempt id; closed when the attempt ends. */
     private val discoveries = java.util.concurrent.ConcurrentHashMap<String, MousseNetPairingDiscovery>()
+    private val directory: File
+
+    /** Mousse Plus, opened on its first call; its key is made on the first link. */
+    private val plus: PhonePlus by lazy {
+        PhonePlus(plusUrl(), directory.absolutePath, MousseNetPlusKey())
+    }
 
     init {
         MousseNetTls.initAndroidTls(context)
-        val directory = File(context.noBackupFilesDir, "mousse-net")
+        directory = File(context.noBackupFilesDir, "mousse-net")
         check(directory.mkdirs() || directory.isDirectory)
         val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         engine = PhoneNetEngine(
@@ -112,10 +121,26 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 "spans",
                 JSONArray(engine.perfSpans().map(EnginePerfSpan::toJson)),
             ).toString()
+            "plusLinkStart" -> plus.linkStart().toJson().toString()
+            "plusLinkStatus" -> plus.linkStatus().toJson().toString()
+            "plusLinkCancel" -> { plus.linkCancel(); null }
+            "plusUnlink" -> { plus.unlink(); null }
+            "plusAccount" -> plus.account()
             else -> throw IllegalArgumentException("unknown method $method")
         }
     }
 }
+
+private fun PlusLinkStarted.toJson() = JSONObject()
+    .put("userCode", userCode)
+    .put("verifyUrl", verifyUrl)
+    .put("expiresAt", expiresAt.toLong())
+    .put("pollMs", pollMs.toLong())
+
+private fun PlusLinkState.toJson() = JSONObject()
+    .put("linked", linked)
+    .put("pending", pending)
+    .apply { linkResult?.let { put("linkResult", it) } }
 
 private fun BytePathEndpoint.toJson() = JSONObject()
     .put("url", url)

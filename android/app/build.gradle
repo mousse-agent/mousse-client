@@ -17,6 +17,9 @@ android {
         versionCode((System.getenv("MOUSSE_VERSION_CODE") ?: "1").toInteger())
         versionName(System.getenv("MOUSSE_VERSION_NAME") ?: "1.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // The Mousse Plus origin; empty is the engine's default, https://mousse.work. Dev builds set
+        // MOUSSE_PLUS_URL to their own Plus server.
+        buildConfigField "String", "MOUSSE_PLUS_URL", "\"${System.getenv('MOUSSE_PLUS_URL') ?: ''}\""
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
