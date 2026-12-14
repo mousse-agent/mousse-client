@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A usage limit shows one calm line saying when it is back, not a stack of red errors.
 - The thread browser fills the screen, with pinch zoom, landscape and a fullscreen button.
 - Turning your phone sideways keeps the screen you were on, full width, instead of showing the thread list beside it.
+- Take control of the thread browser from your phone, and hand it back when done.
 - Send videos and files up to about 2 GB to threads and bots, once Mousse on your computer is updated.
 - The thread list shows "Waiting for your secret" while a secret request is still open.
 - Share photos, videos, files, text or links from any app into a thread or bot chat.

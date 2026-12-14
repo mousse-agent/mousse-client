@@ -1,0 +1,124 @@
+// Take control of a thread agent's browser from the Browser screen, and hand it back (`BrowserControl`): a button for
+// the top bar, a calm chip under it, and a Take control button inside the agent's "needs a person" note.
+import { useEffect, useRef, useState } from 'react'
+import { BrowserControl, CONTROL_END_TEXT, type ControlState } from '../../connection/browserControl'
+import type { LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
+
+export interface BrowserControlHandle {
+  state: ControlState
+  control?: BrowserControl
+}
+
+const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false }
+
+/**
+ * The control of the browser this Browser screen watches as `viewId`, while it is shown and the computer offers it. The
+ * app going to the background (`shown` false) gives it back; so does the screen closing.
+ */
+export function useBrowserControl(panels: ThreadPanelsApi, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean): BrowserControlHandle {
+  const [offered, setOffered] = useState(false)
+  const [state, setState] = useState<ControlState>(VIEW)
+  const [control, setControl] = useState<BrowserControl>()
+  const wanted = useRef(false)
+
+  useEffect(() => {
+    let current = true
+    panels.browserControl().then((yes) => current && setOffered(yes), () => current && setOffered(false))
+    return () => {
+      current = false
+    }
+  }, [panels])
+
+  useEffect(() => {
+    if (!offered || !viewId) return undefined
+    const made = new BrowserControl({
+      transport: {
+        hold: (request) => panels.holdBrowser(threadId, viewId, request),
+        send: (holdId, inputs) => panels.sendBrowser(threadId, viewId, holdId, inputs),
+      },
+      listener: (next) => {
+        wanted.current = next.phase === 'held' || next.phase === 'taking'
+        setState(next)
+      },
+    })
+    setControl(made)
+    setState(made.current)
+    // A new watch of the same screen (Refresh, Wider page) has a new view: control held on the old one is taken anew.
+    if (wanted.current) void made.take()
+    return () => {
+      const keep = made.current.phase === 'held' || made.current.phase === 'taking'
+      made.dispose()
+      wanted.current = keep
+    }
+  }, [offered, panels, threadId, viewId])
+
+  useEffect(() => {
+    if (!shown) control?.background()
+  }, [control, shown])
+
+  const asks = Boolean(live?.state?.asks)
+  useEffect(() => control?.setAsks(asks), [control, asks])
+
+
+  const holder = live?.state?.holder
+  useEffect(() => {
+    if (holder) control?.heard({ holder })
+  }, [control, holder])
+
+  const ended = live?.holdEnded
+  useEffect(() => {
+    if (ended) control?.heard({ holdEnded: ended.reason })
+  }, [control, ended])
+
+  // The view stream dropped: control goes on a new generation at once, and is taken anew once the view is back.
+  const lost = live?.lost ?? 0
+  const seenLost = useRef(lost)
+  const back = Boolean(live?.live && live.state)
+  useEffect(() => {
+    if (lost === seenLost.current) return
+    seenLost.current = lost
+    control?.disconnected()
+  }, [control, lost])
+  useEffect(() => {
+    if (back) control?.reconnected(holder)
+  }, [control, back, holder])
+
+  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}) }
+}
+
+/** The top bar's Take control / Hand back / Take over. */
+export function BrowserControlButton({ handle }: { handle: BrowserControlHandle }) {
+  const { state, control } = handle
+  if (!control || state.phase === 'unsupported') return null
+  if (state.phase === 'held') return <button type="button" className="m-browser__control" onClick={() => control.release()}>Hand back</button>
+  if (state.phase === 'elsewhere') return <button type="button" className="m-browser__control" onClick={() => void control.takeOver()}>Take over</button>
+  return (
+    <button type="button" className="m-browser__control" disabled={state.phase === 'taking'} onClick={() => void control.take()}>
+      {state.phase === 'taking' ? 'Taking…' : 'Take control'}
+    </button>
+  )
+}
+
+/** A calm line of who has the page: "You have control", why it went back, or that someone else has it. */
+export function BrowserControlChip({ handle }: { handle: BrowserControlHandle }) {
+  const { state } = handle
+  let line: string | undefined
+  if (state.phase === 'held') line = state.health === 'unreachable' ? 'Can’t reach the page' : 'You have control'
+  else if (state.phase === 'elsewhere') line = 'Someone else is using the page. Take over to use it here.'
+  else if (state.note) line = state.note
+  else if (state.ended) line = CONTROL_END_TEXT[state.ended]
+  if (!line) return null
+  return <p className="m-browser__chip" role="status" data-held={state.phase === 'held' || undefined}>{line}</p>
+}
+
+/** Take control inside the agent's "needs a person" note. */
+export function AskTakeControl({ handle }: { handle: BrowserControlHandle }) {
+  const { state, control } = handle
+  if (!control || state.phase === 'held' || state.phase === 'unsupported') return null
+  const takeOver = state.phase === 'elsewhere'
+  return (
+    <button type="button" className="m-browser__control m-browser__control--ask" disabled={state.phase === 'taking'} onClick={() => void (takeOver ? control.takeOver() : control.take())}>
+      {takeOver ? 'Take over' : 'Take control'}
+    </button>
+  )
+}

@@ -353,7 +353,7 @@ describe('a thread’s browser, watched live', () => {
       stream.reset('bad_request')
     })
     const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
-    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: BROWSER_LIVE_OUTDATED }))
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: BROWSER_LIVE_OUTDATED }))
     watch.stop()
 
     const plain = new SessionThreadPanels(fakeLink({}).link)
@@ -368,7 +368,7 @@ describe('a thread’s browser, watched live', () => {
       stream.reset('forbidden')
     })
     panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
-    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: 'This computer lets this phone view threads only.' }))
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: 'This computer lets this phone view threads only.' }))
   })
 })
 
