@@ -130,8 +130,10 @@ describe('Open page on a bot’s question', () => {
     }
     vi.spyOn(FakeBots.prototype, 'chat').mockResolvedValue({ messages: [question] })
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
-    expect(await screen.findByText(/Type it into the page/)).toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('button', { name: 'Open page' }))
+    // The question shows in the chat (and in the needs-you chip above the composer).
+    expect((await screen.findAllByText(/Type it into the page/)).length).toBeGreaterThan(0)
+    const card = (await screen.findAllByRole('button', { name: 'Open page' })).find((button) => button.closest('.bot-open-page'))!
+    fireEvent.click(card)
     expect(await screen.findByRole('region', { name: /: Browser$/ })).toBeInTheDocument()
   })
 })
