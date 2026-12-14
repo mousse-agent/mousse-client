@@ -1,7 +1,7 @@
 use crate::{
     direct::{
-        self, direct_search, problem_of, LanFinder, LocalNetworkBrowser, LocalNetworkOutcome,
-        MobileDirectKind, MobileDirectProblem, Probes, RELAY_SWITCH_MARGIN,
+        self, direct_search, LanFinder, LocalNetworkBrowser, LocalNetworkOutcome, MobileDirectKind,
+        MobileDirectProblem, Probes, RELAY_SWITCH_MARGIN,
     },
     pairing::{hello, runtime},
     quic::{
@@ -906,6 +906,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         if why == MobilePathChange::NetworkChanged {
             // A hold earned on the last network does not carry over.
             ahead.probes.clear_hold();
+            ahead.probes.network_changed(time::Instant::now());
             ahead.punches.rearm(0);
         }
         update(book, link, Link::down(Connecting));
@@ -1138,6 +1139,7 @@ async fn online(
             // A punched address is never kept as a route.
             Via::Quic => {
                 live.quic = true;
+                probes.on_quic();
                 MobileDirectKind::Quic
             }
         };
@@ -1207,14 +1209,20 @@ async fn upgrade(
     lan_only: bool,
 ) -> Found {
     let kicked = |kick: &mut watch::Receiver<bool>, probes: &mut Probes| {
-        if *kick.borrow_and_update() {
+        let asked = *kick.borrow_and_update();
+        if asked {
             probes.clear_hold();
         }
-        probes.kick(time::Instant::now());
+        probes.kick(time::Instant::now(), asked);
     };
     loop {
         tokio::select! {
-            _ = time::sleep_until(probes.due()) => {}
+            _ = async {
+                match probes.due() {
+                    Some(due) => time::sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
             changed = kick.changed() => {
                 if changed.is_err() {
                     std::future::pending::<()>().await;
@@ -1236,6 +1244,7 @@ async fn upgrade(
             &crate::perf::short(&peer.record.identity),
             &peer.record.identity,
         );
+        let no_address;
         match probe(peer, pin, current, learned, lan_only, &timer).await {
             Ok(found) => {
                 timer.note(match found.2.class {
@@ -1253,8 +1262,14 @@ async fn upgrade(
                 let (connection, hello, reached) = found;
                 return (connection, hello, Via::Route(reached));
             }
-            Err(Miss::Busy) => timer.note("busy"),
-            Err(Miss::Problem(problem)) => {
+            Err(Miss::Busy) => {
+                // Another path change holds the turn: a pending ask stays pending.
+                timer.note("busy");
+                probes.busy(time::Instant::now());
+                continue;
+            }
+            Err(Miss::Problem(problem, empty)) => {
+                no_address = empty;
                 timer.note(match problem {
                     MobileDirectProblem::NoAnswer => "no answer",
                     MobileDirectProblem::RelayFaster => "relay faster",
@@ -1266,7 +1281,7 @@ async fn upgrade(
                 peer.problem(problem);
             }
         }
-        probes.failed(time::Instant::now(), direct::random());
+        probes.failed(time::Instant::now(), direct::random(), no_address);
         if probes.holding(time::Instant::now()) {
             peer.problem(MobileDirectProblem::Unstable);
         }
@@ -1277,7 +1292,8 @@ async fn upgrade(
 enum Miss {
     /// A renewal or another candidate path is in progress: next time.
     Busy,
-    Problem(MobileDirectProblem),
+    /// What to show, and whether the search had nothing to try at all.
+    Problem(MobileDirectProblem, bool),
 }
 
 /// One probe: search the computer's direct paths, pinned to its identity, then the
@@ -1313,7 +1329,10 @@ async fn probe(
     timer.mark("searched");
     // A refusal from the computer reads as no answer too: the relayed path decides
     // what this phone may do, and probes go on at their pace.
-    let missed = || Miss::Problem(problem_of(seen.outcome(), saved || seen.found_lan()));
+    let missed = || {
+        let (problem, empty) = direct::search_miss(seen.outcome(), saved || seen.found_lan());
+        Miss::Problem(problem, empty)
+    };
     let (connection, reached) = match searched {
         Ok(Ok(found)) => found,
         Ok(Err(_)) | Err(_) => return Err(missed()),
@@ -1322,19 +1341,19 @@ async fn probe(
         Ok(hello) => hello,
         Err(_) => {
             connection.close(ErrorCode::Cancelled);
-            return Err(Miss::Problem(MobileDirectProblem::NoAnswer));
+            return Err(Miss::Problem(MobileDirectProblem::NoAnswer, false));
         }
     };
     if reached.class != RouteClass::Lan {
         if lan_only {
             connection.close(ErrorCode::NoError);
-            return Err(Miss::Problem(MobileDirectProblem::NoAnswer));
+            return Err(Miss::Problem(MobileDirectProblem::NoAnswer, false));
         }
         let direct = round_trip(&connection, COMPARE_PING).await;
         let through = round_trip(current, COMPARE_PING).await;
         if !direct_wins(direct, through, RELAY_SWITCH_MARGIN) {
             connection.close(ErrorCode::NoError);
-            return Err(Miss::Problem(MobileDirectProblem::RelayFaster));
+            return Err(Miss::Problem(MobileDirectProblem::RelayFaster, false));
         }
     }
     Ok((connection, hello, reached))
