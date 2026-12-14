@@ -357,7 +357,9 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // leaves it not current until a later draw works). An image counts once it is placed by the same matrix.
   const [drawn, setDrawn] = useState<BrowserPicture>()
   const onDrawn = useCallback((receipt: DrawReceipt | undefined) => setDrawn(receipt?.picture), [])
-  const shown = decoded && drawn === decoded.picture ? decoded : undefined
+  // The picture on screen: the last one the canvas drew (or the image placed). A newer one decoded but not drawn yet
+  // leaves the older one on screen, so a refresh never opens a gap in which the page seems gone and a gesture ends.
+  const shown = decoded ? drawn : undefined
   // Every picture seen before the watch went stale is stale for good: the one received last, and an older one the
   // decoder may still show or hold. Only a picture that arrived after (from the stream now open) is current, so "Live"
   // and input readiness come back only once one of those is on screen.
@@ -367,14 +369,14 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
     epochs.staleUpTo = epochs.now
     epochs.now += 1
   }
-  const shownStale = shown !== undefined && (epochs.of.get(shown.picture) ?? epochs.now) <= epochs.staleUpTo
-  const otherPage = shown !== undefined && showsOtherPage(state, shown.picture)
+  const shownStale = shown !== undefined && (epochs.of.get(shown) ?? epochs.now) <= epochs.staleUpTo
+  const otherPage = shown !== undefined && showsOtherPage(state, shown)
   // What the canvas draws, before it counts as shown: hidden while it is of another page than the state's.
   const drawing = decoded && !showsOtherPage(state, decoded.picture) ? decoded : undefined
   const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
   // Input may be aimed at the picture on screen only once its number and the page's size it shows are known. Nothing
   // sends input yet.
-  const inputReady = Boolean(shown) && !otherPage && pictureTakesInput(shown?.picture, shownStale)
+  const inputReady = Boolean(shown) && !otherPage && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control

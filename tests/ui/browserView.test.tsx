@@ -76,6 +76,9 @@ describe('the Browser screen’s view', () => {
     expect(handle.current!.frameId()).toBe(1)
     // A's matrix, not B's (B would give 600, 200).
     expect(handle.current!.pageAt(300, 200)).toEqual({ x: 300, y: 200 })
+    // A is still on screen: the page stays live and takes input through the gap, so a gesture isn't cut.
+    expect(frame()).toHaveAttribute('data-live')
+    expect(frame()).toHaveAttribute('data-input-ready')
     frames.run()
     expect(handle.current!.frameId()).toBe(2)
     expect(handle.current!.pageAt(300, 200)).toEqual({ x: 600, y: 200 })

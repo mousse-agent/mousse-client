@@ -142,6 +142,22 @@ describe('taking control of the browser', () => {
     expect(await control.send({ kind: 'dialog', accept: true }).done).toMatchObject({ status: 'refused', reason: 'not-held' })
   })
 
+  it('lets a held button go when the picture blips, but no new press', async () => {
+    const { control, sent } = setup()
+    await control.take()
+    control.setInputReady(true)
+    const down = control.send({ kind: 'pointer', type: 'down', x: 10, y: 10, button: 'left', buttons: 1 }, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await down.done).toMatchObject({ status: 'applied' })
+    // A redraw failed: no fresh picture on screen, the hold goes on.
+    control.setInputReady(false)
+    expect(await control.send({ kind: 'pointer', type: 'down', x: 20, y: 20, button: 'left', buttons: 1 }, 1).done).toMatchObject({ status: 'refused', reason: 'not-held' })
+    const up = control.send({ kind: 'pointer', type: 'up', x: 10, y: 10, button: 'left', buttons: 0 }, 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await up.done).toMatchObject({ status: 'applied' })
+    expect(sent.flat().map((one) => (one as { input?: { type?: string } }).input?.type)).toEqual(['down', 'up'])
+  })
+
   it('on a drop bumps the generation, drops what waits, and takes a fresh hold once back, never going on from lastSeq + 1', async () => {
     const pending: Array<() => void> = []
     const { control, holds, sent, last } = setup({
