@@ -99,13 +99,6 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const thread = useThread(session, threadId, answers)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
-  // What waits on the person, as chips leading the rail above the composer: each goes away once handled.
-  const browserAsks = useMemo(() => pageAsk(thread.items), [thread.items])
-  const needs = useMemo<NeedsYou[]>(() => byUrgency([
-    ...questionNeeds(thread.display.questions, (id) => { revealCard(id) }),
-    ...secretRequests.requests.map((request): NeedsYou => ({ key: `secret:${request.requestId}`, kind: 'secret', title: request.label, open: () => { revealCard(request.requestId) } })),
-    ...(browserAsks && onOpenBrowser ? [{ key: 'page', kind: 'page' as const, title: browserAsks, open: onOpenBrowser }] : []),
-  ]), [thread.display.questions, secretRequests.requests, browserAsks, onOpenBrowser])
   const answerSecret = useCallback((request: SecretRequestView, choice: SecretChoice) => { void secretAnswer(request, choice) }, [secretAnswer])
   const speech = useSpeech(session.speech, session.nodeId)
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
@@ -330,6 +323,22 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
   }, [setFollowing, following])
+  /**
+   * A needs-you chip's card, shown as a quote jump shows its message: the view stops following the reply, so the card
+   * stays in view while more of it streams in.
+   */
+  const revealNeed = useCallback((requestId: string) => {
+    letGo.current?.()
+    setFollowing(false)
+    revealCard(requestId)
+  }, [setFollowing])
+  // What waits on the person, as chips leading the rail above the composer: each goes away once handled.
+  const browserAsks = useMemo(() => pageAsk(thread.items), [thread.items])
+  const needs = useMemo<NeedsYou[]>(() => byUrgency([
+    ...questionNeeds(thread.display.questions, revealNeed),
+    ...secretRequests.requests.map((request): NeedsYou => ({ key: `secret:${request.requestId}`, kind: 'secret', title: request.label, open: () => revealNeed(request.requestId) })),
+    ...(browserAsks && onOpenBrowser ? [{ key: 'page', kind: 'page' as const, title: browserAsks, open: onOpenBrowser }] : []),
+  ]), [thread.display.questions, secretRequests.requests, browserAsks, onOpenBrowser, revealNeed])
   const goBack = useCallback(async () => {
     const spot = back
     setBack(undefined)
