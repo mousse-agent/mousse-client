@@ -2,6 +2,8 @@
 // without a desktop.
 import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
+import type { BrowserAck, BrowserSent } from '../../connection/browserInput'
+import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
 import type { BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
@@ -108,11 +110,27 @@ export const LINKED_PULL_REQUEST: PullRequestDetail = {
   ],
 }
 
+/** A dev flag of the demo's address (`?heldElsewhere`); off in tests. */
+function demoFlag(name: string): boolean {
+  return typeof location !== 'undefined' && new URLSearchParams(location.search).has(name)
+}
+
 export class FakeThreadPanels implements ThreadPanelsApi {
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string }> = []
   /** The live watches open now, and the size each asks for, for tests. */
   readonly watches = new Set<{ threadId: string; need: BrowserNeed }>()
+
+  /** Another view holds the browser: a take without `force` is refused `held_elsewhere` (`?heldElsewhere` in the demo). */
+  heldElsewhere = demoFlag('heldElsewhere')
+  /** The agent asks for a person (`?browserAsks` in the demo). */
+  browserAsks = demoFlag('browserAsks') ? 'Sign in to GitHub so I can open the pull request.' : undefined
+  /** The computer lets this phone use the page (`?browserControl`, or either flag above, in the demo). */
+  controlOffered = demoFlag('browserControl') || this.heldElsewhere || Boolean(this.browserAsks)
+  /** Every hold request and sent batch, for tests. */
+  readonly holds: HoldRequest[] = []
+  readonly sent: BrowserSent[][] = []
+  private holdCount = 0
 
   constructor(private readonly latencyMs = 0) {}
 
@@ -184,9 +202,10 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     const send = () => {
       const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
       const picture = pagePicture(page)
+      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}) }
       listener({
-        state: { ...BROWSER, tabs: [...BROWSER.tabs] },
-        picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(BROWSER), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
+        state,
+        picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
         live: true,
       })
     }
@@ -208,6 +227,23 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   }
 
   async browserControl(): Promise<boolean> {
-    return false
+    return this.controlOffered
+  }
+
+  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }> {
+    this.holds.push(request)
+    await this.wait()
+    if (request.op === 'take') {
+      if (this.heldElsewhere && !request.force) throw new NetError('held_elsewhere', 'Held in another window.')
+      this.heldElsewhere = false
+      return { hold: { id: `hold-${++this.holdCount}`, lastSeq: 0 } }
+    }
+    return {}
+  }
+
+  async sendBrowser(_threadId: string, _viewId: string, _holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
+    this.sent.push(inputs)
+    await this.wait()
+    return { acks: inputs.map((input) => ({ seq: input.seq, status: 'skip' in input ? 'refused' : 'applied', ...('skip' in input ? { reason: 'skipped' } : {}) })), lastSeq: inputs.at(-1)?.seq ?? 0 }
   }
 }

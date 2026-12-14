@@ -2,6 +2,7 @@
 // canvas with one draw matrix (viewTransform.ts), with pinch zoom and pan kept on the phone (useZoomPan.ts). The page is
 // laid out at the box's size and asked again after a rotation settles; until the new size comes, the picture of the old
 // one shows at its own shape with plain bars beside it, never stretched. Nothing here sends input to the page yet.
+import { AskTakeControl, BrowserControlButton, BrowserControlChip, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, LiveBrowser, ThreadPanelsApi } from '../../connection/threadPanels'
 import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
@@ -68,6 +69,7 @@ export function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, box: R
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
   const [held, setHeld] = useState<{ panels: ThreadPanelsApi; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
+  const [viewId, setViewId] = useState<string>()
   const onResize = useRef<() => void>(() => undefined)
   useEffect(() => {
     if (!shown) return undefined
@@ -75,6 +77,7 @@ export function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, box: R
     const sizer = new PageSizer()
     const watch = panels.watchBrowser(threadId, sizer.need(element, layout), (next) =>
       setHeld((previous) => ({ panels, threadId, live: carried(previous?.panels === panels && previous.threadId === threadId ? previous.live : undefined, next) })))
+    setViewId(watch.viewId)
     let timer: number | undefined
     const resized = () => {
       window.clearTimeout(timer)
@@ -98,7 +101,7 @@ export function useLiveBrowser(panels: ThreadPanelsApi, threadId: string, box: R
   /** The picture's box changed size (it first showed, a rotation, a note above it): the page is asked again. */
   const boxChanged = useCallback(() => onResize.current(), [])
   const live = held && held.panels === panels && held.threadId === threadId ? held.live : undefined
-  return { live, restart, boxChanged }
+  return { live, restart, boxChanged, viewId }
 }
 
 /** A picture the panel can show: decoded to a bitmap, or (a WebView without bitmaps) the address its bytes show from. */
@@ -332,9 +335,11 @@ export interface BrowserViewProps {
   handle?: MutableRefObject<BrowserPageHandle | null>
   /** The picture's box changed size. */
   onBox?: () => void
+  /** Take control / Hand back (`BrowserControlBar.tsx`), when this phone may use the page. */
+  control?: BrowserControlHandle
 }
 
-export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox }: BrowserViewProps) {
+export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control }: BrowserViewProps) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const decoded = useShownPicture(picture)
   // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
@@ -360,6 +365,9 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // sends input yet.
   const inputReady = Boolean(shown) && !otherPage && pictureTakesInput(shown?.picture, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
+  // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
+  const controller = control?.control
+  useEffect(() => controller?.setInputReady(inputReady), [controller, inputReady])
   const showsPage = live !== undefined && !state.windowed
   const fullscreenButton = onFullscreen && showsPage
     ? <IconButton label={fullscreen ? 'Leave full screen' : 'Full screen'} onClick={() => onFullscreen(!fullscreen)}>{fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}</IconButton>
@@ -383,6 +391,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
                 Wider page
               </button>
             )}
+            {control && <BrowserControlButton handle={control} />}
             {fullscreenButton}
           </div>
           {state.tabs.length > 1 && (
@@ -400,7 +409,8 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
         <div className="m-browser__notes">
           {viewOnly && <p className="m-pr__meta m-browser__note">{viewOnly}</p>}
           {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta m-browser__note">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
-          {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}</Notice>}
+          {control && <BrowserControlChip handle={control} />}
+          {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}{control && <AskTakeControl handle={control} />}</Notice>}
           {state.problem && <Notice>{state.problem}</Notice>}
           {state.stalled && <Notice tone="info">{state.stalled}</Notice>}
           {error && <Notice>{error}</Notice>}
@@ -408,7 +418,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
         </div>
       )}
       {showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={decoded !== undefined && !drawing} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} {...(handle ? { handle } : {})} {...(onBox ? { onBox } : {})} />}
-      {fullscreen && fullscreenButton && <div className="m-browser__exit">{fullscreenButton}</div>}
+      {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} />}{fullscreenButton}</div>}
     </div>
   )
 }

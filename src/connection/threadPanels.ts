@@ -9,6 +9,8 @@
 import { NetError } from '../net/errors'
 import { THREAD_VIEW_REFUSALS, THREAD_VIEW_RENEW_MS, type ThreadViewHandlers, type ThreadViewPicture, type ThreadViewStream } from '../net/engine/threadView'
 import type { SessionLink } from '../net/session'
+import type { BrowserAck, BrowserSent } from './browserInput'
+import type { BrowserHold, HoldRequest } from './browserControl'
 import { needsComputerGrant } from './terminals'
 import { routedRead } from './workspaceFiles'
 
@@ -104,6 +106,8 @@ export interface BrowserState {
   /** The followed tab is not the one in front, so Chromium does not paint it: its picture is a still. */
   behind?: boolean
   windowed: boolean
+  /** Who holds it, as this view sees it (`WatchedBrowserHolder`), when the computer says. */
+  holder?: 'bot' | 'this-view' | 'another-view'
 }
 
 /** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
@@ -212,6 +216,10 @@ export interface LiveBrowser {
   unsupported?: string
   /** Why the first watch failed; it is tried again. */
   error?: string
+  /** How many times this watch's stream was lost: a new number means anything held through it is gone. */
+  lost?: number
+  /** This view's hold ended without its Hand back (`holdEnded`), and a count so each end is heard once. */
+  holdEnded?: { reason: string; count: number }
 }
 
 /** A live watch of a thread's browser. */
@@ -260,6 +268,10 @@ export interface ThreadPanelsApi {
    * the panel needs: a computer without them still shows the page.
    */
   browserControl(): Promise<boolean>
+  /** Takes, renews or gives back this view's hold of the browser (`browser.view.hold`). */
+  holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }>
+  /** Sends numbered inputs of a hold (`browser.view.send`). Never queued, never replayed. */
+  sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
 }
 
 /** The rows a device needs to use the page, not only watch it. */
@@ -498,6 +510,20 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     const routed = await this.routed()
     return Boolean(routed && BROWSER_CONTROL_ROWS.every((row) => row in routed))
   }
+
+  async holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold }> {
+    const result = await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request })
+    const hold = isObject(result.hold) && typeof result.hold.id === 'string' ? { id: result.hold.id, lastSeq: count(result.hold.lastSeq) } : undefined
+    return hold ? { hold } : {}
+  }
+
+  async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
+    const result = await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs })
+    const acks = list(result.acks, (ack): BrowserAck | undefined => (typeof ack.seq === 'number' && (ack.status === 'applied' || ack.status === 'duplicate' || ack.status === 'refused')
+      ? { seq: ack.seq, status: ack.status, ...(text(ack.reason) ? { reason: ack.reason as string } : {}), ...(text(ack.text) ? { text: ack.text as string } : {}) }
+      : undefined))
+    return { acks, lastSeq: count(result.lastSeq) }
+  }
 }
 
 /** A tab as the computer lists it; undefined without its address. */
@@ -532,8 +558,12 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(problem ? { problem } : {}),
     ...(view.behind === true ? { behind: true } : {}),
     windowed: view.windowed === true,
+    ...(holderOf(view.holder) ? { holder: holderOf(view.holder)! } : {}),
   }
 }
+
+const holderOf = (value: unknown): BrowserState['holder'] =>
+  value === 'bot' || value === 'this-view' || value === 'another-view' ? value : undefined
 
 /** Ends of a watch that say the computer's Mousse has no live views for phones. */
 const OUTDATED = new Set(['not_supported', 'bad_request', 'incompatible_peer', 'unsupported_version', 'upgrade_required'])
@@ -569,6 +599,8 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
   if (event.live === true) delete next.stalled
+  const holder = holderOf(event.holder)
+  if (holder) next.holder = holder
   return next
 }
 
@@ -702,6 +734,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
       }
     }
     // Only the computer's word, or a new picture, changes whether pictures can arrive.
+    if (typeof event.holdEnded === 'string') next.holdEnded = { reason: event.holdEnded, count: (this.current.holdEnded?.count ?? 0) + 1 }
     if (typeof event.stalled === 'string') next.live = false
     else if (event.live === true || picture) next.live = true
     this.set(next)
@@ -714,17 +747,21 @@ export class ThreadBrowserWatch implements BrowserWatch {
     stream?.close()
     clearTimeout(this.renewTimer)
     if (this.stopped) return
+    // Every loss, a refusal too, is told: control held through it is gone.
+    const lost = (this.current.lost ?? 0) + 1
     const code = error instanceof NetError ? error.code : undefined
-    if (code && OUTDATED.has(code)) return this.set({ ...this.current, live: false, unsupported: BROWSER_LIVE_OUTDATED })
+    // The picture stays, as what the page was: it is current again only once a next stream sends one.
+    const stale = this.current.picture ? { stale: true } : {}
+    if (code && OUTDATED.has(code)) return this.set({ ...this.current, lost, live: false, ...stale, unsupported: BROWSER_LIVE_OUTDATED })
     // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
-    if (code === 'stream_unknown') return this.set({ ...this.current, live: false, unsupported: BROWSER_LIVE_ELSEWHERE })
+    if (code === 'stream_unknown') return this.set({ ...this.current, lost, live: false, ...stale, unsupported: BROWSER_LIVE_ELSEWHERE })
     if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
-      return this.set({ ...this.current, live: false, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
-    // The picture stays, as what the page was: it is current again only once the next stream sends one.
+      return this.set({ ...this.current, lost, live: false, ...stale, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
     this.set({
       ...this.current,
       live: false,
-      ...(this.current.picture ? { stale: true } : {}),
+      lost,
+      ...stale,
       ...(this.current.state ? {} : { error: panelMessage(error, 'Couldn’t watch the thread’s browser.') }),
     })
     this.retryTimer = setTimeout(() => this.start(), this.retryMs)

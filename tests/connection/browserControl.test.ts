@@ -1,0 +1,269 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NetError } from '../../src/net/errors'
+import { BrowserControl, HOLD_BEAT_MS, IDLE_GIVE_BACK_MS, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
+import { BrowserInputSender, GIVE_UP_AFTER_MS, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
+
+const click = (x = 1) => ({ kind: 'click', x, y: 2 })
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
+function setup(options: { heldElsewhere?: boolean; answer?: (inputs: BrowserSent[]) => Promise<{ acks: BrowserAck[]; lastSeq: number }> } = {}) {
+  const holds: HoldRequest[] = []
+  const sent: BrowserSent[][] = []
+  const states: ControlState[] = []
+  let count = 0
+  let elsewhere = options.heldElsewhere ?? false
+  const control = new BrowserControl({
+    transport: {
+      hold: async (request) => {
+        holds.push(request)
+        if (request.op === 'take') {
+          if (elsewhere && !request.force) throw new NetError('held_elsewhere', 'Held in another window.')
+          elsewhere = false
+          return { hold: { id: `h${++count}`, lastSeq: 7 } }
+        }
+        return {}
+      },
+      send: (_holdId, inputs) => {
+        sent.push(inputs)
+        return options.answer ? options.answer(inputs) : Promise.resolve({ acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq })
+      },
+    },
+    listener: (state) => states.push(state),
+  })
+  return { control, holds, sent, states, last: () => states.at(-1)! }
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('taking control of the browser', () => {
+  it('takes once without force, renews every 5 s, and releases on Hand back', async () => {
+    const { control, holds, last } = setup()
+    await control.take()
+    expect(holds).toEqual([{ op: 'take', platform: 'other' }])
+    expect(last().phase).toBe('held')
+    control.setAsks(true)
+    await vi.advanceTimersByTimeAsync(HOLD_BEAT_MS * 2)
+    expect(holds.filter((h) => h.op === 'renew')).toEqual([{ op: 'renew', holdId: 'h1' }, { op: 'renew', holdId: 'h1' }])
+    control.release()
+    expect(holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' })
+    expect(last()).toMatchObject({ phase: 'view', ended: 'released' })
+    await vi.advanceTimersByTimeAsync(HOLD_BEAT_MS * 3)
+    expect(holds.filter((h) => h.op === 'renew')).toHaveLength(2)
+  })
+
+  it('says someone else holds it and never forces on its own; Take over forces', async () => {
+    const { control, holds, last } = setup({ heldElsewhere: true })
+    await control.take()
+    expect(last().phase).toBe('elsewhere')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(holds.every((h) => h.op !== 'take' || !h.force)).toBe(true)
+    await control.takeOver()
+    expect(holds.at(-1)).toEqual({ op: 'take', platform: 'other', force: true })
+    expect(last().phase).toBe('held')
+  })
+
+  it('gives it back after 15 s without input, and each input resets the time', async () => {
+    const { control, holds, last } = setup()
+    await control.take()
+    control.setInputReady(true)
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS - 1_000)
+    control.send(click())
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS - 1_000)
+    expect(last().phase).toBe('held')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(last()).toMatchObject({ phase: 'view', ended: 'idle' })
+    expect(holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' })
+  })
+
+  it('keeps it while the agent asks for a person, then times out once it stops asking', async () => {
+    const { control, last } = setup()
+    control.setAsks(true)
+    await control.take()
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 3)
+    expect(last().phase).toBe('held')
+    control.setAsks(false)
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS)
+    expect(last().ended).toBe('idle')
+  })
+
+  it('releases at once when the app goes to the background, and when the screen closes', async () => {
+    const first = setup()
+    await first.control.take()
+    first.control.background()
+    expect(first.holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' })
+    expect(first.last().ended).toBe('background')
+    const second = setup()
+    await second.control.take()
+    second.control.dispose()
+    expect(second.holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' })
+  })
+
+  it('tells apart why control ended', async () => {
+    for (const reason of ['taken', 'expired', 'tab-closed', 'closed'] as const) {
+      const { control, holds, last } = setup()
+      await control.take()
+      control.heard({ holdEnded: reason })
+      expect(last()).toMatchObject({ phase: 'view', ended: reason })
+      // The computer ended it: nothing to give back.
+      expect(holds.some((h) => h.op === 'release')).toBe(false)
+    }
+    const { control, last } = setup()
+    await control.take()
+    control.heard({ holder: 'another-view' })
+    expect(last().ended).toBe('taken')
+  })
+
+  it('refuses input until a fresh picture is on screen', async () => {
+    const { control, sent } = setup()
+    await control.take()
+    const refused = await control.send(click()).done
+    expect(refused).toMatchObject({ status: 'refused', reason: 'not-held' })
+    control.setInputReady(true)
+    const applied = control.send(click())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await applied.done).toMatchObject({ status: 'applied' })
+    expect(sent).toHaveLength(1)
+  })
+
+  it('on a drop bumps the generation, drops what waits, and takes a fresh hold once back, never going on from lastSeq + 1', async () => {
+    const pending: Array<() => void> = []
+    const { control, holds, sent, last } = setup({
+      answer: (inputs) => new Promise((resolve) => pending.push(() => resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const })), lastSeq: 99 }))),
+    })
+    await control.take()
+    control.setInputReady(true)
+    const waiting = control.send(click())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent[0]).toEqual([{ seq: 8, input: click() }])
+    control.disconnected()
+    expect(await waiting.done).toMatchObject({ status: 'refused', reason: 'not-held' })
+    expect(last().phase).toBe('view')
+    // The old answer comes late: it changes nothing.
+    pending[0]!()
+    await flush()
+    await vi.advanceTimersByTimeAsync(HOLD_BEAT_MS * 2)
+    expect(holds.filter((h) => h.op === 'renew')).toHaveLength(0)
+    control.reconnected('bot')
+    await flush()
+    expect(holds.filter((h) => h.op === 'take')).toEqual([{ op: 'take', platform: 'other' }, { op: 'take', platform: 'other' }])
+    expect(last().phase).toBe('held')
+    // Input waits for a fresh picture after the drop.
+    expect(last().usable).toBe(false)
+    control.setInputReady(true)
+    control.send(click(5))
+    await vi.advanceTimersByTimeAsync(0)
+    // The fresh hold's own numbering (its lastSeq 7), not the old sender's next number.
+    expect(sent[1]).toEqual([{ seq: 8, input: click(5) }])
+  })
+
+  it('after a drop stays view only when someone else has it', async () => {
+    const { control, holds, last } = setup()
+    await control.take()
+    control.disconnected()
+    control.reconnected('another-view')
+    expect(last().phase).toBe('elsewhere')
+    expect(holds.filter((h) => h.op === 'take')).toHaveLength(1)
+  })
+
+  it('says a computer without holds or a view-only phone calmly', async () => {
+    const outdated = new BrowserControl({ transport: { hold: async () => { throw new NetError('upgrade_required') }, send: async () => ({ acks: [], lastSeq: 0 }) }, listener: () => undefined })
+    await outdated.take()
+    expect(outdated.current).toMatchObject({ phase: 'unsupported', note: expect.stringContaining('Update Mousse') })
+    const viewOnly = new BrowserControl({ transport: { hold: async () => { throw new NetError('forbidden') }, send: async () => ({ acks: [], lastSeq: 0 }) }, listener: () => undefined })
+    await viewOnly.take()
+    expect(viewOnly.current.phase).toBe('unsupported')
+  })
+})
+
+describe('the input sender', () => {
+  function sender(answer: (inputs: BrowserSent[]) => Promise<{ acks: BrowserAck[]; lastSeq: number }>, lastSeq = 0) {
+    const sent: BrowserSent[][] = []
+    const health: string[] = []
+    const made = new BrowserInputSender({ lastSeq, send: (inputs) => { sent.push(inputs); return answer(inputs) }, health: (h) => health.push(h) })
+    return { made, sent, health }
+  }
+  const apply = (inputs: BrowserSent[]) => Promise.resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq })
+  const never = () => new Promise<never>(() => undefined)
+
+  it('numbers inputs from the hold’s lastSeq, each with its picture', async () => {
+    const { made, sent } = sender(apply, 4)
+    made.push(click(1), 10)
+    await vi.advanceTimersByTimeAsync(0)
+    made.push(click(2), 11)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.flat()).toEqual([{ seq: 5, picture: 10, input: click(1) }, { seq: 6, picture: 11, input: click(2) }])
+  })
+
+  it('merges pointer moves within 25 ms', async () => {
+    const { made, sent } = sender(apply)
+    made.push({ kind: 'pointer', type: 'move', x: 1, y: 1, buttons: 0 })
+    made.push({ kind: 'pointer', type: 'move', x: 2, y: 2, buttons: 0 })
+    made.push({ kind: 'pointer', type: 'move', x: 3, y: 3, buttons: 0 })
+    await vi.advanceTimersByTimeAsync(MERGE_MS)
+    expect(sent).toEqual([[{ seq: 1, input: { kind: 'pointer', type: 'move', x: 3, y: 3, buttons: 0 } }]])
+  })
+
+  it('never changes what an input carries once sent: a move after a failed send gets its own number', async () => {
+    let round = 0
+    const { made, sent } = sender((inputs) => {
+      round += 1
+      // The first send fails on the way: it may or may not have reached the page.
+      if (round === 1) return Promise.reject(new Error('link lost'))
+      return apply(inputs)
+    })
+    const move = (x: number) => ({ kind: 'pointer' as const, type: 'move' as const, x, y: x, buttons: 0 })
+    made.push(move(1))
+    await vi.advanceTimersByTimeAsync(MERGE_MS)
+    expect(sent).toHaveLength(1)
+    // During the backoff another move comes: it is not merged into the one already tried.
+    const second = made.push(move(2))
+    expect(second.seq).toBe(2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    const resent = sent.slice(1).flat()
+    expect(resent.find((s) => s.seq === 1)).toEqual({ seq: 1, input: move(1) })
+    expect(resent.find((s) => s.seq === 2)).toEqual({ seq: 2, input: move(2) })
+  })
+
+  it('takes at most 24 unanswered', async () => {
+    const { made } = sender(never)
+    for (let i = 0; i < MAX_UNANSWERED; i++) made.push(click(i))
+    const over = await made.push(click(99)).done
+    expect(over).toMatchObject({ status: 'refused', reason: 'busy' })
+    expect(made.unanswered).toBe(MAX_UNANSWERED)
+  })
+
+  it('sends again on gap or busy, never on invalid or dropped', async () => {
+    let round = 0
+    const { made, sent } = sender((inputs) => {
+      round += 1
+      if (round === 1) return Promise.resolve({ acks: [{ seq: 1, status: 'refused', reason: 'busy' }, { seq: 2, status: 'refused', reason: 'invalid' }, { seq: 3, status: 'refused', reason: 'gap' }, { seq: 4, status: 'refused', reason: 'dropped' }], lastSeq: 0 })
+      return apply(inputs)
+    })
+    const answers = [1, 2, 3, 4].map((x) => made.push(click(x)).done)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent.slice(1).flat().map((s) => s.seq).sort()).toEqual([1, 3])
+    expect((await Promise.all(answers)).map((a) => a.status)).toEqual(['applied', 'refused', 'applied', 'refused'])
+  })
+
+  it('says it can’t reach the page after 3 s, and drops what waits after 10 s', async () => {
+    const { made, health } = sender(never)
+    const done = made.push(click()).done
+    await vi.advanceTimersByTimeAsync(UNREACHABLE_AFTER_MS)
+    expect(made.health).toBe('unreachable')
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS - UNREACHABLE_AFTER_MS)
+    expect(await done).toMatchObject({ status: 'refused', reason: 'dropped' })
+    expect(health).toContain('unreachable')
+  })
+
+  it('sends nothing after it closes, and has no later replay', async () => {
+    const { made, sent } = sender(apply)
+    made.close()
+    expect(await made.push(click()).done).toMatchObject({ reason: 'not-held' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sent).toHaveLength(0)
+  })
+})

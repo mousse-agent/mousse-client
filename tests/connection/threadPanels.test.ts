@@ -353,7 +353,7 @@ describe('a thread’s browser, watched live', () => {
       stream.reset('bad_request')
     })
     const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
-    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: BROWSER_LIVE_OUTDATED }))
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: BROWSER_LIVE_OUTDATED }))
     watch.stop()
 
     const plain = new SessionThreadPanels(fakeLink({}).link)
@@ -362,13 +362,29 @@ describe('a thread’s browser, watched live', () => {
     await vi.waitFor(() => expect(heard).toEqual([{ live: false, unsupported: BROWSER_LIVE_ELSEWHERE }]))
   })
 
+  it('marks the last picture stale when the computer then refuses the view for good', async () => {
+    vi.useFakeTimers()
+    const { panels, seen, views, listen } = computer()
+    const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
+    await vi.advanceTimersByTimeAsync(0)
+    views()[0]!.send({ t: 'update', event: { watchId: 'w', live: true, frame }, pieces: 1, n: 1 }, [new Uint8Array([1])])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: true, picture: { width: 400 } })
+    views()[0]!.send({ t: 'error', error: { code: 'forbidden', reason: 'work_off' } })
+    views()[0]!.reset('forbidden')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.at(-1)).toMatchObject({ live: false, stale: true, unsupported: 'This computer lets this phone view threads only.' })
+    watch.stop()
+    vi.useRealTimers()
+  })
+
   it('words a refusal of this phone as the panel words it', async () => {
     const { panels, seen, listen } = computer((_watch, stream) => {
       stream.send({ t: 'error', error: { code: 'forbidden', reason: 'work_off' } })
       stream.reset('forbidden')
     })
     panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
-    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, unsupported: 'This computer lets this phone view threads only.' }))
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: 'This computer lets this phone view threads only.' }))
   })
 })
 

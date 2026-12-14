@@ -3,6 +3,7 @@
 // a link in the thread names: its state, checks, reviews and comments, and the size of the change), Browser (the
 // thread agent's browser, watched live: a picture of its page with its address, title and tabs; view only) and Side
 // chats (the thread's side chats, each opened as a thread).
+import { useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
@@ -388,7 +389,9 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const shown = usePageShown()
   // The page laid out at the phone's width, or twice it for a site made for computers.
   const [layout, setLayout] = useState<BrowserLayout>(1)
-  const { live, restart, boxChanged } = useLiveBrowser(panels, threadId, box, shown, layout)
+  const { live, restart, boxChanged, viewId } = useLiveBrowser(panels, threadId, box, shown, layout)
+  // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
+  const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
   const control = useBrowserControl(panels)
   // The page can show full screen: watched live, open, and not in a window on the computer.
   const showable = live?.unsupported === undefined && live?.state?.open === true && !live.state.windowed
@@ -425,7 +428,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
     body = live.state.open
-      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
+      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
