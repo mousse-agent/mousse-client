@@ -800,6 +800,11 @@ export interface MousseConnection {
   /** Opens the Mousse ID sign-up page in the system browser. */
   openSignUp(): Promise<void>
   listComputers(): Promise<Computer[]>
+  /**
+   * False when the last `listComputers` left some out (Mousse ID's list could not be read): a computer missing from it
+   * may still be there. Missing means complete.
+   */
+  computersComplete?(): boolean
   /** Calls `listener` when the computer list may have changed without Mousse ID saying so (a computer seen on this network). */
   onComputersChange?(listener: () => void): () => void
   enrollWithComputer(

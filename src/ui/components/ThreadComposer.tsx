@@ -69,6 +69,9 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     return () => { live = false }
   }, [session])
 
+  /** A thread this phone sends or steers to shows in other apps' share sheets (Android direct share). */
+  const noteSent = () => noteSentTo({ kind: 'thread', nodeId: session.nodeId, threadId })
+
   const attempt = async (work: () => Promise<unknown>): Promise<boolean> => {
     setError(undefined)
     try {
@@ -99,6 +102,8 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     }).then((ok) => {
       // Only a steer the reply took stays drawn there; one left in the queue shows only in the queue.
       if (drawn) queue.endSteer(drawn, ok && taken)
+      // Typed, spoken or a quick action's: a steer counts once the computer took or queued it, never when it failed.
+      if (ok) noteSent()
       return ok
     })
   }
@@ -125,13 +130,12 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const movedOn = () => {
     thread.stopAnswers()
     onSend?.()
-    // A thread this phone sends or steers to shows in other apps' share sheets (Android direct share). Every send and
-    // steer, typed or spoken, passes here once.
-    noteSentTo({ kind: 'thread', nodeId: session.nodeId, threadId })
   }
 
   const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
     movedOn()
+    // A send counts at once: one left queued or waiting to retry still goes to this thread.
+    noteSent()
     const { steer, fileDetails, ...sent } = extras
     // The run the person steered when they pressed Steer: the attachments join that one, or wait in the queue once it
     // has ended, never a reply that started while they were uploading.

@@ -215,6 +215,21 @@ export class EngineMousseConnection implements MousseConnection {
 
   // --- Computers ---
 
+  /** Mousse ID's computers as last read, and whether the last read worked. */
+  private legacyComputers: Computer[] | undefined
+  private legacyRead = true
+
+  computersComplete(): boolean {
+    return this.legacyRead
+  }
+
+  /** No computer of either kind is left: none paired, and Mousse ID lists none (or is signed out). */
+  private noComputerLeft(): boolean {
+    if (this.computers.size > 0) return false
+    if (!this.legacy || this.legacy.account().status !== 'signed-in') return true
+    return this.legacyComputers !== undefined && !this.legacyComputers.some((computer) => computer.kind === 'computer')
+  }
+
   hasPairedComputers(): boolean {
     return this.computers.size > 0
   }
@@ -227,9 +242,20 @@ export class EngineMousseConnection implements MousseConnection {
       online: c.kind === 'connected',
       enrolled: true,
     }))
-    if (!this.legacy || this.legacy.account().status !== 'signed-in') return paired
+    if (!this.legacy || this.legacy.account().status !== 'signed-in') {
+      this.legacyComputers = []
+      this.legacyRead = true
+      return paired
+    }
     let legacy: Computer[] = []
-    try { legacy = await this.legacy.listComputers() } catch { /* the paired list still stands */ }
+    try {
+      legacy = await this.legacy.listComputers()
+      this.legacyComputers = legacy
+      this.legacyRead = true
+    } catch {
+      // The paired list still stands, but it is not the whole list: Mousse ID's computers may still be there.
+      this.legacyRead = false
+    }
     const seen = new Set(paired.map((c) => c.nodeId))
     return [...paired, ...legacy.filter((c) => !seen.has(c.nodeId))]
   }
@@ -396,7 +422,7 @@ export class EngineMousseConnection implements MousseConnection {
       }, this.storage)
       for (const listener of this.computerListeners) listener()
     }
-    // Its chats leave Android's share sheet; with the last computer, every shortcut goes.
-    await forgetShareComputer(identity, this.computers.size === 0)
+    // Its chats leave Android's share sheet; with the last computer of either kind, every shortcut goes.
+    await forgetShareComputer(identity, this.noComputerLeft())
   }
 }

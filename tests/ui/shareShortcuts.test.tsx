@@ -169,6 +169,20 @@ describe('lists that may be cut short', () => {
   })
 })
 
+describe('a partial computer list', () => {
+  it('drops nothing of a computer it leaves out, and keeps its shortcuts', () => {
+    const list = [
+      entry('s0000000000000001', { kind: 'thread', nodeId: 'node-legacy', threadId: 't1' }, 'Laptop work'),
+      entry('s0000000000000002', { kind: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, 'Phone app redesign')
+    ]
+    expect(pruneRecent(list, [studio], false)).toBe(list)
+    expect(resolveShortcut('s0000000000000001', list, [studio], false)).toEqual({ state: 'waiting' })
+    expect(shortcutPlan(list, [studio], false).map((item) => item.label)).toEqual(['Laptop work', 'Phone app redesign'])
+    // A whole list without it means it was forgotten.
+    expect(pruneRecent(list, [studio], true).map((item) => item.id)).toEqual(['s0000000000000002'])
+  })
+})
+
 describe('sign-out and forgetting computers', () => {
   it('clears every shortcut and the recent list', async () => {
     noteSentTo({ kind: 'bot', nodeId: 'node-studio', botId: 'bot-chat' }, 'Chat')

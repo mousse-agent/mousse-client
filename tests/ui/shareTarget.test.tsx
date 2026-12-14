@@ -346,6 +346,48 @@ describe('a share through a direct-share shortcut', () => {
     }
   })
 
+  it('a steer that fails does not count', async () => {
+    setSendModeWhileReplying('steer')
+    const { FakeSession } = await import('../../src/ui/dev/fakeConnection')
+    const steer = vi.spyOn(FakeSession.prototype, 'steer').mockRejectedValue(new Error('The computer could not take it.'))
+    try {
+      renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' }] })
+      const box = await screen.findByLabelText('Message')
+      await waitFor(() => expect(box).toHaveAttribute('placeholder', 'Steer the reply'))
+      fireEvent.change(box, { target: { value: 'Use the smaller one' } })
+      fireEvent.click(await screen.findByRole('button', { name: 'Steer message' }))
+      await waitFor(() => expect(steer).toHaveBeenCalled())
+      expect(await screen.findByText(/could not take it/)).toBeInTheDocument()
+      expect(recentDestinations().map((entry) => entry.destination)).not.toContainEqual({ kind: 'thread', nodeId: 'node-studio', threadId: 't-showcase-live' })
+    } finally {
+      steer.mockRestore()
+      setSendModeWhileReplying('queue')
+    }
+  })
+
+  it('keeps a missing computer’s destinations while the computer list is partial', async () => {
+    const { FakeMousseConnection } = await import('../../src/ui/dev/fakeConnection')
+    const proto = FakeMousseConnection.prototype as { computersComplete?: () => boolean }
+    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify([...saved, { id: 's00000000000000b1', destination: { kind: 'thread', nodeId: 'node-legacy', threadId: 't-1' }, name: 'Laptop work', at: 4 }]))
+    resetRecentDestinations()
+    proto.computersComplete = () => false
+    try {
+      renderApp({ signedIn: true })
+      // The archived thread still goes: its computer listed it as archived.
+      await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000a3'))
+      expect(recentDestinations().map((entry) => entry.id)).toContain('s00000000000000b1')
+    } finally {
+      delete proto.computersComplete
+    }
+  })
+
+  it('drops a missing computer’s destinations once the computer list is whole', async () => {
+    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify([...saved, { id: 's00000000000000b1', destination: { kind: 'thread', nodeId: 'node-legacy', threadId: 't-1' }, name: 'Laptop work', at: 4 }]))
+    resetRecentDestinations()
+    renderApp({ signedIn: true })
+    await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000b1'))
+  })
+
   it('shows the picker for an id it does not know', async () => {
     native.pending = { id: 'share-s3', items: [photo], shortcutId: 's00000000000000ff' }
     renderApp({ signedIn: true })

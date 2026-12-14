@@ -102,6 +102,41 @@ describe('EngineMousseConnection', () => {
     expect(shortcuts.forgotten).toEqual([['id-studio', true]])
   })
 
+  it('keeps a Mousse ID computer’s share shortcuts when the only paired computer is forgotten', async () => {
+    const legacy = {
+      account: () => ({ status: 'signed-in', account: { id: 'u', email: null }, idOrigin: 'https://id' }),
+      onAccountChange: () => () => undefined,
+      listComputers: async () => [{ nodeId: 'legacy-1', name: 'Laptop', kind: 'computer', online: true, enrolled: true }],
+    } as unknown as MousseConnection
+    const { plugin } = fakePlugin([studio])
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), legacyConnection: legacy, bootStorage: memoryStorage() })
+    await conn.start()
+    await conn.listComputers()
+    shortcuts.forgotten = []
+    await conn.forgetComputer('id-studio')
+    expect(shortcuts.forgotten).toEqual([['id-studio', false]])
+  })
+
+  it('says the computer list is partial while Mousse ID’s list cannot be read, and then clears nothing else', async () => {
+    let reachable = true
+    const legacy = {
+      account: () => ({ status: 'signed-in', account: { id: 'u', email: null }, idOrigin: 'https://id' }),
+      onAccountChange: () => () => undefined,
+      listComputers: async () => { if (!reachable) throw new Error('offline'); return [] },
+    } as unknown as MousseConnection
+    const { plugin } = fakePlugin([studio])
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), legacyConnection: legacy, bootStorage: memoryStorage() })
+    await conn.start()
+    await conn.listComputers()
+    expect(conn.computersComplete()).toBe(true)
+    reachable = false
+    expect((await conn.listComputers()).map((c) => c.nodeId)).toEqual(['id-studio'])
+    expect(conn.computersComplete()).toBe(false)
+    reachable = true
+    await conn.listComputers()
+    expect(conn.computersComplete()).toBe(true)
+  })
+
   it('merges legacy Mousse ID computers when signed in', async () => {
     const legacy = {
       account: () => ({ status: 'signed-in', account: { id: 'u', email: null }, idOrigin: 'https://id' }),

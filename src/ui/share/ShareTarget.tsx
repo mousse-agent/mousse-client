@@ -2,7 +2,7 @@
 // composer, ready for a note before it is sent. Shown when the app opens with a share, or a share reaches it.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { useComputers, useComputerViews } from '../hooks/connection'
+import { useComputers, useComputerViews, useConnection } from '../hooks/connection'
 import { useRouter, type Route } from '../state/router'
 import { threadComputers } from '../lib/newThread'
 import { clearShare, handToComposer, onShareReceived, pendingShare, publishShareShortcuts, shareSubtitle, type PendingShare } from '../lib/sharedItems'
@@ -37,20 +37,29 @@ export function ShareTarget({ initial }: { initial?: PendingShare }) {
   return share ? <SharePicker key={share.id} share={share} onDone={() => done(share.id)} /> : null
 }
 
-/** The computers a share can go to, with their lists as far as known; undefined while the computers are loading. */
-function useShareSources(): ShareSource[] | undefined {
+/**
+ * The computers a share can go to, with their lists as far as known; undefined while the computers are loading.
+ * `complete` is false when the computer list left some out (Mousse ID's list could not be read).
+ */
+function useShareSources(): { sources: ShareSource[]; complete: boolean } | undefined {
+  const connection = useConnection()
   const computers = useComputers()
   const enrolled = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
   // Only watch: the home screen connects the computers that are online. Saved lists show before the link is up.
   const entries = useMemo(() => enrolled.map((computer) => ({ nodeId: computer.nodeId, connect: false })), [enrolled])
   const views = useComputerViews(entries)
   const loaded = computers.data !== undefined
-  return useMemo<ShareSource[] | undefined>(() => (loaded ? enrolled.flatMap((computer) => {
-    const view = views.get(computer.nodeId)
-    if (view?.link === 'removed') return []
-    const complete = view?.listsState === 'live' ? { threads: true, bots: true } : view?.listsState === 'polling' ? { threads: true, bots: false } : undefined
-    return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}), ...(complete ? { complete } : {}) }]
-  }) : undefined), [loaded, enrolled, views])
+  // Read with each new computer list: the list and its completeness come from the same `listComputers`.
+  const whole = useMemo(() => connection.computersComplete?.() ?? true, [connection, computers.data])
+  return useMemo(() => (loaded ? {
+    complete: whole,
+    sources: enrolled.flatMap((computer): ShareSource[] => {
+      const view = views.get(computer.nodeId)
+      if (view?.link === 'removed') return []
+      const complete = view?.listsState === 'live' ? { threads: true, bots: true } : view?.listsState === 'polling' ? { threads: true, bots: false } : undefined
+      return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}), ...(complete ? { complete } : {}) }]
+    }),
+  } : undefined), [loaded, whole, enrolled, views])
 }
 
 /** How long a share through a shortcut waits for its chat's lists before the picker shows. */
@@ -59,11 +68,11 @@ const SHORTCUT_WAIT_MS = 3_000
 function SharePicker({ share, onDone }: { share: PendingShare; onDone(): void }) {
   const router = useRouter()
   const known = useShareSources()
-  const sources = useMemo(() => known ?? [], [known])
+  const sources = useMemo(() => known?.sources ?? [], [known])
   const [query, setQuery] = useState('')
   // A share through a direct-share shortcut goes to its chat's composer; the person sends it from there.
   const recent = useSyncExternalStore(subscribeRecentDestinations, recentDestinations, recentDestinations)
-  const resolved = useMemo(() => (share.shortcutId ? (known ? resolveShortcut(share.shortcutId, recent, known) : { state: 'waiting' as const }) : undefined), [share.shortcutId, recent, known])
+  const resolved = useMemo(() => (share.shortcutId ? (known ? resolveShortcut(share.shortcutId, recent, known.sources, known.complete) : { state: 'waiting' as const }) : undefined), [share.shortcutId, recent, known])
   const [waited, setWaited] = useState(false)
   useEffect(() => {
     if (resolved?.state !== 'waiting') return
@@ -127,13 +136,13 @@ export function ShareShortcuts() {
   useEffect(() => () => publisher.stop(), [publisher])
   useEffect(() => {
     if (!known) return
-    const kept = pruneRecent(recent, known)
+    const kept = pruneRecent(recent, known.sources, known.complete)
     if (kept !== recent) {
       saveRecentDestinations(kept)
       return
     }
     if (Capacitor.getPlatform() !== 'android') return
-    void publisher.update(shortcutPlan(kept, known))
+    void publisher.update(shortcutPlan(kept, known.sources, known.complete))
   }, [known, recent, publisher])
   return null
 }

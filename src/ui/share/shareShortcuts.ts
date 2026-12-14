@@ -84,9 +84,11 @@ export type DestinationState =
  * Where a destination stands against the computers' lists. Missing from a list counts as removed only when that list
  * is complete (`ShareSource.complete`): saved lists are cut to a few hundred threads and polled ones carry no bots.
  */
-export function destinationState(destination: ShareDestination, sources: readonly ShareSource[]): DestinationState {
+export function destinationState(destination: ShareDestination, sources: readonly ShareSource[], computersComplete = true): DestinationState {
   const source = sources.find((candidate) => candidate.nodeId === destination.nodeId)
-  if (!source) return { state: 'gone' }
+  // A computer missing from a whole computer list is forgotten; from a partial one (Mousse ID's list could not be
+  // read) it may still be there.
+  if (!source) return computersComplete ? { state: 'gone' } : { state: 'waiting' }
   const lists = source.lists
   if (!lists) return { state: 'waiting' }
   const row = sourceTargets(source).find((candidate) => candidate.kind === destination.kind && (candidate.route.name === 'thread'
@@ -104,10 +106,10 @@ export function destinationState(destination: ShareDestination, sources: readonl
 export type ShortcutResolution = DestinationState | { state: 'unknown' }
 
 /** What a shortcut id names on this phone: a chat to open, one still loading, one gone, or nothing it knows. */
-export function resolveShortcut(id: string | undefined, list: readonly RecentDestination[], sources: readonly ShareSource[]): ShortcutResolution {
+export function resolveShortcut(id: string | undefined, list: readonly RecentDestination[], sources: readonly ShareSource[], computersComplete = true): ShortcutResolution {
   if (!id || !SHORTCUT_ID.test(id)) return { state: 'unknown' }
   const entry = list.find((candidate) => candidate.id === id)
-  return entry ? destinationState(entry.destination, sources) : { state: 'unknown' }
+  return entry ? destinationState(entry.destination, sources, computersComplete) : { state: 'unknown' }
 }
 
 /**
@@ -115,10 +117,10 @@ export function resolveShortcut(id: string | undefined, list: readonly RecentDes
  * brought up to date. `sources` holds the computers this phone still has; one not there is forgotten. The same array
  * comes back when nothing changed.
  */
-export function pruneRecent(list: readonly RecentDestination[], sources: readonly ShareSource[]): readonly RecentDestination[] {
+export function pruneRecent(list: readonly RecentDestination[], sources: readonly ShareSource[], computersComplete = true): readonly RecentDestination[] {
   let changed = false
   const kept = list.flatMap((entry) => {
-    const found = destinationState(entry.destination, sources)
+    const found = destinationState(entry.destination, sources, computersComplete)
     if (found.state === 'gone') {
       changed = true
       return []
@@ -141,11 +143,11 @@ export interface ShortcutPlan {
 }
 
 /** The shortcuts to publish, newest first: named destinations that are not known to be gone. */
-export function shortcutPlan(list: readonly RecentDestination[], sources: readonly ShareSource[]): ShortcutPlan[] {
+export function shortcutPlan(list: readonly RecentDestination[], sources: readonly ShareSource[], computersComplete = true): ShortcutPlan[] {
   const plan: ShortcutPlan[] = []
   for (const entry of [...list].sort((a, b) => b.at - a.at)) {
     if (plan.length >= SHORTCUTS_MAX) break
-    const found = destinationState(entry.destination, sources)
+    const found = destinationState(entry.destination, sources, computersComplete)
     if (found.state === 'gone') continue
     const label = (found.state === 'found' ? found.row.title : entry.name).trim()
     if (!label) continue
