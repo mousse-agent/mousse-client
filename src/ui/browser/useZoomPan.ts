@@ -1,0 +1,145 @@
+// Pinch zoom and pan of the Browser screen's picture, kept on the phone: two fingers zoom about their centre (1 to 4)
+// and move the page with them; one finger pans while zoomed in. At zoom 1 one finger does nothing yet (later it scrolls
+// the page on the computer). There is no double-tap zoom, so a tap can be sent at once. A gesture ends without a jump
+// when the box changes size (a rotation, the keyboard) or a third finger comes; the view then fits the new box.
+import { useCallback, useEffect, useRef } from 'react'
+import { fitted, panned, pageAt as pageAtView, pinched, type Size, type ViewTransform } from './viewTransform'
+
+interface Gesture {
+  kind: 'pan' | 'pinch'
+  start: ViewTransform
+  /** Where each finger went down (box pixels), by pointer id. */
+  downs: Map<number, { x: number; y: number }>
+}
+
+export interface ZoomPan {
+  /** The view now: read when drawing. */
+  readonly view: { current: ViewTransform }
+  /** The box's size now (CSS pixels). */
+  readonly box: { current: Size }
+  /** The page point under a screen point, or undefined in the letterbox or with no picture. */
+  pageAt(clientX: number, clientY: number): { x: number; y: number } | undefined
+}
+
+/**
+ * Zoom and pan of a picture of page size `page` in `stage`; `changed` runs after each change of the view or the box (to
+ * draw again). The stage must have `touch-action: none`.
+ */
+export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | undefined, changed: () => void, resized?: () => void): ZoomPan {
+  const view = useRef<ViewTransform>({ z: 1, panX: 0, panY: 0 })
+  const box = useRef<Size>({ width: 0, height: 0 })
+  const shape = useRef(page)
+  const gesture = useRef<Gesture | undefined>(undefined)
+  const pointers = useRef(new Map<number, { x: number; y: number }>())
+  const latest = useRef(changed)
+  latest.current = changed
+  const boxed = useRef(resized)
+  boxed.current = resized
+
+  const refit = useCallback(() => {
+    gesture.current = undefined
+    pointers.current.clear()
+    view.current = shape.current ? fitted(box.current, shape.current) : { z: 1, panX: 0, panY: 0 }
+    latest.current()
+  }, [])
+
+  // A new page size (the page laid out again, or the first picture) fits whole again; the same one keeps the zoom.
+  const width = page?.width
+  const height = page?.height
+  useEffect(() => {
+    shape.current = width && height ? { width, height } : undefined
+    refit()
+  }, [width, height, refit])
+
+  useEffect(() => {
+    const element = stage.current
+    if (!element) return undefined
+    const measure = () => {
+      const next = { width: element.clientWidth, height: element.clientHeight }
+      if (next.width === box.current.width && next.height === box.current.height) return
+      box.current = next
+      // Rotated, or the keyboard came or went: any gesture ends, and the picture fits the new box.
+      refit()
+      boxed.current?.()
+    }
+    measure()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined
+    observer?.observe(element)
+    window.addEventListener('orientationchange', refit)
+
+    const local = (event: PointerEvent) => {
+      const rect = element.getBoundingClientRect()
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+    }
+    const begin = () => {
+      const at = pointers.current
+      if (at.size === 1 && view.current.z > 1) gesture.current = { kind: 'pan', start: { ...view.current }, downs: new Map(at) }
+      else if (at.size === 2) gesture.current = { kind: 'pinch', start: { ...view.current }, downs: new Map(at) }
+      else gesture.current = undefined
+    }
+    const down = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return
+      pointers.current.set(event.pointerId, local(event))
+      try {
+        element.setPointerCapture(event.pointerId)
+      } catch {
+        // A pointer the page can't capture still moves the view while it stays over it.
+      }
+      // A third finger ends the gesture where it is; lifting back to two starts a fresh one.
+      if (pointers.current.size > 2) gesture.current = undefined
+      else begin()
+    }
+    const move = (event: PointerEvent) => {
+      if (!pointers.current.has(event.pointerId)) return
+      pointers.current.set(event.pointerId, local(event))
+      const now = gesture.current
+      const page = shape.current
+      if (!now || !page) return
+      if (now.kind === 'pan') {
+        const [id, from] = [...now.downs][0]!
+        const at = pointers.current.get(id)
+        if (!at) return
+        view.current = panned(box.current, page, now.start, at.x - from.x, at.y - from.y)
+      } else {
+        const ids = [...now.downs.keys()]
+        const a0 = now.downs.get(ids[0]!)!
+        const b0 = now.downs.get(ids[1]!)!
+        const a = pointers.current.get(ids[0]!)
+        const b = pointers.current.get(ids[1]!)
+        if (!a || !b) return
+        const apart0 = Math.hypot(a0.x - b0.x, a0.y - b0.y)
+        const apart = Math.hypot(a.x - b.x, a.y - b.y)
+        if (apart0 < 1) return
+        view.current = pinched(box.current, page, now.start, { x: (a0.x + b0.x) / 2, y: (a0.y + b0.y) / 2 }, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, apart / apart0)
+      }
+      latest.current()
+    }
+    const up = (event: PointerEvent) => {
+      if (!pointers.current.delete(event.pointerId)) return
+      // The fingers left go on from where the view is now.
+      if (pointers.current.size <= 2) begin()
+    }
+    element.addEventListener('pointerdown', down)
+    element.addEventListener('pointermove', move)
+    element.addEventListener('pointerup', up)
+    element.addEventListener('pointercancel', up)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('orientationchange', refit)
+      element.removeEventListener('pointerdown', down)
+      element.removeEventListener('pointermove', move)
+      element.removeEventListener('pointerup', up)
+      element.removeEventListener('pointercancel', up)
+    }
+  }, [stage, refit])
+
+  const pageAt = useCallback((clientX: number, clientY: number) => {
+    const element = stage.current
+    const page = shape.current
+    if (!element || !page) return undefined
+    const rect = element.getBoundingClientRect()
+    return pageAtView({ left: rect.left, top: rect.top, width: rect.width, height: rect.height }, page, view.current, clientX, clientY)
+  }, [stage])
+
+  return { view, box, pageAt }
+}

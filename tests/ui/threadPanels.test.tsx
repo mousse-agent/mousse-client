@@ -7,6 +7,8 @@ import type { LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
+import { PAGE_RESIZE_MS } from '../../src/ui/browser/BrowserView'
+import { closeTopLayer, openLayerCount } from '../../src/ui/state/backLayers'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import { installMatchMedia, renderApp } from './helpers'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
@@ -22,6 +24,13 @@ afterEach(() => {
 const THREAD = [{ name: 'home' as const }, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign' }]
 const pageAt = (panel: string) => [...THREAD, { name: 'thread' as const, nodeId: 'node-studio', threadId: 't-redesign', panel: panel as 'choose' }]
 const heading = () => document.querySelector('.thread-page-layer h1')?.textContent
+
+/** A canvas that draws (jsdom has none): `fails` makes every draw throw. */
+function drawsOnCanvas(draw: { fails: boolean } = { fails: false }) {
+  const context = { setTransform: () => undefined, clearRect: () => undefined, drawImage: () => { if (draw.fails) throw new Error('No draw') }, imageSmoothingQuality: 'low' }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => context) as never)
+  return draw
+}
 
 let clock = 0
 function touch(type: string, target: Element, x: number, y: number, lifted = false, after = 16) {
@@ -391,6 +400,107 @@ describe('a thread’s page', () => {
       expect([...panels.watches][0]!.need.width).toBeLessThanOrEqual(1080)
     })
 
+    it('fills the box with the page, and full screen hides the top bar until Back or the button', async () => {
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      const picture = await screen.findByRole('img', { name: /The page/ })
+      expect(picture.closest('.m-browser__frame')).toBeInTheDocument()
+      const topBar = () => document.querySelector('.m-browser-panel .m-topbar, .m-browser-panel header')
+      expect(topBar()).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      expect(topBar()).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { level: 2 })).not.toBeInTheDocument()
+      expect(document.documentElement).toHaveAttribute('data-browser-fullscreen')
+      expect(screen.getByRole('img', { name: /The page/ })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Leave full screen' }))
+      expect(topBar()).toBeInTheDocument()
+      expect(document.documentElement).not.toHaveAttribute('data-browser-fullscreen')
+      // Back leaves full screen, not the panel.
+      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      act(() => { expect(closeTopLayer()).toBe(true) })
+      await waitFor(() => expect(topBar()).toBeInTheDocument())
+      expect(screen.getByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+    })
+
+    it('leaves full screen, and everything it holds, once the page can’t show: closed, in a window, or the panel gone', async () => {
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
+      const marked = () => document.documentElement.hasAttribute('data-browser-fullscreen')
+      const topBar = () => document.querySelector('.m-browser-panel .m-topbar')
+      const enter = () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+        expect(marked()).toBe(true)
+        expect(screen.getByRole('button', { name: 'Leave full screen' })).toBeVisible()
+        expect(openLayerCount()).toBe(1)
+      }
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      await waitFor(() => expect(listeners).toHaveLength(1))
+      act(() => listeners[0]!({ state, picture, live: true }))
+      // Moved into a window on the computer.
+      enter()
+      act(() => listeners[0]!({ state: { ...state, windowed: true }, picture, live: true }))
+      expect(marked()).toBe(false)
+      expect(openLayerCount()).toBe(0)
+      expect(topBar()).toBeInTheDocument()
+      // Back as a page: full screen stays off until asked again.
+      act(() => listeners[0]!({ state, picture, live: true }))
+      expect(screen.queryByRole('button', { name: 'Leave full screen' })).not.toBeInTheDocument()
+      // The browser closed.
+      enter()
+      act(() => listeners[0]!({ state: { ...state, open: false }, live: true }))
+      expect(marked()).toBe(false)
+      expect(openLayerCount()).toBe(0)
+      expect(topBar()).toBeInTheDocument()
+      // The panel closes while full screen.
+      act(() => listeners[0]!({ state, picture, live: true }))
+      enter()
+      vi.useFakeTimers()
+      try {
+        cleanup()
+        expect(marked()).toBe(false)
+        expect(openLayerCount()).toBe(0)
+        // Kept only for a moment, in case the app lays the screen out anew (a rotation).
+        vi.advanceTimersByTime(2000)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('says calmly when the computer only lets the phone watch the page', async () => {
+      renderApp({ signedIn: true, routes: pageAt('browser') })
+      expect(await screen.findByText(/^Update Mousse on .+ to use the page from the phone\.$/)).toBeInTheDocument()
+    })
+
+    it('asks the page at a new size only once the box keeps it for a moment', async () => {
+      const resizes: unknown[] = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }, live: true }))
+        return { resize: (need) => { resizes.push(need) }, stop: () => undefined }
+      })
+      const viewport = Object.assign(new EventTarget(), { height: window.innerHeight })
+      vi.stubGlobal('visualViewport', viewport)
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        await screen.findByRole('heading', { level: 2, name: 'Example Domain' })
+        // A rotation settling: the box changes size twice in quick succession.
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        act(() => { vi.advanceTimersByTime(PAGE_RESIZE_MS - 100) })
+        act(() => { viewport.dispatchEvent(new Event('resize')) })
+        act(() => { vi.advanceTimersByTime(PAGE_RESIZE_MS - 100) })
+        expect(resizes).toHaveLength(0)
+        act(() => { vi.advanceTimersByTime(100) })
+        expect(resizes).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('keeps the picture it shows, in StrictMode as the app runs', async () => {
       renderApp({ signedIn: true, routes: pageAt('browser'), strict: true })
       const picture = await screen.findByRole('img', { name: 'The page “Mousse” in the thread’s browser' })
@@ -438,7 +548,7 @@ describe('a thread’s page', () => {
         renderApp({ signedIn: true, routes: pageAt('browser') })
         expect(await screen.findByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
         expect(screen.queryByText('Live')).not.toBeInTheDocument()
-        expect(screen.getByRole('status', { name: 'Waiting for the page’s picture' })).toBeInTheDocument()
+        expect(screen.getByRole('status', { name: 'Getting the page…' })).toBeInTheDocument()
         act(() => { vi.advanceTimersByTime(PICTURE_WAIT_MS) })
         expect(screen.getByText('No picture yet. It shows when the page next changes.')).toBeInTheDocument()
         expect(screen.queryByText('Live')).not.toBeInTheDocument()
@@ -533,6 +643,35 @@ describe('a thread’s page', () => {
       expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
     })
 
+    it('counts a picture as shown, Live and ready for input only once the canvas drew it', async () => {
+      const draw = drawsOnCanvas({ fails: true })
+      vi.stubGlobal('createImageBitmap', vi.fn(() => Promise.resolve({ width: 640, height: 400, close: () => undefined })))
+      const listeners: Array<(live: LiveBrowser) => void> = []
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        listeners.push(listener)
+        return { resize: () => undefined, stop: () => undefined }
+      })
+      try {
+        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+        const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
+        renderApp({ signedIn: true, routes: pageAt('browser') })
+        await waitFor(() => expect(listeners).toHaveLength(1))
+        await act(async () => { listeners[0]!({ state, picture: a, live: true }) })
+        await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+        // Decoded, but the draw failed: not shown, not Live, not ready.
+        expect(screen.queryByText('Live')).not.toBeInTheDocument()
+        expect(document.querySelector('.m-browser__frame[data-input-ready]')).toBeNull()
+        expect(document.querySelector('.m-browser__frame[data-live]')).toBeNull()
+        // A later picture draws: now it counts.
+        draw.fails = false
+        await act(async () => { listeners[0]!({ state, picture: { ...a, bytes: new Uint8Array([2]), at: 2, id: 2 }, live: true }) })
+        expect(await screen.findByText('Live')).toBeInTheDocument()
+        expect(document.querySelector('.m-browser__frame[data-input-ready]')).not.toBeNull()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('never calls a picture from before the stream was lost "Live", even one the decoder still shows', async () => {
       const listeners: Array<(live: LiveBrowser) => void> = []
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
@@ -541,6 +680,7 @@ describe('a thread’s page', () => {
       })
       // A decodes at once; B's decode is still under way when the stream is lost.
       let decodes = 0
+      drawsOnCanvas()
       vi.stubGlobal('createImageBitmap', vi.fn(() => (decodes++ === 0 ? Promise.resolve({ width: 640, height: 400, close: () => undefined }) : new Promise(() => undefined))))
       try {
         const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
@@ -591,7 +731,7 @@ describe('a thread’s page', () => {
       liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
       renderApp({ signedIn: true, routes: pageAt('browser') })
       expect(await screen.findByRole('heading', { level: 2, name: 'B' })).toBeInTheDocument()
-      expect(screen.getByRole('status', { name: 'Loading the page’s picture' })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Getting the page…' })).toBeInTheDocument()
       expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
       expect(screen.queryByText('Live')).not.toBeInTheDocument()
     })
