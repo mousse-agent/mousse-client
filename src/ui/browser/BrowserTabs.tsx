@@ -57,6 +57,14 @@ export function useTabRow(panels: BrowserSource): boolean | undefined {
   return known?.panels === panels ? known.yes : undefined
 }
 
+export const TAB_CHECKING_TEXT = 'Checking what this phone may do…'
+
+/**
+ * The tab operations of one Browser screen. Each one belongs to the scope it was asked in: this source, browser, watch
+ * (`viewId`) and connected stream. That scope ends when any of them changes, when the stream drops or the app goes to
+ * the background, and when the screen closes; an answer that comes after changes nothing here, and a hold it gave is
+ * handed back once, through the source it came from. Nothing is asked again by itself.
+ */
 export function useTabOps(
   panels: BrowserSource,
   id: string,
@@ -64,50 +72,54 @@ export function useTabOps(
   live: LiveBrowser | undefined,
   row: boolean | undefined,
   control: BrowserControlHandle | undefined,
-  adopt: (state: BrowserState) => void,
-  /** This phone may use the page at all (the control rows); false: view only. */
+  adopt: (state: BrowserState, viewId: string) => void,
+  /** This phone may use the page (the control rows): only an explicit yes lets an operation go. */
   usable: boolean | undefined,
 ): TabOpsHandle {
   const offered = offeredTabOps(live?.state, row)
   const [pending, setPending] = useState<TabOpsHandle['pending']>()
   const [error, setError] = useState<string>()
-  // What a late answer is checked against: the screen's watch and its link, as they were when it was asked.
-  const lost = live?.lost ?? 0
-  const scope = `${id}\u0000${viewId ?? ''}\u0000${lost}`
-  const now = useRef(scope)
-  now.current = scope
-  const busy = useRef(false)
-  // A dropped link or another watch: nothing on its way counts any more, and nothing is asked again.
-  useEffect(() => {
-    busy.current = false
-    setPending(undefined)
-  }, [scope])
-  const latest = useRef({ panels, id, viewId, control, adopt })
-  latest.current = { panels, id, viewId, control, adopt }
   const connected = live?.connected === true && Boolean(live.state)
-  const blocked = usable === false ? TAB_VIEW_ONLY_TEXT : !connected || !viewId ? TAB_NOT_LIVE_TEXT : undefined
-  const blockedRef = useRef(blocked)
-  blockedRef.current = blocked
+  const lost = live?.lost ?? 0
+  // The scope's token: a new object whenever the scope ends, so an answer compares by identity, never by ids alone.
+  const scope = useRef<object>({})
+  useEffect(() => {
+    const mine = {}
+    scope.current = mine
+    setPending(undefined)
+    return () => {
+      // Ended (a dependency changed, or the screen closed): whatever is on its way is of an old scope.
+      if (scope.current === mine) scope.current = {}
+    }
+  }, [panels, id, viewId, lost, connected])
+  const latest = useRef({ control, adopt })
+  latest.current = { control, adopt }
+  const blocked = usable === false ? TAB_VIEW_ONLY_TEXT : usable !== true ? TAB_CHECKING_TEXT : !connected || !viewId ? TAB_NOT_LIVE_TEXT : undefined
+  const now = useRef({ panels, id, viewId, blocked, pending })
+  now.current = { panels, id, viewId, blocked, pending }
   const run = useCallback((request: BrowserTabRequest) => {
-    const { panels: source, id: target, viewId: view } = latest.current
-    if (busy.current || blockedRef.current || !view || !source.tabBrowser) return
-    const asked = now.current
-    busy.current = true
+    const { panels: source, id: target, viewId: view, blocked: refused, pending: busy } = now.current
+    if (busy || refused || !view || !source.tabBrowser) return
+    const asked = scope.current
+    const controller = latest.current.control?.control
+    // Marked at once, before React renders: a second tap in the same frame is refused too.
+    now.current = { ...now.current, pending: { op: request.op } }
     setError(undefined)
     setPending({ op: request.op, ...(request.op !== 'new' ? { tabId: request.tabId } : {}) })
+    controller?.setSwitching(true)
+    const settle = () => controller?.setSwitching(false)
     source.tabBrowser(target, view, request).then((answer) => {
-      if (now.current !== asked) {
-        // Answered after the link dropped or the screen moved on: a hold it gave is handed back, nothing else changes.
+      settle()
+      if (scope.current !== asked) {
         if (answer.hold) void source.holdBrowser(target, view, { op: 'release', holdId: answer.hold.id }).catch(() => undefined)
         return
       }
-      busy.current = false
       setPending(undefined)
-      latest.current.adopt(answer.state)
+      latest.current.adopt(answer.state, view)
       if (answer.hold) latest.current.control?.control?.adoptHold(answer.hold)
     }, (failure: unknown) => {
-      if (now.current !== asked) return
-      busy.current = false
+      settle()
+      if (scope.current !== asked) return
       setPending(undefined)
       setError(tabOpError(failure, request.op))
     })

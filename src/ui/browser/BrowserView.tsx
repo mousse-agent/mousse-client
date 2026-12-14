@@ -74,10 +74,14 @@ function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrow
  * The page is sized to `box`, and asked again once the box keeps a new size for `PAGE_RESIZE_MS`.
  */
 /**
- * `sizePage` false: the watch never asks the page laid out at the phone's size (a computer with shared pages, which
- * lays a page out only for the view that holds it). Changing it asks again without opening a new watch.
+ * How the watch asks the page's size. `always`: as the screen's size, from the first watch (an older computer, which
+ * lays the page out for the screen that watches). Otherwise a watch opens without a page size (a computer with shared
+ * pages lays a page out only for the view that holds it, and one not known yet is treated as one), and asks it only
+ * while `viewId` names that same watch: a value kept from an earlier watch never sizes a fresh one.
  */
-export function useLiveBrowser(panels: BrowserSource, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false, sizePage = true) {
+export interface PageSizing { always: boolean; viewId?: string }
+
+export function useLiveBrowser(panels: BrowserSource, threadId: string, box: RefObject<HTMLElement | null>, shown: boolean, layout: BrowserLayout, pip = false, sizing: PageSizing = { always: true }) {
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
   const [held, setHeld] = useState<{ panels: BrowserSource; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
@@ -88,13 +92,11 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
   // In picture-in-picture the window is tiny: the page keeps the size asked before, and is asked once on the way out.
   const inPip = useRef(pip)
   const wasPip = useRef(pip)
-  const sizing = useRef(sizePage)
   const watchRef = useRef<BrowserWatch | undefined>(undefined)
-  useEffect(() => {
-    if (sizing.current === sizePage) return
-    sizing.current = sizePage
-    onResize.current()
-  }, [sizePage])
+  const alwaysSize = useRef(sizing.always)
+  alwaysSize.current = sizing.always
+  // Whether the current watch asks the page's size; a new watch starts from `always` alone.
+  const sizes = useRef(sizing.always)
   useEffect(() => {
     inPip.current = pip
     if (wasPip.current && !pip) onResize.current()
@@ -104,8 +106,9 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
     if (!shown) return undefined
     const element = box.current
     const sizer = new PageSizer()
+    sizes.current = alwaysSize.current
     const sized = (need: BrowserNeed): BrowserNeed => {
-      if (sizing.current) return need
+      if (sizes.current) return need
       const { page: _page, ...rest } = need
       return rest
     }
@@ -139,12 +142,27 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
       setHeld((previous) => previous && { ...previous, live: suspended(previous.live) })
     }
   }, [panels, threadId, box, shown, attempt, layout])
+  // Declared after the watch's effect: on the commit a watch opens, this sees it (and its `viewId`) and asks again only
+  // when this watch's own sizing differs from how it opened.
+  useEffect(() => {
+    const watch = watchRef.current
+    if (!watch) return
+    // Compared with the watch open now, never with the id this render still shows (a new watch's id comes a render later).
+    const want = sizing.always || (sizing.viewId !== undefined && sizing.viewId === watch.viewId)
+    if (sizes.current === want) return
+    sizes.current = want
+    onResize.current()
+  }, [sizing.always, sizing.viewId, viewId])
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
   /** The picture's box changed size (it first showed, a rotation, a note above it): the page is asked again. */
   const boxChanged = useCallback(() => onResize.current(), [])
   const live = held && held.panels === panels && held.threadId === threadId ? held.live : undefined
   /** A tab operation's answer, applied to the watch this screen has now (none: nothing to apply it to). */
-  const adopt = useCallback((state: BrowserState) => watchRef.current?.adopt?.(state), [])
+  const adopt = useCallback((state: BrowserState, forView: string) => {
+    const watch = watchRef.current
+    // Only into the watch it was asked for: never into a newer one that replaced it.
+    if (watch && watch.viewId === forView) watch.adopt?.(state)
+  }, [])
   return { live, restart, boxChanged, viewId, adopt }
 }
 

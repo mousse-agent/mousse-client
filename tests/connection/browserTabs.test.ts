@@ -85,4 +85,32 @@ describe('a hold a tab operation gives', () => {
     expect(holds).toEqual([])
     control.dispose()
   })
+
+  it('refuses all input but letting go of a button while a tab operation is on its way, and types only after a new focus report', async () => {
+    const control = new BrowserControl({
+      transport: {
+        hold: async () => ({}),
+        send: async (_holdId, inputs) => ({ acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq }),
+      },
+      listener: () => undefined,
+    })
+    control.adoptHold({ id: 'h1', lastSeq: 0 })
+    control.setInputReady(true)
+    control.heardFocus({ kind: 'text', generation: 2 })
+    expect(control.current.typable).toBe(true)
+    control.setSwitching(true)
+    expect(control.current.typable).toBe(false)
+    expect(control.current.usable).toBe(false)
+    expect((await control.send({ kind: 'type', text: 'x' }).done).status).toBe('refused')
+    expect((await control.send({ kind: 'reload' }).done).status).toBe('refused')
+    expect((await control.send({ kind: 'pointer', type: 'up', x: 1, y: 1 } as never).done).status).toBe('applied')
+    // Answered without a new hold: still held, but the field known before is not the one now.
+    control.setSwitching(false)
+    expect(control.current.phase).toBe('held')
+    expect(control.current.focus).toBeUndefined()
+    expect(control.current.focusPending).toBe(true)
+    control.heardFocus({ kind: 'text', generation: 1 })
+    expect(control.current.focusPending).toBeUndefined()
+    control.dispose()
+  })
 })

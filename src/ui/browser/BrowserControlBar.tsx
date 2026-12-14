@@ -9,6 +9,8 @@ export interface BrowserControlHandle {
   control?: BrowserControl
   /** The computer checks the focus typed text was made for (`browser.view.send` version 2 or higher). */
   focusChecks?: boolean
+  /** The watch (`viewId`) this control is of: a state shown before the next watch's control is made is of the last. */
+  viewId?: string
 }
 
 const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
@@ -22,6 +24,7 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
   const [focusChecks, setFocusChecks] = useState<boolean>()
   const [state, setState] = useState<ControlState>(VIEW)
   const [control, setControl] = useState<BrowserControl>()
+  const [owner, setOwner] = useState<string>()
   const wanted = useRef(false)
 
   useEffect(() => {
@@ -46,6 +49,7 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
       },
     })
     setControl(made)
+    setOwner(viewId)
     setState(made.current)
     // A new watch of the same screen (Refresh, Wider page) has a new view: control held on the old one is taken anew.
     if (wanted.current) void made.take()
@@ -98,7 +102,7 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
     if (back) control?.reconnected(holder)
   }, [control, back, holder])
 
-  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(focusChecks !== undefined ? { focusChecks } : {}) }
+  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(focusChecks !== undefined ? { focusChecks } : {}), ...(owner ? { viewId: owner } : {}) }
 }
 
 /** The top bar's Take control / Hand back / Take over. */

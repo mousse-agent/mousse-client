@@ -105,6 +105,8 @@ export class BrowserControl {
   private idle?: { clear(): void }
   private asks = false
   private inputReady = false
+  /** A tab operation is on its way: no input of any kind goes until it answers (the tab it lands on is not known). */
+  private switching = false
   /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
   private pressesOut = 0
   /**
@@ -156,6 +158,17 @@ export class BrowserControl {
     this.pressesOut = 0
     this.publish({ ended: undefined, note: undefined })
     this.adopt(hold, generation)
+  }
+
+  /**
+   * A tab operation starts (`true`) or ends: while it is on its way nothing is aimed or typed, and once it starts the
+   * focus known before is dropped, so typing waits for a report from the tab the view lands on, held or not after it.
+   */
+  setSwitching(switching: boolean): void {
+    if (this.switching === switching) return
+    this.switching = switching
+    if (switching) this.focusInvalidated()
+    else this.publish({})
   }
 
   /** The person's Hand back. */
@@ -282,7 +295,9 @@ export class BrowserControl {
     const textual = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' || input.kind === 'keys' || input.kind === 'key'
     // Navigation (`navigate`, `back`, `forward`, `reload`) aims at no point either: it needs only the hold too.
     const navigation = input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload'
-    const allowed = holdOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
+    // While a tab operation is on its way only letting go of a held button goes: everything else may land on another tab.
+    const releaseOnly = input.kind === 'pointer' && input.type === 'up'
+    const allowed = this.switching && !releaseOnly ? false : holdOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
@@ -430,9 +445,9 @@ export class BrowserControl {
     if (this.disposed) return
     const next = { ...this.state, ...patch }
     for (const key of Object.keys(patch) as Array<keyof ControlState>) if (patch[key] === undefined) delete next[key]
-    next.usable = next.phase === 'held' && this.inputReady
+    next.usable = next.phase === 'held' && this.inputReady && !this.switching
     next.tabEpoch = this.tabEpoch
-    next.typable = next.phase === 'held' && this.readyOnce
+    next.typable = next.phase === 'held' && this.readyOnce && !this.switching
     if (this.pressesOut || this.focusUnknown) next.focusPending = true
     else delete next.focusPending
     this.state = next as ControlState

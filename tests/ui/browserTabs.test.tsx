@@ -21,7 +21,8 @@ const deferred = <T,>(): Deferred<T> => {
 }
 
 /** A computer's browser source the test drives: its watch's listener, what it was asked, and each answer by hand. */
-function source(options: { row?: boolean; control?: boolean; withTabs?: boolean } = {}) {
+function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean } = {}) {
+  let watches = 0
   const needs: BrowserNeed[] = []
   const adopted: BrowserState[] = []
   const tabCalls: Array<{ id: string; viewId: string; request: BrowserTabRequest }> = []
@@ -36,13 +37,13 @@ function source(options: { row?: boolean; control?: boolean; withTabs?: boolean 
       needs.push(need)
       listener = listen
       return {
-        viewId: 'view-1',
+        viewId: `view-${++watches}`,
         resize: (next) => needs.push(next),
         adopt: (state) => { adopted.push(state); current = { ...current, state }; listener(current) },
         stop: () => undefined,
       }
     },
-    browserControl: async () => options.control ?? true,
+    browserControl: () => (options.control === 'never' ? new Promise<boolean>(() => undefined) : Promise.resolve(options.control ?? true)),
     browserFocusChecks: async () => true,
     holdBrowser: async (_id, _view, request): Promise<{ hold?: BrowserHold }> => {
       holds.push(request)
@@ -128,7 +129,9 @@ describe('the Browser screen’s tab picker', () => {
     const noRow = source({ row: false })
     mount(noRow.panels)
     await waitFor(() => expect(noRow.needs).toHaveLength(1))
-    expect(noRow.needs[0]!.page).toBeDefined()
+    // The first watch never waited for the capability: it opened unsized, and is sized once the row is known to be absent.
+    expect(noRow.needs[0]!.page).toBeUndefined()
+    await waitFor(() => expect(noRow.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
     noRow.emit(answered(PILOT))
     expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
     cleanup()
@@ -244,5 +247,92 @@ describe('the Browser screen’s tab picker', () => {
     await waitFor(() => expect(frame()).toHaveAttribute('data-input-ready'))
     view.rerender(<BrowserView state={PILOT} live picture={picture} tabs={{ ...ops, pending: { op: 'show', tabId: 't2' } }} />)
     expect(frame()).not.toHaveAttribute('data-input-ready')
+  })
+
+  it('changes nothing while it is not known yet whether this phone may use the page', async () => {
+    const fake = source({ control: 'never' })
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeDisabled()
+    expect(within(tabs()).getByRole('button', { name: 'Open a new tab' })).toBeDisabled()
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Close Beta' }))
+    expect(fake.tabCalls).toHaveLength(0)
+  })
+
+  it('hands a late hold back once through its own source after the screen closed, and adopts nothing', async () => {
+    const fake = source()
+    const view = mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
+    view.unmount()
+    await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't3' }, hold: { id: 'h-gone', lastSeq: 0 } }))
+    expect(fake.adopted).toHaveLength(0)
+    expect(fake.holds).toEqual([{ op: 'release', holdId: 'h-gone' }])
+  })
+
+  it('drops an answer once the stream stopped and came back (the app in the background), even with the same ids', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
+    fake.emit({ ...fake.current(), live: false, connected: undefined })
+    fake.emit(answered(PILOT))
+    await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't3' }, hold: { id: 'h-bg', lastSeq: 0 } }))
+    expect(fake.adopted).toHaveLength(0)
+    expect(fake.holds).toEqual([{ op: 'release', holdId: 'h-bg' }])
+    expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
+  })
+
+  it('never lets an answer from a replaced source land in the new one, for the same thread', async () => {
+    const first = source()
+    const view = mount(first.panels)
+    await waitFor(() => expect(first.needs).toHaveLength(1))
+    first.emit(answered(PILOT))
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+    const second = source()
+    view.rerender(<BrowserPanel panels={second.panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />)
+    await waitFor(() => expect(second.needs).toHaveLength(1))
+    second.emit(answered(PILOT))
+    await act(async () => first.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2' }, hold: { id: 'h-old', lastSeq: 0 } }))
+    expect(first.adopted).toHaveLength(0)
+    expect(second.adopted).toHaveLength(0)
+    expect(first.holds).toEqual([{ op: 'release', holdId: 'h-old' }])
+    expect(second.holds).toEqual([])
+    expect(within(tabs()).getByRole('button', { name: 'Alpha, shown' })).toBeInTheDocument()
+  })
+
+  it('never sizes a fresh shared-page watch from a watch before it that was sized', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    const { tabOperations: _ops, ...older } = PILOT
+    fake.emit(answered(older))
+    await waitFor(() => expect(fake.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
+    // Refresh opens a new watch; this one's answer names tab operations.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(fake.needs.filter((need) => need.page === undefined)).toHaveLength(2))
+    const opened = fake.needs.length
+    expect(fake.needs.at(-1)!.page).toBeUndefined()
+    fake.emit(answered(PILOT))
+    await act(async () => { await new Promise((done) => setTimeout(done, 450)) })
+    expect(fake.needs.slice(opened).every((need) => need.page === undefined)).toBe(true)
+  })
+
+  it('stops pointer input and typing while a tab operation is on its way, and keeps the old focus out after it', async () => {
+    const fake = source()
+    mount(fake.panels)
+    await waitFor(() => expect(fake.needs).toHaveLength(1))
+    fake.emit(answered({ ...PILOT, holder: 'this-view' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+    await screen.findByRole('button', { name: 'Hand back' })
+    fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
+    // The control is told: nothing but letting go of a button goes while it is on its way (BrowserControl's own test).
+    await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2', holder: 'this-view' } }))
+    // Held still (no replacement hold), the same hold.
+    expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+    expect(fake.holds.filter((hold) => hold.op === 'take')).toHaveLength(1)
   })
 })
