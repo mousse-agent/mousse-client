@@ -24,7 +24,6 @@ public class MainActivity extends BridgeActivity {
         CrashLog.install(this);
         // Local plugins must be registered before the bridge starts.
         registerPlugin(MousseCrashLogPlugin.class);
-        registerPlugin(MousseLanPlugin.class);
         registerPlugin(MousseSelectionPlugin.class);
         registerPlugin(MousseNetPlugin.class);
         registerPlugin(MousseFilesPlugin.class);
