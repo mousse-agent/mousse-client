@@ -24,6 +24,7 @@ function sessionKey(session: object): string {
   return key
 }
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
+import { useGroups } from '../groups/useGroups'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
@@ -62,6 +63,7 @@ const NewBotSheet = lazy(() => import('../bots/NewBotSheet').then((module) => ({
 
 /** How often the home screen reads the account's computers again, to notice one coming online. */
 export const COMPUTERS_REFRESH_MS = 30_000
+const emptyLists = mergeLists([])
 
 /** A computer that cannot be reached right now: it is offline, or the link failed. */
 function isOffline(computer: Computer, view: ComputerView | undefined): boolean {
@@ -136,6 +138,10 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     [enrolled, views],
   )
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
+  // Discover phone Groups even when there is no computer to supply the dock.
+  // Chats keeps this same subscription and sheet as computer lists come and go.
+  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists))
+  const showDock = !!lists || !!directory?.session.creation
   // Polled lists carry no bots: while any computer's lists are polled, an empty Bots section can't say none are shared.
   const botsUnknown = sources.some((source) => views.get(source.nodeId)?.listsState === 'polling')
   const labelled = enrolled.length > 1
@@ -295,18 +301,17 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     </>
   )
 
-  let list: ReactNode
-  if (lists) {
-    list = (
-      <ErrorBoundary what={tab === 'chats' ? 'the Chats tab' : tab === 'projects' ? 'the Projects tab' : tab === 'usage' ? 'the Usage tab' : 'the thread list'} resetKey={tab}>
+  const sidebar = (lists || (showDock && (tab === 'chats' || tab === 'usage'))) && (
+    <ErrorBoundary what={tab === 'chats' ? 'the Chats tab' : tab === 'projects' ? 'the Projects tab' : tab === 'usage' ? 'the Usage tab' : 'the thread list'} resetKey={tab}>
       <Sidebar
-        lists={lists}
+        lists={lists ?? emptyLists}
+        directory={directory}
         tab={tab}
         selectedId={selected ? mergedKey(selected.nodeId, selected.threadId) : undefined}
         onOpenThread={openThread}
         onOpenChat={openChat}
         onNewThread={newThreadIn}
-        onOpenBot={openBot}
+        onOpenBot={lists ? openBot : undefined}
         onBotOptions={(bot) => setBotOptionsKey(bot.id)}
         onNewBot={() => setNewBotOpen(true)}
         canMakeBots={!!createComputer}
@@ -325,22 +330,25 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onSwapView={swapView}
         usage={tab === 'usage' ? <UsageTab key={usageAccount} account={usageAccount} computers={usageComputers} refresh={usageRead} onRefresh={() => setUsageRead((n) => n + 1)} /> : undefined}
       />
-      </ErrorBoundary>
-    )
-  } else if (!computers.data) {
-    list = computers.error
+    </ErrorBoundary>
+  )
+
+  // Keep computer errors and retries available independently of phone Groups.
+  let computerState: ReactNode = null
+  if (!lists && !computers.data) {
+    computerState = computers.error
       ? <><Notice>{computers.error}</Notice><Button onClick={reload}>Try again</Button></>
       : <div className="m-loading"><Spinner label="Loading" /></div>
-  } else if (!enrolled.length) {
+  } else if (!sidebar && !enrolled.length && computers.data) {
     const anyComputer = computers.data.some((computer) => computer.kind === 'computer')
-    list = (
+    computerState = (
       <>
         {anyComputer
           ? <EmptyState title="Your threads will show here" body="They appear once this phone can open your computers." />
           : <EmptyState title="No computers yet" body="Pair a computer in Settings, and its threads show here." />}
       </>
     )
-  } else {
+  } else if (!lists && enrolled.length) {
     // Computers this phone can open, none with lists yet: connecting, or every one failed.
     const failed = enrolled.flatMap((computer) => {
       const view = views.get(computer.nodeId)
@@ -354,7 +362,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
       const view = views.get(computer.nodeId)
       return computer.online && view?.listsState !== 'error' && (link === 'connecting' || link === 'idle' || link === 'open')
     })
-    list = (
+    computerState = (
       <>
           {failed.map(({ computer, view }) => (
           <div key={computer.nodeId} className="m-form">
@@ -418,11 +426,17 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const brand = <span className="m-topbar__brand m-topbar__brand--word"><MousseLogo size={24} /><span className="m-topbar__wordmark" aria-hidden="true">Mousse</span></span>
   // The open tab's name is read, not shown: the bar's lit icon says where you are.
   const title = <span className="m-sr-only">{TAB_META[tab].label}</span>
-  // The dock shows with the lists; until then there is nothing for its tabs to show.
   const home = (
-    <div className="m-home" data-dock={lists ? '' : undefined}>
-      <div className="m-scroll m-home__scroll" data-overscroll=""><div ref={listView} className="m-content">{list}</div></div>
-      {lists && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
+    <div className="m-home" data-dock={showDock ? '' : undefined}>
+      <div className="m-scroll m-home__scroll" data-overscroll="">
+        <div ref={listView} className="m-content">
+          {sidebar}
+          {showDock && !sidebar
+            ? <div role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${dockTabOf(tab)}`}>{computerState}</div>
+            : computerState}
+        </div>
+      </div>
+      {showDock && (batch.bar ?? <HomeDock tab={tab} onTab={pickDockTab} action={actions[tab]} />)}
     </div>
   )
 

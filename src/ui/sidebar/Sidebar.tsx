@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
 import { GroupsTree, matchingGroups } from '../groups/GroupsTree'
-import { useGroups } from '../groups/useGroups'
+import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
@@ -643,6 +643,7 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
 
 export interface SidebarProps {
   lists: ComputerLists
+  directory?: Directory
   tab: SidebarTab
   selectedId?: string
   onOpenThread(thread: ListThread): void
@@ -698,7 +699,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
+export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -723,7 +724,6 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       return next
     })
   }
-  const directory = useGroups(tab === 'chats')
   const hasGroups = directory && (directory.status !== 'ready' || (!!directory.session.creation && !needle) || matchingGroups(directory, needle).length > 0)
   const botsOpen = searching || !chatsCollapsed.bots
   const groupsOpen = searching || !chatsCollapsed.groups
