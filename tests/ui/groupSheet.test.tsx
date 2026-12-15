@@ -1,0 +1,69 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { GroupSheet } from '../../src/ui/groups/GroupSheet'
+import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
+import { atlas, design } from './atlas'
+
+afterEach(cleanup)
+
+function open(group = atlas(), channel?: ChannelInfo) {
+  if (channel && !channel.isGeneral) group.channels.push(channel)
+  const request = vi.fn().mockResolvedValueOnce(group)
+  if (channel) request.mockResolvedValueOnce(channel)
+  const reload = vi.fn()
+  render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
+    directory={{ groups: [group], status: 'ready', refresh: vi.fn(), current: () => true,
+      session: { profileId: 'p', sessionId: 's', request: request as Request } }}
+    show={vi.fn()} reload={reload} />)
+  return { request, reload }
+}
+
+it('sends both permissions with the revision shown and the same operation ID on a timeout', async () => {
+  const { request, reload } = open()
+  request.mockRejectedValueOnce({ code: 'timeout' }).mockResolvedValueOnce({ revision: '9007199254740994' })
+  fireEvent.click(await screen.findByRole('switch', { name: 'Members can invite people' }))
+  expect(request).toHaveBeenLastCalledWith('groups.permissions', {
+    groupId: 'atlas', opId: expect.stringMatching(/^[0-9a-f]{32}$/), expectedRevision: '9007199254740993',
+    membersCanAddChannels: true, membersCanInvite: true,
+  })
+  fireEvent.click(await screen.findByText('Try again'))
+  await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+  expect(request.mock.calls[2]).toEqual(request.mock.calls[1])
+})
+
+it('requires a channel grant even for the owner', async () => {
+  const group = atlas()
+  const { reload } = open(group, { ...design(group), memberIds: ['jo'] })
+  await waitFor(() => expect(reload).toHaveBeenCalledWith(undefined, expect.stringContaining('access')))
+  expect(screen.queryByText('Jo')).toBeNull()
+})
+
+it('derives general from everyone, forbids narrowing it and sends posting policy with a revision', async () => {
+  const group = atlas()
+  const { request, reload } = open(group, { ...design(group), ...group.channels[0], memberIds: [], botIds: [] })
+  expect(await screen.findByText('Everyone in this Group')).toBeInTheDocument()
+  expect(screen.getByText('Notes')).toBeInTheDocument()
+  expect(screen.getByText('Jo')).toBeInTheDocument()
+  expect(screen.queryByText('Manage access')).toBeNull()
+  request.mockRejectedValueOnce({ code: 'stale_revision' })
+  fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
+  expect(request).toHaveBeenLastCalledWith('groups.channels.posting', {
+    groupId: 'atlas', channelId: 'g', opId: expect.any(String), expectedRevision: group.revision, adminsOnly: true,
+  })
+  await waitFor(() => expect(reload).toHaveBeenCalledWith(undefined, expect.stringContaining('changed')))
+})
+
+it('lets an ordinary member mute a read-only channel without a revision', async () => {
+  const group = atlas()
+  group.members[0].role = group.role = 'member'
+  const { request } = open(group, { ...design(group), canManage: false })
+  expect(await screen.findByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
+  expect(screen.queryByText('Manage access')).toBeNull()
+  expect(screen.queryByText('Build')).toBeNull()
+  request.mockResolvedValueOnce({ muted: true })
+  fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
+  expect(request).toHaveBeenLastCalledWith('groups.channels.mute', {
+    groupId: 'atlas', channelId: 'd', opId: expect.any(String), muted: true,
+  })
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled())
+})
