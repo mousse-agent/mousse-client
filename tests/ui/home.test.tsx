@@ -26,7 +26,7 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const ACCOUNT = 'acct-demo@mousse.dev'
+const ACCOUNT = ''
 
 /** What this phone saved from Travel laptop the last time it was online. */
 function saveLaptopLists(updatedAt: number): void {

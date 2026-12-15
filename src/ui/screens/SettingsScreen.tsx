@@ -1,13 +1,12 @@
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
-import { accountEmail, deviceUsage, speechComputerIn, useAccount, useAutoJoin, useComputers, useConnection } from '../hooks/connection'
+import { speechComputerIn, useComputers, useConnection } from '../hooks/connection'
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
 import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
-import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
@@ -234,14 +233,11 @@ function SettingsRow({ title, description, leading, control, children, testId }:
   )
 }
 
-/** The account's computers and phones, with the QR code as the way in when joining on its own cannot work. */
+/** The paired computers, with Pair a computer as the way to add one. */
 function DevicesSection({ computers }: { computers: ReturnType<typeof useComputers> }) {
   const connection = useConnection()
   const router = useRouter()
   const engine = isEngineConnection(connection)
-  const join = useAutoJoin()
-  const [scanning, setScanning] = useState(false)
-  const [rejoining, setRejoining] = useState(false)
   const [forgetting, setForgetting] = useState<string>()
   async function forget(nodeId: string) {
     if (!isEngineConnection(connection)) return
@@ -286,28 +282,8 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       after={
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
-          {computers.data && !list.length && <p className="m-muted">{engine ? 'No paired computers yet.' : 'No devices yet. Open Mousse on your computer and sign in with the same Mousse ID.'}</p>}
-          {join.state === 'removed' && (
-            <Button block busy={rejoining} onClick={() => {
-              setRejoining(true)
-              void join.rejoin().finally(() => setRejoining(false))
-            }}>Add this phone again</Button>
-          )}
-          {engine ? (
-            <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
-          ) : (
-            <>
-              <Button variant="primary" block icon={<QrCode />} onClick={() => setScanning(true)}>Add with a QR code</Button>
-              <AddPhoneSheet
-                open={scanning}
-                onClose={() => setScanning(false)}
-                onAdded={() => {
-                  setScanning(false)
-                  computers.reload()
-                }}
-              />
-            </>
-          )}
+          {computers.data && !list.length && <p className="m-muted">No paired computers yet.</p>}
+          <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
         </>
       }
     >
@@ -394,15 +370,10 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
 
 export function SettingsScreen() {
   const connection = useConnection()
-  const account = useAccount()
   const router = useRouter()
   const { appearance, setAppearance } = useAppearance()
   const [advanced, setAdvanced] = useState(false)
-  const [signingOut, setSigningOut] = useState(false)
-  const signedIn = account.status === 'signed-in' ? account : undefined
-  const email = accountEmail(account)
   const devices = useComputers()
-  const usage = deviceUsage(account, devices.data?.length)
   const engine = isEngineConnection(connection)
   const plus = usePlus()
   const plusStatus = plus.api ? plus.status ?? undefined : undefined
@@ -415,33 +386,14 @@ export function SettingsScreen() {
   }, [connection, engine])
   const advancedId = useId()
 
-  async function signOut() {
-    setSigningOut(true)
-    try {
-      await connection.signOut()
-      router.reset()
-    } finally {
-      setSigningOut(false)
-    }
-  }
-
   return (
     <main className="m-screen">
       <TopBar leading={<IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>} title="Settings" />
       <div className="m-scroll" data-overscroll=""><div className="m-content m-settings">
-        {/* The Plus status is read at start; until then no account card flashes. */}
-        {plus.api && plus.status === undefined ? null : plusStatus ? <PlusAccountSection status={plusStatus} /> : (
-          <SettingsGroup
-            title="Account"
-            icon={UserCircle}
-            after={signedIn ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button> : undefined}
-          >
-            <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : engine ? 'Not signed in · using direct device pairing' : 'Signed out'} />
-            {usage && <SettingsRow title="Device limit" description={`${usage.used} of ${usage.limit} devices`} testId="device-usage" />}
-          </SettingsGroup>
-        )}
+        {/* The Plus status is read at start; until then no account card flashes. A build with no Plus has none. */}
+        {plusStatus && <PlusAccountSection status={plusStatus} />}
 
-        {(signedIn || engine) && <DevicesSection computers={devices} />}
+        <DevicesSection computers={devices} />
 
         <SettingsGroup title="Appearance" icon={Palette}>
           <SettingsRow title="Theme">
@@ -507,15 +459,10 @@ export function SettingsScreen() {
           </button>
           <Collapse open={advanced}>
             <div id={advancedId} className="m-set-rows">
-              {plus.api && plus.status ? (
+              {plus.api && plus.status && (
                 <div className="m-set-row">
                   <PlusAddressField hint="For testing. Leave empty to use Mousse Plus. Counts from the next sign-in." />
                 </div>
-              ) : (
-                <>
-                  <SettingsRow title="Mousse ID server" description={<span className="font-mono">{signedIn?.idOrigin || 'Not signed in'}</span>} />
-                  <SettingsRow title="Account id" description={<span className="font-mono">{signedIn?.account.id ?? '—'}</span>} />
-                </>
               )}
               {LIVE_FACES && <BotFacesDiagnosticsRow />}
             </div>

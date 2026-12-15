@@ -2,7 +2,7 @@
 // composer, ready for a note before it is sent. Shown when the app opens with a share, or a share reaches it.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { useComputers, useComputerViews, useConnection } from '../hooks/connection'
+import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter, type Route } from '../state/router'
 import { threadComputers } from '../lib/newThread'
 import { clearShare, handToComposer, onShareReceived, pendingShare, publishShareShortcuts, shareSubtitle, type PendingShare } from '../lib/sharedItems'
@@ -39,27 +39,25 @@ export function ShareTarget({ initial }: { initial?: PendingShare }) {
 
 /**
  * The computers a share can go to, with their lists as far as known; undefined while the computers are loading.
- * `complete` is false when the computer list left some out (Mousse ID's list could not be read).
+ * `complete` says the list holds every computer; the paired list always does.
  */
 function useShareSources(): { sources: ShareSource[]; complete: boolean } | undefined {
-  const connection = useConnection()
   const computers = useComputers()
   const enrolled = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
   // Only watch: the home screen connects the computers that are online. Saved lists show before the link is up.
   const entries = useMemo(() => enrolled.map((computer) => ({ nodeId: computer.nodeId, connect: false })), [enrolled])
   const views = useComputerViews(entries)
   const loaded = computers.data !== undefined
-  // Read with each new computer list: the list and its completeness come from the same `listComputers`.
-  const whole = useMemo(() => connection.computersComplete?.() ?? true, [connection, computers.data])
+  // The paired list is always whole.
   return useMemo(() => (loaded ? {
-    complete: whole,
+    complete: true,
     sources: enrolled.flatMap((computer): ShareSource[] => {
       const view = views.get(computer.nodeId)
       if (view?.link === 'removed') return []
       const complete = view?.listsState === 'live' ? { threads: true, bots: true } : view?.listsState === 'polling' ? { threads: true, bots: false } : undefined
       return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}), ...(complete ? { complete } : {}) }]
     }),
-  } : undefined), [loaded, whole, enrolled, views])
+  } : undefined), [loaded, enrolled, views])
 }
 
 /** How long a share through a shortcut waits for its chat's lists before the picker shows. */

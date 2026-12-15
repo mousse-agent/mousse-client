@@ -8,22 +8,13 @@ import type { QuickActionsApi } from './quickActions'
 import type { UsageLimitsApi } from './usageLimits'
 import type { ThreadBackgroundApi } from './backgroundWork'
 // The boundary between the phone UI and the connection layer. The UI only
-// talks to MousseConnection; the Net and Mousse ID implementation lives in src/net and
-// src/mousseId. Keep this file small and stable: both sides depend on it.
+// talks to MousseConnection; the engine implementation lives in src/connection and
+// src/net. Keep this file small and stable: both sides depend on it.
 import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 import type { AttachedFileEntry } from './attachedFilesMarker'
-
-export interface Account {
-  id: string
-  email: string | null
-}
-
-export type AccountState =
-  | { status: 'signed-out' }
-  | { status: 'signed-in'; account: Account; idOrigin: string; devices?: { used: number; limit: number } }
 
 export type ComputerKind = 'computer' | 'phone'
 
@@ -37,36 +28,6 @@ export interface Computer {
   /** The computer that adds devices for the account's computers (the roster authority). */
   authority?: boolean
   lastSeenAt?: number
-}
-
-/**
- * Whether this phone still has to join the account's computers, and where. One join reaches every
- * computer of the account: the authority adds the phone to the list all of them share.
- * - `joined`: the phone is already among them.
- * - `none`: the account has no computer that can add it yet.
- * - `removed`: the user's computers removed this phone; it does not join again on its own.
- * - `needed`: the phone asks `target`, the authority, to add it.
- */
-export type JoinPlan =
-  | { status: 'joined' }
-  | { status: 'none' }
-  | { status: 'removed'; computer?: string }
-  | { status: 'needed'; target: { nodeId: string; name: string; online: boolean } }
-
-export type EnrollmentStage =
-  | 'requesting'
-  | 'waiting-approval'
-  | 'connecting'
-  | 'done'
-  | 'denied'
-  | 'expired'
-  | 'error'
-
-export interface EnrollmentProgress {
-  stage: EnrollmentStage
-  /** Six digits shown on the phone and the computer while waiting for approval. */
-  matchCode?: string
-  message?: string
 }
 
 export interface Project {
@@ -617,12 +578,12 @@ export type SessionState = 'connecting' | 'open' | 'closed'
 
 /**
  * Why a session closed: the user's computers removed this phone; the path to the computer dropped
- * (the network, the Mousse ID relay restarting, the computer going away), which the phone retries
+ * (the network, the relay restarting, the computer going away), which the phone retries
  * on its own; or anything else (a refusal, the app).
  */
 export type SessionEndReason = 'removed' | 'lost' | 'ended'
 
-/** Codes of failures that say only that the computer or Mousse ID could not be reached just now. */
+/** Codes of failures that say only that the computer or its relay could not be reached just now. */
 const UNREACHABLE = new Set(['peer_offline', 'route_unreachable', 'deadline_exceeded', 'unavailable', 'offline', 'rate_limited'])
 
 /** Marks a failure to reach a computer that the phone retries on its own before showing it. */
@@ -630,7 +591,7 @@ export function unreachable<T extends Error>(error: T): T {
   return Object.assign(error, { unreachable: true })
 }
 
-/** Whether a failure only says the computer or Mousse ID could not be reached just now. */
+/** Whether a failure only says the computer or its relay could not be reached just now. */
 export function isUnreachable(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const value = error as Error & { unreachable?: unknown; code?: unknown }
@@ -791,38 +752,16 @@ export interface MousseConnection {
    * nothing is saved or the connection keeps no copies.
    */
   savedThread?(nodeId: string, threadId: string): ChatItem[] | Promise<ChatItem[] | undefined> | undefined
-  account(): AccountState
-  onAccountChange(listener: (state: AccountState) => void): () => void
-  signInWithPassword(email: string, password: string): Promise<void>
-  /** Signs in with Google in the system browser and returns to the app through a deep link. */
-  signInWithGoogle(): Promise<void>
-  signOut(): Promise<void>
-  /** Opens the Mousse ID sign-up page in the system browser. */
-  openSignUp(): Promise<void>
+  /** Whether this phone has a computer to go to; the first screen shows until it does (or Mousse Plus signs in). */
+  hasPairedComputers(): boolean
   listComputers(): Promise<Computer[]>
-  /**
-   * False when the last `listComputers` left some out (Mousse ID's list could not be read): a computer missing from it
-   * may still be there. Missing means complete.
-   */
-  computersComplete?(): boolean
-  /** Calls `listener` when the computer list may have changed without Mousse ID saying so (a computer seen on this network). */
+  /** Calls `listener` when the computer list may have changed (a computer paired, forgotten or seen on this network). */
   onComputersChange?(listener: () => void): () => void
   /**
    * Calls `listener` with a computer's node id when this phone is paired with it again (a new grant): a computer that
    * removed this phone before may be reached again.
    */
   onComputerPaired?(listener: (nodeId: string) => void): () => void
-  enrollWithComputer(
-    nodeId: string,
-    deviceName: string,
-    onProgress: (progress: EnrollmentProgress) => void,
-  ): Promise<void>
-  /** Whether this phone still has to join the account's computers, read from Mousse ID. */
-  joinPlan(): Promise<JoinPlan>
-  /** Lets the phone join on its own again after the user's computers removed it. */
-  allowRejoin(): Promise<void>
-  /** Accepts the text of a `mousse://net/join?...` QR code. */
-  enrollFromQr(payload: string, onProgress: (progress: EnrollmentProgress) => void): Promise<void>
   openComputer(nodeId: string): Promise<ComputerSession>
 }
 
