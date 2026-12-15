@@ -80,6 +80,9 @@ export class EngineMousseConnection implements MousseConnection {
   private revision = -1
   private readonly computerListeners = new Set<() => void>()
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
+  private readonly pairedListeners = new Set<(nodeId: string) => void>()
+  /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
+  private readonly newlyPaired = new Set<string>()
   private readonly sessions = new Map<string, Promise<ComputerSession>>()
   private readonly jsSpans: JsPerfSpan[] = []
   private readonly threads?: ThreadCache
@@ -112,8 +115,12 @@ export class EngineMousseConnection implements MousseConnection {
       this.handles.push(await this.plugin.addListener('pairingUpdate', (event) => {
         // A new pairing of a computer this phone knew (one that removed it, say) is a new grant: a session opened
         // under the old one is refused or stale, so the next open starts fresh.
-        if (event.phase === 'paired' && event.identity) this.dropSession(event.identity)
+        if (event.phase === 'paired' && event.identity) {
+          this.dropSession(event.identity)
+          this.newlyPaired.add(event.identity)
+        }
         for (const listener of this.pairingListeners) listener(event)
+        this.announcePaired()
       }))
       const listed = await this.plugin.listComputers()
       this.applyComputers(listed.revision, listed.computers, true)
@@ -150,6 +157,7 @@ export class EngineMousseConnection implements MousseConnection {
       return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected' })), threads }
     }, this.storage)
     for (const listener of this.computerListeners) listener()
+    this.announcePaired()
   }
 
   private dropSession(identity: string) {
@@ -393,6 +401,20 @@ export class EngineMousseConnection implements MousseConnection {
 
   cancelPairing(attemptId: string): Promise<void> {
     return this.plugin.cancelPairing({ attemptId })
+  }
+
+  onComputerPaired(listener: (nodeId: string) => void): () => void {
+    this.pairedListeners.add(listener)
+    return () => this.pairedListeners.delete(listener)
+  }
+
+  /** Tells of a new pairing once the engine lists the computer again, so a session can open to it. */
+  private announcePaired(): void {
+    for (const identity of [...this.newlyPaired]) {
+      if (!this.computers.has(identity)) continue
+      this.newlyPaired.delete(identity)
+      for (const listener of [...this.pairedListeners]) listener(identity)
+    }
   }
 
   onPairingUpdate(listener: (event: PairingUpdateEvent) => void): () => void {

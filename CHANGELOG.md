@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pairing again with a computer that removed this phone now connects right away, without restarting the app.
 - Sign in with Mousse Plus: the sign-in page opens in your browser and brings you back to the app when you approve.
 - Settings shows your Mousse Plus account and plan, with Manage in dashboard and Sign out.
 - A secret an agent asks for is a slim row in the chat now, and shrinks to one line once answered.

@@ -807,6 +807,11 @@ export interface MousseConnection {
   computersComplete?(): boolean
   /** Calls `listener` when the computer list may have changed without Mousse ID saying so (a computer seen on this network). */
   onComputersChange?(listener: () => void): () => void
+  /**
+   * Calls `listener` with a computer's node id when this phone is paired with it again (a new grant): a computer that
+   * removed this phone before may be reached again.
+   */
+  onComputerPaired?(listener: (nodeId: string) => void): () => void
   enrollWithComputer(
     nodeId: string,
     deviceName: string,
