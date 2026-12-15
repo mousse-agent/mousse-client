@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import { NO_ENGINE_MESSAGE } from '../connection/noEngine'
 import type { MousseConnection } from '../connection/types'
@@ -13,7 +13,7 @@ import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { GroupsScreen } from './groups/GroupsScreen'
-import { useGroupsEntry } from './groups/useGroups'
+import { GroupHandoffContext, useGroupsEntry, type GroupHandoff } from './groups/useGroups'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -129,6 +129,8 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
+  // A change of account or account service retires any unclaimed operation.
+  const handoff = useMemo<GroupHandoff>(() => ({}), [plusApi, linked, plus.status?.linkedAccount, plus.status?.url])
   const groupsButton = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef(false)
   useLayoutEffect(() => {
@@ -147,12 +149,14 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
 
   // Share Android Back handling only. No app routes, computer views or link handlers.
   if (entry && directory) {
-    return <RouterProvider><GroupsScreen directory={directory} onBack={() => {
+    const back = () => {
       restoreFocus.current = true
-      entry.close()
-    }} /></RouterProvider>
+      const submitted = entry.close()
+      if (linked && submitted) handoff.submission = submitted
+    }
+    return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
   }
-  if (admitted) return app
+  if (admitted) return <GroupHandoffContext.Provider value={linked ? handoff : undefined}>{app}</GroupHandoffContext.Provider>
   if (checking) return <main className="m-screen" aria-busy="true" />
   const groupsEntry = entry && !pairing && !signingIn && (
     <div className="m-plus__text">

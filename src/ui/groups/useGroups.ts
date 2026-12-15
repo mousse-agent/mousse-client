@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { Availability, GroupSummary, GroupsSource, Session } from './contract'
-import { bounded } from './creation'
+import { bounded, type CreationSession } from './creation'
 import { nativeGroups } from './native'
 
 export type Directory = {
@@ -41,8 +41,21 @@ async function list(session: Session, current: () => boolean, pageLimit = Infini
   return [...groups.values()]
 }
 
-export function useGroups(enabled: boolean, source: GroupsSource | undefined = enabled ? nativeGroups() : undefined) {
-  return useDirectory(enabled, source, false).directory
+// One submission can follow a linked account into Home. Home always supplies
+// its own session, command port and freshly authorized directory.
+type Submission = {
+  provider: GroupsSource
+  profileId: string
+  sessionId: string
+  pending: NonNullable<CreationSession['pending']>
+}
+
+export type GroupHandoff = { submission?: Submission }
+export const GroupHandoffContext = createContext<GroupHandoff | undefined>(undefined)
+
+export function useGroups(enabled: boolean, source?: GroupsSource) {
+  const handoff = useContext(GroupHandoffContext)
+  return useDirectory(enabled, source, false, handoff).directory
 }
 
 // Before sign-in, discover only the capability. The first list requires an
@@ -51,22 +64,30 @@ export function useGroupsEntry(enabled: boolean) {
   return useDirectory(enabled, undefined, true)
 }
 
-type Entry = { open(): void; close(): void }
+type Entry = { open(): void; close(): Submission | undefined }
 
-function useDirectory(requested: boolean, supplied: GroupsSource | undefined, optIn: boolean) {
+function useDirectory(requested: boolean, supplied: GroupsSource | undefined, optIn: boolean, handoff?: GroupHandoff) {
   const [entry, setEntry] = useState<Entry>()
   const [directory, setDirectory] = useState<Directory>()
   // A hosted approval can link the account while its sheet is still open.
   // Finish on the isolated screen until Back or a session change.
   const enabled = requested || (optIn && !!directory)
-  const source = optIn && enabled ? nativeGroups() : supplied
+  // During handoff, listen for resets immediately, even while Home waits
+  // for computer lists. Keep identity and directory reads on Home's schedule.
+  const watch = enabled || !!handoff?.submission
+  const source = watch ? supplied ?? nativeGroups() : undefined
+  const openHome = useRef<() => void>()
   // Keep a submitted operation in memory while Chats is hidden. Never carry
   // it across an explicit reset, a different provider or a different login.
-  const previous = useRef<{ provider: GroupsSource; session: Session }>()
+  const previous = useRef<{ provider: GroupsSource; session: Session; handoff?: GroupHandoff }>()
   useEffect(() => {
     setDirectory(undefined)
     setEntry(undefined)
-    if (!enabled || !source) return
+    if (handoff?.submission && handoff.submission.provider !== source) handoff.submission = undefined
+    if (previous.current?.handoff !== handoff || (watch && previous.current?.provider !== source)) {
+      previous.current = undefined
+    }
+    if (!source) return
     const provider = source
     let live = true
     let generation = 0
@@ -76,7 +97,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
-    let opened = !optIn
+    let opened = false
+    if (!optIn) openHome.current = () => {
+      if (opened) return
+      opened = true
+      if (stop) identify()
+    }
 
     function offer() {
       opened = false
@@ -97,6 +123,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           if (session) ++generation
           else setEntry(undefined)
           setDirectory(undefined)
+          const original = previous.current?.session
+          if (original && original.creation === owner && owner.pending?.request.target === 'hosted') {
+            return { provider, profileId: original.profileId, sessionId: original.sessionId, pending: { ...owner.pending } }
+          }
         },
       } : undefined)
     }
@@ -149,7 +179,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function identify(resume = false) {
-      if (!live) return
+      if (!live || (!optIn && !opened)) return
       const version = ++generation
       const prior = previous.current
       const checking = resume && opened && session?.creation
@@ -165,14 +195,20 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const same = prior?.provider === provider && prior.session.creation && next?.creation
           && next.profileId === prior.session.profileId && next.sessionId === prior.session.sessionId
           && next.creation.port.displayName === prior.session.creation.port.displayName
+        const saved = handoff?.submission
+        if (handoff) handoff.submission = undefined
+        const matches = saved?.provider === provider && next?.creation
+          && next.profileId === saved.profileId && next.sessionId === saved.sessionId
+          && next.creation.port.displayName === saved.pending.request.displayName
+        const pending = same ? prior.session.creation?.pending : matches ? saved.pending : undefined
         const resumeDraft = same && checking
           && JSON.stringify([checking.agents, checking.projects]) === JSON.stringify([next.creation?.agents, next.creation?.projects])
         if (!resumeDraft) sessionVersion = version
         if (!next?.writable) interruptedAt = version
         session = next?.creation ? {
-          ...next, creation: resumeDraft ? checking : { ...next.creation, pending: same ? prior.session.creation?.pending : undefined },
+          ...next, creation: resumeDraft ? checking : { ...next.creation, pending },
         } : next
-        previous.current = session?.creation ? { provider, session } : undefined
+        previous.current = session?.creation ? { provider, session, handoff } : undefined
         if (optIn && (!resumeDraft || !opened)) offer()
         else if (!session) setDirectory(undefined)
         else refresh()
@@ -186,6 +222,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function reset() {
       if (!live) return
       session?.creation?.clearInput?.()
+      if (handoff) handoff.submission = undefined
       previous.current = undefined
       identify()
     }
@@ -218,10 +255,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
+      openHome.current = undefined
       if (optIn) previous.current = undefined
       stop?.()
       document.removeEventListener('visibilitychange', foreground)
     }
-  }, [enabled, source, optIn])
+  }, [watch, source, optIn, handoff])
+  useEffect(() => {
+    if (enabled) openHome.current?.()
+  }, [enabled, source, handoff])
   return { directory: enabled ? directory : undefined, entry: enabled ? entry : undefined }
 }
