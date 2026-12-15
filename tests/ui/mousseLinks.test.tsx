@@ -90,6 +90,12 @@ describe('linkTarget', () => {
     // Opened from the other computer's thread: the reference, not the thread it sits in, names the computer.
     expect(linkTarget(parseMousseLink(`mousse://thread/${studio}:t-1`)!, undefined, 'n2', proven)).toMatchObject({ label: 'Relay', open: { route: { name: 'thread', nodeId: 'n1', threadId: 't-1' } } })
     expect(linkTarget(parseMousseLink(`mousse://bot/${studio}:b1`)!, undefined, undefined, proven)).toMatchObject({ open: { route: { name: 'bot', nodeId: 'n1', botId: 'b1' } } })
+    // Two pairings proving one id name neither.
+    const twice = proven.map((source) => ({ ...source, computer: studio }))
+    expect(linkTarget(parseMousseLink(`mousse://thread/${studio}:t-1`)!, undefined, 'n1', twice)).toMatchObject({ status: 'Other computer' })
+    // A launch link that names a computer id waits for the pins.
+    expect(launchReady(parseMousseLink(`mousse://thread/${studio}:t-1`)!, proven, true, false)).toBe(false)
+    expect(launchReady(parseMousseLink(`mousse://thread/${studio}:t-1`)!, proven, true, true)).toBe(true)
     // No pairing proved that id: never guessed from the lists, even when one lists the thread.
     expect(linkTarget(parseMousseLink('mousse://thread/cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz:t-1')!, undefined, 'n1', proven)).toMatchObject({ status: 'Other computer' })
   })

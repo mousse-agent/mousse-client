@@ -56,10 +56,14 @@ export class PhoneComputerIdentity {
 
   /** Loads the key, or makes one when there is none to keep. Never writes over a key that is there. */
   load(): Promise<ComputerIdentityState> {
-    this.loading ??= this.loadOnce().catch((): ComputerIdentityState => {
-      this.loading = undefined
-      return { state: 'missing', recorded: null, reason: 'unreadable' }
-    })
+    // Only a usable key is kept: a key that couldn't be read is read again next time, as storage may recover. A load
+    // never makes a key over one that is there, however often it runs.
+    this.loading ??= this.loadOnce()
+      .catch((): ComputerIdentityState => ({ state: 'missing', recorded: null, reason: 'unreadable' }))
+      .then((state) => {
+        if (state.state !== 'ready') this.loading = undefined
+        return state
+      })
     return this.loading
   }
 

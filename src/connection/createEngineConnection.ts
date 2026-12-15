@@ -133,8 +133,6 @@ export async function createNativeEngineConnection(
   let endpoint: BytePathEndpoint | undefined
   const gate = new ForegroundGate()
   const proof = options.proof ?? phoneProofPort({ plugin, ...appComputerIdentity(plugin), log: (line) => console.info(`[mousse] ${line}`) })
-  // Links that name a computer by its id read the pins before any hello.
-  void appComputerPins().load()
 
   const ensurePipe = async (): Promise<LoopbackPipeClient> => {
     if (pipe?.isOpen()) return pipe
@@ -171,6 +169,12 @@ export async function createNativeEngineConnection(
   })
   const started = await plugin.start()
   endpoint = started.bytePath
+  if (!options.proof) {
+    // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when
+    // nothing is paired) before any pairing can be saved.
+    void appComputerPins().load()
+    void appComputerIdentity(plugin).identity.load()
+  }
   await connection.start()
   // Open the loopback binary socket immediately so CONN_STATE updates stream in ahead of first tap.
   void ensurePipe().catch(() => undefined)

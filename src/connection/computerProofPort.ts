@@ -1,6 +1,7 @@
 // The hello proof's port for the phone (`HelloProofPort`): this phone's computer key (`computerIdentity.ts`), its
 // enrollment with each pairing (native `enrollments.rs`, through `proofContext`) and the computer each pairing proved
 // (`computerPins.ts`).
+import { NetError } from '../net/errors'
 import type { HelloProofPort, MousseNetPluginInterface } from '../net/engine'
 import type { ComputerId } from '../net/ref'
 import { computerKeyStorage, computerPinStorage } from '../storage'
@@ -36,6 +37,8 @@ export function phoneProofPort(options: {
       return known === undefined ? pins.wasProven(peer) : pins.pinned(peer, known) !== undefined
     },
     proven: async (peer, enrollment, computer: ComputerId) => {
+      // A hello prepared under an enrollment a newer pairing has replaced since: its proof must not move the pin back.
+      if (enrollments.get(peer) !== enrollment) throw new NetError('cancelled', 'This pairing was replaced while its hello ran.')
       if (pins.pinned(peer, enrollment) !== computer) options.log?.(`computer ${computer} proven for ${peer.slice(0, 12)}…`)
       await pins.pin(peer, enrollment, computer)
     },

@@ -1,7 +1,7 @@
 // Thread and bot links in messages and from outside the app: a chip with the target's title and status that opens
 // it in the app, or says why it can't open here. Launch URLs (`mousse://thread/…`, `mousse://bot/…`) come through
 // Capacitor's appUrlOpen; the scheme is registered in AndroidManifest.xml and Info.plist.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
@@ -51,13 +51,17 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
   // Only watch: the home screen connects the computers that are online.
   const entries = useMemo(() => enrolled.map((computer) => ({ nodeId: computer.nodeId, connect: false })), [enrolled])
   const views = useComputerViews(entries)
+  // The computer ids pairings proved: links that name one are placed again when a pin is read or taken.
+  const pins = appComputerPins()
+  const pinsVersion = useSyncExternalStore(useCallback((listener: () => void) => pins.subscribe(listener), [pins]), () => pins.snapshot())
+  useEffect(() => void pins.load(), [pins])
   const sources = useMemo<LinkSource[]>(() => enrolled.flatMap((computer) => {
     const view = views.get(computer.nodeId)
     if (view?.link === 'removed') return []
     const offline = !computer.online || view?.link === 'error' || view?.link === 'closed'
-    const proven = appComputerPins().computerOf(computer.nodeId)
+    const proven = pins.computerOf(computer.nodeId)
     return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live' || view?.listsState === 'polling', ...(view?.lists ? { lists: view.lists } : {}), ...(proven ? { computer: proven } : {}) }]
-  }), [enrolled, views])
+  }), [enrolled, views, pins, pinsVersion])
   const [notice, setNotice] = useState<LinkNotice & { href: string }>()
   const [copied, setCopied] = useState(false)
 
@@ -87,7 +91,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     const handle = CapacitorApp.addListener('appUrlOpen', ({ url }) => take(url))
     return () => { void handle.then((listener) => listener.remove()) }
   }, [])
-  const ready = !!launched && launchReady(launched.link, sources, computers.data !== undefined)
+  const ready = !!launched && launchReady(launched.link, sources, computers.data !== undefined, pins.ready)
   const pending = useRef(launched)
   pending.current = launched
   useEffect(() => {

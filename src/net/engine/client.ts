@@ -292,10 +292,15 @@ export class EngineClient {
   async hello(name: string, deadlineMs = ENGINE_LIMITS.helloDeadlineMs, about?: HelloAbout, proof?: HelloProofPort): Promise<HelloAnswer> {
     const startedAt = Date.now()
     const peer = this.connection.peer
+    // One deadline for the whole hello, local work included: a slow store or a dropped link ends it in time.
+    const left = (): number => Math.max(1, deadlineMs - (Date.now() - startedAt))
     let prepared: Awaited<ReturnType<HelloProofPort['prepare']>>
     try {
-      prepared = await proof?.prepare(peer)
-    } catch {
+      prepared = proof ? await this.bounded(proof.prepare(peer), left()) : undefined
+    } catch (error) {
+      // Nothing to prove with (an engine without enrollments, a store that can't be read): a plain hello. A hello
+      // that ran out of time or lost its link ends here.
+      if (error instanceof NetError && (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'revoked')) throw error
       prepared = undefined
     }
     const proving = prepared ? { ...prepared, challenge: newChallenge() } : undefined
@@ -313,7 +318,7 @@ export class EngineClient {
       },
       [],
       {
-        deadlineMs: Math.max(1, deadlineMs - (Date.now() - startedAt)),
+        deadlineMs: left(),
         until: 'hello',
         keepOpen: true,
         after: (opened) => {
@@ -359,8 +364,14 @@ export class EngineClient {
       })
       if (!checked.ok) return refuse(checked.reason)
       // Pinned before this phone's proof goes out, as the desktop does: a later plain answer is then refused.
-      await proof!.proven(peer, proving.enrollment, checked.computer)
-      await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), Math.max(1, deadlineMs - (Date.now() - startedAt)))
+      try {
+        await this.bounded(proof!.proven(peer, proving.enrollment, checked.computer), left())
+      } catch (error) {
+        channel?.reset('cancelled')
+        this.close('hello_failed')
+        throw error
+      }
+      await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), left())
       computer = checked.computer
     } else if (proof?.requiresProof(peer, prepared?.enrollment)) {
       // A plain answer (or a proof this phone did not ask for) on a pairing proven before.
@@ -371,6 +382,26 @@ export class EngineClient {
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
+  }
+
+  /** `work`, or `deadline_exceeded` after `ms`, or the link's loss if the connection closes first. */
+  private bounded<T>(work: Promise<T>, ms: number): Promise<T> {
+    if (this.state() !== 'open') return Promise.reject(this.closeError ?? new NetError('peer_offline'))
+    return new Promise<T>((resolve, reject) => {
+      const lost = (reason: string): void => done(linkLost(reason))
+      const timer = setTimeout(() => done(new NetError('deadline_exceeded')), ms)
+      let settled = false
+      const done = (error?: Error, value?: T): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.running.delete(lost)
+        if (error) reject(error)
+        else resolve(value as T)
+      }
+      this.running.add(lost)
+      work.then((value) => done(undefined, value), (error: unknown) => done(error instanceof Error ? error : new NetError('internal')))
+    })
   }
 
   /** Sends this phone's `hello.proof` on the hello's channel and waits for `hello.ok`. */

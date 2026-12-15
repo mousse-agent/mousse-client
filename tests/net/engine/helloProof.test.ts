@@ -178,3 +178,20 @@ describe('hello computer proof', () => {
     await expect(new EngineClient(new FakeConnection(desk().handler)).hello('Phone', undefined, undefined, failing)).resolves.toMatchObject({ name: 'Desk' })
   })
 })
+
+describe('hello computer proof: time and replaced pairings', () => {
+  it('ends the hello at its deadline when preparing the proof hangs', async () => {
+    const port: HelloProofPort = { prepare: () => new Promise(() => undefined), requiresProof: () => false, proven: vi.fn() }
+    await expect(new EngineClient(new FakeConnection(desk().handler)).hello('Phone', 30, undefined, port)).rejects.toMatchObject({ code: 'deadline_exceeded' })
+  })
+
+  it('fails a hello whose pin is refused (its pairing was replaced meanwhile) and sends no proof', async () => {
+    const me = phone()
+    const port: HelloProofPort = { ...me.port, proven: async () => { throw new Error('replaced') } }
+    const connection = new FakeConnection(desk().handler)
+    const client = new EngineClient(connection)
+    await expect(client.hello('Phone', undefined, undefined, port)).rejects.toThrow('replaced')
+    expect(connection.opened[0]!.server.received.map((message) => message.header.t)).toEqual(['hello'])
+    expect(client.state()).toBe('closed')
+  })
+})

@@ -68,10 +68,17 @@ describe('PhoneComputerIdentity', () => {
     expect(await open(memory({ key: JSON.stringify(stored) }).store).load()).toMatchObject({ state: 'missing', reason: 'unreadable' })
   })
 
-  it('makes no key when secure storage cannot be read', async () => {
-    const { store, state } = memory()
+  it('makes no key when secure storage cannot be read, and reads it again once it can', async () => {
+    const made = memory()
+    const first = await open(made.store).load()
+    const { store, state } = memory({ key: made.state.key, record: made.state.record })
+    const readKey = store.readKey
     store.readKey = async () => { throw new Error('keystore') }
-    expect(await open(store).load()).toMatchObject({ state: 'missing', reason: 'unreadable' })
+    const identity = open(store)
+    expect(await identity.load()).toMatchObject({ state: 'missing', reason: 'unreadable' })
     expect(state.keyWrites).toBe(0)
+    store.readKey = readKey
+    expect(await identity.load()).toEqual(first)
+    expect(identity.self()).toBeDefined()
   })
 })

@@ -23,24 +23,59 @@ interface Pin {
 export class ComputerPins {
   private pins = new Map<string, Pin>()
   private loading?: Promise<void>
+  /** The saved pins were read (or there were none). Until then nothing is written: a write would drop them. */
+  private loaded = false
+  /** A change not saved yet (a write failed, or came before the saved pins were read). */
+  private dirty = false
   private writing: Promise<void> = Promise.resolve()
+  private readonly listeners = new Set<() => void>()
+  private version = 0
 
   constructor(private readonly store: ComputerPinStore) {}
 
-  /** Reads the saved pins once. A store that can't be read leaves none: hellos still prove, and pin again. */
+  /**
+   * Reads the saved pins. A read that fails is tried again on the next call, and until one succeeds nothing is saved
+   * over them: pins taken meanwhile live in memory and are saved, merged with the saved ones, once the read works.
+   */
   load(): Promise<void> {
+    if (this.loaded) return Promise.resolve()
     this.loading ??= (async () => {
       try {
         const text = await this.store.read()
-        const saved = text ? (JSON.parse(text) as { v?: unknown; pins?: Record<string, Pin> }) : undefined
-        if (saved?.v !== VERSION || typeof saved.pins !== 'object' || !saved.pins) return
-        for (const [identity, pin] of Object.entries(saved.pins))
-          if (isComputerId(pin?.computer) && typeof pin.enrollment === 'string') this.pins.set(identity, { computer: pin.computer, enrollment: pin.enrollment })
+        if (text !== null) {
+          const saved = JSON.parse(text) as { v?: unknown; pins?: Record<string, Pin> }
+          if (saved?.v !== VERSION || typeof saved.pins !== 'object' || !saved.pins) throw new Error('unreadable pins')
+          for (const [identity, pin] of Object.entries(saved.pins))
+            // A pin taken in memory while the read was pending is newer than the saved one.
+            if (!this.pins.has(identity) && isComputerId(pin?.computer) && typeof pin.enrollment === 'string')
+              this.pins.set(identity, { computer: pin.computer, enrollment: pin.enrollment })
+        }
+        this.loaded = true
+        this.changed()
+        if (this.dirty) await this.save()
       } catch {
-        /* Unreadable: no pins. */
+        /* Not readable now: tried again on the next load. */
+      } finally {
+        this.loading = undefined
       }
     })()
     return this.loading
+  }
+
+  /** Whether the saved pins have been read. */
+  get ready(): boolean {
+    return this.loaded
+  }
+
+  /** Called when pins are read or change; returns its remover. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** A number that changes with every change of the pins (for React's `useSyncExternalStore`). */
+  snapshot(): number {
+    return this.version
   }
 
   /** The computer that proved `identity` under `enrollment`, if any: a hello with it must be proven by that computer. */
@@ -54,17 +89,21 @@ export class ComputerPins {
     return this.pins.has(identity)
   }
 
-  /** Pins `computer` for `identity` under `enrollment`, and saves it. */
+  /** Pins `computer` for `identity` under `enrollment`, and saves it (again, when an earlier save failed). */
   async pin(identity: string, enrollment: string, computer: ComputerId): Promise<void> {
+    await this.load()
     const pin = this.pins.get(identity)
-    if (pin?.computer === computer && pin.enrollment === enrollment) return
+    if (pin?.computer === computer && pin.enrollment === enrollment && !this.dirty) return
     this.pins.set(identity, { computer, enrollment })
+    this.changed()
     await this.save()
   }
 
   /** Drops the pin of a pairing that is gone. */
   async forget(identity: string): Promise<void> {
+    await this.load()
     if (!this.pins.delete(identity)) return
+    this.changed()
     await this.save()
   }
 
@@ -84,9 +123,27 @@ export class ComputerPins {
     return found
   }
 
+  private changed(): void {
+    this.version++
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  /**
+   * Saves every pin, once the saved ones were read. A failed write leaves the pins marked unsaved, so the next change
+   * or proof writes them again; the pin itself holds in memory meanwhile.
+   */
   private save(): Promise<void> {
-    const text = JSON.stringify({ v: VERSION, pins: Object.fromEntries(this.pins) })
-    this.writing = this.writing.then(() => this.store.write(text)).catch(() => undefined)
+    this.dirty = true
+    if (!this.loaded) return this.writing
+    this.writing = this.writing.then(async () => {
+      if (!this.dirty) return
+      this.dirty = false
+      try {
+        await this.store.write(JSON.stringify({ v: VERSION, pins: Object.fromEntries(this.pins) }))
+      } catch {
+        this.dirty = true
+      }
+    })
     return this.writing
   }
 }
