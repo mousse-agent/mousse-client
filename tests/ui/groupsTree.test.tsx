@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { GroupsSource } from '../../src/ui/groups/contract'
+import type { GroupsSource, Input, Method, Request } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasPreview } from './atlasPreview'
@@ -9,9 +9,11 @@ afterEach(() => { cleanup(); localStorage.clear() })
 
 function mount(sample = atlasPreview()) {
   let changed!: () => void
+  let reset!: () => void
   const source: GroupsSource = {
     session: async () => sample.session,
-    listen: async notify => {
+    listen: async (notify, switched) => {
+      reset = switched
       changed = () => notify({ groupId: sample.group.groupId, state: 'changed', revision: sample.group.revision, unread: 0 })
       return () => {}
     },
@@ -21,7 +23,7 @@ function mount(sample = atlasPreview()) {
     return directory && <GroupsTree directory={directory} />
   }
   render(<Chats />)
-  return { ...sample, refresh: () => act(changed) }
+  return { ...sample, refresh: () => act(changed), reset: () => act(reset) }
 }
 
 it('keeps same-name Groups independent, navigates with arrows and restores focus on Escape', async () => {
@@ -62,6 +64,71 @@ it('creates a channel, opens the saved selection and returns to general on acces
   expect(screen.queryByText('#Release')).toBeNull()
   await screen.findByText('Everyone in this Group')
   expect(screen.getAllByLabelText('Open #general')[0]).toHaveAttribute('aria-current', 'true')
+})
+
+// Commit the write in the fixture, but deliver the change notification before its reply.
+async function delayedCreate() {
+  const sample = atlasPreview()
+  const request = sample.session.request
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  const send = vi.fn(async (method: Method, input: Input<Method>) => {
+    const reply = await request(method, input)
+    if (method === 'groups.channels.create') await waiting
+    return reply
+  })
+  sample.session.request = send as Request
+  const view = mount(sample)
+  fireEvent.click((await screen.findAllByText('Add channel'))[0])
+  fireEvent.change(await screen.findByLabelText('Channel name'), { target: { value: 'Release' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
+  view.refresh()
+  await screen.findByText('Creating channel…')
+  expect(screen.queryByLabelText('Channel name')).toBeNull()
+  return { ...view, send, reply: () => act(async () => { release() }) }
+}
+
+it('selects the returned channel only after rechecking its Group when a change beats the reply', async () => {
+  const { send, reply } = await delayedCreate()
+  const lists = () => send.mock.calls.filter(([method]) => method === 'groups.list').length
+  const before = lists()
+  await reply()
+  await screen.findByText('#Release')
+  expect(lists()).toBeGreaterThan(before)
+  expect(screen.getByLabelText('Open #Release')).toHaveAttribute('aria-current', 'true')
+  expect(send.mock.calls.filter(([method]) => method === 'groups.channels.create')).toHaveLength(1)
+})
+
+it('never opens a returned ID which is now visible only in another Group', async () => {
+  const { group, second, reply, send } = await delayedCreate()
+  second.channels.push(group.channels.pop()!)
+  await reply()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(send).not.toHaveBeenCalledWith('groups.channels.info', expect.anything())
+})
+
+it('discards a delayed create reply after closing and navigating elsewhere', async () => {
+  const { reply } = await delayedCreate()
+  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Open #Design'))
+  await screen.findByText('#Design')
+  await reply()
+  expect(screen.getByText('#Design')).toBeInTheDocument()
+})
+
+it.each(['reset', 'profile', 'revoked'])('drops a delayed create after %s', async scenario => {
+  const { session, groups, reset, refresh, reply, send } = await delayedCreate()
+  if (scenario === 'revoked') {
+    groups.shift()
+    refresh()
+  } else {
+    if (scenario === 'profile') session.profileId = 'second'
+    reset()
+  }
+  await screen.findAllByLabelText('Group info for Atlas')
+  await reply()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(send).not.toHaveBeenCalledWith('groups.channels.info', expect.anything())
 })
 
 it('uses the new Group roster for general without changing Design and removes the view on loss of membership', async () => {

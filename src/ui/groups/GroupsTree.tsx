@@ -1,9 +1,10 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
+import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
-import { canCreate, visibleChannels, type GroupSummary } from './contract'
+import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
 
@@ -44,7 +45,23 @@ export function matchingGroups(directory: Directory, needle: string) {
     || group.channels.some(c => c.name.toLowerCase().includes(needle)))
 }
 
-export function GroupsTree({ directory, needle = '' }: { directory: Directory; needle?: string }) {
+type TreeProps = { directory: Directory; needle?: string }
+
+export function GroupsTree(props: TreeProps) {
+  const { session, sessionVersion } = props.directory
+  return <SessionTree key={JSON.stringify([session.profileId, session.sessionId, sessionVersion])} {...props} />
+}
+
+type Creation = {
+  memberId: string
+  version: number
+  saved?: Reply<'groups.channels.create'>
+  checking?: boolean
+  failed?: boolean
+}
+
+function SessionTree({ directory, needle = '' }: TreeProps) {
+  const [creation, setCreation] = useState<Creation>()
   const [target, setTarget] = useState<Target>()
   const [message, setMessage] = useState('')
   const [choices, setChoices] = useState(new Map<string, Choice>())
@@ -59,7 +76,26 @@ export function GroupsTree({ directory, needle = '' }: { directory: Directory; n
   }
 
   const active = groups.find(g => g.groupId === target?.groupId)
+  // A list invalidation replaces the sheet, but need not cancel a submitted create.
+  // Navigation drops the operation token so a late reply cannot select anything.
+  async function create(input: Input<'groups.channels.create'>) {
+    if (!active || creation || !directory.current()) throw new Error()
+    const operation = { memberId: active.myMemberId, version: directory.version }
+    setCreation(operation)
+    try {
+      const saved = await session.request('groups.channels.create', input)
+      if (!saved?.channelId) throw { code: 'access_denied' }
+      setCreation(current => current === operation ? { ...operation, saved } : current)
+      return saved
+    } catch (error) {
+      const failed = directory.current() ? undefined : { ...operation, failed: true }
+      setCreation(current => current === operation ? failed : current)
+      throw error
+    }
+  }
+
   function show(next?: Target) {
+    setCreation(undefined)
     setMessage('')
     setTarget(next)
     const group = groups.find(g => g.groupId === next?.groupId)
@@ -72,11 +108,26 @@ export function GroupsTree({ directory, needle = '' }: { directory: Directory; n
       const selected = choice(group).selected
       if (selected && !group.channels.some(c => c.channelId === selected)) remember(group, { selected: undefined })
     }
+    if (creation) {
+      if (!active || active.myMemberId !== creation.memberId || !canCreate(active) || creation.failed) {
+        show()
+      } else if (creation.saved && !creation.checking) {
+        setCreation({ ...creation, checking: true })
+        directory.refresh()
+      } else if (creation.saved && creation.checking && directory.current()) {
+        const { channelId, revision } = creation.saved
+        const authorized = typeof revision === 'string' && /^\d+$/.test(revision)
+          && BigInt(active.revision) >= BigInt(revision)
+          && active.channels.some(c => !c.isGeneral && c.channelId === channelId)
+        show(authorized ? { groupId: active.groupId, channelId } : undefined)
+      }
+      return
+    }
     if (!active) setTarget(undefined)
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
       setTarget({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) setTarget(undefined)
-  }, [directory, target])
+  }, [directory, target, creation])
 
   if (status === 'loading') return <p className="m-sb-empty" role="status">Loading Groups…</p>
   if (status === 'failed') return <Button onClick={directory.refresh}>Try loading Groups again</Button>
@@ -128,8 +179,13 @@ export function GroupsTree({ directory, needle = '' }: { directory: Directory; n
           )
         })}
       </div>
-      {target && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
-        <GroupSheet key={JSON.stringify([directory.version, target])} summary={active} directory={directory} target={target} show={show}
+      {creation && (creation.version !== directory.version || creation.saved) ? (
+        <Sheet open title="Create channel" onClose={() => show()}>
+          <p role="status">Creating channel…</p>
+        </Sheet>
+      ) : target && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+        <GroupSheet key={JSON.stringify([directory.version, target])}
+          create={create} summary={active} directory={directory} target={target} show={show}
           reload={(next, notice) => {
             show(next)
             setMessage(notice ?? '')

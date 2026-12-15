@@ -12,7 +12,7 @@ function open(group = atlas(), channel?: ChannelInfo) {
   if (channel) request.mockResolvedValueOnce(channel)
   const reload = vi.fn()
   render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
-    directory={{ version: 1, groups: [group], status: 'ready', refresh: vi.fn(), current: () => true,
+    create={vi.fn()} directory={{ sessionVersion: 1, version: 1, groups: [group], status: 'ready', refresh: vi.fn(), current: () => true,
       session: { profileId: 'p', sessionId: 's', request: request as Request } }}
     show={vi.fn()} reload={reload} />)
   return { request, reload }

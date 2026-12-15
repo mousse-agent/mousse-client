@@ -5,7 +5,7 @@ import { Sheet } from '../components/Sheet'
 import { ChannelEditor } from './ChannelEditor'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
-import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Request } from './contract'
+import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import type { Directory } from './useGroups'
 
 export type Target = { groupId: string; channelId?: string; create?: boolean }
@@ -38,10 +38,11 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   return { group, channel }
 }
 
-export function GroupSheet({ directory, summary, target, show, reload }: {
+export function GroupSheet({ directory, summary, target, show, reload, create }: {
   directory: Directory
   summary: GroupSummary
   target: Target
+  create(input: Input<'groups.channels.create'>): Promise<Reply<'groups.channels.create'>>
   show(target?: Target): void
   reload(target?: Target, message?: string): void
 }) {
@@ -102,9 +103,9 @@ export function GroupSheet({ directory, summary, target, show, reload }: {
       setRetry(undefined)
       try {
         const result = await action(edit)
-        if (!current()) return
+        if (target.create || !current()) return
         const saved = 'channelId' in result ? result.channelId : undefined
-        if ((channelId && saved && saved !== channelId) || (target.create && !saved)
+        if ((channelId && saved && saved !== channelId)
           || ('revision' in result && (typeof result.revision !== 'string' || !/^\d+$/.test(result.revision)))) {
           return failure({ code: 'access_denied' })
         }
@@ -132,7 +133,7 @@ export function GroupSheet({ directory, summary, target, show, reload }: {
       return (
         <ChannelEditor group={group} channel={channel} busy={busy} save={draft => write(edit => channel
           ? request('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
-          : request('groups.channels.create', { ...edit, ...draft }))} />
+          : create({ ...edit, ...draft }))} />
       )
     }
     const all = roster(group)

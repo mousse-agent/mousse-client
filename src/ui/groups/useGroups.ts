@@ -4,6 +4,7 @@ import { nativeGroups } from './native'
 
 export type Directory = {
   session: Session
+  sessionVersion: number
   version: number
   groups: GroupSummary[]
   status: 'loading' | 'ready' | 'failed'
@@ -43,6 +44,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
     const provider = source
     let live = true
     let generation = 0
+    let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
 
@@ -50,7 +52,11 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       if (!live || !session) return
       const version = ++generation
       const current = () => live && version === generation
-      const directory = { session, version, groups: [], current, refresh }
+      const epoch = sessionVersion
+      const directory = {
+        session, sessionVersion, version, groups: [], current,
+        refresh: () => { if (epoch === sessionVersion) refresh() },
+      }
       setDirectory({ ...directory, status: 'loading' })
       void list(session, current).then(groups => {
         if (current()) setDirectory({ ...directory, groups, status: 'ready' })
@@ -62,6 +68,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
     function reset() {
       if (!live) return
       const version = ++generation
+      sessionVersion = version
       session = undefined
       setDirectory(undefined)
       void provider.session().then(next => {
