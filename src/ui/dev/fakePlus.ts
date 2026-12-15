@@ -4,6 +4,7 @@
 //   &plusLinked                already signed in (Settings shows the account card)
 //   &plusOld                   an older Plus with no return to the app (the typed code)
 //   &plusOffline               Plus can't be reached
+//   &plusRefused               unlinked in the dashboard: the app signs out here at start
 import type { PlusChangedEvent, PlusLinkStart, PlusReturnEvent, PlusStatus } from '../../net/engine/contract'
 import type { PlusApi } from '../../plus/plusApi'
 
@@ -18,6 +19,8 @@ export interface FakePlusOptions {
   older?: boolean
   /** Plus can't be reached: starting fails. */
   offline?: boolean
+  /** Unlinked in the dashboard: the account says `signed_out` and Plus refuses the unlink (401). */
+  refused?: boolean
 }
 
 export interface FakePlus extends PlusApi {
@@ -25,6 +28,8 @@ export interface FakePlus extends PlusApi {
   finish(state: 'approved' | 'denied' | 'expired'): void
   /** The browser's code reached the engine. */
   returned(event: PlusReturnEvent): void
+  /** The phone is unlinked in the dashboard: the account turns `signed_out`. */
+  revoke(): void
   readonly calls: string[]
 }
 
@@ -37,6 +42,8 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
   const changed = new Set<(event: PlusChangedEvent) => void>()
   const returns = new Set<(event: PlusReturnEvent) => void>()
   const calls: string[] = []
+  const accountListeners = new Set<() => void>()
+  let refused = !!options.refused
   let url: string | undefined = options.linked ? 'https://api.mousse.work' : undefined
   let linked = !!options.linked
   let link: PlusLinkStart | undefined
@@ -97,6 +104,8 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
     async unlink(target) {
       calls.push('unlink')
       meant(target)
+      // Refused by Plus or not, the engine signs out here.
+      refused = false
       linked = false
       emit({ kind: 'link', state: 'unlinked' })
     },
@@ -117,6 +126,17 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
     returned(event) {
       for (const listener of [...returns]) listener(event)
     },
+    async accountStatus() {
+      return { state: !linked || refused ? 'signed_out' : 'active' }
+    },
+    onAccountChanged(listener) {
+      accountListeners.add(listener)
+      return () => { accountListeners.delete(listener) }
+    },
+    revoke() {
+      refused = true
+      for (const listener of [...accountListeners]) listener()
+    },
   }
   return fake
 }
@@ -131,6 +151,7 @@ export function fakePlusFromQuery(search: string): FakePlus | undefined {
     linked: query.has('plusLinked'),
     older: query.has('plusOld'),
     offline: query.has('plusOffline'),
+    refused: query.has('plusRefused'),
     ...(Number.isFinite(approve) && approve > 0 ? { approveAfterMs: approve } : {}),
   })
 }

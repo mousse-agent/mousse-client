@@ -1,6 +1,7 @@
 // The Mousse Plus calls the screens use, over the engine plugin's optional Plus methods
 // (docs/mousse-net-bridge-contract.md, "Mousse Plus"). The demo build passes a fake one (src/ui/dev/fakePlus.ts).
 import type {
+  AccountStatus,
   MousseNetPluginInterface,
   PlusChangedEvent,
   PlusLinkStart,
@@ -24,6 +25,13 @@ export interface PlusApi {
   onChanged(listener: (event: PlusChangedEvent) => void): () => void
   /** The browser brought a code back through the app link. */
   onReturn(listener: (event: PlusReturnEvent) => void): () => void
+  /**
+   * This phone's account state (`signed_out` while still linked: Plus refuses the link, as after an unlink in the
+   * dashboard). Absent where there is no account trust.
+   */
+  accountStatus?(): Promise<AccountStatus>
+  /** The account state or its devices changed. */
+  onAccountChanged?(listener: () => void): () => void
 }
 
 /** The code a rejected Plus call carries (`PlusErrorCode`), if any. */
@@ -65,7 +73,7 @@ export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
     if (typeof method !== 'function') throw Object.assign(new Error('Mousse Plus isn’t in this version of the app.'), { code: 'UNIMPLEMENTED' })
     return (method as (...args: unknown[]) => unknown).bind(plugin)
   }
-  const listen = <E>(name: 'plusChanged' | 'plusReturn', listener: (event: E) => void) => {
+  const listen = <E>(name: 'plusChanged' | 'plusReturn' | 'accountChanged', listener: (event: E) => void) => {
     let removed = false
     let handle: { remove(): Promise<void> } | undefined
     void (plugin.addListener as (n: string, l: (e: E) => void) => Promise<{ remove(): Promise<void> }>)(name, listener).then(
@@ -83,6 +91,8 @@ export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
     unlink: async (url) => { await need('plusUnlink')(url ? { url } : {}) },
     onChanged: (listener) => listen('plusChanged', listener),
     onReturn: (listener) => listen('plusReturn', listener),
+    accountStatus: async () => (await need('accountStatus')()) as AccountStatus,
+    onAccountChanged: (listener) => listen('accountChanged', listener),
   }
 }
 

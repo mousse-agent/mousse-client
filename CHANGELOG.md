@@ -10,6 +10,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
 - A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
+- A phone unlinked in the Mousse Plus dashboard signs out by itself, and Sign out always works.
+- A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.
 - Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.

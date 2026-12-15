@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { AccountComputerList, AccountConnectScreen } from '../../src/ui/screens/AccountComputersScreen'
+import { AccountComputerList, AccountConnectScreen, OFFLINE_HINT_MS } from '../../src/ui/screens/AccountComputersScreen'
 import { createFakeAccounts, DEMO_ACCOUNT_DEVICES } from '../../src/ui/dev/fakeAccounts'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
 import { installMatchMedia, renderApp } from './helpers'
@@ -153,6 +153,42 @@ describe('the demo computer', () => {
       accounts.answer(MAC, 'allow')
       vi.advanceTimersByTime(2000)
       expect(accounts.status(MAC)?.kind).toBe('connected')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('a computer out of reach for a while', () => {
+  it('says it may be offline or declined, and offers Stop trying and Back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { accounts, onBack } = connectScreen(createFakeAccounts({ offline: true }))
+      expect(await screen.findByText('Make sure Mousse is open on Mac and it’s online.')).toBeTruthy()
+      act(() => { vi.advanceTimersByTime(OFFLINE_HINT_MS) })
+      expect(screen.getByText('It may be offline, or the owner declined this phone.')).toBeTruthy()
+      expect(screen.getByRole('heading', { name: 'Can’t reach Mac' })).toBeTruthy()
+      // Back keeps it trying (backed off); Stop trying forgets it.
+      fireEvent.click(screen.getByRole('button', { name: 'Back to your computers' }))
+      expect(onBack).toHaveBeenCalledTimes(1)
+      expect(accounts.calls).not.toContain(`disconnect ${MAC}`)
+      fireEvent.click(screen.getByRole('button', { name: 'Stop trying' }))
+      await waitFor(() => expect(accounts.calls).toContain(`disconnect ${MAC}`))
+      expect(onBack).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts the wait over when the computer answers in between', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const accounts = createFakeAccounts({ offline: true })
+      connectScreen(accounts)
+      await screen.findByText('Make sure Mousse is open on Mac and it’s online.')
+      act(() => { vi.advanceTimersByTime(OFFLINE_HINT_MS - 1000) })
+      act(() => accounts.answer(MAC, 'decline'))
+      expect(screen.getByText('Request declined')).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }

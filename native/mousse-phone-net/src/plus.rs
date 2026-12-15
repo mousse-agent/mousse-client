@@ -281,6 +281,36 @@ impl PlusKeyStore for FilePlusKeys {
     }
 }
 
+/// Drop the link from the Plus state file in `dir`, as an unlink Plus took
+/// would: the endpoint, the account and usage it named, the last result and
+/// the relay requests. The Plus key stays (a new sign-in makes a new link
+/// with it). The account client's view of that account goes too.
+fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
+    let failed = |e: String| PlusFailure::new("state_file", e);
+    let path = dir.join(mousse_plus_client::client::PLUS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(e.to_string())),
+    };
+    let mut file: Json = serde_json::from_slice(&bytes).map_err(|e| failed(e.to_string()))?;
+    if let Some(map) = file.as_object_mut() {
+        for key in ["endpoint_id", "link", "link_result", "account", "usage"] {
+            map.insert(key.into(), Json::Null);
+        }
+        map.remove("linked_account");
+        map.insert("fetched_at".into(), Json::from(0));
+        map.insert("lease_requests".into(), Json::Object(Default::default()));
+        map.insert("admission_requests".into(), Json::Object(Default::default()));
+    }
+    let bytes = serde_json::to_vec(&file).map_err(|e| failed(e.to_string()))?;
+    write_atomic_checked(&path, &bytes).map_err(|f| failed(f.error.to_string()))?;
+    match std::fs::remove_file(dir.join(mousse_plus_client::account_client::STATE_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e.to_string())),
+        _ => Ok(()),
+    }
+}
+
 struct Opened {
     url: String,
     dir: PathBuf,
@@ -650,8 +680,51 @@ impl PhonePlus {
         let (plus, account) = self.current_for(expected)?;
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
-        runtime.block_on(plus.unlink())?;
-        account.signed_out();
+        match runtime.block_on(plus.unlink()) {
+            Ok(()) => {
+                account.signed_out();
+                Ok(())
+            }
+            // Plus refused it (this phone was unlinked in the dashboard, so
+            // its token answers 401) or could not be reached: signing out
+            // still works here. Plus forgets an unlinked phone by itself, and
+            // one it could not reach shows in the dashboard to unlink there.
+            Err(e) => {
+                crate::perf::log(&format!("plus unlink failed, signing out here: {e}"));
+                self.sign_out_here(&plus)
+            }
+        }
+    }
+
+    /// Forget the link of the open client `plus` on this phone only: the
+    /// client closes, its state file drops the link and the account it
+    /// named, and the folder opens again signed out. Nothing when another
+    /// client (another URL, a new link) is open by now.
+    fn sign_out_here(&self, plus: &Arc<Plus>) -> Result<(), PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
+        let mut opened = self.opened.lock().unwrap();
+        let Some(current) = opened.as_ref().filter(|o| Arc::ptr_eq(&o.plus, plus)) else {
+            return Ok(());
+        };
+        let (url, dir) = (current.url.clone(), current.dir.clone());
+        // Closed first: it writes nothing after this.
+        *opened = None;
+        forget_link_in(&dir)?;
+        let made = self.make(&url)?;
+        made.account.signed_out();
+        *opened = Some(made);
+        drop(opened);
+        let listener = self.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener.plus_changed(PlusEvent {
+                kind: "link".into(),
+                state: Some("unlinked".into()),
+                linked_account: None,
+                reachable: None,
+                since: None,
+            });
+            listener.account_changed();
+        }
         Ok(())
     }
 

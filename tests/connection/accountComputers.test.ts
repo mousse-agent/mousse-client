@@ -220,3 +220,21 @@ describe('the hello to an account computer', () => {
     expect(await withoutPairing(proof as never).prepare('peer')).toBe(prepared)
   })
 })
+
+describe('signing out with only account computers', () => {
+  it('leaves no computer to go to at once, before the engine lists again', async () => {
+    const storage = memoryStorage()
+    const first = connection(plugin().plugin, storage)
+    await first.start()
+    await first.accounts.connect(DESK, 'Mac')
+    const second = plugin()
+    const conn = connection(second.plugin, storage)
+    await conn.start()
+    expect(conn.hasPairedComputers()).toBe(true)
+    const changed = vi.fn()
+    conn.onComputersChange(changed)
+    second.unlinked()
+    expect(conn.hasPairedComputers()).toBe(false)
+    expect(changed).toHaveBeenCalled()
+  })
+})

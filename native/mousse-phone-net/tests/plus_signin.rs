@@ -899,3 +899,52 @@ fn a_returned_code_does_not_close_a_sign_in_going_on_at_the_open_url() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Unlinked in the dashboard: Plus refuses the phone (401). Sign out still
+/// works here, the link stays gone after a restart, and the app hears it.
+#[test]
+fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("signout401");
+    let (engine, key) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    engine.plus_open(standin.url()).unwrap();
+    let link = engine.plus_link_start(None).unwrap();
+    let endpoint = standin
+        .approve(link.browser_url.as_deref().unwrap())
+        .unwrap();
+    let code = standin.handoff_code(&link.user_code).unwrap();
+    engine.plus_link_code(code, None).unwrap();
+    wait_for("linked", || engine.plus_status().linked);
+    wait_for("account active", || engine.account_status().state == "active");
+
+    standin.unlink_endpoint(endpoint);
+    engine.account_refresh().unwrap();
+    wait_for("the account refused", || {
+        engine.account_status().state == "signed_out"
+    });
+    assert!(engine.plus_status().linked, "Plus has not said so yet");
+
+    engine.plus_unlink(None).unwrap();
+    assert!(!engine.plus_status().linked);
+    assert_eq!(engine.plus_status().url.as_deref(), Some(standin.url().as_str()));
+    assert_eq!(engine.account_status().state, "signed_out");
+    assert!(engine.account_devices().is_empty());
+    assert!(seen
+        .plus
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "link" && e.state.as_deref() == Some("unlinked")));
+
+    // A restart finds it signed out, and a new sign-in works.
+    drop(engine);
+    let engine = engine_with(&dir, key);
+    engine.plus_open(standin.url()).unwrap();
+    assert!(!engine.plus_status().linked);
+    sign_in(&engine, &standin);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}

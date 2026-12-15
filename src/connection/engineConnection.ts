@@ -240,7 +240,14 @@ export class EngineMousseConnection implements MousseConnection {
     const gone = this.accountComputers
     if (!gone.length) return
     this.saveAccounts([])
-    for (const computer of gone) this.dropSession(computer.identity)
+    // Gone at once, not when the engine's list next comes: a phone signed out with no pairing goes back to the
+    // first screen.
+    let listed = false
+    for (const computer of gone) {
+      this.dropSession(computer.identity)
+      listed = this.computers.delete(computer.identity) || listed
+    }
+    if (listed) for (const listener of this.computerListeners) listener()
     this.announceAccounts()
   }
 
